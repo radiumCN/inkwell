@@ -131,6 +131,7 @@ dependencies {
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.llama.android)
 
     val composeBom = platform(libs.compose.bom)
     implementation(composeBom)

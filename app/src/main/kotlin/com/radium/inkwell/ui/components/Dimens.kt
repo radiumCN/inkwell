@@ -191,4 +191,6 @@ object Dimens {
      */
     val selectionHandleStem = 8.dp
     val selectionHandleKnob = 12.dp
+    /** 阅读纸面译文卡在横屏和平板上的宽度上限。 */
+    val selectionTranslationMaxWidth = 440.dp
 }

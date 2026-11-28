@@ -99,8 +99,8 @@ class ComposeTextMeasureFacade(
         val width = widthPx.coerceAtLeast(1)
         val composeStyle = textStyleOf(style)
         val annotated = AnnotatedString(text)
-        val result = if (style.justify && supportsHanJustification(text)) {
-            measureJustifiedHanParagraph(measurer, annotated, composeStyle, width, style.letterSpacingEm, density)
+        val result = if (style.justify && supportsMeasuredJustification(text)) {
+            measureJustifiedParagraph(measurer, annotated, composeStyle, width, style.letterSpacingEm, density)
         } else {
             measurer.measure(annotated, composeStyle, constraints = Constraints(maxWidth = width))
         }
@@ -135,12 +135,14 @@ class ComposeTextMeasureFacade(
             }
             AnnotatedString.Range(placeholder, positions[index], positions[index] + 1)
         }
-        val result = measurer.measure(
-            text = AnnotatedString(annotated),
-            style = textStyleOf(style),
-            placeholders = placeholders,
-            constraints = Constraints(maxWidth = widthPx.coerceAtLeast(1)),
-        )
+        val width = widthPx.coerceAtLeast(1)
+        val composeStyle = textStyleOf(style)
+        val input = AnnotatedString(annotated)
+        val result = if (style.justify && supportsMeasuredJustification(text)) {
+            measureJustifiedParagraph(measurer, input, composeStyle, width, style.letterSpacingEm, density, placeholders)
+        } else {
+            measurer.measure(input, composeStyle, constraints = Constraints(maxWidth = width), placeholders = placeholders)
+        }
         return ComposeMeasuredParagraph(result, text, positions, inlineImages)
     }
 
@@ -203,7 +205,9 @@ class ComposeTextMeasureFacade(
         override fun lineEndOffset(line: Int): Int = lineEnds[line]
         override val inlineImages = spans.mapIndexedNotNull { index, span ->
             if (span.resourceId == null) return@mapIndexedNotNull null
-            val rect = result.placeholderRects[index] ?: return@mapIndexedNotNull null
+            val position = imagePositions[index]
+            val placeholder = result.layoutInput.placeholders.indexOfFirst { it.start == position }
+            val rect = result.placeholderRects.getOrNull(placeholder) ?: return@mapIndexedNotNull null
             InlineImagePlacement(span, result.getLineForOffset(imagePositions[index]), rect.left + span.spaceBefore, rect.top)
         }
 

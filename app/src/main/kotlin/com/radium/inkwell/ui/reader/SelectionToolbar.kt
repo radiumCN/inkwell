@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.ui.graphics.Color
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import androidx.compose.runtime.Composable
@@ -31,7 +33,7 @@ import androidx.compose.ui.graphics.luminance
 import com.radium.inkwell.ui.components.smallGlassStroke
 
 /**
- * 选中文字后的操作条：底部居中的一颗玻璃药丸（Miuix [FloatingToolbar]），复制 · 删除 · 替换，图标在上字在下
+ * 选中文字后的操作条：底部居中的一颗玻璃药丸（Miuix [FloatingToolbar]），图标在上字在下
  * （[IconLabelButton]，同阅读菜单的操作条）。
  *
  * 从前是四个光图标（复制 / 净化 / 替换 / 关闭）：「净化」和「替换」两个图标长得像，得猜；「净化」做的就是删，
@@ -49,7 +51,7 @@ import com.radium.inkwell.ui.components.smallGlassStroke
  *
  * 调用方将工具条固定在页脚上方，拖动选区时位置保持稳定。
  *
- * 选区跨了段（[canPurify] = false）就只剩「复制」：净化规则逐段匹配，带换行的原文删不掉也换不了，
+ * 选区跨了段（[canPurify] = false）时保留复制和翻译：净化规则逐段匹配，带换行的原文删不掉也换不了，
  * 留着两个按钮点了只会建出一条永远不生效的规则。
  *
  * @param replacePreview 原文 → 本章的命中数与预览，见 [ReplaceTextDialog]
@@ -60,6 +62,7 @@ internal fun SelectionToolbar(
     selectedText: String,
     canPurify: Boolean,
     onCopy: () -> Unit,
+    onTranslate: () -> Unit,
     onStepBoundary: (SelectionEnd, Boolean) -> Boolean,
     onPurify: () -> Unit,
     onReplace: (find: String, replacement: String) -> Unit,
@@ -102,6 +105,7 @@ internal fun SelectionToolbar(
                     )
                 },
             )
+            IconLabelButton(Icons.Outlined.Translate, "翻译", onTranslate)
             // 最常用的动作：把这句话从本书里删掉
             if (canPurify) {
                 IconLabelButton(MiuixIcons.Clear, "删除", onPurify)

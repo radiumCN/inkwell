@@ -191,6 +191,7 @@ internal fun ReaderMenu(
     onSearchSources: () -> Unit,
     onRefreshChapter: () -> Unit,
     onToggleAutoFlip: () -> Unit,
+    onTranslateBook: () -> Unit,
     onReadAloud: () -> Unit,
     speechActive: Boolean,
     onDismiss: () -> Unit,
@@ -345,6 +346,14 @@ internal fun ReaderMenu(
                                 expanded = showMore,
                                 onDismissRequest = { showMore = false },
                                 items = buildList {
+                                    add(
+                                        AppMenuItem(
+                                            text = "整本翻译",
+                                            enabled = !pageUi.loading && pageUi.page != null &&
+                                                !overlay.changingSource && !overlay.autoChanging,
+                                            onClick = onTranslateBook,
+                                        ),
+                                    )
                                     add(
                                         AppMenuItem(
                                             text = if (overlay.autoFlipping) "停止自动翻页" else "自动翻页",

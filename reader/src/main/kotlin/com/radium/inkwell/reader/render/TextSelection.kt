@@ -71,12 +71,28 @@ fun RenderablePage.selectWordAt(x: Float, y: Float, layout: LayoutSpec): TextSel
     val visibleStart = para.lineStartOffset(slice.startLine)
     val visibleEnd = para.lineEndOffset(slice.endLine).coerceAtMost(para.text.length)
     if (visibleStart >= visibleEnd) return null
-    val word = para.wordBoundary(offset.coerceIn(visibleStart, visibleEnd - 1))
+    val local = toParagraphLocal(slice, x, y, layout, para)
+    val caretRange = para.caretRange(slice, local.second)
+    if (caretRange.first >= caretRange.last) return null
+    val breaks = characterBreaks(para.text)
+    val caret = offset.coerceIn(caretRange)
+    val previous = breaks.preceding(caret)
+    val onPreviousGlyph = previous >= caretRange.first && run {
+        val result = para.renderHandle as? TextLayoutResult ?: return@run false
+        val from = para.layoutOffset(previous, afterImages = true)
+        val to = para.layoutOffset(caret, afterImages = false)
+        var hit = false
+        // 这里命中的是字形范围。触点在末字母右半时，最近的光标可能已经落到词后的空格。
+        if (from < to) result.forEachSelectionBox(from, to) { box ->
+            hit = hit || box.contains(Offset(local.first, local.second))
+        }
+        hit
+    }
+    val word = para.wordBoundary((if (onPreviousGlyph) previous else caret).coerceAtMost(caretRange.last - 1))
     if (word.isEmpty()) return null
     val start = maxOf(word.first, visibleStart)
     val end = minOf(word.last + 1, visibleEnd)
     if (start >= end) return null
-    val breaks = characterBreaks(para.text)
     val from = breaks.boundaryAt(start, SelectionEnd.START)
     val to = breaks.boundaryAt(end, SelectionEnd.END)
     return TextSelection(slice.elementIndex, from, to, para.text.substring(from, to))
@@ -301,7 +317,18 @@ private fun offsetOnSlice(
     if (localY < top) return para.lineStartOffset(slice.startLine)
     if (localY >= bottom) return para.lineEndOffset(slice.endLine)
     return para.offsetForPosition(localX, localY)
-        .coerceIn(para.lineStartOffset(slice.startLine), para.lineEndOffset(slice.endLine))
+        .coerceIn(para.caretRange(slice, localY))
+}
+
+/** 末尾折行空格可能和下一行首字共用一个光标位置，按触点所在行限制可选边界。 */
+private fun MeasuredParagraph.caretRange(slice: PageItem.TextSlice, y: Float): IntRange {
+    val layout = renderHandle as? TextLayoutResult
+        ?: return visibleStart(slice)..visibleEnd(slice)
+    val line = layout.getLineForVerticalPosition(y).coerceIn(slice.startLine, slice.endLine)
+    val start = lineStartOffset(line)
+    var end = lineEndOffset(line).coerceAtMost(text.length)
+    while (end > start && text[end - 1].isWhitespace()) end--
+    return start..end
 }
 
 private fun characterBreaks(text: String): BreakIterator =

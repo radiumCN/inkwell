@@ -50,6 +50,7 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import com.radium.inkwell.reader.render.TextSelection
+import com.radium.inkwell.reader.render.RenderablePage
 import com.radium.inkwell.reader.render.SelectionEnd
 import com.radium.inkwell.reader.render.moveSelectionEnd
 import com.radium.inkwell.reader.render.stepSelectionEnd
@@ -140,6 +141,7 @@ private const val READER_TOAST_MS = 1_800L
 private const val PAGE_GLASS_LINGER_MS = 600L
 
 private data class ScrollSelectionTarget(val page: PageSpec, val offsetY: Float)
+private data class SelectionTranslation(val selection: TextSelection, val page: RenderablePage?)
 
 /** 弹层宿主与正文共用窗口，供阅读设置局部取样。 */
 @OptIn(ExperimentalLayoutApi::class)
@@ -147,6 +149,7 @@ private data class ScrollSelectionTarget(val page: PageSpec, val offsetY: Float)
 fun ReaderScreen(
     bookId: String,
     onExit: () -> Unit,
+    onOpenTranslationModels: () -> Unit,
     viewModel: ReaderViewModel,
 ) = Scaffold(Modifier.fillMaxSize(), containerColor = Color.Transparent) {
     val pageUi by viewModel.page.collectAsStateWithLifecycle()
@@ -157,11 +160,36 @@ fun ReaderScreen(
     val readerContext = LocalContext.current
     var showSpeechSheet by rememberSaveable { mutableStateOf(false) }
     var showTextSearch by rememberSaveable { mutableStateOf(false) }
-    var menuSheetOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(menuSheetOpen, showTextSearch) {
-        viewModel.setReaderSheetOpen(menuSheetOpen || showTextSearch)
+    var selection by remember { mutableStateOf<TextSelection?>(null) }
+    var selectionTranslation by remember { mutableStateOf<SelectionTranslation?>(null) }
+    val translationSelection = selectionTranslation?.takeIf {
+        it.selection == selection && it.page?.spec == pageUi.page?.spec && it.page?.measured == pageUi.page?.measured
+    }?.selection?.text
+    var translationExpanded by remember(selectionTranslation) { mutableStateOf(false) }
+    var showSelectionTranslationSettings by remember { mutableStateOf(false) }
+    var showTranslationSettings by rememberSaveable { mutableStateOf(false) }
+    var translationLayout by rememberSaveable(bookId) { mutableStateOf(ReaderTranslationLayout.ORIGINAL) }
+    val bilingual = translationLayout != ReaderTranslationLayout.ORIGINAL
+    val translationModal = showTranslationSettings || (showSelectionTranslationSettings && translationSelection != null)
+    val splitSentences = translationLayout == ReaderTranslationLayout.INTERLEAVED
+    val bilingualParts = remember(translationLayout, pageUi.page?.spec, pageUi.page?.measured) {
+        if (bilingual) pageUi.page.bilingualParts(splitSentences) else emptyList()
     }
-    val showOverlayBars = overlay.menuVisible || showSpeechSheet || showTextSearch
+    val visibleTranslations = remember(bilingualParts, translationLayout) {
+        bilingualParts.translationBlocks(translationLayout)
+    }
+    val visibleTexts = remember(visibleTranslations, translationSelection) {
+        translationSelection?.let(::listOf) ?: visibleTranslations.map { it.text }
+    }
+    val nextTexts = remember(translationLayout, pageUi.nextPage?.spec, pageUi.nextPage?.measured) {
+        if (bilingual) pageUi.nextPage.bilingualParts(splitSentences).translationBlocks(translationLayout).map { it.text } else emptyList()
+    }
+    val readerTranslation = rememberReaderTranslation(bilingual || translationModal || translationSelection != null, visibleTexts, nextTexts)
+    var menuSheetOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(menuSheetOpen, showTextSearch, translationModal) {
+        viewModel.setReaderSheetOpen(menuSheetOpen || showTextSearch || translationModal)
+    }
+    val showOverlayBars = overlay.menuVisible || showSpeechSheet || showTextSearch || translationModal
     val showRaisedHeader = !WindowInsets.areStatusBarsVisible
     val motion = AppTheme.motionScheme
     val menuProgress = animateFloatAsState(
@@ -197,6 +225,9 @@ fun ReaderScreen(
     val fontFamilyResolver = LocalFontFamilyResolver.current
     val keyBus = koinInject<KeyEventBus>()
     val flipController = remember { FlipController() }
+    val requestReaderFlip = rememberUpdatedState<(FlipDirection) -> Unit> {
+        if (bilingual) viewModel.flip(it) else flipController.requestFlip(it)
+    }
 
     // 阅读纸张跟 App 的日夜走：算出此刻生效的是日间还是夜间，喂给 ViewModel 切日/夜槽。
     val appPrefs = koinInject<com.radium.inkwell.data.prefs.AppPrefs>()
@@ -286,7 +317,7 @@ fun ReaderScreen(
     LaunchedEffect(Unit) {
         keyBus.flipEvents.collect {
             UsageLog.event("reader.input.volume", "direction" to it.name)
-            flipController.requestFlip(it)
+            requestReaderFlip.value(it)
         }
     }
     DisposableEffect(Unit) {
@@ -311,11 +342,17 @@ fun ReaderScreen(
         }
     }
 
-    var selection by remember { mutableStateOf<TextSelection?>(null) }
     var anchor by remember { mutableStateOf<TextSelection?>(null) }
     var scrollSelectionTarget by remember { mutableStateOf<ScrollSelectionTarget?>(null) }
+    fun updateSelection(updated: TextSelection?) {
+        if (updated != selection) {
+            selectionTranslation = null
+            showSelectionTranslationSettings = false
+        }
+        selection = updated
+    }
     fun clearSelection() {
-        selection = null
+        updateSelection(null)
         anchor = null
         scrollSelectionTarget = null
     }
@@ -376,6 +413,7 @@ fun ReaderScreen(
         session.settings.flipAnimation != FlipAnimation.SCROLL &&
         !overlay.menuVisible &&
         !overlay.readerSheetOpen &&
+        !translationModal &&
         overlay.sourceCandidates == null &&
         !overlay.autoChanging &&
         pageUi.error == null &&
@@ -396,7 +434,7 @@ fun ReaderScreen(
     LaunchedEffect(Unit) {
         viewModel.animatedFlipRequests.collect {
             UsageLog.event("reader.input.auto", "direction" to it.name, "blocked" to (selection != null))
-            if (selection == null && !viewModel.overlay.value.menuVisible) flipController.requestFlip(it)
+            if (selection == null && !viewModel.overlay.value.menuVisible) requestReaderFlip.value(it)
         }
     }
 
@@ -409,12 +447,14 @@ fun ReaderScreen(
     // 否则菜单开着按返回会直接跳出阅读，用户以为只是想关掉菜单。
     // 试读未上架时再拦一层，弹出加入书架的确认。
     BackHandler(
-        enabled = !overlay.readerSheetOpen && !showTextSearch && (
+        enabled = !overlay.readerSheetOpen && !showTextSearch && !translationModal && (
             overlay.menuVisible || selection != null || overlay.sourceCandidates != null ||
                 (!session.inShelf && !addShelfPrompt)
             ),
     ) {
         when {
+            translationExpanded -> translationExpanded = false
+            translationSelection != null -> selectionTranslation = null
             selection != null -> clearSelection()
             overlay.sourceCandidates != null -> viewModel.dismissSourcePanel()
             overlay.menuVisible -> viewModel.toggleMenu()
@@ -616,6 +656,27 @@ fun ReaderScreen(
                         }
                     }
                 }
+                bilingual && pageUi.page != null -> ReaderThemeScope(session.settings.theme) {
+                    ReaderBilingualPage(
+                        page = checkNotNull(pageUi.page),
+                        parts = bilingualParts,
+                        translations = visibleTranslations,
+                        layout = translationLayout,
+                        spec = layout,
+                        settings = session.settings,
+                        fonts = fontRegistry,
+                        translation = readerTranslation,
+                        gesturesEnabled = !pageUi.loading && !menuSheetOpen && !showTextSearch && !translationModal &&
+                            !overlay.menuVisible && !overlay.readerSheetOpen && overlay.sourceCandidates == null,
+                        hasPrev = pageUi.hasPrev,
+                        hasNext = pageUi.hasNext,
+                        onFlip = viewModel::flip,
+                        onMenu = viewModel::toggleMenu,
+                        onOpenTranslationSettings = { showTranslationSettings = true },
+                        onImage = { viewModel.retryImage(it) },
+                    )
+                    PageInfoBar(pageUi, session, layout, showRaisedHeader, menuProgress)
+                }
                 // 滚动：与仿真同一套分页。越过页高就 flip，标题跟当前页走。
                 session.settings.flipAnimation == FlipAnimation.SCROLL -> {
                     val layoutLatest = rememberUpdatedState(layout)
@@ -627,7 +688,7 @@ fun ReaderScreen(
                             val page = selectionPageLatest.value ?: return@dragSelectionHandles
                             val activeLayout = layoutLatest.value
                             val y = position.y.coerceIn(scrollContentTop(activeLayout), scrollContentBottom(activeLayout))
-                            selection = page.moveSelectionEnd(selected, edge, position.x, y - target.offsetY, activeLayout)
+                            updateSelection(page.moveSelectionEnd(selected, edge, position.x, y - target.offsetY, activeLayout))
                         },
                     ) {
                         ScrollPageReader(
@@ -640,7 +701,7 @@ fun ReaderScreen(
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     scrollSelectionTarget = ScrollSelectionTarget(page, offsetY)
                                 }
-                                selection = selected
+                                updateSelection(selected)
                             },
                             onClearSelection = ::clearSelection,
                             current = pageUi.page,
@@ -651,7 +712,7 @@ fun ReaderScreen(
                             theme = session.settings.theme,
                             hasPrev = pageUi.hasPrev,
                             hasNext = pageUi.hasNext,
-                            gesturesEnabled = !menuSheetOpen && !showTextSearch &&
+                            gesturesEnabled = !menuSheetOpen && !showTextSearch && !translationModal &&
                                 !overlay.readerSheetOpen &&
                                 overlay.sourceCandidates == null,
                             waitingForPage = scrollTransitionLoading,
@@ -681,9 +742,9 @@ fun ReaderScreen(
                             .dragSelectionHandles(selectionHandlesLatest) { edge, position ->
                                 val selected = selection ?: return@dragSelectionHandles
                                 val currentPage = pageLatest.value ?: return@dragSelectionHandles
-                                selection = currentPage.moveSelectionEnd(
+                                updateSelection(currentPage.moveSelectionEnd(
                                     selected, edge, position.x, position.y, layoutLatest.value,
-                                )
+                                ))
                             }
                             // 长按选字。放在**父节点**上而不是覆盖一层同级的 Box：
                             // 同级的覆盖层会把所有手势从翻页容器手里抢走（Compose 命中测试
@@ -711,7 +772,7 @@ fun ReaderScreen(
                                         if (sel != null && !sel.isEmpty) {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             anchor = sel
-                                            selection = sel
+                                            updateSelection(sel)
                                         }
                                     },
                                     onDragEnd = { anchor = null },
@@ -720,9 +781,9 @@ fun ReaderScreen(
                                         val a = anchor ?: return@detectDragGesturesAfterLongPress
                                         val p = pageLatest.value ?: return@detectDragGesturesAfterLongPress
                                         change.consume()
-                                        selection = p.extendSelection(
+                                        updateSelection(p.extendSelection(
                                             a, change.position.x, change.position.y, layoutLatest.value,
-                                        )
+                                        ))
                                     },
                                 )
                             }
@@ -748,6 +809,7 @@ fun ReaderScreen(
                             // 把 down 留下、此后拖拽翻页全没反应。
                             gesturesEnabled = !overlay.menuVisible &&
                                 !overlay.readerSheetOpen &&
+                                !translationModal &&
                                 overlay.sourceCandidates == null &&
                                 selection == null,
                             canFlip = { dir ->
@@ -937,7 +999,7 @@ fun ReaderScreen(
             )
         }
 
-        selection?.let { sel ->
+        selection?.takeIf { translationSelection == null }?.let { sel ->
             SelectionToolbar(
                 selectedText = sel.text,
                 canPurify = sel.isSingleParagraph,
@@ -945,7 +1007,7 @@ fun ReaderScreen(
                     val active = selection ?: return@step false
                     val updated = selectionPage?.stepSelectionEnd(active, edge, forward) ?: return@step false
                     if (updated == active) return@step false
-                    selection = updated
+                    updateSelection(updated)
                     true
                 },
                 onCopy = {
@@ -953,6 +1015,10 @@ fun ReaderScreen(
                         clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("selection", sel.text)))
                         clearSelection()
                     }
+                },
+                onTranslate = {
+                    viewModel.stopAutoFlip()
+                    selectionTranslation = SelectionTranslation(sel, pageUi.page)
                 },
                 onPurify = {
                     viewModel.purifySelection(sel.text)
@@ -970,6 +1036,44 @@ fun ReaderScreen(
                 },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = hintBottom + Dimens.gapS),
                 pageBackdrop = pageBackdrop,
+            )
+        }
+
+        translationSelection?.let { text ->
+            if (layout != null) {
+                ReaderSelectionTranslationCard(
+                    source = text,
+                    handles = selectionHandles,
+                    contentTop = scrollContentTop(layout),
+                    contentBottom = scrollContentBottom(layout),
+                    expanded = translationExpanded,
+                    session = readerTranslation,
+                    onExpand = { translationExpanded = it },
+                    onOpenSettings = { showSelectionTranslationSettings = true },
+                    onOpenModels = {
+                        clearSelection()
+                        onOpenTranslationModels()
+                    },
+                    onCopy = { result ->
+                        scope.launch {
+                            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("translation", result)))
+                        }
+                    },
+                    onDismiss = { selectionTranslation = null },
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
+        }
+        if (translationModal) {
+            ReaderTranslationSettingsSheet(
+                session = readerTranslation,
+                layout = translationLayout.takeUnless { showSelectionTranslationSettings },
+                onLayoutChange = { translationLayout = it },
+                onOpenModels = onOpenTranslationModels,
+                onDismiss = {
+                    showTranslationSettings = false
+                    showSelectionTranslationSettings = false
+                },
             )
         }
 
@@ -1040,6 +1144,12 @@ fun ReaderScreen(
             onSearchSources = { viewModel.searchOtherSources() },
             onRefreshChapter = { viewModel.refreshCurrentChapter() },
             onToggleAutoFlip = viewModel::toggleAutoFlip,
+            onTranslateBook = {
+                viewModel.stopAutoFlip()
+                if (speechState.active) viewModel.endSpeech()
+                viewModel.dismissMenu()
+                showTranslationSettings = true
+            },
             onReadAloud = {
                 if (speechState.active) viewModel.dismissMenu() else viewModel.startSpeech(readerContext)
                 showSpeechSheet = speech.state.value.active
@@ -1050,7 +1160,7 @@ fun ReaderScreen(
                 UsageLog.event("reader.input.menu_swipe", "direction" to dir.name)
                 // 先关菜单再翻：菜单开着时 gesturesEnabled=false，会把正在播的 settle 掐掉。
                 viewModel.dismissMenu()
-                flipController.requestFlip(dir)
+                requestReaderFlip.value(dir)
             },
             onReaderSheetOpen = { menuSheetOpen = it },
             pageBackdrop = pageBackdrop,

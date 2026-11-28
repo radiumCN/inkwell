@@ -1,0 +1,242 @@
+package com.radium.inkwell.ui.settings
+
+import android.app.DownloadManager
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.text.format.Formatter
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.radium.inkwell.data.repo.TranslationModel
+import com.radium.inkwell.data.repo.TranslationModelDownload
+import com.radium.inkwell.data.repo.TranslationModelDownloads
+import com.radium.inkwell.ui.components.AppAlertDialog
+import com.radium.inkwell.ui.components.AppScaffold
+import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.AppTopBar
+import com.radium.inkwell.ui.components.CollectMessages
+import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.components.MessageBus
+import com.radium.inkwell.ui.components.SectionHeader
+import com.radium.inkwell.ui.components.SettingGroup
+import com.radium.inkwell.ui.components.SettingGroupPosition
+import com.radium.inkwell.ui.components.SettingRow
+import com.radium.inkwell.ui.components.horizontalOnly
+import com.radium.inkwell.ui.components.pageScroll
+import com.radium.inkwell.ui.components.rememberAppTopBarScroll
+import com.radium.inkwell.ui.components.settingsPageColor
+import com.radium.inkwell.ui.components.topBarScroll
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.SnackbarHostState
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+private val modelGroups = listOf(
+    "国产模型" to listOf(
+        TranslationModel.HY_MT2,
+        TranslationModel.QWEN,
+        TranslationModel.INDEX_TRANSLATE,
+        TranslationModel.HY_MT3,
+    ),
+    "海外模型" to listOf(TranslationModel.EUROLLM),
+    "国产模型 · 大文件" to listOf(TranslationModel.SEED_X, TranslationModel.MIMO),
+)
+
+private data class PendingModelRemoval(val model: TranslationModel, val id: Long, val uninstall: Boolean)
+
+@Composable
+internal fun TranslationModelsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val downloads = remember(context) { TranslationModelDownloads(context) }
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    val messages = remember { MessageBus() }
+    var states by remember { mutableStateOf<Map<TranslationModel, TranslationModelDownload>?>(null) }
+    var refresh by remember { mutableIntStateOf(0) }
+    var actingOn by remember { mutableStateOf<TranslationModel?>(null) }
+    var removal by remember { mutableStateOf<PendingModelRemoval?>(null) }
+    CollectMessages(messages, snackbar)
+
+    LaunchedEffect(downloads, lifecycle, refresh) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            do {
+                val result = withContext(Dispatchers.IO) { runCatching { downloads.read() } }
+                if (result.isFailure) {
+                    messages.emit("暂时无法读取系统下载状态")
+                    break
+                }
+                val current = result.getOrThrow()
+                states = current
+                if (current.values.none { it.active }) break
+                delay(1_000)
+            } while (true)
+        }
+    }
+
+    fun runDownloadAction(model: TranslationModel, onError: String, action: () -> Unit) {
+        if (actingOn != null) return
+        actingOn = model
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching(action) }
+            if (result.isFailure) messages.emit(onError)
+            // 保持该行的操作状态，直到回读系统队列，避免刚提交就闪回「下载」。
+            withContext(Dispatchers.IO) { runCatching { downloads.read() } }
+                .onSuccess { states = it }
+            actingOn = null
+            refresh++
+        }
+    }
+
+    fun openDownloads() {
+        try {
+            context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+        } catch (_: ActivityNotFoundException) {
+            messages.emit("请在文件管理器打开 Download/Inkwell")
+        } catch (_: SecurityException) {
+            messages.emit("请在文件管理器打开 Download/Inkwell")
+        }
+    }
+
+    val pageColor = settingsPageColor()
+    val topBarScroll = rememberAppTopBarScroll()
+    AppScaffold(
+        modifier = Modifier.topBarScroll(topBarScroll),
+        containerColor = pageColor,
+        topBar = { AppTopBar("翻译模型", topBarScroll, onBack = onBack, containerColor = pageColor) },
+        snackbarHost = { AppSnackbarHost(snackbar) },
+    ) { padding ->
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding.horizontalOnly())
+                .pageScroll()
+                .verticalScroll(rememberScrollState(), overscrollEffect = null)
+                .padding(top = padding.calculateTopPadding() + Dimens.gapS, bottom = padding.calculateBottomPadding()),
+        ) {
+            val openModel: (TranslationModel) -> Unit = { model ->
+                val state = states?.get(model)
+                when {
+                    state?.active == true -> removal = PendingModelRemoval(model, state.id, uninstall = false)
+                    state?.status == DownloadManager.STATUS_SUCCESSFUL ->
+                        removal = PendingModelRemoval(model, state.id, uninstall = true)
+                    else -> runDownloadAction(model, "无法开始下载，请重试") { downloads.start(model) }
+                }
+            }
+            modelGroups.forEach { (title, models) ->
+                SectionHeader(title)
+                SettingGroup {
+                    models.forEachIndexed { index, model ->
+                        val position = when {
+                            models.size == 1 -> SettingGroupPosition.Alone
+                            index == 0 -> SettingGroupPosition.First
+                            index == models.lastIndex -> SettingGroupPosition.Last
+                            else -> SettingGroupPosition.Middle
+                        }
+                        TranslationModelRow(model, states, actingOn, position, openModel)
+                    }
+                }
+            }
+            SectionHeader("文件")
+            SettingGroup {
+                SettingRow(
+                    title = "查看系统下载",
+                    subtitle = "文件保存在 Download/Inkwell。阅读器里的「翻译」会列出兼容的已下载模型",
+                    onClick = ::openDownloads,
+                    position = SettingGroupPosition.Alone,
+                )
+            }
+            Spacer(Modifier.height(Dimens.gapXL))
+        }
+    }
+
+    removal?.let { pending ->
+        val state = states?.get(pending.model)
+        val size = Formatter.formatFileSize(context, pending.model.sizeBytes)
+        val confirmedAction = if (pending.uninstall) "卸载" else "取消下载"
+        AppAlertDialog(
+            title = if (pending.uninstall) "卸载模型？" else "取消下载？",
+            text = if (pending.uninstall) "删除 ${pending.model.title} 的模型文件，释放约 $size。之后可以重新下载。"
+                else pending.model.title,
+            confirmText = confirmedAction,
+            dismissText = "返回",
+            onDismissRequest = { removal = null },
+            confirmEnabled = state?.id == pending.id &&
+                if (pending.uninstall) state.status == DownloadManager.STATUS_SUCCESSFUL else state.active,
+            closeOnConfirm = true,
+            onConfirm = {
+                removal = null
+                runDownloadAction(pending.model, "无法${confirmedAction}，请重试") {
+                    if (pending.uninstall) downloads.uninstall(pending.model, pending.id)
+                    else downloads.cancel(pending.model, pending.id)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun TranslationModelRow(
+    model: TranslationModel,
+    states: Map<TranslationModel, TranslationModelDownload>?,
+    actingOn: TranslationModel?,
+    position: SettingGroupPosition,
+    onClick: (TranslationModel) -> Unit,
+) {
+    val size = Formatter.formatFileSize(LocalContext.current, model.sizeBytes)
+    val state = states?.get(model)
+    val enabled = states != null && actingOn == null
+    val detail = when (state?.reason) {
+        DownloadManager.ERROR_INSUFFICIENT_SPACE -> "存储空间不足"
+        DownloadManager.ERROR_FILE_ALREADY_EXISTS -> "下载目录中已有同名文件"
+        else -> "下载失败".takeIf { state?.status == DownloadManager.STATUS_FAILED }
+    }
+    val value = when {
+        actingOn == model -> "处理中"
+        states == null -> "读取中"
+        state?.status == DownloadManager.STATUS_PENDING -> "排队中"
+        state?.status == DownloadManager.STATUS_PAUSED -> "等待继续"
+        state?.status == DownloadManager.STATUS_RUNNING -> state.percent?.let { "${it}%" } ?: "下载中"
+        state?.status == DownloadManager.STATUS_SUCCESSFUL -> "卸载"
+        state?.status == DownloadManager.STATUS_FAILED -> "重试"
+        else -> "下载"
+    }
+    SettingRow(
+        title = model.title,
+        subtitle = listOfNotNull(
+            model.publisher, size, model.source.label, model.quantization, model.note, detail,
+            "需外部 STQ 运行库".takeUnless { model.supportsReader },
+        )
+            .joinToString(" · "),
+        onClick = if (enabled) ({ onClick(model) }) else null,
+        trailing = {
+            val colors = MiuixTheme.colorScheme
+            Text(
+                value,
+                style = MiuixTheme.textStyles.body2,
+                color = if (enabled && state?.active != true) colors.primary else colors.onSurfaceVariantActions,
+            )
+        },
+        position = position,
+    )
+}

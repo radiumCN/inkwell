@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.RssFeed
+import androidx.compose.material.icons.outlined.Translate
 import com.radium.inkwell.ui.components.SpinnerSettingRow
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Background
@@ -91,6 +92,7 @@ fun SettingsScreen(
     onOpenReadingStats: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenReading: () -> Unit,
+    onOpenTranslationModels: () -> Unit,
     onOpenRss: () -> Unit,
     onOpenWebDav: () -> Unit,
     onOpenAbout: () -> Unit,
@@ -207,6 +209,12 @@ fun SettingsScreen(
                         title = "外观",
                         icon = MiuixIcons.Background,
                         onClick = onOpenAppearance,
+                        position = SettingGroupPosition.Middle,
+                    )
+                    SettingRow(
+                        title = "翻译模型",
+                        icon = Icons.Outlined.Translate,
+                        onClick = onOpenTranslationModels,
                         position = SettingGroupPosition.Middle,
                     )
                     SettingRow(

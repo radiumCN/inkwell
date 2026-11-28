@@ -33,7 +33,7 @@ import com.radium.inkwell.ui.theme.AppTheme
  * Miuix 组件内部的动画（开关拇指、弹窗滑入、按压缩放）是它自己的 spring，不读这里。
  *
  * `InkwellTheme` 默认提供 [AppMotionScheme.Default]，系统开「移除动画」时整套换成
- * [AppMotionScheme.Instant]（六个 spec 全 `tween(0)`）。顶栏/底栏/蒙层/展开读令牌，
+ * [AppMotionScheme.Instant]（各档 spec 都用 `tween(0)`）。顶栏/底栏/蒙层/展开读令牌，
  * 不再逐个判 [animationsEnabled]；不读令牌的整页转场与阅读器开合自己判。
  *
  * spatial / effects 的分工（沿用 M3 的约定），别混：

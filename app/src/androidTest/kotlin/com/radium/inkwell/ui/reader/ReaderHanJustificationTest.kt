@@ -30,6 +30,7 @@ import com.radium.inkwell.reader.render.TextSelection
 import com.radium.inkwell.reader.render.drawPage
 import com.radium.inkwell.reader.render.drawPageItems
 import com.radium.inkwell.reader.render.selectionHandlePosition
+import com.radium.inkwell.reader.render.selectWordAt
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -98,6 +99,48 @@ class ReaderHanJustificationTest {
     fun highlightStaysOnSelectedHanLineAfterWrap() {
         assertWrappedHanSelectionHighlight(firstVisibleLine = 0, selectedLine = 1)
         assertWrappedHanSelectionHighlight(firstVisibleLine = 1, selectedLine = 1)
+    }
+
+    @Test
+    fun justifiedEnglishSelectionCoversRenderedWordAndHitsItsLastGlyph() {
+        val sample = "The ferry crossed the quiet harbor before sunrise and the morning crew saw the lighthouse " +
+            "shine above the water and heard the bell from the old pier"
+        for (width in listOf(342, 378, 415)) {
+            for (spacing in listOf(0f, 0.08f)) {
+                val paragraph = facade.measureParagraph(sample, style.copy(letterSpacingEm = spacing), width)
+                val textLayout = paragraph.renderHandle as TextLayoutResult
+                val height = textLayout.getLineBottom(textLayout.lineCount - 1)
+                val layout = LayoutSpec(width, height.roundToInt(), 0f, 0f, 0f, 0f, 0f, 0f, 32f, 48f, 0f)
+                val slice = PageItem.TextSlice(0, 0, textLayout.lineCount - 1, 0f, height, false)
+                val page = RenderablePage(PageSpec(0, 0, listOf(slice), 0, sample.length), mapOf(0 to paragraph))
+                val bitmap = renderPage(layout) { drawPage(page, layout, ReaderTheme.PAPER) }
+                try {
+                    for (line in 0 until textLayout.lineCount - 1) {
+                        val lineStart = textLayout.getLineStart(line)
+                        val lineText = sample.substring(lineStart, textLayout.getLineEnd(line, visibleEnd = true)).trimEnd()
+                        val lineEnd = lineStart + lineText.length
+                        val firstWord = lineText.substringBefore(' ')
+                        val lastWord = lineText.substringAfterLast(' ')
+                        val firstSelection = TextSelection(0, lineStart, lineStart + firstWord.length, firstWord)
+                        val lastSelection = TextSelection(0, lineEnd - lastWord.length, lineEnd, lastWord)
+                        val first = checkNotNull(page.selectionHandlePosition(firstSelection, SelectionEnd.START, layout))
+                        val last = checkNotNull(page.selectionHandlePosition(lastSelection, SelectionEnd.END, layout))
+                        val background = ReaderTheme.PAPER.background.toInt()
+                        val ink = (0 until width).filter { x ->
+                            (textLayout.getLineTop(line).roundToInt() until textLayout.getLineBottom(line).roundToInt())
+                                .any { y -> bitmap.getPixel(x, y) != background }
+                        }
+                        val label = "width=$width spacing=$spacing line=$line ink=${ink.first()}..${ink.last()} " +
+                            "handles=${first.anchor.x}..${last.anchor.x}"
+                        assertTrue(label, first.anchor.x <= ink.first() + 1f)
+                        assertTrue(label, last.anchor.x >= ink.last() - 1f)
+                        assertEquals(label, lastWord, page.selectWordAt(ink.last().toFloat(), last.lineCenterY, layout)?.text)
+                    }
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+        }
     }
 
     @Test

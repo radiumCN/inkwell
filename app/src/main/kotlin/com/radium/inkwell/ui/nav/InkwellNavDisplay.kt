@@ -79,6 +79,7 @@ import com.radium.inkwell.ui.search.SearchViewModel
 import com.radium.inkwell.ui.settings.AboutSettingsScreen
 import com.radium.inkwell.ui.settings.AppearanceSettingsScreen
 import com.radium.inkwell.ui.settings.ReadingSettingsScreen
+import com.radium.inkwell.ui.settings.TranslationModelsScreen
 import com.radium.inkwell.ui.settings.SettingsScreen
 import com.radium.inkwell.ui.settings.ThemeSettingsScreen
 import com.radium.inkwell.ui.sourcedetail.SourceDetailScreen
@@ -289,7 +290,12 @@ fun InkwellNavDisplay(
                 val vm = koinViewModel<ReaderViewModel> { parametersOf(route.bookId) }
                 // 开合缩放时整页裁成屏幕的圆角，不然缩着的那一下是个直角矩形
                 ReaderOpenCorners {
-                    ReaderScreen(bookId = route.bookId, onExit = { nav.back() }, viewModel = vm)
+                    ReaderScreen(
+                        bookId = route.bookId,
+                        onExit = { nav.back() },
+                        onOpenTranslationModels = { nav.go(TranslationModelsRoute) },
+                        viewModel = vm,
+                    )
                 }
             }
             entry<SearchRoute> {
@@ -367,6 +373,7 @@ fun InkwellNavDisplay(
                     onOpenReadingStats = { nav.go(ReadingStatsRoute) },
                     onOpenAppearance = { nav.go(AppearanceSettingsRoute) },
                     onOpenReading = { nav.go(ReadingSettingsRoute) },
+                    onOpenTranslationModels = { nav.go(TranslationModelsRoute) },
                     onOpenRss = { nav.go(RssSourceRoute) },
                     onOpenWebDav = { nav.go(WebDavSettingsRoute) },
                     onOpenAbout = { nav.go(AboutSettingsRoute) },
@@ -394,6 +401,11 @@ fun InkwellNavDisplay(
                     onOpenSources = { nav.go(SourceManageRoute) },
                     onOpenReplaceRules = { nav.go(ReplaceRuleRoute) },
                 )
+            }
+            entry<TranslationModelsRoute>(
+                metadata = ListDetailSceneStrategy.detailPane(sceneKey = NavPaneGroup.SETTINGS),
+            ) {
+                TranslationModelsScreen(onBack = { nav.back() })
             }
             entry<AboutSettingsRoute>(
                 metadata = ListDetailSceneStrategy.detailPane(sceneKey = NavPaneGroup.SETTINGS),
