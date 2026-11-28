@@ -150,12 +150,12 @@ fun RenderablePage.selectionHandlePosition(
     val result = para.renderHandle as? TextLayoutResult ?: return null
     val adjacent = if (start) selection.start else selection.end - 1
     if (adjacent !in para.text.indices) return null
-    val line = result.getLineForOffset(adjacent)
+    val line = result.getLineForOffset(para.layoutOffset(adjacent, afterImages = true))
     if (line !in slice.lineRange) return null
     val boundary = if (start) selection.start else selection.end
     val breaks = characterBreaks(para.text)
-    val clusterStart = if (start) boundary else breaks.preceding(boundary)
-    val clusterEnd = if (start) breaks.following(boundary) else boundary
+    val clusterStart = para.layoutOffset(if (start) boundary else breaks.preceding(boundary), afterImages = true)
+    val clusterEnd = para.layoutOffset(if (start) breaks.following(boundary) else boundary, afterImages = false)
     val rtl = result.getBidiRunDirection(clusterStart) == ResolvedTextDirection.Rtl
     val useLeft = start != rtl
     var x = if (useLeft) Float.POSITIVE_INFINITY else Float.NEGATIVE_INFINITY

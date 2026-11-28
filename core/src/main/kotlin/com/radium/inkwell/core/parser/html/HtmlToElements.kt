@@ -1,6 +1,7 @@
 package com.radium.inkwell.core.parser.html
 
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.InlineImage
 import com.radium.inkwell.core.model.textOrNull
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
@@ -33,6 +34,7 @@ class HtmlToElements(
     private val keepImages: Boolean = false,
     private val keepBlocks: Boolean = keepImages,
     private val resolveImage: ((Element) -> String?)? = null,
+    private val keepInlineImages: Boolean = false,
 ) {
 
     fun convert(body: Element, anchors: MutableMap<String, Int>? = null): List<ContentElement> {
@@ -47,6 +49,7 @@ class HtmlToElements(
     private inner class Run(private val anchors: MutableMap<String, Int>?) {
         val out = mutableListOf<ContentElement>()
         private val textBuf = StringBuilder()
+        private val inlineImages = mutableListOf<ContentElement.Image>()
 
         fun recordAnchors(element: Element, includeChildren: Boolean = false) {
             val targets = anchors ?: return
@@ -65,17 +68,41 @@ class HtmlToElements(
             // 有的站点正文既不用 <p> 也不用 <br>：靠原始换行分段，每段开头全角空格（或 &nbsp;）缩进。
             // 不切的话整章会挤成一大坨，而段首缩进不在 WHITESPACE 字符类里、会原样留在句子之间，
             // 变成正文里一个个空隙 —— 恰好落在本该分段的位置。
+            var imageIndex = 0
             raw.split(INDENT_BREAK).forEach { piece ->
                 val text = normalize(piece)
-                if (text.isNotBlank()) out += ContentElement.Paragraph(text)
+                if (inlineImages.isEmpty() || INLINE_IMAGE_MARKER !in text) {
+                    if (text.isNotBlank()) out += ContentElement.Paragraph(text)
+                    return@forEach
+                }
+                val parts = text.split(INLINE_IMAGE_MARKER)
+                val paragraph = StringBuilder()
+                val images = ArrayList<InlineImage>(parts.lastIndex)
+                for ((index, part) in parts.withIndex()) {
+                    // 图两侧的文字以前各自去掉首尾留白。留白单独交给排版，使旧书进度仍按同一串字符定位。
+                    paragraph.append(normalize(part))
+                    if (index != parts.lastIndex) {
+                        images += InlineImage(
+                            offset = paragraph.length,
+                            image = inlineImages[imageIndex++],
+                            spaceBefore = part.lastOrNull()?.isWhitespace() == true,
+                            spaceAfter = parts[index + 1].firstOrNull()?.isWhitespace() == true,
+                        )
+                    }
+                }
+                if (paragraph.isEmpty()) images.forEach { out += it.image }
+                else out += ContentElement.Paragraph(paragraph.toString(), images)
             }
+            inlineImages.clear()
         }
 
         fun walk(node: Node) {
             when (node) {
                 // 用 wholeText 而不是 text()：后者当场把换行归一化成空格，
                 // 上面那类源的段落结构在这一步就没了，再也救不回来
-                is TextNode -> textBuf.append(node.wholeText)
+                is TextNode -> textBuf.append(
+                    if (keepInlineImages) node.wholeText.replace(INLINE_IMAGE_MARKER, '\uFFFD') else node.wholeText,
+                )
                 is Element -> walkElement(node)
             }
         }
@@ -98,6 +125,13 @@ class HtmlToElements(
                         val emoji = emojiText(node)
                         if (emoji != null) {
                             textBuf.append(emoji)
+                        } else if (keepImages && keepInlineImages && tag == "img" &&
+                            !BLOCK_IMAGE_STYLE.containsMatchIn(node.attr("style"))
+                        ) {
+                            imageOf(node)?.let {
+                                inlineImages += it
+                                textBuf.append(INLINE_IMAGE_MARKER)
+                            }
                         } else {
                             flushText()
                             if (keepImages) imageOf(node)?.let { out += it }
@@ -363,6 +397,8 @@ class HtmlToElements(
             "blockquote", "br", "hr", "table", "svg",
         )
         val WHITESPACE = Regex("[ \\t\\r\\n]+")
+        const val INLINE_IMAGE_MARKER = '\uFFFC'
+        val BLOCK_IMAGE_STYLE = Regex("(?i)(?:^|;)\\s*display\\s*:\\s*block\\b")
 
         /** 懒加载放真地址的属性，常见的几种 */
         val LAZY_SRC_ATTRS = arrayOf("data-src", "data-original", "data-lazy-src", "data-actualsrc", "data-url")

@@ -82,7 +82,11 @@ data class ReaderSettings(
     /** 隐藏系统状态栏时，允许章节页眉使用屏幕顶部的可用区域。 */
     val raiseHeader: Boolean = false,
     val lightweightEffects: Boolean = false,
+    /** 各内置预设调过的配色。 */
+    val paperPresets: Map<String, ReaderTheme> = emptyMap(),
 ) {
+    fun paperPreset(preset: ReaderTheme): ReaderTheme = paperPresets[preset.id] ?: preset
+
     val renderedFlipAnimation: FlipAnimation
         get() = if (lightweightEffects && flipAnimation == FlipAnimation.CURL) FlipAnimation.COVER else flipAnimation
 
@@ -166,6 +170,33 @@ data class ReaderTheme(
     val footerColor: Long,
     val isDark: Boolean = false,
 ) {
+    val basePaperPreset: ReaderTheme?
+        get() = ALL.firstOrNull { it.id == id }
+
+    fun withPaperColors(background: Long, textColor: Long): ReaderTheme {
+        val automatic = withPaperBackground(background)
+        return if (automatic.textColor == textColor) automatic
+        else custom(background, textColor).copy(id = id, label = label)
+    }
+
+    fun withPaperBackground(background: Long): ReaderTheme {
+        if (background == this.background) return this
+        // 保留预设墨色，纸色改得太深或太浅时才换成对比度足够的颜色。
+        val black = 0xFF000000L
+        val white = 0xFFFFFFFFL
+        val fallback = if (contrastRatio(background, black) >= contrastRatio(background, white)) black else white
+        fun readable(color: Long, otherwise: Long) =
+            if (contrastRatio(background, color) >= MIN_SMALL_TEXT_CONTRAST) color else otherwise
+        val ink = readable(textColor, fallback)
+        return copy(
+            background = background,
+            textColor = ink,
+            titleColor = readable(titleColor, ink),
+            footerColor = readable(footerColor, readableBlend(ink, background, 0.3f)),
+            isDark = relLuminance(background) < 0.5,
+        )
+    }
+
     /**
      * 阅读页浮层里的次要文字（面板副标题、说明、计数），即 ReaderThemeScope 的 onSurfaceVariant。
      *

@@ -239,15 +239,20 @@ fun PageFlipContainer(
             if (effectiveAnim == FlipAnimation.CURL) {
                 // 后翻用相对位移（downX 为折叠原点），目标要换算回绝对触点。
                 val target = when {
-                    commit && dir == FlipDirection.FORWARD -> -width * 0.7f
+                    commit && dir == FlipDirection.FORWARD -> forwardCurlEndX(width)
                     commit -> downX + width
                     dir == FlipDirection.FORWARD -> width - 1.5f
                     else -> downX - width * 0.3f
                 }
                 val startOffset = offset.floatValue
                 val startTouchX = touchX.floatValue
+                val startTouchY = touchY.floatValue
+                val finishForward = commit && dir == FlipDirection.FORWARD
+                val endTouchY = if (cornerBottom) size.height - 1f else 1f
                 animate(0f, 1f, animationSpec = tween(durationMs, easing = LinearOutSlowInEasing)) { progress, _ ->
                     touchX.floatValue = startTouchX + (target - startTouchX) * progress
+                    // 斜卷向页边收平，让左上/左下两角的纸背在提交前都离开屏幕。
+                    if (finishForward) touchY.floatValue = startTouchY + (endTouchY - startTouchY) * progress
                     // 位图未就绪时仍会画平移层，两条路径都要完成收尾。
                     offset.floatValue = startOffset + (targetOffset - startOffset) * progress
                 }

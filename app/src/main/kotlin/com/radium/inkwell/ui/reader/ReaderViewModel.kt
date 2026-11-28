@@ -42,6 +42,7 @@ import com.radium.inkwell.reader.api.ReadPosition
 import com.radium.inkwell.reader.api.ReaderBookSource
 import com.radium.inkwell.reader.api.ReaderSettings
 import com.radium.inkwell.reader.api.ReaderTheme
+import com.radium.inkwell.reader.flip.scrollPageHeight
 import com.radium.inkwell.reader.measure.TextMeasureFacade
 import com.radium.inkwell.reader.paginate.LayoutSpec
 import com.radium.inkwell.reader.paginate.ImageInfo
@@ -141,9 +142,12 @@ data class ReaderUiState(
     /** 相邻页（翻页动画图层用）；邻章未分页完成时为 null（空白占位） */
     val prevPage: RenderablePage? = null,
     val nextPage: RenderablePage? = null,
+    val afterNextPage: RenderablePage? = null,
     val hasPrev: Boolean = false,
     val hasNext: Boolean = false,
     val loading: Boolean = true,
+    /** 滚动等邻章时，保留眼前页和它的页内位移。 */
+    val scrollTransitionLoading: Boolean = false,
     val error: String? = null,
     val toc: List<TocItem> = emptyList(),
     val settings: ReaderSettings = ReaderSettings(),
@@ -217,10 +221,12 @@ data class ReaderPageUi(
     val hasPrev: Boolean = false,
     val hasNext: Boolean = false,
     val loading: Boolean = true,
+    val scrollTransitionLoading: Boolean = false,
     val error: String? = null,
     val atBookEnd: Boolean = false,
     val layout: LayoutSpec? = null,
     val tocPosition: TocReadingPosition? = null,
+    val afterNextPage: RenderablePage? = null,
 )
 
 data class ReaderSessionUi(
@@ -259,7 +265,8 @@ data class ReaderOverlayUi(
 
 private fun ReaderUiState.toPage() = ReaderPageUi(
     chapterTitle, chapterIndex, pageInChapter, pageCount,
-    page, prevPage, nextPage, hasPrev, hasNext, loading, error, atBookEnd, pageLayout, tocPosition,
+    page, prevPage, nextPage, hasPrev, hasNext, loading, scrollTransitionLoading, error, atBookEnd, pageLayout, tocPosition,
+    afterNextPage,
 )
 
 private fun ReaderUiState.toSession() = ReaderSessionUi(
@@ -470,8 +477,10 @@ class ReaderViewModel(
             combine(readerPrefs.settings, readerPrefs.bookLayout(bookId)) { shared, layout ->
                 settingsForBook(readerPrefs.applyBookLayout(shared, layout))
             }.collect { s ->
-                val previous = _state.value.settings.theme.id
+                val previousSettings = _state.value.settings
+                val previous = previousSettings.theme.id
                 _state.value = _state.value.copy(settings = s)
+                if (s.flipAnimation != previousSettings.flipAnimation) refreshNeighbors()
                 if (previous != s.theme.id) {
                     trace("settings.paper_applied", "from_theme" to previous, "theme" to s.theme.id)
                 }
@@ -848,7 +857,7 @@ class ReaderViewModel(
                     trace("flip.blocked", "reason" to "pagination_pending")
                     return
                 } else if (s.chapterIndex + 1 < s.chapterCount) {
-                    gotoChapter(s.chapterIndex + 1, charOffset = 0)
+                    flipAcrossChapter(s.chapterIndex + 1, forward = true)
                 } else {
                     trace("flip.blocked", "reason" to "book_end")
                     _state.value = s.copy(atBookEnd = true)
@@ -859,9 +868,20 @@ class ReaderViewModel(
                     cancelNavigation()
                     showPage(s.chapterIndex, s.pageInChapter - 1)
                 } else if (s.chapterIndex > 0) {
-                    gotoChapter(s.chapterIndex - 1, charOffset = Int.MAX_VALUE) // 上一章最后一页
+                    flipAcrossChapter(s.chapterIndex - 1, forward = false)
                 }
             }
+        }
+    }
+
+    private fun flipAcrossChapter(index: Int, forward: Boolean) {
+        val cached = paginated[index]?.takeIf { it.complete && it.chapter.pages.isNotEmpty() }
+        if (cached != null) {
+            cancelNavigation()
+            stopLegacyImageUpgrade()
+            showPage(index, if (forward) 0 else cached.chapter.pages.lastIndex)
+        } else {
+            gotoChapter(index, if (forward) 0 else Int.MAX_VALUE, retainScrollPage = true)
         }
     }
 
@@ -963,7 +983,9 @@ class ReaderViewModel(
         return withContext(Dispatchers.Default) { speechChapter(index, title, content) }
     }
 
-    fun gotoChapter(index: Int, charOffset: Int = 0) {
+    fun gotoChapter(index: Int, charOffset: Int = 0) = gotoChapter(index, charOffset, retainScrollPage = false)
+
+    private fun gotoChapter(index: Int, charOffset: Int, retainScrollPage: Boolean) {
         trace("chapter.request", "chapter" to index, "offset" to charOffset)
         val count = _state.value.chapterCount
         if (index !in 0 until count) return
@@ -972,7 +994,9 @@ class ReaderViewModel(
         val target = ReadPosition(index, charOffset)
         // 同一个目标还在路上（慢源上连点「下一章」）：接着等它，别取消重来 —— 否则每点一下超时就从头算
         if (navJob?.isActive == true && navTarget == target) return
-        _state.value = _state.value.copy(loading = paginated[index] == null)
+        val s = _state.value
+        val retain = retainScrollPage && s.settings.flipAnimation == FlipAnimation.SCROLL && s.page != null
+        _state.value = s.copy(loading = retain || paginated[index] == null, scrollTransitionLoading = retain)
         navigate { target }
         navTarget = target
     }
@@ -1033,12 +1057,22 @@ class ReaderViewModel(
         viewModelScope.launch { readerPrefs.selectPaper(themeId) }
     }
 
-    fun updateCustomPaper(theme: ReaderTheme, commit: Boolean) {
-        if (_state.value.settings.theme.id != ReaderTheme.CUSTOM_ID) return
+    fun updatePaperColor(theme: ReaderTheme) {
+        if (_state.value.settings.theme.id != theme.id) return
+        val preset = theme.basePaperPreset
+        if (preset == null && theme.id != ReaderTheme.CUSTOM_ID) return
         _state.update { state ->
-            state.copy(settings = state.settings.copy(theme = theme))
+            val presets = state.settings.paperPresets
+            state.copy(settings = state.settings.copy(
+                theme = theme,
+                paperPresets = when {
+                    preset == null -> presets
+                    theme == preset -> presets - theme.id
+                    else -> presets + (theme.id to theme)
+                },
+            ))
         }
-        if (commit) viewModelScope.launch { readerPrefs.saveCustomPaper(theme) }
+        viewModelScope.launch { readerPrefs.savePaperColor(theme) }
     }
 
     /**
@@ -1655,7 +1689,7 @@ class ReaderViewModel(
             val h = item.height.toInt().coerceAtLeast(1)
             val bmp = readerImages.bitmap(item.resourceId, w, h)
             if (bmp != null) {
-                (out ?: HashMap<Int, ImageBitmap>().also { out = it })[item.elementIndex] = bmp
+                (out ?: HashMap<Int, ImageBitmap>().also { out = it })[item.bitmapKey] = bmp
             } else if (!readerImages.isUndecodable(item.resourceId, w, h)) {
                 pendingDecodes.putIfAbsent("${item.resourceId}\u0000$w\u0000$h", item)
             }
@@ -1688,9 +1722,11 @@ class ReaderViewModel(
         if (s.page == null) return
         val result = paginated[s.chapterIndex] ?: return
         val page = renderable(result, s.pageInChapter) ?: return
-        val (prev, next) = neighborPages(s.chapterIndex, s.pageInChapter)
-        if (samePage(page, s.page) && samePage(prev, s.prevPage) && samePage(next, s.nextPage)) return
-        _state.value = s.copy(page = page, prevPage = prev, nextPage = next)
+        val (prev, next, afterNext) = neighborPages(s.chapterIndex, s.pageInChapter)
+        if (samePage(page, s.page) && samePage(prev, s.prevPage) &&
+            samePage(next, s.nextPage) && samePage(afterNext, s.afterNextPage)
+        ) return
+        _state.value = s.copy(page = page, prevPage = prev, nextPage = next, afterNextPage = afterNext)
     }
 
     // ---------- 换源 ----------
@@ -2200,6 +2236,7 @@ class ReaderViewModel(
                 Log.w(TAG, "第 ${target.chapterIndex} 章取不到分页结果，且排版环境已就绪")
                 _state.value = _state.value.copy(
                     loading = false,
+                    scrollTransitionLoading = false,
                     error = "章节加载失败：第 ${target.chapterIndex + 1} 章读不出来",
                 )
             }
@@ -2294,19 +2331,35 @@ class ReaderViewModel(
         )
     }
 
-    private fun neighborPages(chapterIndex: Int, pageIndex: Int): Pair<RenderablePage?, RenderablePage?> {
-        val result = paginated[chapterIndex] ?: return null to null
+    private data class NeighborPages(
+        val prev: RenderablePage? = null,
+        val next: RenderablePage? = null,
+        val afterNext: RenderablePage? = null,
+    )
+
+    private fun neighborPages(chapterIndex: Int, pageIndex: Int): NeighborPages {
+        val result = paginated[chapterIndex] ?: return NeighborPages()
         val prev = when {
             pageIndex > 0 -> renderable(result, pageIndex - 1)
-            chapterIndex > 0 -> paginated[chapterIndex - 1]?.let { renderable(it, it.chapter.pages.lastIndex) }
+            chapterIndex > 0 -> paginated[chapterIndex - 1]?.takeIf { it.complete }
+                ?.let { renderable(it, it.chapter.pages.lastIndex) }
             else -> null
         }
-        val next = when {
-            pageIndex + 1 < result.chapter.pages.size -> renderable(result, pageIndex + 1)
-            chapterIndex + 1 < _state.value.chapterCount -> paginated[chapterIndex + 1]?.let { renderable(it, 0) }
+        val s = _state.value
+        fun after(chapter: Int, page: Int, pages: Paginator.Result): RenderablePage? = when {
+            page + 1 < pages.chapter.pages.size -> renderable(pages, page + 1)
+            pages.complete && chapter + 1 < s.chapterCount ->
+                paginated[chapter + 1]?.takeIf { it.complete }?.let { renderable(it, 0) }
             else -> null
         }
-        return prev to next
+        val next = after(chapterIndex, pageIndex, result)
+        val afterNext = if (s.settings.flipAnimation == FlipAnimation.SCROLL && next != null &&
+            scrollPageHeight(next) < (spec?.contentHeightPx ?: 0f)
+        ) {
+            val page = next.spec
+            paginated[page.chapterIndex]?.let { after(page.chapterIndex, page.pageIndexInChapter, it) }
+        } else null
+        return NeighborPages(prev, next, afterNext)
     }
 
     /**
@@ -2348,7 +2401,7 @@ class ReaderViewModel(
         }
         position = ReadPosition(chapterIndex, offset)
         pendingTarget = null
-        val (prev, next) = neighborPages(chapterIndex, pageIndex)
+        val (prev, next, afterNext) = neighborPages(chapterIndex, pageIndex)
         _state.value = _state.value.copy(
             chapterIndex = chapterIndex,
             chapterTitle = result.chapter.title,
@@ -2371,11 +2424,13 @@ class ReaderViewModel(
             },
             prevPage = prev,
             nextPage = next,
+            afterNextPage = afterNext,
             hasPrev = pageIndex > 0 || chapterIndex > 0,
             hasNext = pageIndex + 1 < result.chapter.pages.size ||
                 !result.complete ||
                 chapterIndex + 1 < _state.value.chapterCount,
             loading = false,
+            scrollTransitionLoading = false,
             error = null,
             atBookEnd = false,
         )
@@ -2400,9 +2455,9 @@ class ReaderViewModel(
     private fun refreshNeighbors() {
         val s = _state.value
         if (paginated[s.chapterIndex] == null) return
-        val (prev, next) = neighborPages(s.chapterIndex, s.pageInChapter)
-        if (samePage(prev, s.prevPage) && samePage(next, s.nextPage)) return
-        _state.value = s.copy(prevPage = prev, nextPage = next)
+        val (prev, next, afterNext) = neighborPages(s.chapterIndex, s.pageInChapter)
+        if (samePage(prev, s.prevPage) && samePage(next, s.nextPage) && samePage(afterNext, s.afterNextPage)) return
+        _state.value = s.copy(prevPage = prev, nextPage = next, afterNextPage = afterNext)
     }
 
     /**
@@ -2565,7 +2620,11 @@ class ReaderViewModel(
                 "load_id" to loadId, "error" to e.javaClass.simpleName)
             Log.w(TAG, "第 $chapterIndex 章分页失败（userFacing=$userFacing）", e)
             if (userFacing) {
-                _state.value = _state.value.copy(loading = false, error = "章节加载失败: ${e.message}")
+                _state.value = _state.value.copy(
+                    loading = false,
+                    scrollTransitionLoading = false,
+                    error = "章节加载失败: ${e.message}",
+                )
                 maybeAutoChangeSource(
                     "章节加载失败: ${e.message}",
                     target = ReadPosition(chapterIndex, notifyAfterChar),
@@ -2627,6 +2686,7 @@ class ReaderViewModel(
                 // 邻章排版不占 engineMutex：用户翻章的 IO 不该排队等上一章量字。
                 // 测量仍走 measureMutex（facade 不能并发）。
                 ensurePaginated(center + 1)
+                refreshNeighbors()
                 ensurePaginated(center - 1)
                 refreshNeighbors()
             }

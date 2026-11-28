@@ -14,7 +14,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BrightnessHigh
 import androidx.compose.material.icons.outlined.BrightnessLow
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -92,7 +91,6 @@ import androidx.compose.ui.draw.clip
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.Job
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.ui.components.SwitchRow
 import androidx.compose.ui.Modifier
@@ -130,10 +128,6 @@ import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.reader.api.TapAction
 import com.radium.inkwell.reader.api.TapZones
 import com.radium.inkwell.reader.flip.FLIP_SLOP_DP
-import com.radium.inkwell.ui.theme.argbToHsv
-import com.radium.inkwell.ui.theme.hsvToArgb
-import com.radium.inkwell.ui.theme.hsvToColor
-import com.radium.inkwell.ui.components.AppColorSlider
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.ui.semantics.heading
@@ -191,7 +185,7 @@ internal fun ReaderMenu(
     onPreviewSettings: (ReaderSettings) -> Unit,
     onCommitSettings: () -> Unit,
     onSelectPaper: (String) -> Unit,
-    onCustomPaperChange: (ReaderTheme, commit: Boolean) -> Unit,
+    onPaperColorChange: (ReaderTheme) -> Unit,
     onSetTextSelection: (Boolean) -> Unit,
     typography: TypographyActions,
     onSearchSources: () -> Unit,
@@ -260,7 +254,7 @@ internal fun ReaderMenu(
         val density = LocalDensity.current
         val slopPx = with(density) { FLIP_SLOP_DP.dp.toPx() }
         Box(Modifier.fillMaxSize()) {
-            // 底层：整块纸面，**透明**。点一下关菜单；按当前翻页方向滑一下 = 关并翻一页。
+            // 翻页模式的透明底层：点一下关菜单，横划收起并翻页。连续滚动由正文直接处理。
             // 顶栏和底部面板挂了 blockTouchesBelow，落在它们身上的触摸到此为止，不会漏到这一层。
             // 无涟漪：这是块半屏的空白。目录/设置/换源开着时不拦截，否则跟面板里的列表抢手势。
             // visible 已是 false 时也不挂 —— 退场动画还在播若仍吃手势，关完会短暂翻不了页。
@@ -269,10 +263,10 @@ internal fun ReaderMenu(
                     .fillMaxSize()
                     .menuBodyGesture(
                         enabled = visible &&
+                            !scrollMode &&
                             !showToc &&
                             !showSettings &&
                             overlay.sourceCandidates == null,
-                        vertical = session.settings.flipAnimation == FlipAnimation.SCROLL,
                         slopPx = slopPx,
                         onTap = onDismiss,
                         onFlip = onSwipePage,
@@ -492,7 +486,7 @@ internal fun ReaderMenu(
                         onPreview = onPreviewSettings,
                         onCommit = onCommitSettings,
                         onSelectPaper = onSelectPaper,
-                        onCustomPaperChange = onCustomPaperChange,
+                        onPaperColorChange = onPaperColorChange,
                         textSelectionEnabled = currentSession.textSelectionEnabled,
                         onTextSelectionChange = onSetTextSelection,
                         typography = typography,
@@ -739,7 +733,7 @@ private fun TypographyPanel(
     onPreview: (ReaderSettings) -> Unit,
     onCommit: () -> Unit,
     onSelectPaper: (String) -> Unit,
-    onCustomPaperChange: (ReaderTheme, commit: Boolean) -> Unit,
+    onPaperColorChange: (ReaderTheme) -> Unit,
     textSelectionEnabled: Boolean,
     onTextSelectionChange: (Boolean) -> Unit,
     typography: TypographyActions,
@@ -821,7 +815,7 @@ private fun TypographyPanel(
                             onPreview = onPreview,
                             onCommit = onCommit,
                             onSelectPaper = onSelectPaper,
-                            onCustomPaperChange = onCustomPaperChange,
+                            onPaperColorChange = onPaperColorChange,
                             typography = typography,
                             dragging = dragging,
                             onDragging = onDragging,
@@ -986,7 +980,7 @@ private fun MainPage(
     onPreview: (ReaderSettings) -> Unit,
     onCommit: () -> Unit,
     onSelectPaper: (String) -> Unit,
-    onCustomPaperChange: (ReaderTheme, commit: Boolean) -> Unit,
+    onPaperColorChange: (ReaderTheme) -> Unit,
     typography: TypographyActions,
     dragging: SettingsSlider?,
     onDragging: (SettingsSlider?) -> Unit,
@@ -1026,22 +1020,29 @@ private fun MainPage(
     Box(Modifier.alpha(shown)) {
         ReaderGroup {
             Column(Modifier.padding(top = Dimens.gapXS)) {
-                Text(
-                    "纸色",
-                    style = MiuixTheme.textStyles.body2,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(horizontal = Dimens.listHorizontal),
-                )
-                ThemeSwatches(settings, onSelectPaper, horizontalPadding = Dimens.listHorizontal)
-                // 选中自定义才展开调色 —— 平时它是一整块滑块，占掉半个面板
-                if (settings.theme.id == ReaderTheme.CUSTOM_ID) {
-                    Column(Modifier.padding(horizontal = Dimens.listHorizontal)) {
-                        CustomPaperEditor(
-                            theme = settings.theme,
-                            onChange = onCustomPaperChange,
+                val theme = settings.theme
+                val basePreset = theme.basePaperPreset
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = Dimens.listHorizontal),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "纸色",
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (basePreset != null && theme != basePreset) {
+                        AppTextButton("恢复默认", onClick = { onPaperColorChange(basePreset) })
+                    }
+                    if (basePreset != null || theme.id == ReaderTheme.CUSTOM_ID) {
+                        PaperColorEditor(
+                            theme = theme,
+                            onChange = onPaperColorChange,
                         )
                     }
                 }
+                ThemeSwatches(settings, onSelectPaper, horizontalPadding = Dimens.listHorizontal)
                 HorizontalDivider(Modifier.padding(horizontal = Dimens.listHorizontal, vertical = Dimens.gapXS))
                 FontSection(
                     settings = settings,
@@ -1780,212 +1781,9 @@ private fun MoreTab(
 }
 
 /**
- * 自定义纸张：调纸色（色相 / 浓度 / 明度）与字色。
- *
- * **一行一条、各带名字、轨道画成渐变**（[AppColorSlider]）。从前是「纸色」小标题下三条 28dp 的粗轨上下零间距：
- * 拇指压到下一条上、看着是一整块，三条也分不清谁是色相谁是明度（名字只有读屏念得出来）；轨道一律填强调色，
- * 看不出往哪拖会变成什么色（被指出过）。现在名字在行头，轨道上看到的就是拖到那儿得到的颜色：
- * - 色相：最浓那档（[PAPER_SAT_MAX]）的一圈色相。纸太暗时按 [HUE_TRACK_MIN_VALUE] 的明度画，深色纸上也看得出色相
- * - 浓度：从灰到这个色相最浓（上限 [PAPER_SAT_MAX]，纸不会太艳）
- * - 明度：从黑到亮
- * - 字色：这张纸上从最深到最浅的字
- *
- * **实时报对比度**，低于 7:1 就明说。不拦着用户配，但得让他知道代价 ——
- * 「墨绿纸配灰字」看着挺雅，读两章眼睛就疼，而用户根本不会把眼疼归因到自己调的色上。
- *
- * **编辑中以手里这份 HSV（[PaperHsv]）为准**，不每次从 ARGB 反解：纸色是 8 位 RGB，浓度很低时反解出的色相会跳；
- * 浓度拖到 0（纯灰）、明度拖到 0（纯黑）时干脆反解不出色相 / 浓度，色相轨的拇指会一下跳回最左（红）。
- * 别处改了纸（换了预设又切回来、同步下来一份新配色）、对不上手里这份时，才从 ARGB 重新反解。
- */
-@Composable
-private fun CustomPaperEditor(
-    theme: ReaderTheme,
-    onChange: (ReaderTheme, commit: Boolean) -> Unit,
-) {
-    val held = remember { HeldPaper() }
-    val scope = rememberCoroutineScope()
-    val latestOnChange by rememberUpdatedState(onChange)
-    val parsed = remember(theme.background, theme.textColor) { PaperHsv.of(theme) }
-    fun currentPaper(): PaperHsv = held.value?.takeIf {
-        held.changed || (it.background == theme.background && it.text == theme.textColor)
-    } ?: parsed
-    val paper = currentPaper()
-
-    fun update(change: PaperHsv.() -> PaperHsv) {
-        val current = currentPaper()
-        val next = current.change()
-        if (next == current) return
-        held.value = next
-        held.changed = true
-        if (held.preview?.isActive == true) return
-        // 高采样率触摸屏一帧能送来多个坐标。正文和面板只按这一帧最新的颜色重新绘制。
-        held.preview = scope.launch {
-            withFrameNanos {
-                held.value?.let { latestOnChange(ReaderTheme.custom(it.background, it.text), false) }
-            }
-        }
-    }
-
-    fun finish() {
-        if (!held.changed) return
-        held.changed = false
-        held.preview?.cancel()
-        held.preview = null
-        // 抬手可能早于下一帧，直接提交最后收到的坐标所对应的颜色。
-        held.value?.let { latestOnChange(ReaderTheme.custom(it.background, it.text), true) }
-    }
-
-    val hueValue = paper.v.coerceAtLeast(HUE_TRACK_MIN_VALUE)
-    val textSat = paperTextSaturation(paper.s)
-    val hueTrack = remember(hueValue) {
-        List(HUE_TRACK_STOPS) { i -> hsvToColor(360f * i / (HUE_TRACK_STOPS - 1), PAPER_SAT_MAX, hueValue) }
-    }
-    val satTrack = remember(paper.h, paper.v) {
-        List(TRACK_STOPS) { i -> hsvToColor(paper.h, PAPER_SAT_MAX * i / (TRACK_STOPS - 1), paper.v) }
-    }
-    val valueTrack = remember(paper.h, paper.s) {
-        List(TRACK_STOPS) { i -> hsvToColor(paper.h, paper.s, i / (TRACK_STOPS - 1f)) }
-    }
-    val textTrack = remember(paper.h, textSat) {
-        List(TRACK_STOPS) { i -> hsvToColor(paper.h, textSat, i / (TRACK_STOPS - 1f)) }
-    }
-    val paperColor = Color(paper.background)
-    val ratio = ReaderTheme.contrastRatio(theme.background, theme.textColor)
-
-    Column(
-        Modifier.padding(top = Dimens.gapL),
-        verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
-    ) {
-        PaperSliderRow("色相") {
-            AppColorSlider(
-                value = paper.h,
-                valueRange = 0f..360f,
-                onValueChange = { update { copy(h = it) } },
-                onValueChangeFinished = ::finish,
-                trackColors = hueTrack,
-                thumbColor = hsvToColor(paper.h, PAPER_SAT_MAX, hueValue),
-                label = "纸色色相",
-                modifier = Modifier.weight(1f),
-            )
-        }
-        PaperSliderRow("浓度") {
-            AppColorSlider(
-                value = paper.s,
-                valueRange = 0f..PAPER_SAT_MAX,
-                onValueChange = { update { copy(s = it) } },
-                onValueChangeFinished = ::finish,
-                trackColors = satTrack,
-                thumbColor = paperColor,
-                label = "纸色浓度",
-                modifier = Modifier.weight(1f),
-            )
-        }
-        PaperSliderRow("明度") {
-            AppColorSlider(
-                value = paper.v,
-                onValueChange = { update { copy(v = it) } },
-                onValueChangeFinished = ::finish,
-                trackColors = valueTrack,
-                thumbColor = paperColor,
-                label = "纸色明度",
-                modifier = Modifier.weight(1f),
-            )
-        }
-        // 纸、字两组之间比组内多空一档：一眼看出前三条管纸、这条管字
-        PaperSliderRow("字色", Modifier.padding(top = Dimens.gapXS)) {
-            AppColorSlider(
-                value = paper.t,
-                onValueChange = { update { copy(t = it) } },
-                onValueChangeFinished = ::finish,
-                trackColors = textTrack,
-                thumbColor = Color(paper.text),
-                label = "字色深浅",
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-
-    Text(
-        text = "正文对比度 %.1f:1".format(ratio) + when {
-            ratio >= 7.0 -> " · 长时间阅读没问题"
-            ratio >= 4.5 -> " · 能看清，但读久了会累"
-            else -> " · 太低，读起来费劲"
-        },
-        style = MiuixTheme.textStyles.footnote1,
-        color = if (ratio >= 7.0) MiuixTheme.colorScheme.onSurfaceVariantSummary
-        else MiuixTheme.colorScheme.error,
-        modifier = Modifier.padding(top = Dimens.gapS, bottom = Dimens.gapXS),
-    )
-}
-
-/**
- * 调色区的一行：两个字的名字 + 一条调色滑块。名字都是两个汉字，宽度天然一样，几条滑轨左端对得齐，不用定宽。
- * 名字只给看：读屏念滑块自己的 label（「纸色色相」比「色相」说得全），这里不再念一遍。
- */
-@Composable
-private fun PaperSliderRow(
-    name: String,
-    modifier: Modifier = Modifier,
-    slider: @Composable RowScope.() -> Unit,
-) {
-    Row(
-        modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Dimens.gapM),
-    ) {
-        Text(
-            name,
-            style = MiuixTheme.textStyles.body2,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.clearAndSetSemantics {},
-        )
-        slider()
-    }
-}
-
-/**
- * 自定义纸张手里那份 HSV：纸的色相 [h]（0~360）/ 浓度 [s] / 明度 [v]，加上字的明度 [t]（0 = 黑，1 = 白）。
- * 字的色相跟纸走、浓度由纸的浓度推出来（[paperTextSaturation]），不单独调。
- */
-private data class PaperHsv(val h: Float, val s: Float, val v: Float, val t: Float) {
-    val background: Long = hsvToArgb(h, s, v)
-    val text: Long = hsvToArgb(h, paperTextSaturation(s), t)
-
-    companion object {
-        fun of(theme: ReaderTheme): PaperHsv {
-            val bg = argbToHsv(theme.background)
-            return PaperHsv(bg[0], bg[1], bg[2], argbToHsv(theme.textColor)[2])
-        }
-    }
-}
-
-/** 保留手指调整的 HSV 精度，以及等待合并到下一帧的颜色。 */
-private class HeldPaper {
-    var value: PaperHsv? = null
-    var preview: Job? = null
-    var changed: Boolean = false
-}
-
-/** 字色沿用纸的色相，但压低浓度 —— 完全同色相的浓字会显脏，完全无彩的灰字又跟纸不搭 */
-private fun paperTextSaturation(paperSat: Float): Float = (paperSat * 0.45f).coerceAtMost(0.35f)
-
-/** 纸色浓度上限：再浓就不像纸了 */
-private const val PAPER_SAT_MAX = 0.25f
-
-/** 色相轨至少按这个明度画：纸调得很暗时，按纸的明度画出来是一条看不出色相的黑带 */
-private const val HUE_TRACK_MIN_VALUE = 0.6f
-
-/** 色相轨每 30° 一个色标，一圈 13 个（首尾都是红） */
-private const val HUE_TRACK_STOPS = 13
-
-/** 其余几条轨道的色标数。HSV 的浓度 / 明度在 RGB 里近乎线性，几个色标就够平滑 */
-private const val TRACK_STOPS = 6
-
-/**
  * 纸张主题选择。
  *
- * **横向可滚动**：从前是固定 Row，4 款刚好铺满一行；现在有 10 款，再塞进定宽的 Row 里
- * 只会把每个色块压扁（自动翻页那排 chip 就是这么被压成竖排的）。
+ * 预设和末尾的自定义色块一起横向滚动。
  *
  * **色块底下带名字**：六款浅色纸缩成 48dp 的圆点后，「暖纸/宣纸/牛皮/灰岩」肉眼几乎分不出，
  * 光靠颜色选主题等于抽奖。名字也顺带修好了读屏 —— 从前 contentDescription 是 id，
@@ -2008,7 +1806,7 @@ private fun ThemeSwatches(
     ) {
         ReaderTheme.ALL.forEach { theme ->
             ThemeSwatch(
-                theme = theme,
+                theme = settings.paperPreset(theme),
                 selected = theme.id == settings.theme.id,
                 onClick = { onSelect(theme.id) },
             )

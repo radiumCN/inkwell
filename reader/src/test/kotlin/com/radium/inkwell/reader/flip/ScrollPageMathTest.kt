@@ -289,4 +289,19 @@ class ScrollPageMathTest {
         assertNull(placements.pageAt(y = 19f, layout, scrollOffset = 20f))
         assertNull(placements.pageAt(y = 80f, layout, scrollOffset = 20f))
     }
+
+    @Test
+    fun `短章尾后接上下一章且保持当前页位置`() {
+        fun page(chapter: Int, index: Int, height: Float) = RenderablePage(
+            PageSpec(chapter, index, listOf(PageItem.ImageBox(1, "image", 0f, 0f, 50f, height)), 0, 0),
+            measured = emptyMap(),
+        )
+        val current = page(0, 0, 100f)
+        val shortTail = page(0, 1, 20f)
+        val nextChapter = page(1, 0, 80f)
+        val placements = scrollPagePlacements(current, null, shortTail, nextChapter)
+
+        assertEquals(listOf(current, shortTail, nextChapter), placements.map { it.page })
+        assertEquals(listOf(0f, 100f, 120f), placements.map { it.offsetY })
+    }
 }

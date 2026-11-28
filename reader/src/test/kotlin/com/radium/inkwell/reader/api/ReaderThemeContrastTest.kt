@@ -120,6 +120,19 @@ class ReaderThemeContrastTest {
     }
 
     @Test
+    fun `调整默认纸色后保留预设名称并保证文字可读`() {
+        val warmer = ReaderTheme.PAPER.withPaperBackground(0xFFF2E8D5L)
+        assertEquals(ReaderTheme.PAPER.textColor, warmer.textColor)
+        val darkPaper = ReaderTheme.PAPER.withPaperBackground(0xFF242424L)
+        assertEquals(ReaderTheme.PAPER.id, darkPaper.id)
+        assertEquals(ReaderTheme.PAPER.label, darkPaper.label)
+        assertTrue(darkPaper.isDark)
+        for (color in listOf(darkPaper.textColor, darkPaper.titleColor, darkPaper.footerColor)) {
+            assertTrue(ReaderTheme.contrastRatio(darkPaper.background, color) >= ReaderTheme.MIN_SMALL_TEXT_CONTRAST)
+        }
+    }
+
+    @Test
     fun `自定义主题的页脚弱于正文、标题强于正文`() {
         val t = ReaderTheme.custom(0xFFF5EFDC, 0xFF3A3226)
         assertTrue(

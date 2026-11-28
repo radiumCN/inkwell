@@ -169,6 +169,8 @@ fun ReaderScreen(
         animationSpec = if (overlay.menuVisible) motion.defaultEffectsSpec() else motion.fastEffectsSpec(),
         label = "readerMenuChapterTitle",
     )
+    val scrollTransitionLoading = pageUi.loading && pageUi.scrollTransitionLoading &&
+        session.settings.flipAnimation == FlipAnimation.SCROLL
     var miniPlayerHeight by remember { mutableStateOf(0.dp) }
     val speechInset = if (speechState.active && miniPlayerHeight > 0.dp) miniPlayerHeight + Dimens.gapS else 0.dp
     LaunchedEffect(speechState.active) {
@@ -331,6 +333,7 @@ fun ReaderScreen(
         currentPage?.spec -> currentPage
         previousPage?.spec -> previousPage
         nextPage?.spec -> nextPage
+        pageUi.afterNextPage?.spec -> pageUi.afterNextPage
         else -> null
     }
     LaunchedEffect(scrollPageSpec, selectionPage?.spec) {
@@ -582,24 +585,12 @@ fun ReaderScreen(
                 // 头 READER_SPLASH_DELAY_MS 内纸面保持干净（连转圈都不出），让展开动画那段不被打扰；
                 // 之后仍没就位才亮出封面 + 转圈。包一层 ReaderThemeScope，让书封的表面色/圆角跟纸张
                 // 主题走，不然浅色书封压在深色纸上会打架。
-                pageUi.loading || layout == null -> ReaderThemeScope(session.settings.theme) {
+                (pageUi.loading && !scrollTransitionLoading) || layout == null -> ReaderThemeScope(session.settings.theme) {
                     // 首屏之后的再加载（跳章、失败重试、换源重载）：splash 的一次性协程早已收场、
                     // splashVisible 恒为 false，这里必须回到无条件转圈 —— 否则慢源下是长达
                     // CONTENT_TIMEOUT_MS 的纯白纸，用户只会当它卡死。splash 只属于「这本书正在打开」。
-                    // 转圈同样先让开 READER_SPLASH_DELAY_MS：本地书、已缓存的章节几十毫秒就排好，
-                    // 从前跨章时邻章没排完就会一闪转圈；等不到那么久的加载，纸面干干净净地过去。
                     if (firstContentShown) {
-                        var spinnerDue by remember { mutableStateOf(false) }
-                        LaunchedEffect(Unit) {
-                            delay(Motion.READER_SPLASH_DELAY_MS)
-                            spinnerDue = true
-                        }
-                        if (spinnerDue) {
-                            AppLoadingIndicator(
-                                modifier = Modifier.align(Alignment.Center),
-                                color = Color(session.settings.theme.textColor),
-                            )
-                        }
+                        DelayedChapterSpinner(Color(session.settings.theme.textColor), Modifier.align(Alignment.Center))
                     } else AnimatedVisibility(
                         visible = splashVisible,
                         modifier = Modifier.align(Alignment.Center),
@@ -644,7 +635,7 @@ fun ReaderScreen(
                             highlight = readingHighlight,
                             selectedPage = scrollPageSpec,
                             textSelection = selection,
-                            onTextSelection = if (!session.textSelectionEnabled) null else { page, offsetY, selected ->
+                            onTextSelection = if (!session.textSelectionEnabled || overlay.menuVisible) null else { page, offsetY, selected ->
                                 if (selection == null) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     scrollSelectionTarget = ScrollSelectionTarget(page, offsetY)
@@ -655,19 +646,22 @@ fun ReaderScreen(
                             current = pageUi.page,
                             prev = pageUi.prevPage,
                             next = pageUi.nextPage,
+                            afterNext = pageUi.afterNextPage,
                             layout = layout,
                             theme = session.settings.theme,
                             hasPrev = pageUi.hasPrev,
                             hasNext = pageUi.hasNext,
-                            gesturesEnabled = !overlay.menuVisible &&
+                            gesturesEnabled = !menuSheetOpen && !showTextSearch &&
                                 !overlay.readerSheetOpen &&
                                 overlay.sourceCandidates == null,
-                            clickToFlip = session.settings.scrollClickToFlip,
+                            waitingForPage = scrollTransitionLoading,
+                            clickToFlip = session.settings.scrollClickToFlip && !overlay.menuVisible,
                             tapZones = session.settings.tapZones,
                             onFlip = { viewModel.flip(it) },
                             onCenterTap = { viewModel.toggleMenu() },
-                            onImageTap = onImageTap,
-                            onImageLongPress = if (!session.settings.showImages) null else { box ->
+                            onScroll = { if (overlay.menuVisible) viewModel.dismissMenu() },
+                            onImageTap = onImageTap.takeUnless { overlay.menuVisible },
+                            onImageLongPress = if (!session.settings.showImages || overlay.menuVisible) null else { box ->
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 viewingImage = box.resourceId
                             },
@@ -772,6 +766,9 @@ fun ReaderScreen(
                         SelectionHandles(selectionHandles, Color(session.settings.theme.textColor), Modifier.matchParentSize())
                     }
                 }
+            }
+            if (scrollTransitionLoading && layout != null && pageUi.error == null && !overlay.autoChanging) {
+                DelayedChapterSpinner(Color(session.settings.theme.textColor), Modifier.align(Alignment.Center))
             }
         }
 
@@ -941,17 +938,6 @@ fun ReaderScreen(
         }
 
         selection?.let { sel ->
-            val header = layout?.let { with(density) { (it.marginTopPx + it.headerHeightPx).toDp() } } ?: 0.dp
-            val toolbarSpace = Dimens.selectionToolbarClearance
-            val closeToTop = selectionHandles.values.any { with(density) { it.anchor.y.toDp() } < header + toolbarSpace }
-            val closeToBottom = selectionHandles.values.any {
-                with(density) { (viewport.height - it.anchor.y).toDp() } < hintBottom + toolbarSpace
-            }
-            val toolbarPosition = when {
-                closeToTop && closeToBottom -> Modifier.align(Alignment.Center)
-                closeToBottom -> Modifier.align(Alignment.TopCenter).padding(top = header + Dimens.gapS)
-                else -> Modifier.align(Alignment.BottomCenter).padding(bottom = hintBottom + Dimens.gapS)
-            }
             SelectionToolbar(
                 selectedText = sel.text,
                 canPurify = sel.isSingleParagraph,
@@ -982,7 +968,7 @@ fun ReaderScreen(
                     val chapterIndex = selectionPage?.spec?.chapterIndex ?: pageUi.chapterIndex
                     replacePreview(viewModel.chapterParagraphs(chapterIndex), find, anchor = sel.elementIndex to sel.start)
                 },
-                modifier = toolbarPosition,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = hintBottom + Dimens.gapS),
                 pageBackdrop = pageBackdrop,
             )
         }
@@ -1048,7 +1034,7 @@ fun ReaderScreen(
             onPreviewSettings = { viewModel.previewSettings(it) },
             onCommitSettings = { viewModel.commitSettings() },
             onSelectPaper = viewModel::selectPaper,
-            onCustomPaperChange = viewModel::updateCustomPaper,
+            onPaperColorChange = viewModel::updatePaperColor,
             onSetTextSelection = { viewModel.setTextSelectionEnabled(it) },
             typography = rememberTypographyActions(viewModel),
             onSearchSources = { viewModel.searchOtherSources() },
@@ -1064,11 +1050,7 @@ fun ReaderScreen(
                 UsageLog.event("reader.input.menu_swipe", "direction" to dir.name)
                 // 先关菜单再翻：菜单开着时 gesturesEnabled=false，会把正在播的 settle 掐掉。
                 viewModel.dismissMenu()
-                if (session.settings.flipAnimation == FlipAnimation.SCROLL) {
-                    viewModel.flip(dir)
-                } else {
-                    flipController.requestFlip(dir)
-                }
+                flipController.requestFlip(dir)
             },
             onReaderSheetOpen = { menuSheetOpen = it },
             pageBackdrop = pageBackdrop,
@@ -1166,6 +1148,16 @@ internal fun buildLayoutSpec(
         density = density.density,
         raisedHeader = raisedHeader,
     )
+}
+
+@Composable
+private fun DelayedChapterSpinner(color: Color, modifier: Modifier) {
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(Motion.READER_SPLASH_DELAY_MS)
+        visible = true
+    }
+    if (visible) AppLoadingIndicator(modifier = modifier, color = color)
 }
 
 private fun Density.raisedReaderHeader(

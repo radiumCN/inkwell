@@ -2,6 +2,8 @@ package com.radium.inkwell.core.parser.epub
 
 import com.radium.inkwell.core.model.BookParseException
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.InlineImage
+import com.radium.inkwell.core.model.charLength
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -40,6 +42,27 @@ class EpubParserTest {
             assertTrue(paras[0].text.startsWith("这是第1章的第一段"))
             // 全角缩进被剥离，交给排版层
             assertTrue(!paras[0].text.startsWith("　"))
+        }
+    }
+
+    @Test
+    fun `formula images stay between their words and standalone illustrations remain blocks`() {
+        val f = temp()
+        EpubFixture.minimalEpub(f, withImages = true, firstChapterExtra = """
+            <p id="formula">若 <span><img src="../images/a.png" alt="x"/></span> 和
+            <img src="../images/b.jpg" alt="y"/> 相等。</p>
+            <p>前文<img src="../images/a.png" style="display: block"/>后文</p>
+        """.trimIndent())
+        EpubParser().open(f).use { book ->
+            val chapter = book.loadChapter(0)
+            val paragraph = chapter.elements[chapter.anchors.getValue("formula")] as ContentElement.Paragraph
+            assertEquals("若和相等。", paragraph.text)
+            assertEquals(5, paragraph.charLength)
+            val x = ContentElement.Image("OEBPS/images/a.png", "x")
+            val y = ContentElement.Image("OEBPS/images/b.jpg", "y")
+            assertEquals(listOf(InlineImage(1, x, true, true), InlineImage(2, y, true, true)), paragraph.inlineImages)
+            assertEquals(3, chapter.elements.filterIsInstance<ContentElement.Image>().size)
+            assertEquals("PNG-A", book.loadResource(x.resourceId)?.data?.decodeToString())
         }
     }
 

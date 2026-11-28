@@ -102,7 +102,7 @@ class CurlRenderer(private val width: Float, private val height: Float) {
         cornerY = if (cornerBottom) height else 0f
         // legado 的 mIsRtOrLb：右上角(cornerY==0 且 cornerX==width) 或 左下角。我们只有右上/右下 → 右上时 true
         isRtOrLb = cornerY == 0f
-        touch.x = touchX.coerceIn(-width * 1.5f, width - 1.5f)
+        touch.x = touchX.coerceIn(forwardCurlEndX(width), width - 1.5f)
         touch.y = touchY.coerceIn(1f, height - 1f)
         calcPoints()
         buildPaths()
@@ -283,40 +283,13 @@ class CurlRenderer(private val width: Float, private val height: Float) {
     // ---------- 几何（与 legado calcPoints 一致）----------
 
     private fun calcPoints() {
-        val midX = (touch.x + cornerX) / 2f
-        val midY = (touch.y + cornerY) / 2f
-
-        bezierControl1.x = midX - (cornerY - midY) * (cornerY - midY) / (cornerX - midX)
-        bezierControl1.y = cornerY
-        bezierControl2.x = cornerX
-        val dy = cornerY - midY
-        bezierControl2.y =
-            if (abs(dy) < 0.1f) midY - (cornerX - midX) * (cornerX - midX) / 0.1f
-            else midY - (cornerX - midX) * (cornerX - midX) / dy
-
-        bezierStart1.x = bezierControl1.x - (cornerX - bezierControl1.x) / 2f
-        bezierStart1.y = cornerY
-
-        if (touch.x > 1f && touch.x < width - 1f) {
-            if (bezierStart1.x < 0 || bezierStart1.x > width) {
-                if (bezierStart1.x < 0) bezierStart1.x = width - bezierStart1.x
-                val f1 = abs(cornerX - touch.x)
-                val f2 = width * f1 / bezierStart1.x
-                touch.x = abs(cornerX - f2)
-                val f3 = abs(cornerX - touch.x) * abs(cornerY - touch.y) / f1
-                touch.y = abs(cornerY - f3)
-
-                val mx = (touch.x + cornerX) / 2f
-                val my = (touch.y + cornerY) / 2f
-                bezierControl1.x = mx - (cornerY - my) * (cornerY - my) / (cornerX - mx)
-                bezierControl1.y = cornerY
-                bezierControl2.x = cornerX
-                val dy2 = cornerY - my
-                bezierControl2.y =
-                    if (abs(dy2) < 0.1f) my - (cornerX - mx) * (cornerX - mx) / 0.1f
-                    else my - (cornerX - mx) * (cornerX - mx) / dy2
-                bezierStart1.x = bezierControl1.x - (cornerX - bezierControl1.x) / 2f
-            }
+        calcControlPoints()
+        if (touch.x > 0f && bezierStart1.x < 0f) {
+            val oldDx = cornerX - touch.x
+            val correctedX = curlCorrectedTouchX(width, touch.x, bezierStart1.x)
+            touch.y = cornerY + (touch.y - cornerY) * (cornerX - correctedX) / oldDx
+            touch.x = correctedX
+            calcControlPoints()
         }
         bezierStart2.x = cornerX
         bezierStart2.y = bezierControl2.y - (cornerY - bezierControl2.y) / 2f
@@ -330,6 +303,16 @@ class CurlRenderer(private val width: Float, private val height: Float) {
         bezierVertex1.y = (2 * bezierControl1.y + bezierStart1.y + bezierEnd1.y) / 4f
         bezierVertex2.x = (bezierStart2.x + 2 * bezierControl2.x + bezierEnd2.x) / 4f
         bezierVertex2.y = (2 * bezierControl2.y + bezierStart2.y + bezierEnd2.y) / 4f
+    }
+
+    private fun calcControlPoints() {
+        val midX = (touch.x + cornerX) / 2f
+        val midY = (touch.y + cornerY) / 2f
+        val dx = cornerX - midX
+        val dy = cornerY - midY
+        bezierControl1.set(midX - dy * dy / dx, cornerY)
+        bezierControl2.set(cornerX, midY - dx * dx / (if (abs(dy) < 0.1f) 0.1f else dy))
+        bezierStart1.set(bezierControl1.x - (cornerX - bezierControl1.x) / 2f, cornerY)
     }
 
     private fun buildPaths() {
@@ -366,6 +349,15 @@ class CurlRenderer(private val width: Float, private val height: Float) {
         /** 纸背透出的墨的浓度（legado 用满强度，我们保留主题选的浅色纸 + 淡墨，背面更干净） */
         const val BACK_INK_ALPHA = 13 // ~5%
     }
+}
+
+internal fun forwardCurlEndX(width: Float): Float = -width * 1.5f
+
+/** 接近左边缘时逐步解除斜卷保护，使触点跨过 x=0 时的折线连续。 */
+internal fun curlCorrectedTouchX(width: Float, touchX: Float, foldStartX: Float): Float {
+    val correction = (touchX / (width / 4f)).coerceIn(0f, 1f)
+    val correctedX = width - width * (width - touchX) / (width - foldStartX)
+    return touchX + (correctedX - touchX) * correction
 }
 
 internal fun curlShadowBottom(

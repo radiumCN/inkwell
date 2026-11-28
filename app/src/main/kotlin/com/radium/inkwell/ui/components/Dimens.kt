@@ -126,6 +126,8 @@ object Dimens {
     val touchTarget = 48.dp
     /** 主题色板 / 图标预览的色块（52dp；图标预览按 squircle 裁，见 AppIconSheet） */
     val swatch = 52.dp
+    /** 阅读配色弹窗中可拖动取色的色板高度。 */
+    val paperPaletteHeight = 112.dp
     /** 列表里的书封缩略图 */
     val coverThumbWidth = 48.dp
     val coverThumbHeight = 64.dp
@@ -189,9 +191,4 @@ object Dimens {
      */
     val selectionHandleStem = 8.dp
     val selectionHandleKnob = 12.dp
-    /**
-     * 选字操作条要让出的高度（ReaderScreen）：手柄离页眉或页脚不到这么远，操作条就换到另一头，别盖住手柄。
-     * 是操作条（图标 + 字两行的药丸）的高度再加一截余量
-     */
-    val selectionToolbarClearance = 96.dp
 }

@@ -39,7 +39,7 @@ import com.radium.inkwell.reader.paginate.PageSpec
 
 /**
  * 水合后的可渲染页：PageSpec + 各元素的测量句柄/图片。
- * [images] 按 elementIndex 放已经解好的图；还没解好的那张画一块淡底占着（框的大小分页时已经定了，图来了不挪字）
+ * [images] 按 [PageItem.ImageBox.bitmapKey] 存已解码图片。分页先保留尺寸，解码后文字位置不变。
  */
 class RenderablePage(
     val spec: PageSpec,
@@ -87,12 +87,13 @@ fun DrawScope.drawPageItems(
     page.spec.items.forEach { item ->
         when (item) {
             is PageItem.TextSlice -> {
-                val handle = page.measured[item.elementIndex]?.renderHandle as? TextLayoutResult
+                val measured = page.measured[item.elementIndex] ?: return@forEach
+                val handle = measured.renderHandle as? TextLayoutResult
                     ?: return@forEach
                 // 高亮先画，文字后画 —— 否则半透明的色块会盖在字上
                 if (selection != null && selection.covers(item.elementIndex)) {
                     drawSelection(
-                        handle, item, selection,
+                        handle, measured, item, selection,
                         left = contentLeft, top = originY,
                         color = text.copy(alpha = 0.25f),
                     )
@@ -105,14 +106,14 @@ fun DrawScope.drawPageItems(
             }
             is PageItem.ImageBox -> {
                 val dst = Rect(Offset(contentLeft + item.left, originY + item.top), Size(item.width, item.height))
-                val radius = IMAGE_CORNER_DP.dp.toPx()
+                val radius = if (item.bitmapKey == item.elementIndex) IMAGE_CORNER_DP.dp.toPx() else 0f
                 when {
                     item.failed || item.elementIndex in page.failedImages -> drawFailedImageRow(
                         dst, radius, theme,
                         page.measured[item.elementIndex]?.renderHandle as? TextLayoutResult,
                     )
                     else -> {
-                        val bmp = page.images[item.elementIndex]
+                        val bmp = page.images[item.bitmapKey]
                         val clip = Path().apply { addRoundRect(RoundRect(dst, CornerRadius(radius))) }
                         clipPath(clip) {
                             if (bmp != null) {
@@ -246,6 +247,7 @@ fun renderPageBitmap(
  */
 private fun DrawScope.drawSelection(
     layoutResult: TextLayoutResult,
+    measured: MeasuredParagraph,
     slice: PageItem.TextSlice,
     selection: TextSelection,
     left: Float,
@@ -254,8 +256,12 @@ private fun DrawScope.drawSelection(
 ) {
     val visibleStart = layoutResult.getLineStart(slice.startLine)
     val visibleEnd = layoutResult.getLineEnd(slice.endLine)
-    val start = if (slice.elementIndex == selection.elementIndex) maxOf(selection.start, visibleStart) else visibleStart
-    val end = if (slice.elementIndex == selection.endElementIndex) minOf(selection.end, visibleEnd) else visibleEnd
+    val start = if (slice.elementIndex == selection.elementIndex) {
+        maxOf(measured.layoutOffset(selection.start, afterImages = true), visibleStart)
+    } else visibleStart
+    val end = if (slice.elementIndex == selection.endElementIndex) {
+        minOf(measured.layoutOffset(selection.end, afterImages = false), visibleEnd)
+    } else visibleEnd
     if (end <= start) return
     val highlight = Path()
     layoutResult.forEachSelectionBox(start, end) { highlight.addRect(it) }

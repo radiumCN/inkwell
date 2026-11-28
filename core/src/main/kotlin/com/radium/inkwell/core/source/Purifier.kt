@@ -82,7 +82,19 @@ class Purifier private constructor(
     }
 
     private fun cleanElement(element: ContentElement, run: Run): ContentElement? = when (element) {
-        is ContentElement.Paragraph -> clean(element.text, run)?.let { ContentElement.Paragraph(it) }
+        is ContentElement.Paragraph -> {
+            if (element.inlineImages.isEmpty()) {
+                clean(element.text, run)?.let { ContentElement.Paragraph(it) }
+            } else {
+                val offsets = element.inlineImages.map { it.offset }.toIntArray()
+                val replaced = apply(element.text, run, offsets)
+                val leading = replaced.length - replaced.trimStart().length
+                val text = replaced.trim()
+                element.copy(text = text, inlineImages = element.inlineImages.mapIndexed { index, image ->
+                    image.copy(offset = (offsets[index] - leading).coerceIn(0, text.length))
+                })
+            }
+        }
         is ContentElement.Heading -> clean(element.text, run)?.let { ContentElement.Heading(element.level, it) }
         else -> element
     }
@@ -125,11 +137,11 @@ class Purifier private constructor(
             buffer.clear()
         }
         for ((index, el) in elements.withIndex()) {
-            if (el is ContentElement.Paragraph) buffer += el.text
+            if (el is ContentElement.Paragraph && el.inlineImages.isEmpty()) buffer += el.text
             else {
                 flush(index)
                 indices?.set(index, out.size)
-                out += el
+                if (el is ContentElement.Paragraph) cleanElement(el, run)?.let(out::add) else out += el
             }
         }
         flush(elements.size)

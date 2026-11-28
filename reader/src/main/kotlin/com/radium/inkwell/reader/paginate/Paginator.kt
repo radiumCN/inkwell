@@ -4,6 +4,7 @@ import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.asParagraph
 import com.radium.inkwell.reader.measure.MeasuredParagraph
+import com.radium.inkwell.reader.measure.InlineImageSpan
 import com.radium.inkwell.reader.measure.ResolvedTextStyle
 import com.radium.inkwell.reader.measure.TextMeasureFacade
 
@@ -129,8 +130,9 @@ class Paginator(private val measurer: TextMeasureFacade) {
                     cursor.noteCharEnd(charOffset)
                 }
                 is ContentElement.Paragraph -> {
-                    if (element.text.isNotBlank()) {
-                        val mp = measurer.measureParagraph(element.text, bodyStyle, spec.contentWidthPx)
+                    val inlineImages = inlineImageSpans(element, spec, images)
+                    if (element.text.isNotBlank() || inlineImages.isNotEmpty()) {
+                        val mp = measurer.measureParagraph(element.text, bodyStyle, spec.contentWidthPx, inlineImages)
                         measured[idx] = mp
                         placeParagraph(idx, element.text.length, mp, spec, cursor, charOffset,
                             isTitle = false, onSeal = ::seal, currentCursor = { cursor })
@@ -195,6 +197,25 @@ class Paginator(private val measurer: TextMeasureFacade) {
             pages += PageSpec(chapterIndex, 0, emptyList(), 0, 0)
         }
         return snapshot(complete = true)
+    }
+
+    private fun inlineImageSpans(
+        element: ContentElement.Paragraph,
+        spec: LayoutSpec,
+        images: (ContentElement.Image) -> ImageInfo?,
+    ): List<InlineImageSpan> = element.inlineImages.mapNotNull { inline ->
+        val before = if (inline.spaceBefore) spec.fontSizePx / 4f else 0f
+        val after = if (inline.spaceAfter) spec.fontSizePx / 4f else 0f
+        val info = if (spec.showImages) images(inline.image) as? ImageInfo.Sized else null
+        if (info == null) {
+            // 图片隐藏或资源缺失时保留词间空白，字符进度仍按原文计算。
+            if (before + after == 0f) return@mapNotNull null
+            return@mapNotNull InlineImageSpan(inline.offset, null, 0f, 0f, maxOf(before, after), 0f)
+        }
+        val availableWidth = (spec.contentWidthPx - spec.fontSizePx * spec.firstLineIndentEm -
+            before - after - 1f).coerceAtLeast(1f)
+        val scale = minOf(spec.fontSizePx / info.height, availableWidth / info.width)
+        InlineImageSpan(inline.offset, inline.image.resourceId, info.width * scale, info.height * scale, before, after)
     }
 
     private inline fun placeParagraph(
@@ -352,6 +373,19 @@ internal class PageCursor(private val spec: LayoutSpec) {
         val endLine = lineRange.last
         val height = mp.lineBottom(endLine) - mp.lineTop(startLine)
         items += PageItem.TextSlice(elementIndex, startLine, endLine, usedHeight, height, isTitle)
+        for (image in mp.inlineImages) {
+            if (image.line !in lineRange) continue
+            val resourceId = image.span.resourceId ?: continue
+            items += PageItem.ImageBox(
+                elementIndex = elementIndex,
+                resourceId = resourceId,
+                left = image.left,
+                top = usedHeight + image.top - mp.lineTop(startLine),
+                width = image.span.width,
+                height = image.span.height,
+                bitmapKey = -items.size,
+            )
+        }
         usedHeight += height
         contentBottom = usedHeight
         val sliceStart = elementCharBase + mp.lineStartOffset(startLine)

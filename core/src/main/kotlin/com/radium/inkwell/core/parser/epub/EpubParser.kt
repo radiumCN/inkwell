@@ -81,7 +81,7 @@ private class EpubBookHandle(
                 src.startsWith("data:", ignoreCase = true) -> null
                 else -> resolvePath(dir, src.substringBefore('#').substringBefore('?'))
             }
-        })
+        }, keepInlineImages = true)
         val anchors = mutableMapOf<String, Int>()
         val elements = converter.convert(doc.body(), anchors)
         return ChapterContent(elements, anchors)
