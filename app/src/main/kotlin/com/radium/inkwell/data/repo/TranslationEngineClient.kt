@@ -126,7 +126,8 @@ internal class TranslationEngineClient(private val app: Context, private val act
         }
         return try {
             launcher.launch(Intent().setComponent(enginePackage.activation))
-            withTimeoutOrNull(15_000) { result.await() } == true
+            // 系统确认由用户决定何时完成，阅读会话取消时再随协程结束等待。
+            result.await()
         } catch (_: ActivityNotFoundException) {
             false
         } catch (_: SecurityException) {
