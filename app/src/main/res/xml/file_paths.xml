@@ -8,4 +8,5 @@
     <cache-path name="export" path="export/" />
     <!-- 应用内下载的更新 APK（cacheDir/updates/），交给系统安装器 -->
     <cache-path name="updates" path="updates/" />
+    <cache-path name="translation_engine" path="translation-engine/updates/" />
 </paths>

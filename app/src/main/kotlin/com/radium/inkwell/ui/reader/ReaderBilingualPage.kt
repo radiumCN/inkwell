@@ -376,7 +376,9 @@ private fun TranslatedPart(
         is TranslationResult.Ready -> Text(translated.text, style = if (part.title) style.copy(fontWeight = FontWeight.Bold) else style)
         is TranslationResult.Failed -> AppTextButton(translated.message, onClick = { translation.retry(text) })
         null -> if (pending) {
-            if (translation.model == null && translation.canOpenModels) AppTextButton(translation.modelStatus(), onClick = onOpenSettings)
+            if (translation.model == null && (translation.canOpenModels || translation.canInstallEngine)) {
+                AppTextButton(translation.modelStatus(), onClick = onOpenSettings)
+            }
             else Text(if (translation.model != null) "正在翻译…" else translation.modelStatus(), style = MiuixTheme.textStyles.footnote1)
         }
     }

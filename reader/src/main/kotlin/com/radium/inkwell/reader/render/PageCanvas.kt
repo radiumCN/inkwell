@@ -10,14 +10,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -28,7 +25,6 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.reader.measure.MeasuredParagraph
@@ -66,6 +62,15 @@ fun DrawScope.drawPage(
     val bg = Color(theme.background)
     drawRect(bg)
     if (page == null) return
+    drawPageContent(page, layout, theme, selection)
+}
+
+internal fun DrawScope.drawPageContent(
+    page: RenderablePage,
+    layout: LayoutSpec,
+    theme: ReaderTheme,
+    selection: TextSelection? = null,
+) {
     val contentTop = layout.marginTopPx + layout.headerHeightPx
     drawPageItems(page, layout, theme, originY = contentTop + page.loneImageShift(layout), selection = selection)
 }
@@ -200,44 +205,6 @@ fun PageCanvas(
     selection: TextSelection? = null,
 ) {
     Spacer(modifier.fillMaxSize().drawBehind { drawPage(page, layout, theme, selection) })
-}
-
-/**
- * 把一页渲染为位图（仿真卷页需要对整页做几何变形）。
- *
- * 画在一张可变 ARGB 底图上，再拷成 **不可变 ARGB_8888**：纸色页不透明，阴影在
- * CurlRenderer 里另画。从前拷 RGB_565 省一半内存，米色纸少了蓝通道精度，
- * 翻页瞬间整页发褐发紫，松手回到 [PageCanvas] 又正常。
- *
- * 不可变：HWUI 对可变位图每帧重新上传 GPU 纹理，是仿真翻页掉帧的主因。
- * 拷完立刻 recycle 底图，避免峰值双份全屏 ARGB。
- */
-fun renderPageBitmap(
-    page: RenderablePage?,
-    layout: LayoutSpec,
-    theme: ReaderTheme,
-    density: Density,
-): ImageBitmap {
-    val width = layout.viewportWidthPx.coerceAtLeast(1)
-    val height = layout.viewportHeightPx.coerceAtLeast(1)
-    val srgb = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB)
-    val software = android.graphics.Bitmap.createBitmap(
-        width, height, android.graphics.Bitmap.Config.ARGB_8888, /* hasAlpha = */ false, srgb,
-    )
-    CanvasDrawScope().draw(
-        density,
-        LayoutDirection.Ltr,
-        Canvas(software.asImageBitmap()),
-        Size(width.toFloat(), height.toFloat()),
-    ) {
-        drawPage(page, layout, theme)
-    }
-    val immutable = software.copy(android.graphics.Bitmap.Config.ARGB_8888, /* isMutable = */ false)
-    if (immutable != null) {
-        software.recycle()
-        return immutable.asImageBitmap()
-    }
-    return software.asImageBitmap()
 }
 
 /**

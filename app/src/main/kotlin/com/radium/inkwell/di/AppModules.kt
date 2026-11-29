@@ -133,6 +133,7 @@ val appModule = module {
             .build()
     }
     single { com.radium.inkwell.update.UpdateChecker(get()) }
+    single { com.radium.inkwell.data.repo.TranslationEngineInstaller(androidContext(), get()) }
     single { com.radium.inkwell.update.ServerUpdateChecker(get()) }
     single { com.radium.inkwell.data.repo.FeedbackRepository(get()) }
     single {

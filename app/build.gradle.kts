@@ -14,6 +14,7 @@ android {
 
     defaultConfig {
         applicationId = "com.radium.inkwell"
+        manifestPlaceholders["translationEnginePackage"] = "com.radium.inkwell.translationengine"
         minSdk = 31
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 37
@@ -55,6 +56,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            manifestPlaceholders["translationEnginePackage"] = "com.radium.inkwell.translationengine.debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -131,7 +135,7 @@ dependencies {
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
-    implementation(libs.llama.android)
+    implementation(project(":translation-ipc"))
 
     val composeBom = platform(libs.compose.bom)
     implementation(composeBom)

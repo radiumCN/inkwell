@@ -38,6 +38,7 @@ class UpdateInstaller(
     suspend fun downloadAndVerify(
         install: DirectInstall,
         cacheDir: File,
+        maxBytes: Long = Long.MAX_VALUE,
         onProgress: (Float) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         val dir = File(cacheDir, "updates").apply { mkdirs() }
@@ -64,6 +65,7 @@ class UpdateInstaller(
                             ensureActive()
                             val n = input.read(buf)
                             if (n < 0) break
+                            if (n > maxBytes - read) throw IOException("安装包超过大小限制")
                             output.write(buf, 0, n)
                             md.update(buf, 0, n)
                             read += n

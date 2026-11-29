@@ -79,22 +79,21 @@ class ReaderRenderingTest {
     fun forwardCurlClearsTheLeftEdgeBeforeItsFinalFrameCommits() {
         val width = 320
         val height = 720
-        val front = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
-        val next = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
         val frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(frame)
         val renderer = CurlRenderer(width.toFloat(), height.toFloat())
+        val drawFront = { canvas.drawColor(Color.RED) }
+        val drawUnder = { canvas.drawColor(Color.BLUE) }
         try {
             for (bottom in listOf(false, true)) {
                 val y = if (bottom) height - 1f else 1f
-                renderer.draw(Canvas(frame), front, next, -width * 0.95f, y, bottom, Color.WHITE)
+                renderer.draw(canvas, -width * 0.95f, y, bottom, Color.WHITE, drawFront, drawUnder)
                 assertTrue(frame.getPixel(1, height / 2) != Color.BLUE)
                 // 收尾应在位于目标之前的一帧就把纸背和阴影卷出视口。
-                renderer.draw(Canvas(frame), front, next, -width * 1.45f, y, bottom, Color.WHITE)
+                renderer.draw(canvas, -width * 1.45f, y, bottom, Color.WHITE, drawFront, drawUnder)
                 assertTrue((0 until height).all { frame.getPixel(0, it) == Color.BLUE })
             }
         } finally {
-            front.recycle()
-            next.recycle()
             frame.recycle()
         }
     }

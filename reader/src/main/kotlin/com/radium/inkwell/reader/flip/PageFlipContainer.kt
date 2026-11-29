@@ -15,27 +15,34 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.layer.CompositingStrategy
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.dp
@@ -52,20 +59,12 @@ import com.radium.inkwell.reader.render.PageCanvas
 import com.radium.inkwell.reader.render.TextSelection
 import com.radium.inkwell.reader.render.RenderablePage
 import com.radium.inkwell.reader.render.drawPage
+import com.radium.inkwell.reader.render.drawPageContent
 import com.radium.inkwell.reader.render.imageAt
-import com.radium.inkwell.reader.render.renderPageBitmap
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** 程序化翻页入口（点击区域 / 音量键 / 自动翻页共用动画路径） */
 class FlipController {
@@ -86,8 +85,7 @@ private data class HeldPages(
  * 翻页容器：手势判向 → 跟手拖拽 → 松手按位移/速度裁决 commit/回滚。
  * COVER/SLIDE 用图层位移驱动（offset），CURL 用真实触点驱动仿真卷页。
  *
- * 性能要点：拖拽路径直接写 State（不经协程）；CURL 位图在 Default 上渲成
- * 不可变 ARGB 图（主线程零开销，GPU 纹理只上传一次）；settle 用 animate() 驱动同一 State。
+ * 拖拽和收尾只更新绘制阶段读取的位移与触点。仿真在手势期间重放两页的绘制指令。
  */
 @Composable
 fun PageFlipContainer(
@@ -144,7 +142,6 @@ fun PageFlipContainer(
     // 钉 Y（揪整页，卷出竖直圆柱：中间横划、所有后翻）vs 前翻从上下三分之一起手（揪角）。见 curlGrip
     var flatSwipe by remember { mutableStateOf(false) }
     var direction by remember { mutableStateOf<FlipDirection?>(null) }
-    var lastCommittedDirection by remember { mutableStateOf<FlipDirection?>(null) }
     var flipId by remember { mutableStateOf(0) }
     var settling by remember { mutableStateOf(false) }
     var size by remember { mutableStateOf(IntSize.Zero) }
@@ -191,7 +188,6 @@ fun PageFlipContainer(
 
     fun commitFlip(dir: FlipDirection, reason: String, settleMs: Long? = null) {
         trace(ReaderTrace.Action.COMMIT, dir, reason, settleMs)
-        if (effectiveAnim == FlipAnimation.CURL) lastCommittedDirection = dir
         onCommitLatest(dir)
     }
 
@@ -253,7 +249,6 @@ fun PageFlipContainer(
                     touchX.floatValue = startTouchX + (target - startTouchX) * progress
                     // 斜卷向页边收平，让左上/左下两角的纸背在提交前都离开屏幕。
                     if (finishForward) touchY.floatValue = startTouchY + (endTouchY - startTouchY) * progress
-                    // 位图未就绪时仍会画平移层，两条路径都要完成收尾。
                     offset.floatValue = startOffset + (targetOffset - startOffset) * progress
                 }
             } else {
@@ -585,17 +580,14 @@ fun PageFlipContainer(
             FlipAnimation.CURL -> CurlLayer(
                 selection = painted,
                 current = shownCurrent, prev = shownPrev, next = shownNext,
-                // heldPages 只有两页。预渲染跟随真实邻页，避免短暂的空槽淘汰仍可复用的位图。
-                request = CurlRequest(current, prev, next, layout, theme, density),
-                preferPrevious = lastCommittedDirection == FlipDirection.BACKWARD,
                 layout = layout, theme = theme, direction = direction,
-                offset = offset,
+                gesturesEnabled = gesturesEnabled,
                 touchX = touchX,
                 downX = downX,
                 touchY = touchY,
                 cornerBottom = cornerBottom,
                 pinTouchY = flatSwipe,
-                size = size, density = density,
+                size = size,
                 flipId = flipId, onTrace = { traceLatest.value(it) },
             )
         }
@@ -681,83 +673,48 @@ private fun CurlLayer(
     current: RenderablePage?,
     prev: RenderablePage?,
     next: RenderablePage?,
-    request: CurlRequest,
-    preferPrevious: Boolean,
     layout: LayoutSpec,
     theme: ReaderTheme,
     direction: FlipDirection?,
-    offset: MutableFloatState,
+    gesturesEnabled: Boolean,
     touchX: MutableFloatState,
     downX: Float,
     touchY: MutableFloatState,
     cornerBottom: Boolean,
     pinTouchY: Boolean,
     size: IntSize,
-    density: androidx.compose.ui.unit.Density,
     flipId: Int,
     onTrace: (ReaderTrace) -> Unit,
     selection: TextSelection? = null,
 ) {
-    // 闲时也预渲，但放到 Default：主线程不再被 remember { renderPageBitmap } 卡住。
-    // 位图是不可变 ARGB（见 renderPageBitmap）。哪一页的旧图还对得上就原样留用，
-    // 换下来的旧图延后 recycle，避免正画着的那一帧被回收。
-    var bitmaps by remember { mutableStateOf<CurlBitmaps?>(null) }
-    DisposableEffect(Unit) {
-        onDispose { bitmaps?.recycleAll() }
-    }
-    // 一条常驻的渲染循环，最新的请求说了算。
-    //
-    // 从前是 LaunchedEffect(页, 版式, 纸张) —— 每变一次就起一轮，而每轮都在 NonCancellable 里烤满三张：
-    // 被取代的那轮照样跑完，只是交不出去。拖进度条、拖自定义纸色时一秒几十次变化，Default 上就堆着
-    // 几十轮全屏 ARGB（一张 10~20MB）并行在烤，内存冲高、真正要的那一轮反而排在最后。
-    // 现在同一时刻只烤一轮；烤的时候来的请求 conflate 成最新的一个，烤完再接着烤它，中间的全部跳过。
-    //
-    // 正在烤的那一轮仍然 NonCancellable：渲染本身没有挂起点，取消也停不下来，取消只会让 withContext
-    // 把结果扔掉 —— 新渲出来的位图就没人 recycle 了。烤完总能拿到结果，要么交出去、要么回收。
-    val latestRequest = rememberUpdatedState(request)
-    val latestPreferPrevious = rememberUpdatedState(preferPrevious)
-    LaunchedEffect(Unit) {
-        suspend fun renderAndPublish(req: CurlRequest, previousOnly: Boolean = false) {
-            val old = bitmaps
-            val produced = withContext(Dispatchers.Default + NonCancellable) {
-                renderCurlBitmaps(old, req, previousOnly)
-            }
-            if (produced === old) return
-            if (!isActive) {
-                // 没交出去：只回收相对 old 新渲的那几张，共用槽不能动
-                produced.recycleFresh(old)
-                return
-            }
-            bitmaps = produced
-            // 回收宽限期不阻塞下一轮位图渲染。之后的请求只会复用 produced 里仍持有的槽。
-            if (old != null) launch(start = CoroutineStart.UNDISPATCHED) {
-                withContext(NonCancellable) {
-                    delay(32)
-                    old.recycleUnused(produced)
-                }
-            }
-        }
-        snapshotFlow { latestRequest.value }
-            .distinctUntilChanged { a, b -> a.sameContent(b) }
-            .conflate()
-            .collect { req ->
-                val reusable = bitmaps?.takeIf { it.matchesStyle(req) }
-                fun missing(page: RenderablePage?) = page != null && reusable?.bitmapFor(page.curlKey()) == null
-                // 后翻卷起的是上一页。多张待生成时，先交付上一页，让下一刀能直接用。
-                if (latestPreferPrevious.value && missing(req.prev) && (missing(req.current) || missing(req.next))) {
-                    renderAndPublish(req, previousOnly = true)
-                    if (!isActive) return@collect
-                }
-                renderAndPublish(req)
-            }
-    }
-    if (size.width <= 1 || size.height <= 1) {
+    // 设置面板和选区遮住手势时，只用静态正文预览。
+    if (size.width <= 1 || size.height <= 1 || (!gesturesEnabled && direction == null)) {
         PageCanvas(current, layout, theme, selection = selection)
         return
     }
+    // 跨手势复用路径和阴影。
     val renderer = remember(size) { CurlRenderer(size.width.toFloat(), size.height.toFloat()) }
-
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    // 同一页在当前页和邻页之间挪动时也能复用记录。离开这个范围就由 Compose 释放。
+    val pages = listOfNotNull(current, prev, next).associateBy { it.curlKey() }
+    val recordings = pages.mapValues { (pageKey, page) ->
+        key(pageKey, layout, theme, size, density, layoutDirection) {
+            val layer = rememberGraphicsLayer()
+            remember(layer) {
+                CurlPageRecording(layer) {
+                    layer.record(density, layoutDirection, size) { drawCurlPage(page, layout, theme) }
+                }
+            }
+        }
+    }
     if (direction == null) {
+        LaunchedEffect(recordings) {
+            // 使用普通绘制记录。空闲时每帧至多准备一页，纸背的离屏纹理只在翻页时创建。
+            for (recording in recordings.values) {
+                if (!recording.isPrepared) withFrameNanos { recording.prepare() }
+            }
+        }
         PageCanvas(current, layout, theme, selection = selection)
         return
     }
@@ -775,80 +732,81 @@ private fun CurlLayer(
     if (pendingPage != null) {
         LaunchedEffect(flipId, pendingPage) {
             onTrace(
-                ReaderTrace(ReaderTrace.Action.RENDER_SELECTED, direction, flipId,
-                    ReaderTrace.Render.CURL_PENDING_PAGE, pendingPage, curlGrip = grip),
+                ReaderTrace(
+                    ReaderTrace.Action.RENDER_SELECTED, direction, flipId,
+                    ReaderTrace.Render.CURL_PENDING_PAGE, pendingPage, curlGrip = grip,
+                ),
             )
         }
         PageCanvas(current, layout, theme, selection = selection)
         return
     }
-    // 连翻后可直接找上一轮相同内容的图，不必等后台把位图挪到新的槽位。
-    val matching = bitmaps?.takeIf { it.matchesStyle(request) }
-    val frontBitmap = frontPage?.let { matching?.bitmapFor(it.curlKey()) }
-    val under = underPage?.let { matching?.bitmapFor(it.curlKey()) }
-    val startedWithFront = remember(flipId) { frontBitmap != null }
-    val front = frontBitmap.takeIf { startedWithFront }
-    // 后翻的卷曲页是上一页。连翻时分页通常已就绪，位图却要等上一次提交后才开始生成。
-    // 起手缺位图时直接在卷页可见区画正文，且这一刀保持直接绘制，避免位图就绪后换绘制方式。
-    val liveFront = frontPage.takeIf { direction == FlipDirection.BACKWARD && front == null }
-    val render = when {
-        liveFront != null -> ReaderTrace.Render.CURL_LIVE_FRONT
-        front == null -> ReaderTrace.Render.SLIDE
-        under == null -> ReaderTrace.Render.CURL_LIVE_UNDER
-        else -> ReaderTrace.Render.CURL_BITMAPS
-    }
-    val reason = when (render) {
-        ReaderTrace.Render.SLIDE, ReaderTrace.Render.CURL_LIVE_FRONT -> when {
-            startedWithFront -> "front_bitmap_invalidated"
-            else -> "front_bitmap_not_ready_at_start"
-        }
-        ReaderTrace.Render.CURL_LIVE_UNDER -> "under_bitmap_not_ready"
-        else -> null
-    }
-    LaunchedEffect(flipId, render, reason) {
-        onTrace(ReaderTrace(ReaderTrace.Action.RENDER_SELECTED, direction, flipId, render, reason, curlGrip = grip))
-    }
-    if (render == ReaderTrace.Render.SLIDE) {
-        SlideLayers(
-            selection, current, prev, next, layout, theme, direction, offset, size.width.toFloat(),
+    val front = checkNotNull(frontPage)
+    val under = checkNotNull(underPage)
+    val frontRecording = recordings.getValue(front.curlKey())
+    val underRecording = recordings.getValue(under.curlKey())
+    LaunchedEffect(flipId) {
+        onTrace(
+            ReaderTrace(ReaderTrace.Action.RENDER_SELECTED, direction, flipId, ReaderTrace.Render.CURL_LAYERS, curlGrip = grip),
         )
-        return
     }
-    Spacer(
-        Modifier.fillMaxSize().drawBehind {
-            val tx = if (direction == FlipDirection.BACKWARD) {
-                touchX.floatValue - downX
-            } else {
-                touchX.floatValue
+    val drawing = remember(renderer, frontRecording, underRecording, direction, downX, cornerBottom, touchX, touchY) {
+        Modifier.drawWithCache {
+            // 连翻时空闲帧还没准备好邻页，在起手时补录这一页。
+            val frontLayer = frontRecording.prepare()
+            val underLayer = underRecording.prepare()
+            val backLayer = obtainGraphicsLayer().apply {
+                // 纸背复用正面的绘制记录，整组应用淡墨透明度。镜像和裁剪在外层随触点变化。
+                compositingStrategy = CompositingStrategy.Offscreen
+                alpha = CURL_BACK_INK_ALPHA / 255f
+                record { drawLayer(frontLayer) }
             }
-            // 底页不参与卷曲变形，位图未完成时可在露出的区域画真实页面。
-            val drawLiveUnder: (() -> Unit)? = if (under == null && underPage != null) {
-                { drawPage(underPage, layout, theme) }
-            } else null
-            val drawLiveFront: (() -> Unit)? = liveFront?.let { page -> { drawPage(page, layout, theme) } }
-            drawIntoCanvas { canvas ->
-                renderer.draw(
-                    canvas.nativeCanvas,
-                    front,
-                    under,
-                    tx, touchY.floatValue, cornerBottom,
-                    paperColor = theme.background.toInt(),
-                    drawLiveUnder = drawLiveUnder,
-                    drawLiveFront = drawLiveFront,
-                    back = frontBitmap,
-                )
+            onDrawBehind {
+                val tx = if (direction == FlipDirection.BACKWARD) touchX.floatValue - downX else touchX.floatValue
+                drawIntoCanvas { canvas ->
+                    val native = canvas.nativeCanvas
+                    val hardware = native.isHardwareAccelerated
+                    renderer.draw(
+                        native, tx, touchY.floatValue, cornerBottom,
+                        paperColor = theme.background.toInt(),
+                        drawFront = { if (hardware) drawLayer(frontLayer) else drawCurlPage(front, layout, theme) },
+                        drawUnder = { if (hardware) drawLayer(underLayer) else drawCurlPage(under, layout, theme) },
+                        drawBack = if (hardware) ({ drawLayer(backLayer) }) else null,
+                    )
+                }
             }
         }
-    )
+    }
+    Spacer(Modifier.fillMaxSize().then(drawing))
+}
+
+private class CurlPageRecording(
+    private val layer: GraphicsLayer,
+    private val record: () -> Unit,
+) {
+    var isPrepared = false
+        private set
+
+    fun prepare(): GraphicsLayer {
+        if (!isPrepared) {
+            record()
+            isPrepared = true
+        }
+        return layer
+    }
+}
+
+private fun DrawScope.drawCurlPage(page: RenderablePage, layout: LayoutSpec, theme: ReaderTheme) {
+    // 渲染器已铺纸色。透明的正文层合成到同一纸色，淡墨和插图保留原有透明度。
+    if (Color(theme.background).alpha == 1f) drawPageContent(page, layout, theme) else drawPage(page, layout, theme)
 }
 
 /**
- * 一张卷页位图画的是哪一页。
+ * 一张卷页绘制记录对应的页面内容。
  *
  * 光比 [PageSpec] 不够：改了净化规则后重排，同一页的 spec 可能一模一样（行数、偏移都没变），字却换过了。
  * 那时 measured 一定是新的一份（每次分页都新建），所以再按引用比一次 measured。
- * 同一份分页结果里的页共用同一个 measured，翻页挪槽时照样认得出来。
- * 图片异步解码后 spec 和 measured 不变，必须同时比较 images，避免复用带占位框的旧快照。
+ * 图片异步解码后 spec 和 measured 不变，必须同时比较 images，避免复用带占位框的旧绘制记录。
  */
 internal class CurlPageKey(
     val spec: PageSpec,
@@ -864,114 +822,3 @@ internal class CurlPageKey(
 }
 
 private fun RenderablePage.curlKey() = CurlPageKey(spec, measured, images, failedImages)
-
-private fun RenderablePage?.matches(key: CurlPageKey?): Boolean =
-    if (this == null) key == null else key == curlKey()
-
-/** 渲染循环的一份输入。页面对象每次出页都是新建的，比较时按 [CurlPageKey] 比，不按引用 */
-private class CurlRequest(
-    val current: RenderablePage?,
-    val prev: RenderablePage?,
-    val next: RenderablePage?,
-    val layout: LayoutSpec,
-    val theme: ReaderTheme,
-    val density: androidx.compose.ui.unit.Density,
-) {
-    fun sameContent(other: CurlRequest): Boolean =
-        layout == other.layout && theme == other.theme && density == other.density &&
-            current.matches(other.current?.curlKey()) &&
-            prev.matches(other.prev?.curlKey()) &&
-            next.matches(other.next?.curlKey())
-}
-
-/**
- * 能留用就留用：三页里哪一页的旧图还对得上（前翻后的 prev←current、current←next，
- * 拖进度条时没动的邻页……），就直接搬过来，只渲真正新出现的那几页。
- * 版式、纸张、密度变了则一张都用不上 —— 字的位置、颜色、像素全不一样。
- * 什么都没变时原样返回 [old]，调用方据此跳过提交。
- */
-private fun renderCurlBitmaps(old: CurlBitmaps?, req: CurlRequest, previousOnly: Boolean): CurlBitmaps {
-    val reusable = old?.takeIf { it.matchesStyle(req) }
-    if (reusable != null &&
-        req.current.matches(reusable.currentKey) &&
-        req.prev.matches(reusable.prevKey) &&
-        req.next.matches(reusable.nextKey)
-    ) {
-        return reusable
-    }
-    fun obtain(page: RenderablePage?, renderIfMissing: Boolean): android.graphics.Bitmap? {
-        if (page == null) return null
-        reusable?.bitmapFor(page.curlKey())?.let { return it }
-        if (!renderIfMissing) return null
-        return renderPageAndroidBitmap(page, req.layout, req.theme, req.density)
-    }
-    val current = obtain(req.current, renderIfMissing = !previousOnly)
-    val prev = obtain(req.prev, renderIfMissing = true)
-    val next = obtain(req.next, renderIfMissing = !previousOnly)
-    return CurlBitmaps(
-        current = current,
-        prev = prev,
-        next = next,
-        currentKey = req.current?.curlKey().takeIf { current != null },
-        prevKey = req.prev?.curlKey().takeIf { prev != null },
-        nextKey = req.next?.curlKey().takeIf { next != null },
-        layout = req.layout,
-        theme = req.theme,
-        density = req.density,
-    )
-}
-
-private fun renderPageAndroidBitmap(
-    page: RenderablePage?,
-    layout: LayoutSpec,
-    theme: ReaderTheme,
-    density: androidx.compose.ui.unit.Density,
-): android.graphics.Bitmap = renderPageBitmap(page, layout, theme, density).asAndroidBitmap()
-
-private fun recycleBitmap(bmp: android.graphics.Bitmap?) {
-    if (bmp != null && !bmp.isRecycled) bmp.recycle()
-}
-
-/**
- * CURL 用的三页。空闲时持有，手势开始零合成。位图直接是 Android Bitmap，draw 路径不再每帧 asAndroidBitmap。
- * 邻页没排好时那一层传 null，CurlRenderer 露纸色 —— 不再垫一张全屏空白位图（见 CurlRenderer.draw）。
- */
-private class CurlBitmaps(
-    val current: android.graphics.Bitmap?,
-    val prev: android.graphics.Bitmap?,
-    val next: android.graphics.Bitmap?,
-    val currentKey: CurlPageKey?,
-    val prevKey: CurlPageKey?,
-    val nextKey: CurlPageKey?,
-    val layout: LayoutSpec,
-    val theme: ReaderTheme,
-    val density: androidx.compose.ui.unit.Density,
-) {
-    fun bitmapFor(key: CurlPageKey): android.graphics.Bitmap? = when (key) {
-        currentKey -> current
-        prevKey -> prev
-        nextKey -> next
-        else -> null
-    }
-
-    fun matchesStyle(req: CurlRequest): Boolean =
-        layout == req.layout && theme == req.theme && density == req.density
-
-    fun recycleAll() {
-        recycleBitmap(current)
-        recycleBitmap(prev)
-        recycleBitmap(next)
-    }
-
-    fun recycleUnused(keep: CurlBitmaps) {
-        recycleFresh(keep)
-    }
-
-    /** 回收 [this] 里有、[keep] 里没有的位图 */
-    fun recycleFresh(keep: CurlBitmaps?) {
-        val live = keep?.let { setOfNotNull(it.current, it.prev, it.next) } ?: emptySet()
-        listOfNotNull(current, prev, next).distinct().forEach { bmp ->
-            if (bmp !in live) recycleBitmap(bmp)
-        }
-    }
-}

@@ -2,15 +2,11 @@ package com.radium.inkwell.data.repo
 
 import android.app.DownloadManager
 import android.content.Context
-import android.os.ParcelFileDescriptor
+import android.os.RemoteException
 import android.util.AtomicFile
-import dev.ffmpegkit.llama.Llama
-import dev.ffmpegkit.llama.LlamaConfig
-import dev.ffmpegkit.llama.LlamaException
-import dev.ffmpegkit.llama.LlamaModel
+import androidx.activity.ComponentActivity
+import com.radium.inkwell.translation.TranslationEngineContract as Engine
 import java.io.File
-import java.io.FileInputStream
-import java.io.IOException
 import java.security.MessageDigest
 import java.text.BreakIterator
 import java.util.Locale
@@ -40,12 +36,14 @@ internal data class TranslationRequest(
 
 internal const val MAX_TRANSLATION_CHUNK_LENGTH = 320
 
-internal class ReaderTranslator(context: Context) {
+internal class ReaderTranslator(context: Context, activity: ComponentActivity? = context as? ComponentActivity) {
     private val app = context.applicationContext
     private val downloads = TranslationModelDownloads(app)
     private val preferences = app.getSharedPreferences("reader_translation", Context.MODE_PRIVATE)
     private val cacheDir = File(app.cacheDir, "reader-translations")
-    private var loaded: Pair<InstalledTranslationModel, LlamaModel>? = null
+    private val engine = TranslationEngineClient(app, activity)
+
+    suspend fun engineStatus() = withContext(Dispatchers.IO) { engine.enginePackage.status() }
 
     val preferredModel: TranslationModel?
         get() = TranslationModel.entries.find { it.name == preferences.getString("model", null) }
@@ -74,20 +72,29 @@ internal class ReaderTranslator(context: Context) {
         readCache(cached)?.let { return@withContext it }
         nativeLock.withLock {
             readCache(cached)?.let { return@withLock it }
-            val model = load(request.model)
+            val remote = engine.connect()
+            val descriptor = try {
+                downloads.openFile(request.model.downloadId)
+            } catch (_: Exception) {
+                error("模型文件无法读取，请在「翻译模型」中检查下载")
+            }
             val translated = mutableListOf<String>()
-            for (part in translationChunks(request.text)) {
-                coroutineContext.ensureActive()
-                val limit = (part.length * 3 + 96).coerceIn(160, 1_152)
-                val response = Llama.complete(
-                    model,
-                    prompt = translationPrompt(request.model.model, request.language, part),
-                    maxTokens = limit,
-                )
-                val text = response.text.trim()
-                val translation = if (text.startsWith("<think>")) text.substringAfter("</think>", "").trim() else text
-                check(translation.isNotEmpty() && response.tokensGenerated < limit) { "这段译文未完整生成，请重试或切换模型" }
-                translated += translation
+            descriptor.use {
+                for (part in translationChunks(request.text)) {
+                    coroutineContext.ensureActive()
+                    val limit = (part.length * 3 + 96).coerceIn(160, Engine.MAX_OUTPUT_TOKENS)
+                    val response = try {
+                        remote.translate(it, request.model.downloadId, translationPrompt(request.model.model, request.language, part), limit)
+                    } catch (_: RemoteException) {
+                        withContext(NonCancellable) { engine.close() }
+                        error("翻译引擎连接已断开，请重试")
+                    }
+                    response.getString(Engine.ERROR)?.let(::error)
+                    val text = response.getString(Engine.TEXT).orEmpty().trim()
+                    val translation = if (text.startsWith("<think>")) text.substringAfter("</think>", "").trim() else text
+                    check(translation.isNotEmpty() && response.getInt(Engine.TOKENS) < limit) { "这段译文未完整生成，请重试或切换模型" }
+                    translated += translation
+                }
             }
             val result = translated.joinToString("\n\n")
             coroutineContext.ensureActive()
@@ -100,64 +107,7 @@ internal class ReaderTranslator(context: Context) {
         requests.mapNotNull { request -> readCache(cacheFile(request))?.let { request to it } }.toMap()
     }
 
-    private suspend fun load(file: InstalledTranslationModel): LlamaModel {
-        loaded?.takeIf { it.first == file }?.let { return it.second }
-        loaded?.second?.let(Llama::releaseModel)
-        loaded = null
-        val descriptor = try {
-            downloads.openFile(file.downloadId)
-        } catch (_: Exception) {
-            error("模型文件无法读取，请在「翻译模型」中检查下载")
-        }
-        // 推理库打开此进程持有的下载文件描述符。保留描述符到 mmap 完成，避免额外复制权重。
-        descriptor.use {
-            val path = "/proc/self/fd/${it.fd}"
-            val readable = runCatching { FileInputStream(path).close() }.isSuccess
-            val stagedFile = if (readable) null else stageModel(it)
-            try {
-                return withContext(NonCancellable) {
-                    Llama.loadModel(
-                        stagedFile?.path ?: path,
-                        LlamaConfig(contextSize = 2_048, threads = 3, temperature = 0f),
-                    ).also { model -> loaded = file to model }
-                }
-            } catch (_: LlamaException.ModelLoadFailed) {
-                error("当前设备无法载入 ${file.model.title}，请切换模型")
-            } finally {
-                stagedFile?.delete()
-            }
-        }
-    }
-
-    private suspend fun stageModel(descriptor: ParcelFileDescriptor): File {
-        val file = File.createTempFile("translation-model-", ".gguf", app.cacheDir)
-        try {
-            // 部分系统允许文件描述符读取，但限制以 /proc/self/fd 重新打开同一文件。
-            ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(descriptor.fileDescriptor)).use { input ->
-                file.outputStream().use { output ->
-                    val buffer = ByteArray(256 * 1024)
-                    while (true) {
-                        kotlin.coroutines.coroutineContext.ensureActive()
-                        val count = input.read(buffer)
-                        if (count == -1) break
-                        output.write(buffer, 0, count)
-                    }
-                }
-            }
-            return file
-        } catch (error: Throwable) {
-            file.delete()
-            if (error is IOException) error("无法读取模型或临时空间不足，请检查存储空间")
-            throw error
-        }
-    }
-
-    suspend fun close() = withContext(Dispatchers.IO) {
-        nativeLock.withLock {
-            loaded?.second?.let(Llama::releaseModel)
-            loaded = null
-        }
-    }
+    suspend fun close() = nativeLock.withLock { engine.close() }
 
     private fun cacheKey(request: TranslationRequest): String {
         val key = "1\n${request.model.model.fileName}\n${request.language.name}\n${request.text}"

@@ -180,6 +180,7 @@ internal fun ReaderSelectionTranslationCard(
                             }
                             canExpand -> AppTextButton("展开译文", { onExpand(true) }, contentPadding = buttonPadding, contentColor = actionColor)
                             result is TranslationResult.Failed -> AppTextButton("重试", { session.retry(source) }, contentPadding = buttonPadding, contentColor = actionColor)
+                            session.canInstallEngine -> TranslationEngineInstallAction(contentPadding = buttonPadding, contentColor = actionColor)
                             session.model == null && session.canOpenModels -> AppTextButton("打开翻译模型", onOpenModels, contentPadding = buttonPadding, contentColor = actionColor)
                         }
                     }

@@ -653,7 +653,7 @@ fun ReaderScreen(
                         }
                     }
                 }
-                bilingual && pageUi.page != null -> ReaderThemeScope(session.settings.theme) {
+                bilingual && pageUi.page != null && readerTranslation != null -> ReaderThemeScope(session.settings.theme) {
                     val acceptsBodyGestures = !pageUi.loading && !menuSheetOpen && !showTextSearch && !translationModal &&
                         !overlay.readerSheetOpen && overlay.sourceCandidates == null
                     ReaderBilingualPage(
@@ -1046,7 +1046,7 @@ fun ReaderScreen(
         }
 
         translationSelection?.let { text ->
-            if (layout != null) {
+            if (layout != null && readerTranslation != null) {
                 ReaderSelectionTranslationCard(
                     source = text,
                     handles = selectionHandles,
@@ -1071,7 +1071,7 @@ fun ReaderScreen(
                 )
             }
         }
-        if (translationModal) {
+        if (translationModal && readerTranslation != null) {
             ReaderTranslationSettingsSheet(
                 session = readerTranslation,
                 layout = translationLayout.takeUnless { showSelectionTranslationSettings },

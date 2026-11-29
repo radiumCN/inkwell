@@ -1,7 +1,7 @@
 package com.radium.inkwell.ui.reader
 
-import android.os.Build
-import android.os.Process
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -20,8 +20,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.radium.inkwell.data.repo.InstalledTranslationModel
 import com.radium.inkwell.data.repo.ReaderTranslator
+import com.radium.inkwell.data.repo.TranslationEngineInstaller
+import com.radium.inkwell.data.repo.TranslationEngineStatus
 import com.radium.inkwell.data.repo.TranslationLanguage
 import com.radium.inkwell.data.repo.TranslationRequest
 import com.radium.inkwell.ui.components.AppBottomSheet
@@ -42,6 +45,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
+import org.koin.compose.koinInject
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -52,10 +56,15 @@ internal enum class ReaderTranslationLayout(val label: String, val summary: Stri
 }
 
 @Composable
-internal fun rememberReaderTranslation(enabled: Boolean, current: List<String>, ahead: List<String>): ReaderTranslationSession {
+internal fun rememberReaderTranslation(enabled: Boolean, current: List<String>, ahead: List<String>): ReaderTranslationSession? {
     val context = LocalContext.current
+    val activity = LocalActivity.current as? ComponentActivity
+    // 纯原文阅读时不读取翻译设置、不创建会话。首次打开翻译之后才保留这个入口的生命周期。
+    val lazyTranslator = remember(context, activity) { lazy { ReaderTranslator(context, activity) } }
+    if (!enabled && !lazyTranslator.isInitialized()) return null
+    val translator = lazyTranslator.value
+    val installer = koinInject<TranslationEngineInstaller>()
     val scope = rememberCoroutineScope()
-    val translator = remember(context) { ReaderTranslator(context) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val state by lifecycle.currentStateFlow.collectAsState()
     val foreground = state.isAtLeast(Lifecycle.State.STARTED)
@@ -71,8 +80,11 @@ internal fun rememberReaderTranslation(enabled: Boolean, current: List<String>, 
     LaunchedEffect(session, foreground) {
         if (active) {
             try {
-                session.loadModels()
-                awaitCancellation()
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    session.loadModels()
+                    if (session.hasEngine) installer.clearInstalledDownload()
+                    awaitCancellation()
+                }
             } finally {
                 session.pause()
             }
@@ -124,7 +136,8 @@ internal fun ReaderTranslationSettingsSheet(
 private fun TranslationModelStatus(session: ReaderTranslationSession, onOpenModels: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = cardMargin(), vertical = Dimens.gapM)) {
         Text(session.modelStatus(), style = MiuixTheme.textStyles.body1)
-        if (session.canOpenModels) AppTextButton("打开翻译模型", onClick = onOpenModels)
+        if (session.canInstallEngine) TranslationEngineInstallAction()
+        else if (session.canOpenModels) AppTextButton("打开翻译模型", onClick = onOpenModels)
     }
 }
 
@@ -159,9 +172,9 @@ internal fun TranslationResult?.message(): String = when (this) {
 
 @Stable
 internal class ReaderTranslationSession(private val translator: ReaderTranslator, private val scope: CoroutineScope) {
-    private val runtimeSupported = Process.is64Bit() && "arm64-v8a" in Build.SUPPORTED_ABIS
     private val tasks = mutableMapOf<TranslationRequest, Deferred<TranslationResult>>()
     private val results = mutableStateMapOf<TranslationRequest, TranslationResult>()
+    private var engineStatus by mutableStateOf<TranslationEngineStatus?>(null)
     var models by mutableStateOf<List<InstalledTranslationModel>?>(null)
         private set
     var model by mutableStateOf<InstalledTranslationModel?>(null)
@@ -171,16 +184,25 @@ internal class ReaderTranslationSession(private val translator: ReaderTranslator
     var retryCount by mutableIntStateOf(0)
         private set
 
-    val canOpenModels: Boolean get() = runtimeSupported && models != null
+    val canInstallEngine: Boolean get() = engineStatus?.canInstall == true
+    val hasEngine: Boolean get() = engineStatus == TranslationEngineStatus.READY
+    val canOpenModels: Boolean get() = hasEngine && models != null
 
     fun modelStatus(): String = when {
-        !runtimeSupported -> "端侧翻译需要 ARM64 设备"
+        engineStatus == null -> "正在检查翻译引擎…"
+        engineStatus != TranslationEngineStatus.READY -> checkNotNull(engineStatus).message
         models == null -> "正在查找已下载的模型…"
         else -> "请先下载一个兼容的端侧模型"
     }
 
     suspend fun loadModels() {
-        if (!runtimeSupported) return
+        val status = translator.engineStatus()
+        engineStatus = status
+        if (status != TranslationEngineStatus.READY) {
+            model = null
+            models = null
+            return
+        }
         val available = try {
             translator.installedModels()
         } catch (error: CancellationException) {
