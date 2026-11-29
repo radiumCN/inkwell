@@ -1,5 +1,8 @@
 package com.radium.inkwell.data.repo
 
+import com.radium.inkwell.core.source.BookSourceRule
+import com.radium.inkwell.core.source.ContentRuleSet
+import com.radium.inkwell.core.source.TocRuleSet
 import com.radium.inkwell.data.db.dao.BookSourceDao
 import com.radium.inkwell.data.db.dao.BookSourceHitDao
 import com.radium.inkwell.data.db.entity.BookSourceEntity
@@ -17,6 +20,38 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class BookSourceImportTest {
+
+    @Test
+    fun `startup preparation warms current rows without writing source data`() = runTest {
+        val dao = FakeDao()
+        val repo = BookSourceRepository(dao, FakeHitDao())
+        val rule = BookSourceRule(
+            "https://example.invalid#existing",
+            ruleToc = TocRuleSet("a.chapter", "text", "href"),
+            ruleContent = ContentRuleSet("main@html"),
+        )
+        val existing = BookSourceEntity(
+            id = rule.id, name = "测试书源", json = rule.toJson(), updatedAt = 42, groupName = "我的分组",
+        )
+        val deleted = existing.copy(id = "https://example.invalid#deleted", deleted = true)
+        dao.store[existing.id] = existing
+        dao.store[deleted.id] = deleted
+
+        repo.prepareExistingNativeRules()
+        val cached = repo.getEnabledRules().single()
+        assertEquals(rule.id, cached.id)
+        val initialInfo = repo.ruleInfoFor(listOf(existing.id to existing.updatedAt)).getValue(existing.id)
+        assertEquals(true, initialInfo.usesNativeRules)
+        assertEquals(1, dao.getByIdCalls)
+        assertEquals(mapOf(existing.id to existing, deleted.id to deleted), dao.store)
+        assertEquals(0, dao.upsertAllCalls + dao.singleUpsertCalls)
+
+        val updatedRule = rule.copy(ruleContent = ContentRuleSet("@js:result"))
+        dao.store[existing.id] = existing.copy(json = updatedRule.toJson(), updatedAt = 43)
+        assertEquals(updatedRule, repo.getEnabledRules().single())
+        val updatedInfo = repo.ruleInfoFor(listOf(existing.id to 43L)).getValue(existing.id)
+        assertEquals(false, updatedInfo.usesNativeRules)
+    }
 
     /** 内存版 DAO：记录 upsertAll 被调用的次数，验证单事务批量写 */
     private class FakeDao : BookSourceDao {
@@ -526,8 +561,8 @@ class BookSourceImportTest {
         )
         repo.addCreated(created("https://x.com"))
         val items = dao.store.values.map { it.id to it.updatedAt }
-        val searchless = repo.searchlessIds(items)
-        assertEquals(setOf("https://e.com"), searchless.exploreOnly)
-        assertEquals(setOf("https://x.com"), searchless.urlOnly)
+        val info = repo.ruleInfoFor(items)
+        assertEquals(BookSourceRepository.SearchKind.EXPLORE_ONLY, info.getValue("https://e.com").searchKind)
+        assertEquals(BookSourceRepository.SearchKind.URL_ONLY, info.getValue("https://x.com").searchKind)
     }
 }

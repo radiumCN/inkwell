@@ -40,6 +40,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.data.db.entity.BookSourceListItem
 import com.radium.inkwell.data.db.entity.CheckStatus
 import com.radium.inkwell.data.repo.BookSourceRepository
+import com.radium.inkwell.data.repo.BookSourceRepository.SearchKind
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppDropdownMenu
 import com.radium.inkwell.ui.components.AppIconButton
@@ -102,7 +103,7 @@ fun SourceManageScreen(
     val sources by viewModel.sources.collectAsStateWithLifecycle()
     val sourcesLoaded by viewModel.sourcesLoaded.collectAsStateWithLifecycle()
     val visible by viewModel.visibleSources.collectAsStateWithLifecycle()
-    val searchless by viewModel.searchless.collectAsStateWithLifecycle()
+    val ruleInfo by viewModel.ruleInfo.collectAsStateWithLifecycle()
     val selected by viewModel.selected.collectAsStateWithLifecycle()
     val checkProgress by viewModel.checkProgress.collectAsStateWithLifecycle()
     val query by viewModel.query.collectAsStateWithLifecycle()
@@ -285,6 +286,8 @@ fun SourceManageScreen(
                 },
                 modifier = Modifier.padding(padding),
             )
+        } else if (filter.needsRuleInfo && ruleInfo == null) {
+            LoadingState(Modifier.padding(padding), label = "正在读取来源规则…")
         } else {
             // 搜不到 / 筛完是空的：从前就是一个空的列表，一片空白，也没有退出这个筛选的出口
             // （「失效」筛选下把失效源删完就是这样）。只在真的筛了的时候说 —— 没筛却是空的只可能是还没算完
@@ -319,13 +322,15 @@ fun SourceManageScreen(
                 // 一张卡装下整个列表（HyperOS 的灰底白卡），行与行之间不留缝
                 itemsIndexed(visible, key = { _, it -> it.id }) { index, source ->
                     val progress = checkProgress
+                    val info = ruleInfo?.get(source.id)?.takeIf { it.updatedAt == source.updatedAt }
                     SourceListRow(
                         source = source,
-                        tag = when (source.id) {
-                            in searchless.exploreOnly -> "仅发现"
-                            in searchless.urlOnly -> "无搜索"
+                        tag = when (info?.searchKind) {
+                            SearchKind.EXPLORE_ONLY -> "仅发现"
+                            SearchKind.URL_ONLY -> "无搜索"
                             else -> null
                         },
+                        usesNativeRules = info?.usesNativeRules,
                         checkState = when {
                             progress == null -> RowCheck.IDLE
                             source.id in progress.running -> RowCheck.RUNNING
@@ -654,6 +659,7 @@ private fun SourceListRow(
     source: BookSourceListItem,
     /** 没有搜索规则的源挂在标题后的标签：「仅发现」「无搜索」；能搜索的为 null */
     tag: String?,
+    usesNativeRules: Boolean?,
     checkState: RowCheck,
     selected: Boolean,
     selectionMode: Boolean,
@@ -688,12 +694,21 @@ private fun SourceListRow(
     }
     val supporting: @Composable () -> Unit = {
         Column {
-            Text(
-                remember(source.id, query, accent) { highlightMatches(source.id, query, accent) },
-                style = ContentListDefaults.supportingStyle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    remember(source.id, query, accent) { highlightMatches(source.id, query, accent) },
+                    style = ContentListDefaults.supportingStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (usesNativeRules != null) {
+                    InlineTag(
+                        text = if (usesNativeRules) SourceFilter.NATIVE.label else SourceFilter.LEGADO.label,
+                        neutral = true,
+                    )
+                }
+            }
             // 没有搜索规则的源一步都没校验（库里只记了一句「不校验搜索」）：不写状态，标题后的标签已经说清了。
             // 从前它们和「可用」一样打蓝勾，十几个字每个这类源重复一遍
             CheckStatusLine(

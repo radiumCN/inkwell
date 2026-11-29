@@ -10,11 +10,14 @@ import com.radium.inkwell.util.MAX_SOURCE_IMPORT_BYTES
 import com.radium.inkwell.util.readImportText
 import kotlinx.coroutines.flow.mapLatest
 import com.radium.inkwell.data.repo.BookSourceRepository
+import com.radium.inkwell.data.repo.BookSourceRepository.SearchKind
+import com.radium.inkwell.data.repo.BookSourceRepository.SourceRuleInfo
 import com.radium.inkwell.ui.components.MessageBus
 import com.radium.inkwell.ui.components.splitGroups
 import com.radium.inkwell.ui.components.writeExportFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,11 +66,15 @@ data class CheckOptions(
 
 enum class SourceFilter(val label: String) {
     ALL("全部"),
+    NATIVE("原生规则"),
+    LEGADO("Legado"),
     ENABLED("已启用"),
     DISABLED("已禁用"),
     FAILED("失效"),
     UNCHECKED("未校验"),
-    EXPLORE_ONLY("仅发现页"),
+    EXPLORE_ONLY("仅发现页");
+
+    val needsRuleInfo: Boolean get() = this == EXPLORE_ONLY || this == NATIVE || this == LEGADO
 }
 
 enum class SourceSort(val label: String) {
@@ -304,26 +311,20 @@ class SourceManageViewModel(
     }
 
     /**
-     * 无搜索规则的书源 id（仅发现页可用的、只能按网址加书的）。
-     * 规则按 id **逐条**取 —— 不能再对列表里的 json 字段做 map（列表投影已不含 json）。
-     *
-     * 只在书源集合或规则本身变了（id / updatedAt）才重算：校验时每个源 saveCheck 一次都会让
-     * 列表流重发，从前每发一次就把几百条规则重新解码一遍。
-     * 重算也只重取 updatedAt 变了的那几条（[BookSourceRepository.searchlessIds]）：启停、置顶、分组
-     * 都会动 updatedAt，从前拨一下开关就把几千份规则整表重解，IO 上跑好几秒，期间「仅发现页」筛选是空的。
-     * 必须声明在 [visibleSources] 之前 —— 它是后者 combine 的一路输入，构造期就要取到。
+     * 来源的搜索能力和规则类型。按 id 逐条读取，只在来源集合或 updatedAt 变化时刷新，
+     * 避免校验结果写回时重复解码。null 表示首次读取还在进行。
      */
-    val searchless: StateFlow<BookSourceRepository.SearchlessIds> = sourceRepo.sources
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal val ruleInfo: StateFlow<Map<String, SourceRuleInfo>?> = sourceRepo.sources
         .map { list -> list.map { it.id to it.updatedAt } }
         .distinctUntilChanged()
-        .mapLatest { list -> sourceRepo.searchlessIds(list) }
+        .mapLatest { list -> sourceRepo.ruleInfoFor(list) }
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookSourceRepository.SearchlessIds())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /**
      * 列表实际显示的书源：搜索 + 筛选 + 分组 + 排序。
-     * [searchless] 也是一路输入：从前只在筛选时读它的当前值，「仅发现页」在它算完之前点下去
-     * （或导入之后）列表就一直是空的 / 旧的，直到别的条件变一下。
+     * [ruleInfo] 加载完成后自动刷新依赖规则的筛选项。
      *
      * 整条在 Default 上算：几千个源每敲一个字就是上万次 contains 再排一次序，校验时每存一条结果又重来一遍，
      * 从前全压在主线程上。搜索词只对**过滤**防抖（输入框读的仍是 [query]，打字不受影响）；清空立刻生效。
@@ -333,7 +334,7 @@ class SourceManageViewModel(
         kotlinx.coroutines.flow.combine(
             sources,
             _query.debounce { if (it.isEmpty()) 0L else QUERY_DEBOUNCE_MS },
-            _filter, _sort, _group, searchless,
+            _filter, _sort, _group, ruleInfo,
         ) { args ->
             @Suppress("UNCHECKED_CAST")
             val list = args[0] as List<BookSourceListItem>
@@ -341,10 +342,11 @@ class SourceManageViewModel(
             val f = args[2] as SourceFilter
             val o = args[3] as SourceSort
             val g = args[4] as String?
-            val exploreOnly = (args[5] as BookSourceRepository.SearchlessIds).exploreOnly
+            @Suppress("UNCHECKED_CAST")
+            val info = args[5] as Map<String, SourceRuleInfo>?
             list.asSequence()
                 .filter { matchesQuery(it, q) }
-                .filter { matchesFilter(it, f, exploreOnly) }
+                .filter { matchesFilter(it, f, info?.get(it.id)?.takeIf { rule -> rule.updatedAt == it.updatedAt }) }
                 .filter { g == null || g in splitGroups(it.groupName) }
                 .sortedWith(sourceComparator(o))
                 .toList()
@@ -369,13 +371,15 @@ class SourceManageViewModel(
         return s.name.contains(k, true) || s.id.contains(k, true) || s.groupName.contains(k, true)
     }
 
-    private fun matchesFilter(s: BookSourceListItem, f: SourceFilter, exploreOnly: Set<String>): Boolean = when (f) {
+    private fun matchesFilter(s: BookSourceListItem, f: SourceFilter, info: SourceRuleInfo?): Boolean = when (f) {
         SourceFilter.ALL -> true
         SourceFilter.ENABLED -> s.enabled
         SourceFilter.DISABLED -> !s.enabled
         SourceFilter.FAILED -> s.checkStatus == CheckStatus.FAILED
         SourceFilter.UNCHECKED -> s.checkStatus == CheckStatus.UNCHECKED
-        SourceFilter.EXPLORE_ONLY -> s.id in exploreOnly
+        SourceFilter.EXPLORE_ONLY -> info?.searchKind == SearchKind.EXPLORE_ONLY
+        SourceFilter.NATIVE -> info?.usesNativeRules == true
+        SourceFilter.LEGADO -> info?.usesNativeRules == false
     }
 
     val failedCount: StateFlow<Int> = sources

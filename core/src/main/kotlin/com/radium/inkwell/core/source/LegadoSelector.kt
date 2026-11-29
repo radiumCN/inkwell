@@ -36,19 +36,60 @@ object LegadoSelector {
     fun strings(root: Element, rule: String): List<String> =
         combine(rule) { part -> extractPart(root, part) }
 
+    /** An already parsed HTML selection. Each step works on the previous step's match set. */
+    internal class Selection(
+        private val combine: Combine?,
+        private val branches: List<Branch>,
+    ) {
+        fun elements(root: Element): List<Element> = combineResults(combine, branches) { it.select(root) }
+        fun strings(root: Element): List<String> = combineResults(combine, branches) {
+            extract(it.select(root), checkNotNull(it.extractor))
+        }
+    }
+
+    internal class Branch(
+        private val steps: List<(Element) -> List<Element>>,
+        val extractor: String?,
+    ) {
+        fun select(root: Element): List<Element> =
+            steps.fold(listOf(root)) { current, step -> current.flatMap(step) }
+    }
+
+    internal fun compile(rule: String, list: Boolean): Selection? {
+        val op = firstTopLevelOp(rule)
+        val parts = if (op == null) listOf(rule.trim()) else splitTopLevel(rule, op.token)
+        val branches = parts.map { part ->
+            if (isCss(part)) {
+                val body = part.substring(5).trim()
+                val at = if (list) -1 else body.lastIndexOf('@')
+                val query = if (at < 0) body else body.substring(0, at).trim()
+                if (query.isNotEmpty() && evaluatorOf(query) === NEVER) return null
+                val extractor = if (list) null else if (at < 0) "text" else body.substring(at + 1)
+                Branch(listOf({ root -> cssSelect(root, query) }), extractor)
+            } else {
+                val segments = splitTopLevel(part, "@")
+                if (segments.isEmpty()) return null
+                val selectors = if (list) segments else segments.dropLast(1)
+                val steps = selectors.map { segment -> compileSegment(segment) ?: return null }
+                Branch(steps, if (list) null else segments.last())
+            }
+        }
+        return Selection(op, branches)
+    }
+
     // ---------- 组合 ----------
 
-    private enum class Combine { OR, AND, MIX }
+    internal enum class Combine(val token: String) { OR("||"), AND("&&"), MIX("%%") }
 
     private fun <T> combine(rule: String, eval: (String) -> List<T>): List<T> {
         val op = firstTopLevelOp(rule) ?: return eval(rule.trim())
-        val token = when (op) {
-            Combine.OR -> "||"
-            Combine.AND -> "&&"
-            Combine.MIX -> "%%"
-        }
+        return combineResults(op, splitTopLevel(rule, op.token), eval)
+    }
+
+    private fun <P, T> combineResults(op: Combine?, parts: List<P>, eval: (P) -> List<T>): List<T> {
+        if (op == null) return parts.firstOrNull()?.let(eval).orEmpty()
         val results = mutableListOf<List<T>>()
-        for (part in splitTopLevel(rule, token)) {
+        for (part in parts) {
             val r = eval(part)
             if (r.isEmpty()) continue
             results += r
@@ -144,6 +185,16 @@ object LegadoSelector {
         return index?.apply(base) ?: base
     }
 
+    private fun compileSegment(segment: String): ((Element) -> List<Element>)? {
+        val (selector, index) = splitIndex(segment)
+        val selection = elementSelection(selector)
+        if (selection is Elements.Css && evaluatorOf(selection.query) === NEVER) return null
+        return { root ->
+            val all = baseElements(root, selection)
+            index?.apply(all) ?: all
+        }
+    }
+
     /** 选择器无效时返回空集而不是抛错：书源里手写的 CSS 有的本就不合法，不该拖垮整条链路 */
     private fun cssSelect(el: Element, query: String): List<Element> =
         if (query.isEmpty()) listOf(el)
@@ -174,22 +225,39 @@ object LegadoSelector {
         override fun matches(root: Element, element: Element): Boolean = false
     }
 
-    private fun baseElements(el: Element, selector: String): List<Element> {
-        if (selector.isEmpty() || selector == "children") return el.children().toList()
+    private sealed interface Elements {
+        data object Children : Elements
+        data class Css(val query: String) : Elements
+        data class Tag(val name: String) : Elements
+        data class OwnText(val text: String) : Elements
+    }
+
+    private fun elementSelection(selector: String): Elements {
+        if (selector.isEmpty() || selector == "children") return Elements.Children
         val dot = selector.indexOf('.')
         val head = if (dot < 0) selector else selector.substring(0, dot)
         val name = if (dot < 0) "" else selector.substring(dot + 1).trim()
         return when {
             // class 名里的 `.` 与空格都表示「同时具有这些 class」
             head == "class" && name.isNotEmpty() ->
-                cssSelect(el, name.split(' ', '.').filter { it.isNotBlank() }.joinToString(".", prefix = "."))
-            head == "id" && name.isNotEmpty() -> cssSelect(el, "#$name")
+                Elements.Css(name.split(' ', '.').filter { it.isNotBlank() }.joinToString(".", prefix = "."))
+            head == "id" && name.isNotEmpty() -> Elements.Css("#$name")
             // 标签名里不会有点：`tag.div.bg-light-secondary` 同 Legado 只认 `div`（它按 `.` 切开只取第二段，后面不是数字就不当索引）。
             // 从前整串当标签名，一个都选不到 —— 瀚海书阁的书链全空、一本书都搜不到
-            head == "tag" && name.isNotEmpty() -> el.getElementsByTag(name.substringBefore('.')).toList()
-            head == "text" && name.isNotEmpty() -> el.getElementsContainingOwnText(name).toList()
-            else -> cssSelect(el, selector)
+            head == "tag" && name.isNotEmpty() -> Elements.Tag(name.substringBefore('.'))
+            head == "text" && name.isNotEmpty() -> Elements.OwnText(name)
+            else -> Elements.Css(selector)
         }
+    }
+
+    private fun baseElements(el: Element, selector: String): List<Element> =
+        baseElements(el, elementSelection(selector))
+
+    private fun baseElements(el: Element, selection: Elements): List<Element> = when (selection) {
+        Elements.Children -> el.children().toList()
+        is Elements.Css -> cssSelect(el, selection.query)
+        is Elements.Tag -> el.getElementsByTag(selection.name).toList()
+        is Elements.OwnText -> el.getElementsContainingOwnText(selection.text).toList()
     }
 
     // ---------- 索引 ----------

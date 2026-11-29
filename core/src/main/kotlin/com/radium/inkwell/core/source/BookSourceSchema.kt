@@ -4,6 +4,7 @@ import com.radium.inkwell.core.util.toHex
 import java.security.MessageDigest
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -141,7 +142,31 @@ data class BookSourceRule(
     val search: SearchRuleSet? get() = ruleSearch?.takeIf { !searchUrl.isNullOrBlank() }
 
     /** 发现页目录，从 exploreUrl 解析（`名称::地址` 多行 / JSON 数组）；动态(JS)地址得空列表 */
-    val explore: List<ExploreItem> by lazy(LazyThreadSafetyMode.PUBLICATION) { parseExplore(exploreUrl, enabledExplore) }
+    val explore: List<ExploreItem> get() = nativeRules?.discover ?: legacyExplore
+
+    internal val legacyExplore: List<ExploreItem> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        parseExplore(exploreUrl, enabledExplore)
+    }
+
+    // Legado 编辑器会自动保存一个空 ruleExplore；列表规则缺省时仍用搜索的列表和字段。
+    internal val exploreRules: SearchRuleSet?
+        get() = ruleExplore?.takeUnless { it.bookList.isNullOrBlank() } ?: ruleSearch ?: ruleExplore
+
+    @Transient
+    private val nativePreparation = lazy { NativeSourceCompiler.prepare(this) }
+
+    internal val nativeRules: NativeSourceRules?
+        get() = if (nativePreparation.isInitialized()) {
+            (nativePreparation.value as? NativeSourcePreparation.Ready)?.rules
+        } else null
+
+    /** 当前来源是否用已准备好的原生规则执行。 */
+    val usesNativeRules: Boolean get() = nativeRules != null
+
+    /** 在后台准备。只有整份规则检查通过时才切换，这个派生结果不参与来源序列化。 */
+    fun prepareNativeRules() {
+        nativePreparation.value
+    }
 
     /**
      * 脚本里 `source.…` 读得到的来源字段（阅读交给脚本的 `source` 是来源对象本身）。每条规则、每个列表项都新建一个
@@ -229,6 +254,8 @@ data class TocRuleSet(
     val updateTime: String? = null,
     val nextTocUrl: String? = null,
 )
+
+internal fun tocListExpression(raw: String): String = raw.trim().removePrefix("-").removePrefix("+")
 
 /** 正文规则（Legado ruleContent） */
 @Serializable

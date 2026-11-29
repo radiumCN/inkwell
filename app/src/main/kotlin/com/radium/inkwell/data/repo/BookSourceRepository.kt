@@ -3,6 +3,7 @@ package com.radium.inkwell.data.repo
 import androidx.room3.withWriteTransaction
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -269,7 +270,17 @@ class BookSourceRepository(
         if (ids.isNotEmpty()) dao.setEnabledForIds(ids.toList(), enabled, System.currentTimeMillis())
     }
 
-    suspend fun getRule(id: String): BookSourceRule? = loadEntity(id)?.let { decode(it) }
+    suspend fun getRule(id: String): BookSourceRule? = loadEntity(id)?.let { entity ->
+        withContext(Dispatchers.Default) { decode(entity) }
+    }
+
+    /** 升级后的进程启动即检查现有记录。逐条读，不在同一个游标中加载整库 JSON。 */
+    suspend fun prepareExistingNativeRules() = withContext(Dispatchers.Default) {
+        for (id in dao.getAllIds()) {
+            loadEntity(id)?.let { decode(it) }
+            yield()
+        }
+    }
 
     /**
      * 现存来源的登录会话标识（规则里写了登录的才有）：SourceLoginSessions.prune 拿它认出没人用的会话。
@@ -297,14 +308,21 @@ class BookSourceRepository(
     }
     private val decoded = ConcurrentHashMap<String, Decoded>()
 
-    /** 能不能搜索，书源管理的「仅发现」「无搜索」标签与「仅发现页」筛选用。只是个枚举，强引用常驻，不怕 GC 收走后整表重解 */
-    private val searchless = ConcurrentHashMap<String, Pair<Long, SearchKind>>()
+    // 这里只保留轻量的标签和筛选信息。规则被 GC 回收后，来源管理仍能复用结果。
+    private val ruleInfo = ConcurrentHashMap<String, SourceRuleInfo>()
 
-    private enum class SearchKind { SEARCHABLE, EXPLORE_ONLY, URL_ONLY }
+    internal enum class SearchKind { SEARCHABLE, EXPLORE_ONLY, URL_ONLY }
+
+    internal data class SourceRuleInfo(
+        val updatedAt: Long,
+        val searchKind: SearchKind,
+        val usesNativeRules: Boolean,
+    )
 
     private fun decode(entity: BookSourceEntity): BookSourceRule? {
         decoded[entity.id]?.takeIf { it.updatedAt == entity.updatedAt }?.ref?.get()?.let { return it }
         val rule = runCatching { json.decodeFromString<BookSourceRule>(entity.json) }.getOrNull() ?: return null
+        rule.prepareNativeRules()
         decoded[entity.id] = Decoded(entity.updatedAt, rule)
         return rule
     }
@@ -329,41 +347,28 @@ class BookSourceRepository(
     private fun forget(ids: Collection<String>) {
         for (id in ids) {
             decoded.remove(id)
-            searchless.remove(id)
+            ruleInfo.remove(id)
         }
     }
 
     /**
-     * 没有搜索规则的书源，分两种：[exploreOnly] 有发现页（「仅发现」），[urlOnly] 连发现页也没有、只能按网址加书
-     * （「新建书源」没设置搜索的，「无搜索」）。后者不能标成仅发现 —— 用户会去发现页里找它。
+     * 来源管理一次读取搜索能力与实际使用的规则。只有新来源或 updatedAt 变化的记录需要重新取规则。
      */
-    data class SearchlessIds(
-        val exploreOnly: Set<String> = emptySet(),
-        val urlOnly: Set<String> = emptySet(),
-    )
-
-    /**
-     * [items] 是 (id, updatedAt)。书源管理每当书源集合或 updatedAt 变了就重算一遍；只有 updatedAt 变了的那几条
-     * 要重新取规则 —— 从前拨一下开关（会动 updatedAt）就把几千份规则整表重解。
-     */
-    suspend fun searchlessIds(items: List<Pair<String, Long>>): SearchlessIds = withContext(Dispatchers.Default) {
-        val kinds = inLanes(items) { (id, at) ->
-            id to (
-                searchless[id]?.takeIf { it.first == at }?.second
-                    ?: ruleAt(id, at)?.let { rule ->
-                        when {
+    internal suspend fun ruleInfoFor(items: List<Pair<String, Long>>): Map<String, SourceRuleInfo> =
+        withContext(Dispatchers.Default) {
+            inLanes(items) { (id, updatedAt) ->
+                val info = ruleInfo[id]?.takeIf { it.updatedAt == updatedAt }
+                    ?: ruleAt(id, updatedAt)?.let { rule ->
+                        val searchKind = when {
                             rule.search != null -> SearchKind.SEARCHABLE
                             rule.explore.isNotEmpty() -> SearchKind.EXPLORE_ONLY
                             else -> SearchKind.URL_ONLY
-                        }.also { searchless[id] = at to it }
+                        }
+                        SourceRuleInfo(updatedAt, searchKind, rule.usesNativeRules).also { ruleInfo[id] = it }
                     }
-                )
+                info?.let { id to it }
+            }.filterNotNull().toMap()
         }
-        SearchlessIds(
-            exploreOnly = kinds.mapNotNullTo(HashSet()) { (id, k) -> id.takeIf { k == SearchKind.EXPLORE_ONLY } },
-            urlOnly = kinds.mapNotNullTo(HashSet()) { (id, k) -> id.takeIf { k == SearchKind.URL_ONLY } },
-        )
-    }
 
     suspend fun getEntity(id: String): BookSourceEntity? = loadEntity(id)
 
