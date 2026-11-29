@@ -186,11 +186,10 @@ object Dimens {
     val readerBatteryIconHeight = 12.dp
     val readerBatteryPreviewMinWidth = 56.dp
     /**
-     * 阅读页选字的两个手柄（SelectionHandles）：从字底伸下来的那截竖线，和末端圆点的直径。
-     * 能拖的范围不看圆点多大，以圆点为心、半个 [touchTarget] 为半径
+     * 水滴手柄的尖端贴着选字边界。圆弧中心离尖端的距离同时用于计算拖动触区和工具条避让。
      */
-    val selectionHandleStem = 8.dp
-    val selectionHandleKnob = 12.dp
+    val selectionHandleCenterOffset = 8.dp
+    val selectionHandleWidth = 12.dp
     /** 阅读纸面译文卡在横屏和平板上的宽度上限。 */
     val selectionTranslationMaxWidth = 440.dp
 }

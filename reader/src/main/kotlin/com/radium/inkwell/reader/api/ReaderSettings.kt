@@ -254,7 +254,7 @@ data class ReaderTheme(
             val dark = relLuminance(background) < 0.5
             return ReaderTheme(
                 id = CUSTOM_ID,
-                label = "自定义",
+                label = "我的配色",
                 background = background,
                 textColor = textColor,
                 titleColor = blend(textColor, if (dark) 0xFFFFFFFF else 0xFF000000, 0.18f),

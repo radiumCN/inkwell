@@ -113,8 +113,9 @@ internal fun ReaderSelectionTranslationCard(
         val start = handles[SelectionEnd.START]
         val end = handles[SelectionEnd.END]
         val beforeSelection = start?.let { (2 * it.lineCenterY - it.anchor.y).roundToInt() - gap } ?: top
+        val handleBottom = with(density) { (Dimens.selectionHandleCenterOffset + Dimens.selectionHandleWidth / 2).roundToPx() }
         val afterSelection = end?.let {
-            it.anchor.y.roundToInt() + with(density) { (Dimens.selectionHandleStem + Dimens.selectionHandleKnob / 2).roundToPx() } + gap
+            it.anchor.y.roundToInt() + handleBottom + gap
         } ?: bottom
         fun anchorFor(cardHeight: Int) = selectionTranslationAnchor(top, bottom, beforeSelection, afterSelection, previewSpace, cardHeight)
 
