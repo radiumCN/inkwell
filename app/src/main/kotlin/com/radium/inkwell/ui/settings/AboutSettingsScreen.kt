@@ -71,8 +71,8 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
 import top.yukonga.miuix.kmp.blur.BlurBlendMode
 import top.yukonga.miuix.kmp.blur.BlurDefaults
-import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import com.radium.inkwell.ui.components.recordGlassBackdrop
+import com.radium.inkwell.ui.components.rememberGlassBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -287,13 +287,19 @@ private fun AboutHero(
     val icon = remember(context) { AppIconManager.current(context) }
     val dark = pageColor.luminance() < 0.5f
     // 只录彩色底（不含上面的图标和字）：字要糊的是背景本身
-    val backdrop = rememberLayerBackdrop()
-    val logoColors = BlurDefaults.blurColors(blendColors = if (dark) LogoBlendDark else LogoBlendLight)
+    val backdrop = rememberGlassBackdrop()
+    val logoGlass = if (backdrop == null) Modifier else Modifier.textureBlur(
+        backdrop = backdrop,
+        shape = RectangleShape,
+        blurRadius = LOGO_BLUR_RADIUS,
+        colors = BlurDefaults.blurColors(blendColors = if (dark) LogoBlendDark else LogoBlendLight),
+        contentBlendMode = BlendMode.DstIn,
+    )
     Box(modifier.fillMaxWidth()) {
         FlowBackground(
             baseColor = pageColor,
             modifier = Modifier.matchParentSize(),
-            bgModifier = Modifier.layerBackdrop(backdrop),
+            bgModifier = Modifier.recordGlassBackdrop(backdrop),
         )
         // 下半截化进页面底色：下面的分组卡坐在页面底上，不是坐在彩色底上
         Box(
@@ -318,15 +324,7 @@ private fun AboutHero(
                 style = MiuixTheme.textStyles.title1,
                 fontWeight = FontWeight.Bold,
                 color = MiuixTheme.colorScheme.onSurface,
-                modifier = Modifier
-                    .padding(top = Dimens.gapM)
-                    .textureBlur(
-                        backdrop = backdrop,
-                        shape = RectangleShape,
-                        blurRadius = LOGO_BLUR_RADIUS,
-                        colors = logoColors,
-                        contentBlendMode = BlendMode.DstIn,
-                    ),
+                modifier = Modifier.padding(top = Dimens.gapM).then(logoGlass),
             )
             // 连点进开发者模式的地方。不给按压反馈：这是个彩蛋，点一下就闪一块灰反倒像坏了；
             // 可点区撑到触控下限，读屏照样念得到、点得到

@@ -48,6 +48,8 @@ interface MeasuredParagraph {
     /** 渲染句柄：Android 实现持有 TextLayoutResult，Fake 为 null */
     val renderHandle: Any?
     val inlineImages: List<InlineImagePlacement> get() = emptyList()
+    /** 包含隐藏或未加载的行内图，文本操作也需要保留原来的词边界。 */
+    val inlineImageSpaceOffsets: List<Int> get() = emptyList()
     /** 正文偏移转渲染偏移。选区首尾可跳过恰好贴在边界上的图片。 */
     fun layoutOffset(textOffset: Int, afterImages: Boolean): Int = textOffset
 }

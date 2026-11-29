@@ -14,7 +14,7 @@ android {
 
     defaultConfig {
         applicationId = "com.radium.inkwell"
-        minSdk = 33
+        minSdk = 31
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 37
         // 版本号单点配置在 gradle/libs.versions.toml 的 [versions] inkwell

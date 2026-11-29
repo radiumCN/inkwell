@@ -5,6 +5,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.ResolvedTextDirection
+import com.radium.inkwell.core.model.withInlineImageSpaces
 import com.radium.inkwell.reader.measure.MeasuredParagraph
 import com.radium.inkwell.reader.paginate.LayoutSpec
 import com.radium.inkwell.reader.paginate.PageItem
@@ -208,6 +209,15 @@ private fun RenderablePage.textSlices(): List<PageItem.TextSlice> =
         val para = measured[slice.elementIndex] ?: return@filter false
         para.visibleStart(slice) < para.visibleEnd(slice)
     }
+
+/** 复制和翻译用带词间空格的文字，净化规则和选区坐标仍使用原文。 */
+fun RenderablePage.readableSelectionText(selection: TextSelection): String =
+    textSlices().filter { selection.covers(it.elementIndex) }.joinToString("\n") { slice ->
+        val para = measured.getValue(slice.elementIndex)
+        val start = if (slice.elementIndex == selection.elementIndex) selection.start else para.visibleStart(slice)
+        val end = if (slice.elementIndex == selection.endElementIndex) selection.end else para.visibleEnd(slice)
+        para.text.withInlineImageSpaces(para.inlineImageSpaceOffsets, start, end)
+    }.ifEmpty { selection.text }
 
 private fun MeasuredParagraph.visibleStart(slice: PageItem.TextSlice): Int = lineStartOffset(slice.startLine)
 

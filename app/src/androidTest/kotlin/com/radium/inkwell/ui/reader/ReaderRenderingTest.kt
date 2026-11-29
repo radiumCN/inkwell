@@ -20,6 +20,7 @@ import com.radium.inkwell.reader.render.RenderablePage
 import com.radium.inkwell.reader.render.SelectionEnd
 import com.radium.inkwell.reader.render.TextSelection
 import com.radium.inkwell.reader.render.imageAt
+import com.radium.inkwell.reader.render.readableSelectionText
 import com.radium.inkwell.reader.render.selectionHandlePosition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -61,9 +62,17 @@ class ReaderRenderingTest {
         val start = checkNotNull(page.selectionHandlePosition(after, SelectionEnd.START, spec))
         assertTrue(start.anchor.x >= spec.marginLeftPx + second.left + second.width)
 
+        val all = TextSelection(slice.elementIndex, 0, text.length, text)
+        assertEquals("Before between after", page.readableSelectionText(all))
+        val block = page.bilingualParts(splitSentences = true).single() as BilingualPart.TextBlock
+        assertEquals("Before between after", block.text)
+        assertEquals(listOf(6, 14), block.images.map { it.offset })
+
         val hidden = paginator.paginate(0, "", content, spec.copy(showImages = false))
         assertEquals(text.length, hidden.chapter.totalChars)
         assertTrue(hidden.chapter.pages.single().items.none { it is PageItem.ImageBox })
+        val hiddenPage = RenderablePage(hidden.chapter.pages.single(), hidden.measured)
+        assertEquals("Before between after", hiddenPage.readableSelectionText(all))
     }
 
     @Test

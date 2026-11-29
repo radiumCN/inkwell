@@ -1,13 +1,16 @@
 // 移植自 Miuix 示例 App 的背景特效（compose-miuix-ui/miuix，example/shared/src/commonMain/kotlin/component/effect：
 // BgEffectBackground / BgEffectConfig / BgEffectModifier / BgEffectPainter / OS3BgFrag），
 // Copyright 2026 compose-miuix-ui contributors，Apache License 2.0。
-// 改动：只留 OS3 那套参数与着色器；着色器直接用 Android 的 RuntimeShader（minSdk 33，不必走 Miuix 的跨平台包装）；
+// 改动：只留 OS3 那套参数与着色器；Android 13 起用 RuntimeShader，Android 12 回退到静态底色；
 // 不再按「是否双栏」而是按最短边判断平板；动画跟系统的「移除动画」开关走。
 package com.radium.inkwell.ui.components
 
 import android.graphics.RuntimeShader
+import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Spacer
@@ -42,7 +45,7 @@ import kotlin.math.sin
  *
  * 动画：位置每帧挪一点（最多 60 帧 / 秒），颜色每隔几秒用一段很慢的弹簧换到下一组。这两样是这块背景自己的节奏
  * （照搬 Miuix 示例），不是界面动效，所以不读 AppTheme.motionScheme；系统关了动画时整块定格在第一帧。
- * 着色器要 API 33，我们 minSdk 33，不必做降级。
+ * Android 12 使用同一个主题底色，保留上方的内容布局。
  *
  * @param bgModifier 挂在画背景的那一层上，不含 [content]：要拿这块背景做毛玻璃取样时在这里挂 layerBackdrop
  */
@@ -53,6 +56,13 @@ fun FlowBackground(
     bgModifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
+    if (!supportsGlassEffects()) {
+        Box(modifier) {
+            Spacer(Modifier.fillMaxSize().then(bgModifier).background(baseColor))
+            content()
+        }
+        return
+    }
     val dark = baseColor.luminance() < 0.5f
     val pad = LocalConfiguration.current.smallestScreenWidthDp >= TABLET_MIN_WIDTH_DP
     val preset = remember(dark, pad) { FlowPresets.get(pad = pad, dark = dark) }
@@ -149,6 +159,7 @@ private object FlowPresets {
 }
 
 /** 着色器与它的 uniform。值没变就不重设（每帧只有时间和点位在变） */
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private class FlowPainter {
     val shader = RuntimeShader(FLOW_FRAG).apply {
         setFloatUniform("uTranslateY", 0f)
@@ -223,6 +234,7 @@ private class FlowPainter {
     }
 }
 
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private class FlowElement(
     val painter: FlowPainter,
     val preset: FlowPreset,
@@ -242,6 +254,7 @@ private class FlowElement(
         playing.hashCode()
 }
 
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private class FlowNode(
     private var painter: FlowPainter,
     private var preset: FlowPreset,

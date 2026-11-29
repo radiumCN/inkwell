@@ -180,7 +180,7 @@ Miuix 没有主题级 Shapes，组件按 Dp 收圆角。刻度：`extraSmall`(4)
 - **保存进度用 `NonCancellable`**：`viewModelScope.launch(NonCancellable) { saveProgress() }`，别让页面销毁把最后一次进度写丢。
 - **文件缓存原子写**：写临时文件再 `renameTo`（`File.createTempFile` 前缀 ≥ 3 字符），避免进程被杀留半截文件被当有效缓存。IO 一律切 `Dispatchers.IO`。
 - **引擎公开入口自我确权**：`core` 的 `BookSourceEngine` 公开 suspend 入口内部 `withContext(Dispatchers.IO)`，调用方在不在主线程都安全。
-- **Room 迁移**：只加列 / 新增表，带默认值，保留用户数据；破坏性迁移只在**降级**时兜底（`fallbackToDestructiveMigrationOnDowngrade`）。别删迁移链。要删列别直接写 `ALTER TABLE … DROP COLUMN`：minSdk 33，Android 13 系统的 SQLite 是 3.32，没有它（3.35 起），用 `dropColumns`（`data/db/SqliteCompat.kt`，老 SQLite 上重建表），迁移 SQL 能在 `DropColumnsTest` 那样的真 SQLite 单测里跑。用的是 **Room 3**（`androidx.room3`，KMP 重构后继线）：迁移体是 `override suspend fun migrate(connection: SQLiteConnection)`，SQL 走 `connection.execSQL`——照 2.x 的 `SupportSQLiteDatabase` 写法抄会编不过。
+- **Room 迁移**：只加列 / 新增表，带默认值，保留用户数据；破坏性迁移只在**降级**时兜底（`fallbackToDestructiveMigrationOnDowngrade`）。别删迁移链。要删列别直接写 `ALTER TABLE … DROP COLUMN`：Android 12 和 13 的系统 SQLite 都没有它（3.35 起），用 `dropColumns`（`data/db/SqliteCompat.kt`，老 SQLite 上重建表），迁移 SQL 能在 `DropColumnsTest` 那样的真 SQLite 单测里跑。用的是 **Room 3**（`androidx.room3`，KMP 重构后继线）：迁移体是 `override suspend fun migrate(connection: SQLiteConnection)`，SQL 走 `connection.execSQL`——照 2.x 的 `SupportSQLiteDatabase` 写法抄会编不过。
 - **导航**：Jetpack **Navigation 3**（`NavBackStack` + `NavDisplay`）+ Material 3 Adaptive（`adaptive-navigation3` list-detail）+ **`lifecycle-viewmodel-navigation3`**。ViewModel **只**在 `entry { }` 内用 `org.koin.compose.viewmodel.koinViewModel` 创建（经 `rememberViewModelStoreNavEntryDecorator` 绑到 NavEntry；`koin-androidx-compose` 依赖已移除 —— 它的同名 `koinViewModel` 绑 Activity 的 store，退栈不清，别再加回来）。Screen 的 `viewModel:` 参数**不给默认值**，谁在 entry 里创建谁传。前进经 `InkwellNavigator.go`（栈顶同类替换）。**大 payload 不塞路由参数**（会随返回栈进 `onSaveInstanceState`，撑爆 Binder → `TransactionTooLargeException`）—— 用进程内 holder 按 key 暂存，路由只带短字段。阅读器始终全屏，不进双栏。
 
 ---
@@ -189,7 +189,7 @@ Miuix 没有主题级 Shapes，组件按 Dp 收圆角。刻度：`extraSmall`(4)
 
 - 4 种图形（书签 / 翻页 / 叠页 / 段落）× 5 种纸色（取阅读器的纸张）= 20 个自适应图标，背景 / 前景 / 单色三层**全是矢量**，由 `tools/gen_launcher_icons.py` 生成（`--preview` 另出一张同几何的 SVG 预览）。改图形改脚本再跑，别手改生成的 XML。
 - 桌面入口是一个组合一个 `activity-alias`（Android 运行时改不了 `android:icon`），对应表在 `util/AppIcon.kt`。**alias 名一旦发布就不能改、不能删**：它写在用户桌面的快捷方式里，删掉的话换过那一款的人升级后桌面图标凭空消失。0.5.2 之前那五款的名字（`.IconClassic` 等）接着分给五个新组合；`.IconClassic` 永远是默认。表和清单对不对得上由 `AppIconManifestTest` 钉着。
-- 切换走 `setComponentEnabledSettings` 一次批量提交（minSdk 33），别改回逐个启用 / 禁用 —— 二十个组件逐个改，桌面要跟着刷十几回，顺序错了还会有一瞬间一个入口都没有。
+- Android 13 起用 `setComponentEnabledSettings` 批量切换图标。Android 12 先启用新入口，再停用其余已启用的入口，避免启动器暂时找不到应用。
 - 应用里画图标一律 `AppIconImage`（`ui/settings/AppIconSheet.kt`，背景、前景两层叠起来只露中间 72）：Compose 读不了 adaptive-icon 的 XML，别再另备一套位图预览。
 
 ## 书源规则

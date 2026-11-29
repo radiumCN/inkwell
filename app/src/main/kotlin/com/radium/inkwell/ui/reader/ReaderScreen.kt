@@ -1,7 +1,6 @@
 package com.radium.inkwell.ui.reader
 
 import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import android.app.Activity
 import android.content.ClipData
 import android.view.WindowManager
@@ -59,6 +58,7 @@ import com.radium.inkwell.reader.render.imageAt
 import com.radium.inkwell.reader.paginate.PageItem
 import com.radium.inkwell.reader.render.extendSelection
 import com.radium.inkwell.reader.render.selectWordAt
+import com.radium.inkwell.reader.render.readableSelectionText
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -67,6 +67,7 @@ import com.radium.inkwell.ui.components.ErrorState
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.FloatingGlassBar
 import com.radium.inkwell.ui.components.LocalBarBackdrop
+import com.radium.inkwell.ui.components.rememberGlassBackdrop
 import com.radium.inkwell.ui.theme.AppThemes
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppLoadingIndicator
@@ -141,7 +142,7 @@ private const val READER_TOAST_MS = 1_800L
 private const val PAGE_GLASS_LINGER_MS = 600L
 
 private data class ScrollSelectionTarget(val page: PageSpec, val offsetY: Float)
-private data class SelectionTranslation(val selection: TextSelection, val page: RenderablePage?)
+private data class SelectionTranslation(val selection: TextSelection, val page: RenderablePage?, val text: String)
 
 /** 弹层宿主与正文共用窗口，供阅读设置局部取样。 */
 @OptIn(ExperimentalLayoutApi::class)
@@ -164,7 +165,7 @@ fun ReaderScreen(
     var selectionTranslation by remember { mutableStateOf<SelectionTranslation?>(null) }
     val translationSelection = selectionTranslation?.takeIf {
         it.selection == selection && it.page?.spec == pageUi.page?.spec && it.page?.measured == pageUi.page?.measured
-    }?.selection?.text
+    }?.text
     var translationExpanded by remember(selectionTranslation) { mutableStateOf(false) }
     var showSelectionTranslationSettings by remember { mutableStateOf(false) }
     var showTranslationSettings by rememberSaveable { mutableStateOf(false) }
@@ -474,8 +475,7 @@ fun ReaderScreen(
     )
 
     val paper = remember(session.settings.theme.background) { Color(session.settings.theme.background) }
-    val backdrop = rememberLayerBackdrop(backgroundColor = paper)
-    val pageBackdrop = backdrop.takeUnless { session.settings.lightweightEffects }
+    val pageBackdrop = if (session.settings.lightweightEffects) null else rememberGlassBackdrop(paper)
     // 毛玻璃出现时把纸色和正文录到同一层，供屏幕绘制和玻璃取样。收起后再录一小段给退场动画
     // （见 PAGE_GLASS_LINGER_MS）。lingering 在亮起时就置上 ——
     // 否则收起那一帧 needsGlass 已经是 false、lingering 还没被协程置上，录制会断一帧，栏闪一下透明。
@@ -654,6 +654,8 @@ fun ReaderScreen(
                     }
                 }
                 bilingual && pageUi.page != null -> ReaderThemeScope(session.settings.theme) {
+                    val acceptsBodyGestures = !pageUi.loading && !menuSheetOpen && !showTextSearch && !translationModal &&
+                        !overlay.readerSheetOpen && overlay.sourceCandidates == null
                     ReaderBilingualPage(
                         page = checkNotNull(pageUi.page),
                         parts = bilingualParts,
@@ -663,12 +665,14 @@ fun ReaderScreen(
                         settings = session.settings,
                         fonts = fontRegistry,
                         translation = readerTranslation,
-                        gesturesEnabled = !pageUi.loading && !menuSheetOpen && !showTextSearch && !translationModal &&
-                            !overlay.menuVisible && !overlay.readerSheetOpen && overlay.sourceCandidates == null,
+                        gesturesEnabled = acceptsBodyGestures && !overlay.menuVisible,
                         hasPrev = pageUi.hasPrev,
                         hasNext = pageUi.hasNext,
                         onFlip = viewModel::flip,
                         onMenu = viewModel::toggleMenu,
+                        onDismissMenu = if (acceptsBodyGestures && overlay.menuVisible &&
+                            session.settings.flipAnimation == FlipAnimation.SCROLL
+                        ) viewModel::dismissMenu else null,
                         onOpenTranslationSettings = { showTranslationSettings = true },
                         onImage = { viewModel.retryImage(it) },
                     )
@@ -1009,13 +1013,14 @@ fun ReaderScreen(
                 },
                 onCopy = {
                     scope.launch {
-                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("selection", sel.text)))
+                        val text = selectionPage?.readableSelectionText(sel) ?: sel.text
+                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("selection", text)))
                         clearSelection()
                     }
                 },
                 onTranslate = {
                     viewModel.stopAutoFlip()
-                    selectionTranslation = SelectionTranslation(sel, pageUi.page)
+                    selectionTranslation = SelectionTranslation(sel, pageUi.page, selectionPage?.readableSelectionText(sel) ?: sel.text)
                 },
                 onPurify = {
                     viewModel.purifySelection(sel.text)

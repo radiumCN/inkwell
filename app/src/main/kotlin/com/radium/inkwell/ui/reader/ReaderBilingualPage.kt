@@ -40,6 +40,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Velocity
+import com.radium.inkwell.core.model.withInlineImageSpaces
 import com.radium.inkwell.data.repo.MAX_TRANSLATION_CHUNK_LENGTH
 import com.radium.inkwell.reader.api.FlipAnimation
 import com.radium.inkwell.reader.api.FlipDirection
@@ -68,7 +69,7 @@ internal sealed interface BilingualPart {
 
 internal data class InlineImage(val offset: Int, val box: PageItem.ImageBox)
 
-/** 只取原分页露出的文字。行内图继续锚定原文的字符偏移。 */
+/** 只取原分页露出的文字，行内图的锚点随补回的空格一起映射到双语文本。 */
 internal fun RenderablePage?.bilingualParts(splitSentences: Boolean): List<BilingualPart> {
     val page = this ?: return emptyList()
     return buildList {
@@ -78,11 +79,15 @@ internal fun RenderablePage?.bilingualParts(splitSentences: Boolean): List<Bilin
                 val paragraph = page.measured[item.elementIndex] ?: continue
                 val start = paragraph.lineStartOffset(item.startLine)
                 val end = paragraph.lineEndOffset(item.endLine).coerceIn(start, paragraph.text.length)
-                val text = paragraph.text.substring(start, end)
+                val spaces = paragraph.inlineImageSpaceOffsets
+                val text = paragraph.text.withInlineImageSpaces(spaces, start, end)
                 val boxes = page.spec.items.asSequence().drop(index + 1)
                     .takeWhile { it is PageItem.ImageBox && it.bitmapKey < 0 }.filterIsInstance<PageItem.ImageBox>()
                 val offsets = paragraph.inlineImages.asSequence().filter { it.line in item.lineRange }
-                val anchors = offsets.zip(boxes) { placement, box -> InlineImage((placement.span.offset - start).coerceIn(0, text.length), box) }
+                val anchors = offsets.zip(boxes) { placement, box ->
+                    val sourceOffset = placement.span.offset.coerceIn(start, end)
+                    InlineImage(sourceOffset - start + spaces.count { it > start && it < sourceOffset }, box)
+                }
                     .toList()
                 if (text.isEmpty()) {
                     if (anchors.isNotEmpty()) add(BilingualPart.TextBlock("", item.isTitle, anchors))
@@ -153,6 +158,7 @@ internal fun ReaderBilingualPage(
     hasNext: Boolean,
     onFlip: (FlipDirection) -> Unit,
     onMenu: () -> Unit,
+    onDismissMenu: (() -> Unit)?,
     onOpenTranslationSettings: () -> Unit,
     onImage: (PageItem.ImageBox) -> Unit,
 ) {
@@ -161,21 +167,34 @@ internal fun ReaderBilingualPage(
     val threshold = with(density) { Dimens.gapXL.toPx() }
     val flip by rememberUpdatedState(onFlip)
     val menu by rememberUpdatedState(onMenu)
+    val dismissMenu by rememberUpdatedState(onDismissMenu)
+    val pagingEnabled by rememberUpdatedState(gesturesEnabled)
     val latestSettings by rememberUpdatedState(settings)
     val available by rememberUpdatedState(hasPrev to hasNext)
     fun turn(direction: FlipDirection): Boolean {
-        if (!gesturesEnabled || (if (direction == FlipDirection.FORWARD) !available.second else !available.first)) return false
+        if (!pagingEnabled || (if (direction == FlipDirection.FORWARD) !available.second else !available.first)) return false
         flip(direction)
         return true
     }
     val originalScroll = key(page.spec) { rememberScrollState() }
     val translatedScroll = key(page.spec) { rememberScrollState() }
-    val scrollPaging = remember(page.spec, gesturesEnabled, verticalPaging, threshold) {
+    val scrollEnabled = gesturesEnabled || onDismissMenu != null
+    val scrollPaging = remember(page.spec, verticalPaging, threshold) {
         object : NestedScrollConnection {
             private var delta = 0f
             private var turned = false
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (verticalPaging && source == NestedScrollSource.UserInput && available.y != 0f) {
+                    dismissMenu?.let {
+                        // 继续滚动当前页，本次手势不在边缘触发翻页。
+                        turned = true
+                        it()
+                    }
+                }
+                return Offset.Zero
+            }
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (!verticalPaging || !gesturesEnabled || turned || source != NestedScrollSource.UserInput) return Offset.Zero
+                if (!verticalPaging || !pagingEnabled || turned || source != NestedScrollSource.UserInput) return Offset.Zero
                 if (available.y == 0f) {
                     delta = 0f
                     return Offset.Zero
@@ -215,9 +234,15 @@ internal fun ReaderBilingualPage(
     }
     BoxWithConstraints(
         Modifier.fillMaxSize().nestedScroll(scrollPaging)
-            .pointerInput(gesturesEnabled) {
-                if (!gesturesEnabled) return@pointerInput
+            .pointerInput(scrollEnabled) {
+                if (!scrollEnabled) return@pointerInput
                 detectTapGestures { position ->
+                    val dismiss = dismissMenu
+                    if (dismiss != null) {
+                        dismiss()
+                        return@detectTapGestures
+                    }
+                    if (!pagingEnabled) return@detectTapGestures
                     val settingsNow = latestSettings
                     tapAction(position.x, position.y, size.width.toFloat(), size.height.toFloat(), settingsNow.tapZones,
                         settingsNow.flipAnimation != FlipAnimation.SCROLL || settingsNow.scrollClickToFlip)
@@ -242,8 +267,9 @@ internal fun ReaderBilingualPage(
                     if (hasPrev) add(CustomAccessibilityAction("上一页") { turn(FlipDirection.BACKWARD) })
                     if (hasNext) add(CustomAccessibilityAction("下一页") { turn(FlipDirection.FORWARD) })
                     add(CustomAccessibilityAction("阅读菜单") {
-                        if (gesturesEnabled) menu()
-                        gesturesEnabled
+                        val dismiss = dismissMenu
+                        if (dismiss != null) dismiss() else if (pagingEnabled) menu()
+                        dismiss != null || pagingEnabled
                     })
                 }
             }
@@ -258,8 +284,8 @@ internal fun ReaderBilingualPage(
                 TranslatedPart(part, part.text == pending, translation, targetStyle, onOpenTranslationSettings)
             }
         }
-        val sourceScroll = Modifier.pageScroll().verticalScroll(originalScroll, enabled = gesturesEnabled, overscrollEffect = null)
-        val targetScroll = Modifier.pageScroll().verticalScroll(translatedScroll, enabled = gesturesEnabled, overscrollEffect = null)
+        val sourceScroll = Modifier.pageScroll().verticalScroll(originalScroll, enabled = scrollEnabled, overscrollEffect = null)
+        val targetScroll = Modifier.pageScroll().verticalScroll(translatedScroll, enabled = scrollEnabled, overscrollEffect = null)
         when (layout) {
             ReaderTranslationLayout.INTERLEAVED -> Column(sourceScroll.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(Dimens.gapL)) {
                 for (part in parts) Column(verticalArrangement = Arrangement.spacedBy(Dimens.gapXS)) {

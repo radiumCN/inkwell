@@ -126,9 +126,10 @@ fun interface ApkAuthenticity {
  * 解析签名块要把整个 APK 读一遍，只在 [UpdateInstaller.downloadAndVerify] 的 IO 线程里调，别放主线程。
  */
 class InstalledAppAuthenticity(private val context: Context) : ApkAuthenticity {
+    @Suppress("DEPRECATION") // Int flags 保持 Android 12 上读取同一份签名与轮换历史。
     override fun verify(apk: File) {
         val pm = context.packageManager
-        val flags = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+        val flags = PackageManager.GET_SIGNING_CERTIFICATES
         val archive = pm.getPackageArchiveInfo(apk.path, flags)
             ?: throw SecurityException("安装包无法解析，已删除")
         if (archive.packageName != context.packageName) {

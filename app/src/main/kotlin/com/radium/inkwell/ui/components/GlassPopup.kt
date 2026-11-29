@@ -173,11 +173,12 @@ internal fun popupPanelColor(color: Color): Color =
 internal const val POPUP_PANEL_ALPHA = 0.94f
 
 /**
- * 系统此刻开没开跨窗口模糊（Android 12+ 才有；省电模式、开发者选项会随时关掉它），关了 / 开了实时跟上。
+ * 应用启用玻璃效果后，再跟随系统跨窗口模糊开关。省电模式、开发者选项会随时关掉它。
  * 弹层据此决定玻璃还是实色：没有模糊垫着的半透明卡片是读不了的
  */
 @Composable
 internal fun rememberCrossWindowBlurEnabled(): Boolean {
+    if (!supportsGlassEffects()) return false
     val context = LocalContext.current
     val windowManager = remember(context) { context.getSystemService(WindowManager::class.java) }
     var enabled by remember(windowManager) { mutableStateOf(windowManager?.isCrossWindowBlurEnabled == true) }

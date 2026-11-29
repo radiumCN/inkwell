@@ -1,6 +1,6 @@
 [versions]
 # 应用版本唯一来源：versionCode 由它推导，Release tag 必须与之一致（vX.Y.Z）
-inkwell = "0.6.4-beta.3"
+inkwell = "0.6.4-beta.4"
 agp = "9.5.2"
 kotlin = "2.4.21"
 # KSP 自 2.3.0 起改用独立版本号（不再是「Kotlin版本-KSP版本」）。
@@ -85,7 +85,7 @@ miuix-ui = { module = "top.yukonga.miuix.kmp:miuix-ui", version.ref = "miuix" }
 miuix-preference = { module = "top.yukonga.miuix.kmp:miuix-preference", version.ref = "miuix" }
 # HyperOS 线条图标（返回、更多、搜索、删除…）。它没有的图标仍用 material-icons-extended
 miuix-icons = { module = "top.yukonga.miuix.kmp:miuix-icons", version.ref = "miuix" }
-# 顶栏、阅读器菜单的毛玻璃（LayerBackdrop + textureBlur）。要 API 33（RuntimeShader），我们 minSdk 35，不用降级分支
+# 顶栏、阅读器菜单的毛玻璃需要 API 33（RuntimeShader），Android 12 使用实色回退。
 miuix-blur = { module = "top.yukonga.miuix.kmp:miuix-blur", version.ref = "miuix" }
 miuix-material = { module = "top.yukonga.miuix.kmp:miuix-material", version.ref = "miuix" }
 compose-material-icons = { module = "androidx.compose.material:material-icons-extended" }

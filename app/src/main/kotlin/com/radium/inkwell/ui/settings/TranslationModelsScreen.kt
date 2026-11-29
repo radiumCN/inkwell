@@ -73,21 +73,23 @@ internal fun TranslationModelsScreen(onBack: () -> Unit) {
     val snackbar = remember { SnackbarHostState() }
     val messages = remember { MessageBus() }
     var states by remember { mutableStateOf<Map<TranslationModel, TranslationModelDownload>?>(null) }
+    var readFailed by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var actingOn by remember { mutableStateOf<TranslationModel?>(null) }
     var removal by remember { mutableStateOf<PendingModelRemoval?>(null) }
     CollectMessages(messages, snackbar)
 
+    suspend fun readDownloadStates(): Map<TranslationModel, TranslationModelDownload>? {
+        val current = withContext(Dispatchers.IO) { runCatching { downloads.read() } }.getOrNull()
+        states = current
+        readFailed = current == null
+        return current
+    }
+
     LaunchedEffect(downloads, lifecycle, refresh) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             do {
-                val result = withContext(Dispatchers.IO) { runCatching { downloads.read() } }
-                if (result.isFailure) {
-                    messages.emit("暂时无法读取系统下载状态")
-                    break
-                }
-                val current = result.getOrThrow()
-                states = current
+                val current = readDownloadStates() ?: break
                 if (current.values.none { it.active }) break
                 delay(1_000)
             } while (true)
@@ -101,8 +103,7 @@ internal fun TranslationModelsScreen(onBack: () -> Unit) {
             val result = withContext(Dispatchers.IO) { runCatching(action) }
             if (result.isFailure) messages.emit(onError)
             // 保持该行的操作状态，直到回读系统队列，避免刚提交就闪回「下载」。
-            withContext(Dispatchers.IO) { runCatching { downloads.read() } }
-                .onSuccess { states = it }
+            readDownloadStates()
             actingOn = null
             refresh++
         }
@@ -134,6 +135,19 @@ internal fun TranslationModelsScreen(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState(), overscrollEffect = null)
                 .padding(top = padding.calculateTopPadding() + Dimens.gapS, bottom = padding.calculateBottomPadding()),
         ) {
+            if (readFailed) {
+                SettingGroup {
+                    SettingRow(
+                        title = "暂时无法读取系统下载状态",
+                        subtitle = "点按重试",
+                        onClick = {
+                            readFailed = false
+                            refresh++
+                        },
+                        position = SettingGroupPosition.Alone,
+                    )
+                }
+            }
             val openModel: (TranslationModel) -> Unit = { model ->
                 val state = states?.get(model)
                 when {
@@ -153,7 +167,7 @@ internal fun TranslationModelsScreen(onBack: () -> Unit) {
                             index == models.lastIndex -> SettingGroupPosition.Last
                             else -> SettingGroupPosition.Middle
                         }
-                        TranslationModelRow(model, states, actingOn, position, openModel)
+                        TranslationModelRow(model, states, readFailed, actingOn, position, openModel)
                     }
                 }
             }
@@ -199,6 +213,7 @@ internal fun TranslationModelsScreen(onBack: () -> Unit) {
 private fun TranslationModelRow(
     model: TranslationModel,
     states: Map<TranslationModel, TranslationModelDownload>?,
+    readFailed: Boolean,
     actingOn: TranslationModel?,
     position: SettingGroupPosition,
     onClick: (TranslationModel) -> Unit,
@@ -213,6 +228,7 @@ private fun TranslationModelRow(
     }
     val value = when {
         actingOn == model -> "处理中"
+        readFailed -> "读取失败"
         states == null -> "读取中"
         state?.status == DownloadManager.STATUS_PENDING -> "排队中"
         state?.status == DownloadManager.STATUS_PAUSED -> "等待继续"

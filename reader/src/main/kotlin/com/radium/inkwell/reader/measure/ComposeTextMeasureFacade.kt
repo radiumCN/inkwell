@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.Font
+import com.radium.inkwell.core.model.inlineImageSpaceOffsets
 import com.radium.inkwell.reader.api.ReaderSettings
 import java.io.File
 
@@ -203,6 +204,9 @@ class ComposeTextMeasureFacade(
         override fun lineBottom(line: Int): Float = lineBottoms[line]
         override fun lineStartOffset(line: Int): Int = lineStarts[line]
         override fun lineEndOffset(line: Int): Int = lineEnds[line]
+        override val inlineImageSpaceOffsets = text.inlineImageSpaceOffsets(
+            spans.asSequence().filter { it.spaceBefore > 0f || it.spaceAfter > 0f }.map(InlineImageSpan::offset),
+        )
         override val inlineImages = spans.mapIndexedNotNull { index, span ->
             if (span.resourceId == null) return@mapIndexedNotNull null
             val position = imagePositions[index]

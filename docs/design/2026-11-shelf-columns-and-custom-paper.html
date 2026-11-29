@@ -1,0 +1,552 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Inkwell 设计稿：书架每行本数 / 自定义纸张调色</title>
+<style>
+  :root {
+    --page: #F2F3F6;
+    --ink: #191B21;
+    --muted: #555D69;
+    --hy-bg: #F7F7F7;
+    --hy-card: #FFFFFF;
+    --hy-primary: #3482FF;
+    --hy-text: #000000;
+    --hy-summary: #6E6E6E;
+    --hy-divider: #E6E6E6;
+    --hy-slot: #EFEFEF;
+    --note: var(--muted);
+    --mark: #FF4D4F;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 40px 48px 64px;
+    background: var(--page);
+    font-family: -apple-system, "PingFang SC", "MiSans", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    color: var(--ink);
+  }
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; }
+  .brand { margin: 0 0 7px; font-size: 12px; font-weight: 650; letter-spacing: .1em; color: var(--muted); }
+  .paper-key { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+  .paper-key::before { content: ""; width: 14px; height: 14px; border-radius: 50%; background: #EEE6D2; border: 1px solid #D4CCB9; }
+  h1 { font-size: 30px; margin: 0 0 6px; }
+  .sub { color: var(--muted); font-size: 15px; margin-bottom: 36px; }
+  h2 { font-size: 24px; margin: 48px 0 6px; }
+  h2 .no { display: inline-block; width: 34px; height: 34px; border-radius: 17px; background: #111; color: #fff;
+           text-align: center; line-height: 34px; font-size: 18px; margin-right: 10px; vertical-align: 2px; }
+  .lead { color: var(--muted); font-size: 15px; margin: 0 0 22px; }
+  .row { display: flex; gap: 36px; align-items: flex-start; flex-wrap: nowrap; }
+  .col { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  .cap { font-size: 16px; font-weight: 600; }
+  .cap small { display: block; text-align: center; font-weight: 400; color: var(--muted); font-size: 13px; margin-top: 2px; }
+
+  /* ---------- phone ---------- */
+  .phone {
+    width: 393px; height: 852px; border-radius: 44px; overflow: hidden; position: relative;
+    background: var(--hy-bg);
+    box-shadow: 0 0 0 10px #1c1c1e, 0 0 0 11px #3a3a3c, 0 24px 60px rgba(0,0,0,.25);
+  }
+  .status { height: 44px; display: flex; align-items: center; justify-content: space-between;
+            padding: 6px 30px 0 34px; font-size: 16px; font-weight: 600; position: relative; z-index: 3; }
+  .status .r { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+  .status .bat { border: 1.5px solid currentColor; border-radius: 4px; padding: 0 3px; font-size: 11px; line-height: 14px; }
+
+  /* glass bar & buttons (AppToolbar / BarButtonGroup) */
+  .toolbar { position: absolute; left: 0; right: 0; top: 0; height: 96px; padding-top: 44px; z-index: 2;
+             display: flex; align-items: center; justify-content: space-between; padding-left: 20px; padding-right: 20px;
+             background: linear-gradient(180deg, rgba(247,247,247,.96) 0%, rgba(247,247,247,.72) 60%, rgba(247,247,247,.35) 100%);
+             backdrop-filter: blur(14px); }
+  .tb-title { font-size: 22px; font-weight: 700; }
+  .glass { display: flex; align-items: center; height: 40px; border-radius: 20px; padding: 0 4px;
+           background: rgba(255,255,255,.72); box-shadow: inset 0 0 0 0.5px rgba(255,255,255,.9), inset 0 1px 0 rgba(255,255,255,1);
+           backdrop-filter: blur(20px); }
+  .glass .ib { width: 36px; height: 40px; display: flex; align-items: center; justify-content: center; }
+  .glass.single { width: 40px; padding: 0; justify-content: center; }
+  svg.ic { width: 22px; height: 22px; stroke: #111; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* ---------- bookshelf ---------- */
+  .shelf { position: absolute; inset: 0; padding: 108px 12px 0; overflow: hidden; }
+  .hero { height: 124px; border-radius: 16px; position: relative; overflow: hidden; margin-bottom: 12px; }
+  .hero .bg { position: absolute; inset: -30px; filter: blur(26px) saturate(1.2); }
+  .hero .veil { position: absolute; inset: 0; background: rgba(255,255,255,.55);
+                box-shadow: inset 0 1px 0 rgba(255,255,255,.9), inset 0 0 0 0.5px rgba(255,255,255,.7); border-radius: 16px; }
+  .hero .in { position: absolute; inset: 0; display: flex; gap: 14px; padding: 16px; align-items: center; }
+  .hero .hc { width: 69px; height: 92px; border-radius: 6px; flex: none; box-shadow: 0 4px 10px rgba(0,0,0,.18); }
+  .hero .t1 { font-size: 13px; color: #333; }
+  .hero .t2 { font-size: 18px; font-weight: 600; margin: 4px 0 2px; }
+  .hero .t3 { font-size: 13px; color: #333; }
+  .hero .pm { margin-top: 10px; height: 4px; border-radius: 2px; background: rgba(0,0,0,.12); width: 180px; }
+  .hero .pm i { display: block; height: 100%; width: 23%; border-radius: 2px; background: var(--hy-primary); }
+
+  .grid { display: grid; gap: 12px; }
+  .book { min-width: 0; }
+  .book .cv { aspect-ratio: 3/4; border-radius: 6px; position: relative; overflow: hidden;
+              box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  .book .cv .ct { position: absolute; left: 10%; right: 10%; top: 12%; color: rgba(255,255,255,.95);
+                  font-family: "Songti SC", "Noto Serif SC", serif; font-weight: 700; line-height: 1.25; letter-spacing: .5px; }
+  .book .cv .pg { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(255,255,255,.35); }
+  .book .cv .pg i { display: block; height: 100%; background: rgba(255,255,255,.95); }
+  .book .cv .badge { position: absolute; top: 4px; right: 4px; min-width: 18px; height: 18px; border-radius: 9px; padding: 0 5px;
+                     background: #F23B3B; color: #fff; font-size: 11px; line-height: 18px; text-align: center; font-weight: 600; }
+  .book .ti { font-size: 13px; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .book .la { font-size: 13px; color: var(--hy-summary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fade-bottom { position: absolute; left: 0; right: 0; bottom: 0; height: 90px; z-index: 2;
+                 background: linear-gradient(180deg, rgba(247,247,247,0), rgba(247,247,247,1)); }
+  .homebar { position: absolute; bottom: 8px; left: 50%; width: 134px; height: 5px; margin-left: -67px; border-radius: 3px;
+             background: rgba(0,0,0,.75); z-index: 4; }
+
+  /* ---------- settings page ---------- */
+  .settings { position: absolute; inset: 0; padding-top: 44px; }
+  .settings .nav { height: 52px; display: flex; align-items: center; padding: 0 16px 0 20px; }
+  .settings .big { font-size: 30px; font-weight: 700; padding: 6px 28px 6px; }
+  .sh { font-size: 14px; color: var(--hy-summary); padding: 18px 28px 8px; font-weight: 500; }
+  .card { background: var(--hy-card); margin: 0 16px; border-radius: 16px; overflow: hidden; }
+  .srow { min-height: 56px; display: flex; align-items: center; justify-content: space-between; padding: 16px; gap: 12px; }
+  .srow .tt { font-size: 17px; }
+  .srow .st { font-size: 13px; color: var(--hy-summary); margin-top: 2px; line-height: 1.35; }
+  .srow .val { color: var(--hy-summary); font-size: 15px; display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .switch { width: 49px; height: 28px; border-radius: 14px; background: var(--hy-primary); position: relative; flex: none; }
+  .switch::after { content: ""; position: absolute; right: 4px; top: 4px; width: 20px; height: 20px; border-radius: 10px; background: #fff; }
+  .switch.off { background: #E6E6E6; }
+  .switch.off::after { right: auto; left: 4px; }
+  .block { padding: 16px 16px 16px; }
+  .block .tt { font-size: 17px; }
+  .block .st { font-size: 13px; color: var(--hy-summary); margin: 2px 0 12px; line-height: 1.35; }
+  .seg { display: flex; height: 48px; border-radius: 12px; background: var(--hy-slot); padding: 4px; }
+  .seg div { flex: 1; display: flex; align-items: center; justify-content: center; font-size: 15px; color: #222; border-radius: 8px; gap: 6px; }
+  .seg div.on { background: var(--hy-primary); color: #fff; font-weight: 600; }
+  .seg .dots { display: inline-flex; gap: 2px; }
+  .seg .dots i { width: 4px; height: 6px; border-radius: 1px; background: currentColor; opacity: .55; }
+  .newtag { outline: 2px dashed var(--mark); outline-offset: -3px; border-radius: 12px; position: relative; }
+  .newtag::before { content: "新增"; position: absolute; right: 10px; top: 10px; font-size: 11px; font-weight: 700; color: #fff;
+                    background: var(--mark); border-radius: 6px; padding: 1px 6px; }
+
+  /* ---------- reader ---------- */
+  .reader { position: absolute; inset: 0; }
+  .reader .topbar { position: absolute; left: 0; right: 0; top: 0; padding: 44px 16px 10px 12px; display: flex; align-items: center; gap: 8px; z-index: 2; }
+  .reader .topbar .bk { width: 48px; height: 48px; display: flex; align-items: center; justify-content: center; }
+  .reader .topbar .b1 { font-size: 17px; font-weight: 600; }
+  .reader .topbar .b2 { font-size: 13px; opacity: .7; }
+  .reader .text { position: absolute; left: 26px; right: 26px; top: 110px; font-size: 19px; line-height: 1.75; font-family: "PingFang SC", sans-serif; }
+  .reader .text h3 { font-size: 21px; margin: 0 0 8px; }
+  .reader .text p { margin: 0 0 10px; text-indent: 2em; }
+  .panel { position: absolute; left: 0; right: 0; bottom: 0; border-radius: 28px 28px 0 0; z-index: 3; padding: 0 24px 30px; }
+  .panel .handle { width: 46px; height: 5px; border-radius: 3px; margin: 12px auto 14px; opacity: .35; }
+  .rcard { border-radius: 16px; padding: 12px 16px 14px; }
+  .swatches { display: flex; gap: 12px; justify-content: flex-start; }
+  .sw { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 52px; }
+  .sw .c { width: 52px; height: 52px; border-radius: 26px; display: flex; align-items: center; justify-content: center; font-size: 15px; }
+  .sw .n { font-size: 11px; }
+  .rlabel { font-size: 15px; font-weight: 500; margin: 14px 0 8px; }
+  .old-track { height: 28px; border-radius: 14px; position: relative; overflow: hidden; }
+  .old-track i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 14px; }
+  .old-track b { position: absolute; top: 4px; width: 20px; height: 20px; border-radius: 10px; background: #fff; }
+  .contrast { font-size: 13px; margin-top: 10px; }
+  .hr { height: 1px; margin: 12px 0; }
+  .chips { display: flex; gap: 8px; align-items: center; }
+  .chip { height: 34px; border-radius: 17px; padding: 0 14px; display: flex; align-items: center; font-size: 15px; }
+  .chip.add { width: 34px; padding: 0; justify-content: center; border: 1.5px dashed; background: transparent !important; }
+  .links { display: flex; gap: 12px; margin-top: 12px; }
+  .links div { flex: 1; height: 52px; border-radius: 16px; display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 16px; }
+
+  /* new color editor */
+  .crow { display: flex; align-items: center; gap: 12px; }
+  .crow + .crow { margin-top: 12px; }
+  .crow.gap { margin-top: 16px !important; }
+  .clabel { width: 32px; flex: none; font-size: 15px; font-weight: 500; }
+  .ctrack { flex: 1; height: 28px; border-radius: 14px; position: relative;
+            box-shadow: inset 0 0 0 1px rgba(0,0,0,.06); }
+  .cthumb { position: absolute; top: 3px; width: 22px; height: 22px; border-radius: 11px;
+            border: 3px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.35); }
+
+  /* annotations */
+  .pin { position: absolute; width: 24px; height: 24px; border-radius: 12px; background: var(--mark); color: #fff; z-index: 9;
+         font-size: 13px; font-weight: 700; text-align: center; line-height: 24px; box-shadow: 0 2px 6px rgba(0,0,0,.25); }
+  .boxmark { position: absolute; border: 2px dashed var(--mark); border-radius: 10px; z-index: 8; }
+
+  .notes { background: #fff; border-radius: 16px; padding: 22px 26px; width: 520px; font-size: 14.5px; line-height: 1.7; color: var(--note); flex: none; }
+  .notes h4 { margin: 0 0 8px; font-size: 16px; }
+  .notes h4:not(:first-child) { margin-top: 18px; }
+  .notes ul { margin: 0; padding-left: 20px; }
+  .notes li { margin: 3px 0; }
+  .notes code { font-family: "SF Mono", Menlo, monospace; font-size: 12.5px; background: #F2F2F2; border-radius: 4px; padding: 0 4px; }
+  .notes .bad { color: #D23; font-weight: 600; }
+  .notes .ok { color: #1A7F37; font-weight: 600; }
+</style>
+</head>
+<body>
+
+<header>
+  <div><p class="brand">Inkwell 墨水</p><h1>书架每行本数 · 自定义纸张调色</h1>
+  <p class="sub">手机宽 393dp，应用画面沿用 HyperOS 默认配色。</p></div>
+  <p class="paper-key">暖纸</p>
+</header>
+
+<!-- ======================================================= 1 ======================================================= -->
+<h2><span class="no">1</span>书架网格：每行放几本自己选</h2>
+<p class="lead">现在网格是按「每格至少 96dp」自动排，393dp 宽的手机上固定每行 3 本、改不了。加一档设置：3 本 / 4 本 / 5 本。</p>
+
+<div class="row">
+  <div class="col">
+    <div class="phone" id="settings"></div>
+    <div class="cap">设置 → 外观<small>「书架显示」是网格时才出现这一行</small></div>
+  </div>
+  <div class="col">
+    <div class="phone" id="shelf3"></div>
+    <div class="cap">每行 3 本（默认，与现在一样）<small>每格 115dp · 封面 + 书名 + 最新章</small></div>
+  </div>
+  <div class="col">
+    <div class="phone" id="shelf4"></div>
+    <div class="cap">每行 4 本<small>每格 83dp · 封面 + 书名 + 最新章</small></div>
+  </div>
+  <div class="col">
+    <div class="phone" id="shelf5"></div>
+    <div class="cap">每行 5 本<small>每格 64dp · 封面 + 书名（不印最新章）</small></div>
+  </div>
+</div>
+
+<div class="row" style="margin-top: 32px;">
+  <div class="notes" style="width: 760px;">
+    <h4>放在哪儿、长什么样</h4>
+    <ul>
+      <li>设置 → 外观 → 书架卡里，「书架显示」下面加一行<b>「每行本数」</b>，下面一条 <code>SegmentedChoice</code>：3 本 / 4 本 / 5 本。只有 3 档、固定不变，正是分段控件的用法；点一下就换，不用再弹列表。</li>
+      <li>只在「书架显示 = 网格」时出现，切到列表就收起（<code>expandEnter/Exit</code>）。列表模式没有「每行几本」可言。</li>
+      <li>默认 <b>3 本</b>：就是现在手机上的样子，升级后谁的书架都不变，想要更密的自己去调。</li>
+    </ul>
+    <h4>屏幕宽窄</h4>
+    <ul>
+      <li>手机竖屏<b>就是选的那个数</b>（360 ~ 430dp 宽都一样）。</li>
+      <li>平板、横屏、折叠屏展开：按这一档的最小格宽（96 / 76 / 60dp）多排几本，而不是死守 4 本 —— 否则平板上每本封面有半个手机那么大。800dp 宽的平板上三档分别是每行 7 / 8 / 10 本。</li>
+      <li>3 本这档的最小格宽就是现在的 96dp：默认档在<b>哪块屏上</b>都和现在一模一样。</li>
+    </ul>
+  </div>
+  <div class="notes" style="width: 760px;">
+    <h4>格子里放什么</h4>
+    <ul>
+      <li>3、4 本：照旧「封面 + 书名 + 最新章」两行字，单行省略。</li>
+      <li>5 本：<b>只留书名</b>。64dp 宽只放得下 4 个字，最新章印出来是「第 1203…」，没信息量；列表模式、详情页照旧有。少一行字，一屏还能多一排书。</li>
+      <li>字号不跟着缩：书名、最新章都还是 <code>footnote1</code>（13sp，正文性小字的下限）。</li>
+      <li>更新角标、阅读进度细线、多选勾选框照旧叠在封面上；格子间距照旧 12dp。</li>
+      <li>「继续阅读」大卡、「发现 N 组重复的书」提示卡始终占整行，不受影响。</li>
+    </ul>
+    <h4>捏合</h4>
+    <ul>
+      <li>书架网格上<b>双指捏合</b>在 3 ↔ 4 ↔ 5 之间切（HyperOS 相册那样）：张开少一本、捏拢多一本，每换一档轻震一下；和设置里是同一个值。设置那一行的说明里点出这个手势。</li>
+    </ul>
+  </div>
+</div>
+
+<!-- ======================================================= 2 ======================================================= -->
+<h2><span class="no">2</span>自定义纸张：三条调色滑轨分开、各自带名字和颜色</h2>
+<p class="lead">阅读设置面板 → 纸张选「自定义」后展开的调色区。只改这一块，色板、字体、下面的「排版 / 翻页 / 更多」都不动。</p>
+
+<div class="row">
+  <div class="col">
+    <div class="phone" id="before"></div>
+    <div class="cap">现在<small>三条粗轨挤成一块</small></div>
+  </div>
+  <div class="col">
+    <div class="phone" id="afterLight"></div>
+    <div class="cap">改后 · 浅色纸<small>对比度够，说明是灰字</small></div>
+  </div>
+  <div class="col">
+    <div class="phone" id="afterDark"></div>
+    <div class="cap">改后 · 深色纸、字调得偏暗<small>低于 7:1，说明换红字</small></div>
+  </div>
+  <div class="notes" style="width: 500px;">
+    <h4>现在的问题</h4>
+    <ul>
+      <li><span class="bad">①</span> 三条 28dp 的粗轨上下<b>零间距</b>，拇指压到下一条上，看着像一整块积木，也容易拖错条。</li>
+      <li><span class="bad">②</span> 三条共用一个「纸色」小标题，<b>分不清哪条是色相、浓度、明度</b>（只有读屏念得出来）。</li>
+      <li><span class="bad">③</span> 轨道一律填强调色，<b>看不出往哪拖会变成什么颜色</b>；颜色也没有「多少」之分，「已填充 / 未填充」两段没意义。</li>
+    </ul>
+    <h4>改法</h4>
+    <ul>
+      <li><span class="ok">一行一条</span>：左边两个字的名字（色相 / 浓度 / 明度 / 字色），右边滑轨；行间 12dp，纸、字两组之间 16dp。「纸色」「字色深浅」两个小标题去掉 —— 名字已经在行头上，整块高度和现在差不多。</li>
+      <li><span class="ok">轨道画成渐变</span>，看到的就是拖到那儿得到的颜色：
+        <ul>
+          <li>色相：当前明度下、最浓那档的一圈色相</li>
+          <li>浓度：从灰到这个色相最浓（上限仍是 0.25，纸不会太艳）</li>
+          <li>明度：从暗到亮</li>
+          <li>字色：这张纸上从最深到最浅的字</li>
+        </ul>
+      </li>
+      <li><span class="ok">拇指</span>：白圈里填当前色，像 Miuix ColorPicker 的样子，在任何底色上都看得见。</li>
+      <li>对比度一行照旧：≥ 7:1 灰字，低于 7:1 红字；松手才写盘也照旧。</li>
+    </ul>
+    <h4>实现备注</h4>
+    <ul>
+      <li>Miuix 0.9.4 自带渐变轨的 <code>HsvHueSlider</code> 等，但它们收不了取值范围（浓度只给 0 ~ 0.25），也没有松手回调；新加 <code>AppColorSlider</code>，外观照它。</li>
+      <li>色相轨在纸很暗时按 0.6 的明度画，深色纸上也看得出色相。</li>
+    </ul>
+  </div>
+</div>
+
+<script>
+/* ---------------- helpers ---------------- */
+function hsv(h, s, v) {
+  h = ((h % 360) + 360) % 360;
+  const c = v * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = v - c;
+  let r, g, b;
+  if (h < 60) [r, g, b] = [c, x, 0]; else if (h < 120) [r, g, b] = [x, c, 0];
+  else if (h < 180) [r, g, b] = [0, c, x]; else if (h < 240) [r, g, b] = [0, x, c];
+  else if (h < 300) [r, g, b] = [x, 0, c]; else [r, g, b] = [c, 0, x];
+  return [r + m, g + m, b + m].map(t => Math.round(t * 255));
+}
+const css = a => `rgb(${a.join(',')})`;
+const mix = (a, b, t) => a.map((x, i) => Math.round(x + (b[i] - x) * t));
+function lum(c) { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); }
+function contrast(a, b) { const l1 = lum(a), l2 = lum(b); return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); }
+
+const ICON = {
+  search: '<svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>',
+  compass: '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M14.8 9.2l-1.6 4-4 1.6 1.6-4z"/></svg>',
+  plus: '<svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  gear: '<svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3.5l2 2.2 3-.5.6 3 2.6 1.6-1.3 2.7 1.3 2.7-2.6 1.6-.6 3-3-.5-2 2.2-2-2.2-3 .5-.6-3-2.6-1.6 1.3-2.7-1.3-2.7 2.6-1.6.6-3 3 .5z"/></svg>',
+  back: '<svg class="ic" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
+  backLong: c => `<svg class="ic" viewBox="0 0 24 24" style="stroke:${c};width:26px;height:26px"><path d="M20 12H4M10 6l-6 6 6 6"/></svg>`,
+  chev: c => `<svg class="ic" viewBox="0 0 24 24" style="stroke:${c};width:18px;height:18px"><path d="M9 6l6 6-6 6"/></svg>`,
+  updown: '<svg class="ic" viewBox="0 0 24 24" style="stroke:#8a8a8a;width:16px;height:16px"><path d="M8 9l4-4 4 4M8 15l4 4 4-4"/></svg>',
+  check: c => `<svg class="ic" viewBox="0 0 24 24" style="stroke:${c};width:18px;height:18px;stroke-width:2.4"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`,
+};
+const statusBar = (color = '#000') => `<div class="status" style="color:${color}"><span>22:14</span>
+  <span class="r"><span>5G ▂▄▆</span><span>▂▄▆</span><span class="bat">80</span></span></div>`;
+
+/* ---------------- bookshelf ---------------- */
+const BOOKS = [
+  ['雾城来信', '第 88 章 夜航', ['#4E6A8C', '#2B3B52'], 12, 0.23],
+  ['长夜行舟', '第 312 章 归途', ['#7A4E3A', '#3E2418'], 0, 0.61],
+  ['山海旧事', '第 1203 章 终局', ['#3F6B57', '#1F3A2E'], 3, 0.08],
+  ['青灯录', '第 45 章 雪夜访客', ['#8A7A5A', '#4A3F2A'], 0, 0.92],
+  ['白塔与鲸', '第 67 章 潮汐', ['#5D7FA0', '#26405C'], 0, 0.35],
+  ['千灯渡', '第 520 章 渡口', ['#9A5B4A', '#5A2A20'], 27, 0.12],
+  ['银杏巷', '番外 三 秋', ['#B08B3E', '#6B5020'], 0, 1.0],
+  ['北境之南', '第 233 章 雪线', ['#55606E', '#262C35'], 0, 0.47],
+  ['砚台上的猫', '第 19 章 墨', ['#6D5A7E', '#352944'], 0, 0.05],
+  ['第七个夏天', '第 9 章 蝉鸣', ['#4F8A7A', '#22483F'], 1, 0.66],
+  ['人间小满', '第 156 章 麦黄', ['#A0784A', '#5C3F1F'], 0, 0.3],
+  ['星河拾遗', '第 802 章 远航', ['#3A4F7A', '#1A2340'], 5, 0.18],
+  ['竹影书斋', '第 31 章 夜读', ['#5B7A4A', '#2E4224'], 0, 0.77],
+  ['风起云栖', '第 410 章 山门', ['#7E6A8E', '#3D3050'], 0, 0.52],
+  ['江湖夜雨', '第 98 章 十年灯', ['#4A5A6A', '#1E2630'], 0, 0.88],
+  ['万物生长时', '第 12 章 春分', ['#7A8A4A', '#3E4722'], 0, 0.02],
+  ['听潮', '第 77 章 礁石', ['#3E6E8A', '#1A3546'], 2, 0.4],
+  ['松间照', '第 140 章 月下', ['#6A7A5E', '#323C2A'], 0, 0.25],
+  ['归途有灯', '第 61 章 驿站', ['#8C5E3C', '#4A2C18'], 0, 0.7],
+  ['纸上城池', '第 300 章 城破', ['#5E5E7A', '#2C2C40'], 0, 0.15],
+  ['晚来天欲雪', '第 8 章 炉火', ['#7A3E3E', '#3E1A1A'], 0, 0.55],
+  ['重山', '第 1888 章 登顶', ['#4A6A5A', '#223A2E'], 9, 0.33],
+  ['野渡', '第 26 章 无人舟', ['#6A5A4A', '#352A20'], 0, 0.81],
+  ['云中锦书', '第 72 章 雁回', ['#5A7A9A', '#283E56'], 0, 0.6],
+  ['鲸落之后', '第 5 章 深海', ['#2E4E6E', '#121F30'], 0, 0.1],
+];
+
+function shelf(id, cols) {
+  const [t, l, g, , p] = BOOKS[0];
+  const titleSize = cols === 3 ? 15 : cols === 4 ? 12 : 10;
+  const n = cols === 3 ? 12 : cols === 4 ? 20 : 30;
+  const books = BOOKS.slice(1).concat(BOOKS.slice(1)).slice(0, n).map(([title, latest, grad, badge, prog]) => `
+    <div class="book">
+      <div class="cv" style="background:linear-gradient(160deg, ${grad[0]}, ${grad[1]})">
+        <div class="ct" style="font-size:${titleSize}px">${title}</div>
+        ${badge ? `<div class="badge">${badge}</div>` : ''}
+        ${prog > 0.02 && prog < 1 ? `<div class="pg"><i style="width:${prog * 100}%"></i></div>` : ''}
+      </div>
+      <div class="ti">${title}</div>
+      ${cols < 5 ? `<div class="la">${latest}</div>` : ''}
+    </div>`).join('');
+  document.getElementById(id).innerHTML = `
+    ${statusBar()}
+    <div class="toolbar">
+      <div class="tb-title">书架</div>
+      <div class="glass">${['search', 'compass', 'plus', 'gear'].map(k => `<div class="ib">${ICON[k]}</div>`).join('')}</div>
+    </div>
+    <div class="shelf">
+      <div class="hero">
+        <div class="bg" style="background:radial-gradient(circle at 20% 40%, ${g[0]}, ${g[1]} 70%)"></div>
+        <div class="veil"></div>
+        <div class="in">
+          <div class="hc" style="background:linear-gradient(160deg, ${g[0]}, ${g[1]})"></div>
+          <div>
+            <div class="t1">继续阅读</div>
+            <div class="t2">${t}</div>
+            <div class="t3">读到 第 8 章 旧码头 · 23%</div>
+            <div class="pm"><i></i></div>
+          </div>
+        </div>
+      </div>
+      <div class="grid" style="grid-template-columns: repeat(${cols}, minmax(0, 1fr))">${books}</div>
+    </div>
+    <div class="fade-bottom"></div>
+    <div class="homebar"></div>`;
+}
+shelf('shelf3', 3); shelf('shelf4', 4); shelf('shelf5', 5);
+
+/* ---------------- settings ---------------- */
+document.getElementById('settings').innerHTML = `
+  ${statusBar()}
+  <div class="settings">
+    <div class="nav"><div class="glass single">${ICON.back}</div></div>
+    <div class="big">外观</div>
+    <div class="sh">应用</div>
+    <div class="card">
+      <div class="srow"><div class="tt">主题外观</div><div class="val">${ICON.chev('#b0b0b0')}</div></div>
+      <div class="srow"><div class="tt">应用图标</div><div class="val">书签 · 暖纸 ${ICON.chev('#b0b0b0')}</div></div>
+    </div>
+    <div class="sh">书架</div>
+    <div class="card">
+      <div class="srow"><div class="tt">书架显示</div><div class="val">网格 ${ICON.updown}</div></div>
+      <div class="block newtag">
+        <div class="tt">每行本数</div>
+        <div class="st">书架上双指捏合也能换；平板、横屏会多排几本</div>
+        <div class="seg">
+          <div>3 本</div>
+          <div class="on">4 本</div>
+          <div>5 本</div>
+        </div>
+      </div>
+      <div class="srow"><div class="tt">显示「发现」入口</div><div class="switch"></div></div>
+      <div class="srow"><div><div class="tt">显示「订阅」入口</div><div class="st">有开启的订阅源时，书架顶栏出现订阅按钮</div></div><div class="switch"></div></div>
+      <div class="srow"><div><div class="tt">提示重复的书</div><div class="st">同一本书在书架上有好几份时，书架顶上提示整理</div></div><div class="switch off"></div></div>
+    </div>
+  </div>
+  <div class="homebar"></div>`;
+
+/* ---------------- reader ---------------- */
+const STORY = `<h3>第 8 章 旧码头</h3>
+  <p>“既然来了，那就留下来看看吧。”</p>
+  <p>林晚想了想，觉得这话也不无道理，便点头应了下来。</p>
+  <p>她转头望向码头尽头那盏昏黄的灯：“那艘船，今晚还会靠岸吗？”</p>`;
+
+/* 每种纸给出面板配色：浮层底、卡片、强调色、未选中 chip、字 */
+function readerColors(bg, text, dark) {
+  return {
+    page: bg, text,
+    panel: dark ? mix(bg, [255, 255, 255], 0.07) : mix(bg, [60, 40, 20], 0.075),
+    card: dark ? mix(bg, [255, 255, 255], 0.12) : mix(bg, [255, 255, 255], 0.35),
+    chip: dark ? mix(bg, [255, 255, 255], 0.2) : mix(bg, [60, 40, 20], 0.12),
+    sub: dark ? mix(text, bg, 0.0) : [110, 98, 84],
+  };
+}
+
+const SWATCHES = [
+  ['深灰', [58, 58, 60], [200, 200, 200]],
+  ['墨蓝', [30, 40, 58], [190, 200, 215]],
+  ['曜石', [28, 30, 33], [196, 196, 196]],
+  ['纯黑', [0, 0, 0], [170, 170, 170]],
+];
+
+function swatchRow(customBg, customText, accent, sub) {
+  return `<div class="swatches">${SWATCHES.map(([n, b, t]) => `
+    <div class="sw"><div class="c" style="background:${css(b)};color:${css(t)};box-shadow:inset 0 0 0 1px rgba(128,128,128,.35)">文</div>
+    <div class="n" style="color:${css(sub)}">${n}</div></div>`).join('')}
+    <div class="sw"><div class="c" style="background:${css(customBg)};box-shadow:0 0 0 2.5px ${css(accent)}">${ICON.check(css(customText))}</div>
+    <div class="n" style="color:${css(accent)};font-weight:600">自定义</div></div></div>`;
+}
+
+function fontsAndLinks(c, accent, onAccent) {
+  return `<div class="hr" style="background:${css(mix(c.card, c.text, 0.12))}"></div>
+    <div class="chips">
+      <div class="chip" style="background:${css(accent)};color:${css(onAccent)}">默认</div>
+      <div class="chip" style="background:${css(c.chip)};color:${css(c.text)}">衬线</div>
+      <div class="chip" style="background:${css(c.chip)};color:${css(c.text)}">无衬线</div>
+      <div class="chip" style="background:${css(c.chip)};color:${css(c.text)}">等宽</div>
+      <div class="chip add" style="border-color:${css(mix(c.text, c.card, 0.35))};color:${css(c.text)}">＋</div>
+    </div>`;
+}
+function links(c) {
+  return `<div class="links">${['排版', '翻页', '更多'].map(x =>
+    `<div style="background:${css(c.card)};color:${css(c.text)}">${x}${ICON.chev(css(mix(c.text, c.card, 0.4)))}</div>`).join('')}</div>`;
+}
+
+function readerShell(c, panelInner) {
+  return `${statusBar(css(c.text))}
+    <div class="reader" style="background:${css(c.page)};color:${css(c.text)}">
+      <div class="topbar" style="background:${css(c.panel)}">
+        <div class="bk">${ICON.backLong(css(c.text))}</div>
+        <div><div class="b1">雾城来信</div><div class="b2">第 8 章 旧码头</div></div>
+      </div>
+      <div class="text">${STORY}</div>
+      <div class="panel" style="background:${css(c.panel)}">
+        <div class="handle" style="background:${css(c.text)}"></div>
+        ${panelInner}
+      </div>
+    </div>
+    <div class="homebar" style="background:${css(mix(c.text, c.page, 0.2))}"></div>`;
+}
+
+/* ---- before ---- */
+(function () {
+  const bg = [243, 235, 220], text = [52, 44, 36];
+  const c = readerColors(bg, text, false);
+  const accent = [123, 91, 58], onAccent = [255, 255, 255], inactive = mix(c.card, [60, 40, 20], 0.09);
+  const track = (pct) => `<div class="old-track" style="background:${css(inactive)}"><i style="width:calc(${pct}% + 14px);background:${css(accent)}"></i><b style="left:calc(${pct}% - 6px)"></b></div>`;
+  const inner = `<div class="rcard" style="background:${css(c.card)};position:relative">
+      ${swatchRow(bg, text, accent, c.sub)}
+      <div class="rlabel" style="color:${css(c.sub)}">纸色</div>
+      ${track(14)}${track(40)}${track(92)}
+      <div class="rlabel" style="color:${css(c.sub)}">字色深浅</div>
+      ${track(22)}
+      <div class="contrast" style="color:${css(c.sub)}">正文对比度 11.0:1 · 长时间阅读没问题</div>
+      ${fontsAndLinks(c, accent, onAccent)}
+    </div>${links(c)}`;
+  const el = document.getElementById('before');
+  el.innerHTML = readerShell(c, inner);
+  // 标注
+  const add = h => el.insertAdjacentHTML('beforeend', h);
+  const card = el.querySelector('.rcard'), tracks = el.querySelectorAll('.old-track'), labels = el.querySelectorAll('.rlabel');
+  const r0 = el.getBoundingClientRect(), t0 = tracks[0].getBoundingClientRect(), t2 = tracks[2].getBoundingClientRect();
+  const L0 = labels[0].getBoundingClientRect();
+  add(`<div class="boxmark" style="left:${t0.left - r0.left - 6}px;top:${t0.top - r0.top - 6}px;width:${t0.width + 12}px;height:${t2.bottom - t0.top + 12}px"></div>`);
+  add(`<div class="pin" style="left:${t0.right - r0.left - 2}px;top:${t0.top - r0.top + 28}px">①</div>`);
+  add(`<div class="pin" style="left:${L0.left - r0.left + 34}px;top:${L0.top - r0.top - 4}px">②</div>`);
+  add(`<div class="pin" style="left:${t0.left - r0.left + 120}px;top:${t2.bottom - r0.top - 2}px">③</div>`);
+})();
+
+/* ---- after ---- */
+function editor(state, c, accent) {
+  const { h, s, v, t } = state;
+  const SMAX = 0.25;
+  const bgRgb = hsv(h, s, v);
+  const textRgb = hsv(h, Math.min(s * 0.45, 0.35), t);
+  const hueStops = Array.from({ length: 13 }, (_, i) => css(hsv(i * 30, SMAX, Math.max(v, 0.35))));
+  const satStops = Array.from({ length: 6 }, (_, i) => css(hsv(h, SMAX * i / 5, v)));
+  const valStops = Array.from({ length: 6 }, (_, i) => css(hsv(h, s, i / 5)));
+  const txtStops = Array.from({ length: 6 }, (_, i) => css(hsv(h, Math.min(s * 0.45, 0.35), i / 5)));
+  const row = (label, stops, pos, fill, extra = '') => `
+    <div class="crow ${extra}">
+      <span class="clabel" style="color:${css(c.text)}">${label}</span>
+      <div class="ctrack" style="background:linear-gradient(90deg, ${stops.join(',')})">
+        <div class="cthumb" style="left:calc(3px + (100% - 28px) * ${pos});background:${css(fill)}"></div>
+      </div>
+    </div>`;
+  const ratio = contrast(bgRgb, textRgb);
+  const msg = ratio >= 7 ? ' · 长时间阅读没问题' : ratio >= 4.5 ? ' · 能看清，但读久了会累' : ' · 太低，读起来费劲';
+  const msgColor = ratio >= 7 ? c.sub : (c.dark ? [255, 120, 110] : [200, 40, 40]);
+  return `<div style="margin-top:16px">
+      ${row('色相', hueStops, h / 360, hsv(h, SMAX, Math.max(v, 0.35)))}
+      ${row('浓度', satStops, s / SMAX, bgRgb)}
+      ${row('明度', valStops, v, bgRgb)}
+      ${row('字色', txtStops, t, textRgb, 'gap')}
+    </div>
+    <div class="contrast" style="color:${css(msgColor)}">正文对比度 ${ratio.toFixed(1)}:1${msg}</div>`;
+}
+
+function after(id, state, dark, accent, onAccent) {
+  const bg = hsv(state.h, state.s, state.v), text = hsv(state.h, Math.min(state.s * 0.45, 0.35), state.t);
+  const c = Object.assign(readerColors(bg, text, dark), { dark });
+  if (dark) c.sub = mix(text, [255, 255, 255], 0.25);
+  const inner = `<div class="rcard" style="background:${css(c.card)}">
+      ${swatchRow(bg, text, accent, c.sub)}
+      ${editor(state, c, accent)}
+      ${fontsAndLinks(c, accent, onAccent)}
+    </div>${links(c)}`;
+  const el = document.getElementById(id);
+  el.innerHTML = readerShell(c, inner);
+}
+after('afterLight', { h: 39, s: 0.095, v: 0.953, t: 0.21 }, false, [123, 91, 58], [255, 255, 255]);
+after('afterDark', { h: 215, s: 0.2, v: 0.2, t: 0.62 }, true, [150, 178, 225], [20, 28, 44]);
+</script>
+</body>
+</html>

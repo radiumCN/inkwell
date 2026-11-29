@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
+import android.os.Build
 import androidx.annotation.DrawableRes
 import com.radium.inkwell.R
 
@@ -134,16 +135,32 @@ object AppIconManager {
     /**
      * 切换图标。
      *
-     * **一次批量提交**（Android 13 的 `setComponentEnabledSettings`，minSdk 正好是 33）：启用新的、禁用其余一起生效。
-     * 从前是逐个调 `setComponentEnabledSetting`、先启用新的再禁用旧的 —— 顺序反过来的话，中间会有一瞬间
-     * 一个带 LAUNCHER 的组件都没有，桌面图标当场消失，不少启动器（尤其国产 ROM）之后也不会自己刷回来。
-     * 批量提交没有这个中间态；alias 从 5 个变成 20 个以后，逐个调还意味着一次切换给桌面连发十几次组件变更。
+     * Android 13 起一次批量提交。Android 12 先启用新的入口，再关掉其余仍启用的入口，
+     * 保证 Launcher 始终能找到应用，也避免为本来就禁用的入口逐个发通知。
      *
      * DONT_KILL_APP：不加这个，改完组件状态系统会立刻杀掉进程，用户正读着的书就没了。
      */
     fun apply(context: Context, icon: AppIcon) {
         if (current(context) == icon) return
-        context.packageManager.setComponentEnabledSettings(
+        val pm = context.packageManager
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            pm.setComponentEnabledSetting(
+                componentOf(context, icon), PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP,
+            )
+            AppIcon.entries.filter { it != icon }.forEach { other ->
+                val component = componentOf(context, other)
+                val state = pm.getComponentEnabledSetting(component)
+                if (state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
+                    (other == AppIcon.DEFAULT && state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+                ) {
+                    pm.setComponentEnabledSetting(
+                        component, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP,
+                    )
+                }
+            }
+            return
+        }
+        pm.setComponentEnabledSettings(
             AppIcon.entries.map {
                 PackageManager.ComponentEnabledSetting(
                     componentOf(context, it),
