@@ -26,6 +26,7 @@ object EpubFixture {
         withImages: Boolean = false,
         firstChapterExtra: String = "",
         emptyNav: Boolean = false,
+        stylesheet: String? = null,
     ) {
         ZipOutputStream(file.outputStream()).use { zip ->
             fun put(name: String, content: String) {
@@ -65,6 +66,11 @@ object EpubFixture {
             if (withNav) {
                 manifest.append("""<item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/>""")
             }
+            val stylesheetLink = stylesheet?.let {
+                put("OEBPS/styles/book.css", it)
+                manifest.append("""<item id="css" href="styles/book.css" media-type="text/css"/>""")
+                """<link rel="stylesheet" href="../styles/book.css" />"""
+            }.orEmpty()
 
             put(
                 "OEBPS/content.opf",
@@ -96,7 +102,7 @@ object EpubFixture {
                 put(
                     "OEBPS/$chapterDir/ch$i.xhtml",
                     """<?xml version="1.0" encoding="utf-8"?>
-                    <html xmlns="http://www.w3.org/1999/xhtml"><head><title>第${i}章</title></head>
+                    <html xmlns="http://www.w3.org/1999/xhtml"><head><title>第${i}章</title>$stylesheetLink</head>
                     <body>
                       <h2 id="c${i}">第${i}章 起承转合</h2>
                       <p>　　这是第${i}章的第一段，讲述了一些故事。</p>

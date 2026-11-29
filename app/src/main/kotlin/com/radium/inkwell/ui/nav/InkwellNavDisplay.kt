@@ -293,10 +293,13 @@ fun InkwellNavDisplay(
                     ReaderScreen(
                         bookId = route.bookId,
                         onExit = { nav.back() },
-                        onOpenTranslationModels = { nav.go(TranslationModelsRoute) },
+                        onOpenTranslationModels = { nav.go(ReaderTranslationModelsRoute) },
                         viewModel = vm,
                     )
                 }
+            }
+            entry<ReaderTranslationModelsRoute> {
+                TranslationModelsScreen(onBack = { nav.back() })
             }
             entry<SearchRoute> {
                 val vm = koinViewModel<SearchViewModel>()

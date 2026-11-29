@@ -22,6 +22,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -40,10 +42,14 @@ import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.blockTouchesBelow
 import com.radium.inkwell.ui.components.pageScroll
+import com.radium.inkwell.ui.components.smallGlassStroke
+import com.radium.inkwell.ui.components.squircleShape
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
+import com.radium.inkwell.ui.theme.AppThemes
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private const val PREVIEW_LINES = 2
@@ -62,11 +68,18 @@ internal fun ReaderSelectionTranslationCard(
     onCopy: (String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    pageBackdrop: LayerBackdrop? = null,
 ) {
     val result = session.result(source)
     val translated = (result as? TranslationResult.Ready)?.text
     val message = if (session.model == null) session.modelStatus() else result.message()
     val scheme = MiuixTheme.colorScheme
+    val overlayColor = readerOverlayColor()
+    val glass = pageBackdrop != null
+    val floor = if (glass) readerGlassFloor(overlayColor, scheme.onSurface) else overlayColor
+    val textColor = remember(scheme.onBackground, floor) { AppThemes.readableOn(scheme.onBackground, floor) }
+    val actionColor = remember(scheme.primary, floor) { AppThemes.readableOn(scheme.primary, floor) }
+    val shape = remember { squircleShape(AppShapes.radiusLarge) }
     val bodyStyle = MiuixTheme.textStyles.body1
     val measure = rememberTextMeasurer()
     val previewHeight = remember(measure, bodyStyle) { measure.measure("译\n文", style = bodyStyle).size.height }
@@ -119,10 +132,13 @@ internal fun ReaderSelectionTranslationCard(
         Layout(modifier = Modifier.matchParentSize(), content = {
             AppSurface(
                 cornerRadius = AppShapes.radiusLarge,
-                color = readerOverlayColor(),
-                contentColor = scheme.onBackground,
-                borderColor = scheme.dividerLine,
-                modifier = Modifier.blockTouchesBelow().onSizeChanged { if (!useExpandedContent) compactHeight = it.height },
+                color = if (glass) Color.Transparent else overlayColor,
+                contentColor = textColor,
+                borderColor = scheme.dividerLine.takeUnless { glass },
+                modifier = Modifier
+                    .readerGlass(pageBackdrop, shape, overlayColor, smallGlassStroke(dark = overlayColor.luminance() < 0.5f))
+                    .blockTouchesBelow()
+                    .onSizeChanged { if (!useExpandedContent) compactHeight = it.height },
             ) {
                 Column(Modifier.padding(horizontal = Dimens.gapS, vertical = Dimens.gapXS)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -133,11 +149,11 @@ internal fun ReaderSelectionTranslationCard(
                             )
                         } else {
                             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                                AppTextButton(session.language.label, onOpenSettings, contentPadding = buttonPadding)
+                                AppTextButton(session.language.label, onOpenSettings, contentPadding = buttonPadding, contentColor = actionColor)
                             }
                         }
-                        AppTextButton("复制", { translated?.let(onCopy) }, enabled = translated != null, contentPadding = buttonPadding)
-                        AppTextButton("关闭", onDismiss, contentPadding = buttonPadding)
+                        AppTextButton("复制", { translated?.let(onCopy) }, enabled = translated != null, contentPadding = buttonPadding, contentColor = actionColor)
+                        AppTextButton("关闭", onDismiss, contentPadding = buttonPadding, contentColor = actionColor)
                     }
                     val body = if (useExpandedContent) {
                         Modifier.weight(1f).fillMaxWidth().then(
@@ -157,13 +173,13 @@ internal fun ReaderSelectionTranslationCard(
                     Row(actions, verticalAlignment = Alignment.CenterVertically) {
                         when {
                             useExpandedContent -> {
-                                AppTextButton(session.language.label, onOpenSettings, contentPadding = buttonPadding)
+                                AppTextButton(session.language.label, onOpenSettings, contentPadding = buttonPadding, contentColor = actionColor)
                                 Spacer(Modifier.weight(1f))
-                                AppTextButton("收起", { onExpand(false) }, contentPadding = buttonPadding)
+                                AppTextButton("收起", { onExpand(false) }, contentPadding = buttonPadding, contentColor = actionColor)
                             }
-                            canExpand -> AppTextButton("展开译文", { onExpand(true) }, contentPadding = buttonPadding)
-                            result is TranslationResult.Failed -> AppTextButton("重试", { session.retry(source) }, contentPadding = buttonPadding)
-                            session.model == null && session.canOpenModels -> AppTextButton("打开翻译模型", onOpenModels, contentPadding = buttonPadding)
+                            canExpand -> AppTextButton("展开译文", { onExpand(true) }, contentPadding = buttonPadding, contentColor = actionColor)
+                            result is TranslationResult.Failed -> AppTextButton("重试", { session.retry(source) }, contentPadding = buttonPadding, contentColor = actionColor)
+                            session.model == null && session.canOpenModels -> AppTextButton("打开翻译模型", onOpenModels, contentPadding = buttonPadding, contentColor = actionColor)
                         }
                     }
                 }

@@ -1637,7 +1637,7 @@ class ReaderViewModel(
         val last = measured.keys.maxOrNull() ?: return emptyList()
         // 没取到的图那一行提示（「图片没加载出来 · 点按重试」）也量在表里，它不是正文，别让净化拿它去匹配
         val imageRows = result.chapter.pages.flatMapTo(HashSet()) { page ->
-            page.items.mapNotNull { (it as? PageItem.ImageBox)?.elementIndex }
+            page.items.mapNotNull { (it as? PageItem.ImageBox)?.takeIf(PageItem.ImageBox::failed)?.elementIndex }
         }
         return List(last + 1) { i -> if (i == 0 || i in imageRows) "" else measured[i]?.text.orEmpty() }
     }

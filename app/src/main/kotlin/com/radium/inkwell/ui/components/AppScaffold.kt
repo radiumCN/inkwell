@@ -64,10 +64,7 @@ fun AppScaffold(
     // 录下来的内容自己不带底色（页面底是 Scaffold 画的，不在这一层里）：透明处先垫页面底，
     // 否则模糊时四周会渗进黑边（miuix-blur 文档点名的坑）
     val backdrop = if (blurBars) {
-        rememberLayerBackdrop {
-            drawRect(containerColor)
-            drawContent()
-        }
+        rememberLayerBackdrop(backgroundColor = containerColor)
     } else {
         null
     }

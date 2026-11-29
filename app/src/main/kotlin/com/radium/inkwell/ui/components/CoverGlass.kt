@@ -86,10 +86,7 @@ fun CoverGlassCard(
     val card = scheme.surfaceContainer
     val dark = scheme.surface.luminance() < 0.5f
     // 录下来的封面四角是透明的（BookCover 自己切了小圆角）：先垫卡片色，模糊时才不往里渗黑边
-    val backdrop = rememberLayerBackdrop {
-        drawRect(card)
-        drawContent()
-    }
+    val backdrop = rememberLayerBackdrop(backgroundColor = card)
     val colors = BlurDefaults.blurColors(blendColors = if (dark) ColoredThickDark else ColoredThickLight)
     val shape = remember { squircleShape(AppShapes.radiusLarge) }
     val stroke = smallGlassStroke(dark)
@@ -157,10 +154,7 @@ fun CoverMosaicGlassCard(
     val scheme = MiuixTheme.colorScheme
     val card = scheme.surfaceContainer
     val dark = scheme.surface.luminance() < 0.5f
-    val backdrop = rememberLayerBackdrop {
-        drawRect(card)
-        drawContent()
-    }
+    val backdrop = rememberLayerBackdrop(backgroundColor = card)
     val colors = BlurDefaults.blurColors(blendColors = if (dark) ColoredThickDark else ColoredThickLight)
     val shape = remember { squircleShape(AppShapes.radiusLarge) }
     Box(modifier.squircleClip(AppShapes.radiusLarge)) {
@@ -207,10 +201,7 @@ fun CoverMosaicGlassCard(
 fun CoverHeaderBackground(title: String, coverModel: Any?, modifier: Modifier = Modifier) {
     val page = MiuixTheme.colorScheme.surface
     val dark = page.luminance() < 0.5f
-    val backdrop = rememberLayerBackdrop {
-        drawRect(page)
-        drawContent()
-    }
+    val backdrop = rememberLayerBackdrop(backgroundColor = page)
     val veil = coverHeaderVeil(page, dark)
     Box(modifier) {
         Box(Modifier.matchParentSize().layerBackdrop(backdrop)) {

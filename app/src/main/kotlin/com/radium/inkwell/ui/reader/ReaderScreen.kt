@@ -474,13 +474,10 @@ fun ReaderScreen(
     )
 
     val paper = remember(session.settings.theme.background) { Color(session.settings.theme.background) }
-    val backdrop = rememberLayerBackdrop {
-        drawRect(paper)
-        drawContent()
-    }
+    val backdrop = rememberLayerBackdrop(backgroundColor = paper)
     val pageBackdrop = backdrop.takeUnless { session.settings.lightweightEffects }
-    // 录图层要把整页再画一遍：滚动模式下每一帧都是一整页字。所以只在有毛玻璃露着时录（菜单、选字工具条），
-    // 收起后再录一小段给退场动画（见 PAGE_GLASS_LINGER_MS）。lingering 在亮起时就置上 ——
+    // 毛玻璃出现时把纸色和正文录到同一层，供屏幕绘制和玻璃取样。收起后再录一小段给退场动画
+    // （见 PAGE_GLASS_LINGER_MS）。lingering 在亮起时就置上 ——
     // 否则收起那一帧 needsGlass 已经是 false、lingering 还没被协程置上，录制会断一帧，栏闪一下透明。
     // 自动换源的提示胶囊也是这块玻璃：它只亮 8 秒（AUTO_CHANGED_HINT_MS），这几秒录着不值一提
     val needsGlass = speechState.active || overlay.menuVisible || selection != null ||
@@ -1034,7 +1031,11 @@ fun ReaderScreen(
                     val chapterIndex = selectionPage?.spec?.chapterIndex ?: pageUi.chapterIndex
                     replacePreview(viewModel.chapterParagraphs(chapterIndex), find, anchor = sel.elementIndex to sel.start)
                 },
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = hintBottom + Dimens.gapS),
+                modifier = Modifier.align(
+                    remember(selectionHandles, hintBottom, density) {
+                        selectionToolbarAlignment(selectionHandles.values, hintBottom + Dimens.gapS, density)
+                    },
+                ),
                 pageBackdrop = pageBackdrop,
             )
         }
@@ -1061,6 +1062,7 @@ fun ReaderScreen(
                     },
                     onDismiss = { selectionTranslation = null },
                     modifier = Modifier.matchParentSize(),
+                    pageBackdrop = pageBackdrop,
                 )
             }
         }

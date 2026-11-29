@@ -67,6 +67,28 @@ class EpubParserTest {
     }
 
     @Test
+    fun `linked stylesheet keeps captioned illustrations at block size`() {
+        val f = temp()
+        EpubFixture.minimalEpub(
+            f,
+            withImages = true,
+            stylesheet = """@charset "UTF-8"; p > .illustration, .diagram { width: 100%; display: block; }""",
+            firstChapterExtra = """
+                <p id="map"><img class="illustration" src="../images/b.jpg" alt="地图"/>地图图注</p>
+                <p id="formula">令 <img class="formula" src="../images/a.png" alt="x"/> 为常数。</p>
+            """.trimIndent(),
+        )
+        EpubParser().open(f).use { book ->
+            val chapter = book.loadChapter(0)
+            val imageIndex = chapter.anchors.getValue("map")
+            assertEquals(ContentElement.Image("OEBPS/images/b.jpg", "地图"), chapter.elements[imageIndex])
+            assertEquals(ContentElement.Paragraph("地图图注"), chapter.elements[imageIndex + 1])
+            val formula = chapter.elements[chapter.anchors.getValue("formula")] as ContentElement.Paragraph
+            assertEquals("x", formula.inlineImages.single().image.alt)
+        }
+    }
+
+    @Test
     fun `epub3 nav takes priority over ncx`() {
         val f = temp()
         EpubFixture.minimalEpub(f, withNav = true)

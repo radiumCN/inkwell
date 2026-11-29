@@ -92,7 +92,7 @@ interface AppMotionScheme {
             override fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> = spring(0.9f, 700f)
             override fun <T> fastSpatialSpec(): FiniteAnimationSpec<T> = spring(0.9f, 1400f)
             override fun <T> slowSpatialSpec(): FiniteAnimationSpec<T> = spring(0.9f, 300f)
-            override fun <T> linearSpatialSpec(): FiniteAnimationSpec<T> = tween(240, easing = LinearEasing)
+            override fun <T> linearSpatialSpec(): FiniteAnimationSpec<T> = tween(120, easing = LinearEasing)
             override fun <T> defaultEffectsSpec(): FiniteAnimationSpec<T> = spring(Spring.DampingRatioNoBouncy, 1600f)
             override fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> = spring(Spring.DampingRatioNoBouncy, 3800f)
             override fun <T> slowEffectsSpec(): FiniteAnimationSpec<T> = spring(Spring.DampingRatioNoBouncy, 800f)

@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inkwell · 阅读弹层设计图谱</title>
+<style>
+:root{color-scheme:light;--bg:#f2f3f6;--ink:#191b21;--muted:#555d69;--line:#dce0e8;--blue:#1764cc}
+*{box-sizing:border-box}
+html{scroll-padding-top:65px}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 "PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+main{max-width:1320px;margin:auto;padding:36px 40px 46px}
+h1,h2,h3,p{margin:0}
+.masthead{display:flex;justify-content:space-between;align-items:end;gap:24px;padding-bottom:20px}
+.brand{color:var(--blue);font-size:12px;font-weight:700;letter-spacing:.1em}
+.lede{color:var(--muted)}
+.themes{border:0;margin:0;padding:0 0 2px;display:flex;flex-wrap:wrap;gap:4px}
+.themes legend{font-size:12px;color:var(--muted);margin-bottom:6px}
+.themes label{position:relative;padding:6px 11px;border-radius:10px;background:#e5e6eb;font-size:12px;cursor:pointer;white-space:nowrap}
+.themes label:has(:checked){background:#1764cc;color:white}
+.themes label:focus-within{outline:2px solid #1764cc;outline-offset:2px}
+.themes input{position:absolute;inset:0;opacity:0;margin:0;cursor:pointer}
+header h1{font-size:37px;letter-spacing:-.04em;margin:2px 0 6px}
+header p:last-child{color:var(--muted)}
+nav{position:sticky;top:0;z-index:10;display:flex;flex-wrap:wrap;gap:5px;padding:10px 0;margin:15px 0 6px;background:var(--bg);border-block:1px solid var(--line)}
+nav a{padding:5px 9px;border-radius:8px;color:#43516b;text-decoration:none;font-size:12px;font-weight:650;background:#e7e9ee}
+nav a:hover,nav a:focus-visible{background:#d5e4fa}
+section.group{padding:24px 0 28px;border-bottom:1px solid var(--line)}
+.group h2{font-size:23px;letter-spacing:-.02em}
+.intro{margin:3px 0 15px;color:var(--muted);font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px 23px}
+figure{margin:0;min-width:0}
+figure h3{font-size:16px;margin-bottom:9px}
+figcaption{color:var(--muted);font-size:12px;line-height:1.62;margin-top:10px}
+.phone,.phone[data-paper="ivory"]{--paper:#eeecdf;--surface:#d6d4c9;--card:#eeecdf;--text:#3c3a2e;--sub:#5a5749;--stroke:#c9c6b8;--brand:#854c31;--on:#eeecdf;--selected:#d9ccb8;position:relative;height:540px;overflow:hidden;border:4px solid #26272a;border-radius:30px;background:var(--paper);color:var(--text);box-shadow:0 8px 15px #20273217}
+.phone.neutral:not([data-paper]),.phone[data-paper="neutral"]{--paper:#fafafa;--surface:#e1e1e1;--card:#fafafa;--text:#1d1d1d;--sub:#50535a;--stroke:#cdd0d4;--brand:#2368be;--on:#fafafa;--selected:#d6e5f8}
+.phone.app-theme{--paper:#f7f7f7;--surface:#f7f7f7;--card:#fff;--text:#171717;--sub:#50535a;--stroke:#d9d9dd;--brand:#2368be;--on:white;--selected:#d6e5f8}
+.phone.night:not([data-paper]),.phone[data-paper="night"]{--paper:#121212;--surface:#2a2a2a;--card:#3d3d3d;--text:#c4c4c4;--sub:#b1b5bd;--stroke:#51545b;--brand:#8cbcff;--on:#121212;--selected:#404f64}
+.status{position:absolute;inset:0 0 auto;height:31px;z-index:3;display:flex;justify-content:space-between;align-items:center;padding:1px 14px 0;font:650 11px system-ui}
+.indicators{display:flex;align-items:center;gap:3px}
+.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle;flex:none}
+.i.s{width:13px;height:13px}
+.gesture{position:absolute;z-index:9;bottom:6px;left:50%;width:65px;height:3px;border-radius:5px;background:currentColor;opacity:.56;transform:translateX(-50%)}
+.reading{position:absolute;inset:0;padding:57px 18px 12px;overflow:hidden;font:14px/1.86 "Songti SC","Noto Serif CJK SC",serif}
+.reading h4{font-size:19px;margin:0 0 10px}
+.reading p{margin:0 0 10px;text-indent:2em}
+.reading p.active{background:var(--selected);box-shadow:-3px 0 var(--brand);padding:4px 6px;border-radius:3px;text-indent:0}
+.toolbar{position:absolute;inset:31px 0 auto;height:40px;display:flex;align-items:center;gap:9px;padding:0 12px;background:color-mix(in srgb,var(--surface) 84%,transparent);backdrop-filter:blur(12px);z-index:2;font-size:13px;font-weight:650}
+.toolbar span{flex:1}
+.toolbar small{display:block;font-size:10px;color:var(--sub);font-weight:500}
+.phone.has-bars .reading{padding-top:89px}
+.rail{position:absolute;inset:auto 0 0;padding:10px 12px 17px;background:color-mix(in srgb,var(--surface) 83%,transparent);backdrop-filter:blur(13px)}
+.seek{display:flex;gap:9px;align-items:center}
+.track{display:block;height:4px;flex:1;border-radius:99px;background:var(--stroke);overflow:hidden}
+.track b{display:block;height:100%;width:38%;border-radius:inherit;background:var(--brand)}
+.seek-label{text-align:center;font-size:9px;color:var(--sub);margin-top:4px}
+.actions{display:flex;justify-content:space-around;text-align:center;gap:4px;margin-top:5px}
+.act{min-height:36px;flex:1;display:grid;place-content:center;justify-items:center;gap:2px;font-size:9px}
+.act.on{background:var(--selected);border-radius:10px;color:var(--brand);font-weight:700}
+.act.off{opacity:.52}
+.pop{position:absolute;right:9px;top:70px;z-index:5;width:168px;padding:4px 11px;border:1px solid transparent;border-top-color:#ffffff70;border-radius:12px;corner-shape:squircle;background:color-mix(in srgb,var(--card) 89%,transparent);backdrop-filter:blur(14px)}
+.pop .row{min-height:34px;border:0}
+.pop .row.on{font-weight:750}
+.pop .unavailable{color:var(--sub);opacity:.65}
+.pop-veil{position:absolute;inset:0;z-index:4;background:#10101224;backdrop-filter:blur(2.4px)}
+.phone[data-paper="night"] .pop,.phone.night:not([data-paper]) .pop{border-top-color:#ffffff32}
+.phone[data-paper] .pop{background:color-mix(in srgb,var(--card) 89%,transparent)}
+.setting-pop{inset:auto 21px 116px auto;width:155px}
+.setting-pop .row{min-height:29px}
+.setting-pop.timer-pop{bottom:110px}
+.list-veil{position:absolute;inset:0;z-index:3;backdrop-filter:blur(2.3px);background:#100f1026}
+.pop .row{padding-inline:3px}
+.sheet{position:absolute;z-index:4;inset:auto 0 0;height:var(--height,56%);background:var(--surface);border-radius:21px 21px 0 0;corner-shape:squircle;display:flex;flex-direction:column;padding:8px 17px 16px}
+.handle{flex:none;height:3px;width:29px;border-radius:5px;background:var(--sub);opacity:.55;margin:0 auto 3px}
+.title{min-height:36px;display:grid;grid-template-columns:36px 1fr 36px;text-align:center;align-items:center;font-size:15px;font-weight:700}
+.title .i{margin:auto;color:var(--text)}
+.title.page-head{margin:0 -4px 7px}
+.title + .sheetbody{padding-top:4px}
+.sheetbody{flex:1;min-height:0;overflow:auto;scrollbar-width:thin}
+.card{border-radius:12px;corner-shape:squircle;background:var(--card);padding:0 11px;margin:0 0 8px}
+.row{min-height:39px;border-bottom:1px solid var(--stroke);display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 0;font-size:11px;font-weight:600}
+.row:last-child{border-bottom:0}
+.row span:first-child{min-width:0}
+.row span:last-child:not(:first-child){color:var(--brand);text-align:right}
+.row small{display:block;margin-top:2px;color:var(--sub);font-size:10px;font-weight:400}
+.row.on{color:var(--brand)}
+.card .row.on{background:var(--selected);box-shadow:11px 0 var(--selected),-11px 0 var(--selected)}
+.card .row:only-child.on{border-radius:8px}
+.sheet[data-kind="compact"] .row{min-height:32px}
+.sheet[data-kind="compact"] .tight .row{min-height:36px}
+.footer{min-height:35px;display:flex;justify-content:space-between;align-items:center;gap:8px;color:var(--brand);font-size:10px;font-weight:650}
+.footer span{display:flex;align-items:center;gap:4px}
+.note{font-size:9px;color:var(--sub);line-height:1.5;margin:4px 3px}
+.label{font-size:9px;color:var(--sub);font-weight:650;margin:3px 3px 1px}
+.pin{padding:5px 7px;background:var(--selected);border-radius:7px;color:var(--brand);font-weight:650;font-size:9px}
+.pills{display:flex;gap:3px;align-items:center;padding-block:3px;overflow:auto;scrollbar-width:none}
+.pill{display:inline-block;padding:3px 7px;border-radius:13px;background:var(--surface);font-size:9px;white-space:nowrap}
+.pill.on{background:var(--brand);color:var(--on);font-weight:650}
+.search{display:flex;align-items:center;gap:7px;padding:5px 9px;background:color-mix(in srgb,var(--paper) 75%,var(--stroke));border-radius:9px;font-size:11px;color:var(--sub);min-height:30px}
+.switch{display:inline-block;width:29px;height:16px;border-radius:20px;background:var(--stroke);position:relative;vertical-align:middle}
+.switch::after{content:"";position:absolute;left:2px;top:2px;width:11px;height:11px;border-radius:50%;background:#fff}
+.switch.on{background:var(--brand)}
+.switch.on::after{left:16px}
+.range{width:90px;display:inline-block;vertical-align:middle}
+.paper-edit{color:var(--brand);font-weight:650}
+.paper-targets{display:grid;grid-template-columns:1fr 1fr;padding:3px;border-radius:9px;background:color-mix(in srgb,var(--surface) 55%,var(--stroke));text-align:center;font-size:11px}
+.paper-targets span{padding:6px}
+.paper-targets [aria-selected="true"]{border-radius:7px;background:var(--brand);color:var(--on)}
+.paper-palette{position:relative;height:76px;border-radius:10px;margin:8px 0 6px;background:linear-gradient(0deg,#000,transparent),linear-gradient(90deg,#fff,#ffb000)}
+.paper-hue{position:relative;height:16px;border-radius:9px;background:linear-gradient(90deg,red,#ff0,lime,cyan,blue,magenta,red)}
+.paper-palette b,.paper-hue b{position:absolute;left:14%;top:18%;width:13px;height:13px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px #17171770}
+.paper-hue b{top:2px}
+.paper-hex,.paper-sample{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.paper-hex .input{flex:1}
+.paper-hex span,.paper-sample small{font-size:10px}
+.paper-sample{padding:8px;margin-top:5px;border-radius:8px;background:#f2e8d5;color:#3c3a2e;font-size:11px}
+.zones{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;padding:2px 0 6px}
+.zones span{background:var(--surface);padding:3px;text-align:center;border-radius:5px;font-size:8px}
+.player{display:flex;align-items:center;justify-content:center;gap:15px;margin:6px 0 4px}
+.disc{width:45px;height:45px;border-radius:50%;background:var(--brand);color:var(--on);display:grid;place-items:center;flex:none}
+.player .act{flex:0 0 36px;white-space:nowrap}
+.meta{text-align:center;font-size:11px;font-weight:650}
+.meta small{display:block;color:var(--sub);font-size:9px;margin:2px 0}
+.mini{position:absolute;z-index:4;inset:auto 13px 20px;border:1px solid #ffffff53;background:color-mix(in srgb,var(--surface) 84%,transparent);backdrop-filter:blur(14px);border-radius:24px;display:flex;align-items:center;gap:8px;min-height:47px;padding:4px 8px 4px 12px;color:var(--brand)}
+.mini span{flex:1;color:var(--text);font-size:10px;font-weight:650}
+.mini small{display:block;color:var(--sub);font-weight:400}
+.mini .disc{width:34px;height:34px}
+.phone.has-mini .reading{bottom:72px}
+.modal-bg{position:absolute;inset:0;z-index:5;background:#15161954;backdrop-filter:blur(2.6px)}
+.dialog{position:absolute;z-index:6;inset:auto 13px 20px;border-radius:21px;corner-shape:squircle;background:var(--surface);padding:15px 15px 13px}
+.dialog.ime{bottom:64px}
+.dialog h4{font-size:16px;margin:0 0 8px;text-align:center}
+.dialog p{font-size:11px;color:var(--sub);margin:0 0 8px;text-align:center}
+.buttons{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:15px}
+.buttons span{display:grid;place-items:center;background:color-mix(in srgb,var(--surface) 45%,var(--stroke));border-radius:12px;corner-shape:squircle;min-height:33px;font-size:11px;font-weight:650;text-align:center;padding:3px}
+.buttons span:last-child{background:var(--brand);color:var(--on)}
+.input{border-radius:8px;padding:6px 7px;margin:5px 0;background:color-mix(in srgb,var(--surface) 55%,var(--stroke));color:var(--text);font-size:11px}
+.input b{margin-right:7px;color:var(--sub)}
+.kbd{position:absolute;z-index:7;inset:auto 0 0;background:#ccd1d8;display:grid;grid-template-columns:repeat(9,1fr);gap:3px;padding:6px 5px 13px;color:#222}
+.phone:has(.sheet + .kbd) .sheet{bottom:60px;height:53%}
+.card.links{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.card.links .row{border:0}.source-filter{display:flex;justify-content:space-between;align-items:center;margin:3px 3px 6px;font-size:9px;color:var(--sub);gap:5px}.source-filter .pill{padding:3px 7px}.source-filter span:last-child{display:flex;gap:3px;align-items:center}
+.kbd span{background:#f5f6f9;text-align:center;border-radius:3px;font:10px/13px system-ui}
+.toast{position:absolute;z-index:4;top:41px;left:12px;right:12px;text-align:center;padding:7px 7px;background:var(--surface);border-radius:12px;font-size:10px;color:var(--text)}
+.toast.bottom{top:auto;bottom:32px;border-radius:20px;font-weight:600}
+.toc-index{position:absolute;right:5px;top:45%;width:3px;height:55px;border-radius:5px;background:var(--stroke);pointer-events:none}
+.toc-index::before{content:"";display:block;height:15px;background:var(--brand);border-radius:inherit}
+.selection-pins{position:absolute;top:58%;left:15px;right:18px;display:flex;justify-content:space-between;pointer-events:none}
+.selection-pins b{width:9px;height:9px;border-radius:50%;background:var(--brand)}
+.quickbar{position:absolute;right:13px;top:49%;width:28px;height:99px;background:var(--surface);border-radius:12px;overflow:hidden}
+.quickbar b{position:absolute;inset:auto 0 0;height:62%;background:var(--brand);color:var(--on);text-align:center;font-size:9px;padding-top:37px}
+.selectbar{position:absolute;bottom:23px;left:50%;transform:translateX(-50%);width:194px;padding:4px 7px;border:1px solid #ffffff52;border-radius:30px;background:color-mix(in srgb,var(--surface) 84%,transparent);backdrop-filter:blur(14px)}
+.selectbar .actions{margin:0}
+.shot{position:absolute;inset:0;background:#191b1f;color:#fafafa;display:grid;place-content:center}
+.photo{width:100%;height:176px;background:linear-gradient(173deg,#bbc3c2 0%,#a9b9bd 47%,#648185 48%,#3d5559 63%,#32393b 64%,#2b3132 100%);position:relative}
+.photo::after{content:"";position:absolute;left:69%;top:30%;width:8px;height:51px;background:#e8dfc6;border-top:7px solid #514139;transform:perspective(45px) rotateX(8deg)}
+.shot .photo{width:242px;max-width:100vw}
+.shot .close{position:absolute;top:40px;left:10px;display:grid;place-items:center;background:#ffffff22;border-radius:50%;width:32px;height:32px}
+.shot .hint{position:absolute;bottom:22px;left:0;right:0;text-align:center;font-size:9px}
+.system-media{position:absolute;inset:0;background:radial-gradient(at 90% 14%,#45574f,transparent 65%),#202527;color:#f6f4ed}
+.system-media .clock{text-align:center;margin:60px 0 12px;font-size:47px;line-height:1;letter-spacing:-.075em}
+.media-card{margin:21px 12px;padding:10px;background:#ffffff15;border:1px solid #ffffff28;border-radius:15px;font-size:11px}
+.media-card small{display:block;margin-bottom:6px;color:#e0e5df;font-size:9px}
+.system-media .disc{background:#efefe5;color:#212c26}
+.rulegrid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:16px}
+.rulegrid article{background:white;border-radius:16px;padding:13px 15px}
+.rulegrid h3{font-size:13px;margin-bottom:3px}
+.rulegrid p{font-size:12px;color:var(--muted)}
+.component{font-size:10px;color:#485976;font-weight:650;margin-top:8px;line-height:1.5}
+.implementation{width:100%;border-collapse:separate;border-spacing:0;margin:14px 0 0;background:white;border-radius:16px;overflow:hidden;font-size:13px}
+.implementation th,.implementation td{text-align:left;vertical-align:top;padding:9px 12px;border-bottom:1px solid #e8e9ed}
+.implementation th{color:#384270;background:#e8eef8}
+.implementation td code{font-size:11px;overflow-wrap:anywhere}
+.implementation tr:last-child td{border-bottom:0}
+.swatches{display:flex;justify-content:space-between;gap:4px;padding:6px 0}
+.swatch{display:grid;align-items:center;justify-items:center;gap:3px;font-size:9px}
+.swatch b{display:block;width:27px;height:27px;border-radius:50%;border:1px solid #5554;position:relative}
+.swatch[aria-checked="true"] b{outline:1.5px solid var(--brand);outline-offset:2px}
+.swatch[aria-checked="true"] b::after{content:"✓";color:var(--on);background:var(--brand);border-radius:50%;position:absolute;font-size:8px;line-height:10px;width:10px;height:10px;bottom:-2px;right:-2px;text-align:center}
+.source-progress{margin:5px 2px 7px}
+.card.current-source{background:var(--selected)}
+@media(max-width:1020px){main{max-width:710px;padding:22px 25px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.phone{max-width:314px}}
+@media(max-width:520px){.masthead{display:block}.themes{margin-top:10px}html{scroll-padding-top:170px}main{max-width:400px;padding:18px}.grid,.rulegrid{grid-template-columns:1fr}.phone{max-width:none}header h1{font-size:30px}}
+</style>
+</head>
+<body>
+<main>
+<header class="masthead">
+  <div><p class="brand">Inkwell 墨水</p><h1>阅读弹层设计图谱</h1><p class="lede">从目录、换源和阅读设置，到朗读、文字编辑与退出确认。</p></div>
+  <fieldset class="themes"><legend>预览纸色</legend>
+    <label><input type="radio" name="paper" value="sample" checked>图稿原样</label>
+    <label><input type="radio" name="paper" value="neutral">净白</label>
+    <label><input type="radio" name="paper" value="ivory">象牙</label>
+    <label><input type="radio" name="paper" value="night">夜色</label>
+  </fieldset>
+</header>
+<nav aria-label="设计稿目录" id="index"></nav>
+<div id="atlas"></div>
+</main>
+<script>
+const icons = {
+  left:'<path d="m14 6-6 6 6 6"/>',right:'<path d="m10 6 6 6-6 6"/>',down:'<path d="m6 9 6 6 6-6"/>',up:'<path d="m6 15 6-6 6 6"/>',
+  more:'<path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="3"/>',
+  chapters:'<path d="M4 5h16M4 12h16M4 19h16"/>',swap:'<path d="M4 8h15l-4-4m5 12H5l4 4"/>',
+  headphones:'<path d="M4 17v-5a8 8 0 0 1 16 0v5m-16-4h4v6H6a2 2 0 0 1-2-2zm16 0h-4v6h2a2 2 0 0 0 2-2z"/>',
+  tune:'<path d="M4 7h16M4 17h16M9 4v6m6 4v6"/>',refresh:'<path d="M21 6v6h-6m5.5 0a8 8 0 1 0-2 6"/>',
+  search:'<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>',sort:'<path d="M5 6h14M5 12h10M5 18h6"/>',
+  play:'<path d="m9 5 11 7-11 7z" fill="currentColor" stroke="none"/>',pause:'<path d="M9 5v14m6-14v14" stroke-width="3"/>',
+  prev:'<path d="M6 5v14m12-14L9 12l9 7z"/>',next:'<path d="M18 5v14M6 5l9 7-9 7z"/>',
+  stop:'<rect x="6" y="6" width="12" height="12" rx="2"/>',close:'<path d="m6 6 12 12M18 6 6 18"/>',
+  copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M5 15H4V4h11v1"/>',
+  translate:'<path d="M2 5h12M8 2v3m3 0c0 5-4 9-8 11m2-8c1 3 3 5 6 7m2 6 4-10 4 10m-7-3h6"/>',
+  check:'<path d="m5 12 4 4L19 6"/>',wifi:'<path d="M3 8a14 14 0 0 1 18 0M6 12a9.5 9.5 0 0 1 12 0m-9 4a5 5 0 0 1 6 0m-3 4h.01"/>',
+  battery:'<rect x="3" y="6" width="16" height="12" rx="2"/><path d="M21 10v4M6 9h10v6H6z" fill="currentColor"/>'
+};
+const icon = (name, small = false) => icons[name] ? '<svg class="i'+(small?' s':'')+'" viewBox="0 0 24 24" aria-hidden="true">'+icons[name]+'</svg>' : '<span></span>';
+const markup = {
+  status:'<div class="status"><span>20:42</span><span class="indicators">'+icon('wifi',true)+icon('battery',true)+'</span></div>',
+  bar:'<div class="toolbar">'+icon('left')+'<span>潮汐来信<small>第十二章　雾里的灯</small></span>'+icon('more')+'</div>',
+  gesture:'<div class="gesture"></div>'
+};
+const sample = [
+  '临近傍晚，潮水退到旧栈桥以外。林初沿着海堤往北走，手里攥着那封没写日期的信。',
+  '灯塔第一次亮起时，海雾刚越过屋顶。她停下来听了一会儿，听见潮水从石阶下面退走。',
+  '码头那头还有一盏灯。卖鱼的人收起空篮子，隔着街喊她早点回家。',
+  '她把信折好，沿着石阶往下走。离开小镇以前，她还有一件事要做。'
+];
+function reading(highlight) {
+  return '<div class="reading"><h4>第十二章　雾里的灯</h4>'+sample.map((line, index) => '<p'+(highlight && index===1?' class="active"':'')+'>'+line+'</p>').join('')+'</div>';
+}
+const card = (...content) => '<div class="card">'+content.join('')+'</div>';
+const row = (label, value = '', description = '', selected = false) =>
+  '<div class="row'+(selected?' on':'')+'"><span>'+label+(description?'<small>'+description+'</small>':'')+'</span>'+(value?'<span>'+value+'</span>':'')+'</div>';
+const option = (label, value = '', description = '') => row(label,value+icon('right',true),description);
+const note = text => '<p class="note">'+text+'</p>';
+const label = text => '<p class="label">'+text+'</p>';
+const track = '<span class="track"><b></b></span>';
+const range = '<span class="range">'+track+'</span>';
+const toggle = enabled => '<span class="switch'+(enabled?' on':'')+'"></span>';
+const pills = (items, selected) => '<div class="pills">'+items.map((name,index)=>'<span class="pill'+(index===selected?' on':'')+'">'+name+'</span>').join('')+'</div>';
+const action = (glyph,text,state = '') => '<div class="act '+state+'">'+icon(glyph)+text+'</div>';
+const buttons = (secondary, primary) => '<div class="buttons"><span>'+secondary+'</span><span>'+primary+'</span></div>';
+const footer = (left,right) => '<div class="footer"><span>'+left+'</span><span>'+right+'</span></div>';
+const tip = (text, bottom = false) => '<div class="toast'+(bottom?' bottom':'')+'">'+text+'</div>';
+const input = (name,text) => '<div class="input"><b>'+name+'</b>'+text+'</div>';
+const search = text => '<div class="search">'+icon('search',true)+text+'</div>';
+function sheet(title, content, {height = 56, left, right, fixed = '', dim = false, inline = false, hideTitle = false, compact = false} = {}) {
+  const header = hideTitle ? '' : '<div class="title'+(inline?' page-head':'')+'">'+icon(left)+title+icon(right)+'</div>';
+  return (dim?'<div class="list-veil"></div>':'')+'<div class="sheet" data-kind="'+(compact?'compact':'standard')+'" style="--height:'+height+
+    '%"><div class="handle"></div>'+header+'<div class="sheetbody" tabindex="0" aria-label="'+title+' 内容">'+content+'</div>'+fixed+'</div>';
+}
+const keyboard = '<div class="kbd" aria-hidden="true">'+[...'QWERTYUIOASDFGHJKZXCVBNM⌫'].map(key=>'<span>'+key+'</span>').join('')+'</div>';
+function dialog(title, description, content, secondary, primary, {ime=false} = {}) {
+  return '<div class="modal-bg"></div><div class="dialog'+(ime?' ime':'')+'"><h4>'+title+'</h4><p>'+description+'</p>'+content+buttons(secondary,primary)+'</div>'+(ime?keyboard:'');
+}
+const rail = (local = false) => '<div class="rail"><div class="seek">'+icon('left',true)+track+icon('right',true)+'</div><p class="seek-label">3 / 8 页 · 全书 38%</p><div class="actions">'+action('chapters','目录')+action('swap','换源',local?'off':'')+action('headphones','朗读')+action('tune','设置')+'</div></div>';
+const popup = (content, extra = '') => '<div class="pop-veil"></div><div class="pop '+extra+'">'+content+'</div>';
+const more = (local, active = false) => popup(row(active?'停止自动翻页':'自动翻页')+(local?'':row('重新获取本章','','从当前书源获取最新内容')));
+const chapters = card(row('第十章　来信','已缓存'),row('第十一章　归港','已缓存'),row('第十二章　雾里的灯','在读','',true),row('第十三章　北岸'),row('第十四章　风起'));
+const toc = (query='', result=chapters, summary='全书 84 章 · 已缓存 12 章', showLocate=false) =>
+  sheet('目录',search(query||'搜索章节')+label(summary)+result+'<span class="toc-index" aria-hidden="true"></span>',{height:62,right:'sort',dim:true,compact:true,fixed:showLocate?footer('','定位当前章 '+icon('up',true)):''});
+const sourceCurrent = '<div class="card current-source">'+row('海岸书库','当前','最新：第八十四章　归航')+'</div>';
+const sourceState = (status, body) => sheet('换源',sourceCurrent+'<div class="source-filter"><span>'+status+'</span><span class="pill on">只看同作者</span></div>'+
+  (status.startsWith('已查')?'<div class="source-progress">'+track+'</div>':'')+body,{height:64,right:'refresh',dim:true});
+const player = (playing=true) => '<div class="player">'+action('prev','上一段')+'<span class="disc">'+icon(playing?'pause':'play')+'</span>'+action('next','下一段')+'</div>';
+const playerMeta = (status='正在朗读') => '<div class="meta">第十二章　雾里的灯<small>'+status+' · 第 4 / 11 段</small></div>';
+const playerPanel = (status='正在朗读',playing=true) => sheet('朗读',playerMeta(status)+player(playing),
+  {height:44,right:'down',inline:true,fixed:footer(icon('tune',true)+' 播放设置 '+icon('right',true),icon('stop',true)+' 结束朗读')});
+const spinner = (labelText, value) => row(labelText,value+icon('down',true));
+const playerSettings = () => sheet('播放设置',card(spinner('播放倍速','1.0×'),option('朗读音色','离线中文'),spinner('定时停止','关闭'))+note('倍速和音色从下一段生效。'),{height:44,left:'left',inline:true});
+const playerChoice = (title,content) => sheet(title,content,{height:44,left:'left',inline:true});
+const spinChoices = (values, selected, className = '') =>
+  playerSettings()+popup(values.map(value=>row(value,value===selected?icon('check',true):'','',value===selected)).join(''),'setting-pop '+className);
+const mini = (playing = true) => '<div class="mini">'+icon('headphones')+'<span>'+(playing?'正在朗读':'朗读已暂停')+'<small>第十二章 · 第 4 段</small></span>'+icon('up',true)+'<div class="disc">'+icon(playing?'pause':'play')+'</div></div>';
+const settingsLinks = () => '<div class="card links">'+option('排版')+option('翻页')+option('更多')+'</div>';
+const setting = (title,content, root=false) => sheet(title,content,{height:55,left:root?null:'left',hideTitle:root,inline:!root,compact:root});
+const paperSwatches = active => '<div class="swatches" role="radiogroup" aria-label="纸张">'+
+  [['象牙','#eeecdf'],['净白','#fff'],['夜色','#121212'],['青竹','#d4e4cf'],['自定义','conic-gradient(#d48d86,#e4ce86,#9bbd98,#97b5d3,#d48d86)']]
+    .map(([name,color])=>'<span class="swatch" role="radio" aria-checked="'+(name===active)+'"><b style="background:'+color+'"></b>'+name+'</span>').join('')+'</div>';
+const mainSettings = () => setting('阅读设置',
+  card(row('亮度',range+' 系统'),row('字号','−　22　＋'),row('行距',pills(['紧凑','标准','宽松'],1)))+
+  card(row('纸色','<span class="paper-edit">调整配色</span>'),paperSwatches('象牙'),row('字体',pills(['默认','衬线','无衬线','等宽','＋'],0)))+
+  settingsLinks(),true);
+const typeset = () => setting('排版',
+  label('排版方案')+card(row('方案',pills(['默认','夜读','长篇','＋'],2)))+
+  label('排版微调 · 恢复默认')+card(row('正文字号','−　22 sp　＋'),row('正文字重','偏细 / 常规 / 偏粗'),row('行距 / 字距','1.65 倍 / 0.02 em'),row('头部留白 / 下边距','16 / 20 dp'),row('左右边距','18 dp'))+
+  label('间距、段落与标题')+card(row('段距','0.45 em'),row('首行缩进','2 字'),row('两端对齐',toggle(true)),row('标题字号 / 上间距','标准 / 小')));
+const flip = (scroll=false) => setting('翻页',
+  label('翻页方式')+card(pills(['仿真','覆盖','平移','无','滚动'],scroll?4:0))+
+  (scroll ? card(row('点击翻页',toggle(true),'开启后按下方区域跳页')) :
+    label('自动翻页间隔')+card(pills(['5','10','15','20','30','45','60 秒'],3),row('音量键翻页',toggle(false)),row('翻页震动',toggle(false))))+
+  label('点击区域 · 恢复预设')+card(pills(['经典','左右','仅菜单'],0),'<div class="zones">'+['上一页','菜单','下一页','上一页','菜单','下一页','上一页','菜单','下一页'].map(t=>'<span>'+t+'</span>').join('')+'</div>'));
+const moreSettings = () => setting('更多',
+  card(row('正文显示图片',toggle(true),'长按图片可看大图'),row('预加载章节',pills(['关闭','1','3','5','10 章'],2)))+
+  card(row('阅读时保持屏幕常亮',toggle(false)),row('页脚显示电量',toggle(true)),row('长按选字',toggle(true)))+
+  label('手势')+card(row('双指缩放调字号',toggle(true)),row('右边缘上下滑调亮度',toggle(true),'滚动模式不可用')));
+const paper = () => mainSettings()+dialog('阅读配色','',
+  '<div class="paper-targets" role="tablist" aria-label="配色对象"><span role="tab" aria-selected="true">背景色</span><span role="tab" aria-selected="false">文字颜色</span></div>'+
+  '<div class="paper-palette"><b></b></div><div class="paper-hue"><b></b></div>'+
+  '<div class="paper-hex">'+input('色号','#F2E8D5')+'<span class="paper-edit">快捷色</span></div>'+
+  '<div class="paper-sample">阅读预览<small>对比度 8.4:1</small></div>','取消','应用');
+const select = '<div class="selection-pins" aria-hidden="true"><b></b><b></b></div><div class="selectbar"><div class="actions">'+action('copy','复制')+action('translate','翻译')+action('close','删除')+action('swap','替换')+'</div></div>';
+const systemMedia = '<div class="system-media"><p class="clock">20:42</p><div class="media-card"><small>Inkwell · 正在朗读</small><b>第十二章　雾里的灯</b>'+player()+'</div></div>';
+const screens = [
+  {
+    id:'menu',title:'阅读菜单与入口',intro:'点正文唤出通栏顶栏和底栏。常用操作在底部，次要操作从右上角展开。',
+    entries:[
+      ['阅读菜单','has-bars neutral',rail(),'顶栏显示书名、章节、返回和「⋯」。底栏保留章内进度、上一章／下一章、目录、换源、朗读和设置。点空白收起，滑动正文直接翻页。'],
+      ['本地书 · 右上角更多','has-bars',rail(true)+more(true),'本地书也显示「⋯」，从这里开启自动翻页；换源留在底栏原位并禁用。滚动阅读时自动翻页不可用，菜单显示原因。'],
+      ['网络书 · 右上角更多','has-bars',rail()+more(false,true),'自动翻页运行时显示「停止自动翻页」。网络书多一项「重新获取本章」，执行时禁用，失败保留原正文并可重试。'],
+      ['夜间 · 朗读控制','night',playerPanel(),'夜间纸仍使用同一套 Miuix 排布，面板比纸面亮一档，夜色纸沿用应用强调色。正文显示正在朗读的段落，播放、暂停均有文字状态。',true]
+    ]
+  },
+  {
+    id:'catalog-source',title:'目录与换源',intro:'搜索、当前项和列表位置分明。换源结果逐条出现时，面板高度保持稳定。',
+    entries:[
+      ['目录','',toc(),'底栏「目录」进入。固定标题、排序和搜索，下方滚动章节；在读章用淡强调底，网络书额外标记缓存。长列表滚动时出现快速索引，当前章离开视口才显示定位动作。点章节返回正文。'],
+      ['目录 · 搜索空态','',toc('北湾',card(row('没有匹配章节'),row('清除搜索','清除')),'0 个结果',true),'按章节名筛选，保留排序。清空恢复列表；筛选时若当前章不在结果中，点「定位当前章」先清空搜索再定位。键盘弹起时列表跟着缩高。'],
+      ['换源 · 搜索中／候选','',sourceState('已查 3 / 8 个来源',card(row('北岸书库','多 8 章','最新：第九十二章　远行'),row('码头文库','少 3 章','最新：第八十一章　潮声'),row('正在搜索其他来源…'))),'仅网络书可用。顶部固定当前源、搜索进度和同作者筛选。候选显示书源名、最新章和章节差。切换时目标行显示进度，成功后回正文。'],
+      ['换源 · 空态与恢复','',sourceState('找到 0 个匹配',card(row('没有作者一致的来源','','另有 2 个来源找到同名书'),row('显示这 2 个','显示'))),'区分作者不符、搜索未完成、没有启用来源、全量搜完无结果。对应放宽筛选、重新搜索、去来源管理或重搜。切换失败保留原源和候选。']
+    ]
+  },
+  {
+    id:'settings',title:'阅读设置与排版',intro:'一级设置提供常用调节；二级页在同一面板内切换，保留正文预览。',
+    entries:[
+      ['阅读设置 · 一级','',mainSettings(),'亮度支持跟随系统；字号可拖动或微调，行距可分档。纸色和字体即时预览，底部进入排版、翻页和更多。拖亮度／字号时仅保留手上的控件。'],
+      ['阅读配色','',paper(),'从「阅读设置 → 纸色 → 调整配色」进入。在同一个弹窗切换背景色和文字颜色，可用调色盘、快捷色或色号输入。预览显示对比度，点「应用」保存。'],
+      ['排版 · 方案与微调','',typeset(),'保留排版方案的应用、存为方案和长按删除。字号、字重、行距、字距、头部留白和边距可微调；下滑还有段距、首行缩进、两端对齐、标题字号和上间距。恢复默认只重置微调组。'],
+      ['更多 · 阅读偏好','',moreSettings(),'分组显示正文图片、预加载、常亮、电量、长按选字及调字号／亮度手势。图片开关区分本地和网络书。各设置即时保存，返回一级设置。']
+    ]
+  },
+  {
+    id:'flip-type',title:'翻页与方案管理',intro:'数值控件放在面板内，命名与删除沿用应用的贴底对话框。',
+    entries:[
+      ['翻页 · 分页模式','',flip(),'仿真、覆盖、平移、无动画可切换。自动翻页间隔保留 5–60 秒七档，音量键和震动各有开关。点击区域九宫格可换预设或逐格调整，中心固定为菜单。'],
+      ['翻页 · 滚动模式','',flip(true),'滚动模式显示「点击翻页」开关。开启后显示点击区域；关掉时正文点击只呼出菜单。自动翻页间隔、音量键翻页和震动随模式隐藏。'],
+      ['存为排版方案','',typeset()+dialog('存为排版方案','保存当前阅读排版，之后可一键应用。',input('名称','长篇夜读'),'取消','保存',{ime:true}),'从「设置 → 排版 → 排版方案」的加号进入。输入名称后保存，同名时显示覆盖说明，主按钮改为「覆盖」。取消或完成后回到排版页。'],
+      ['删除排版方案','',typeset()+dialog('删除排版方案？','删除「长篇」，当前正文排版保持原样。','','取消','删除'),'长按用户方案唤出确认。删除是显式确认，取消返回原方案列表。']
+    ]
+  },
+  {
+    id:'tts',title:'朗读 · 播放及收起',intro:'从当前页首个正文段落开始。播放时关闭自动翻页，正文定位与朗读位置共用章节和字符偏移。',
+    entries:[
+      ['朗读控制','',playerPanel(),'底栏「朗读」打开面板并开始播放。首屏保留暂停／继续、上一段／下一段、播放设置和结束。章节切换后更新标题和段落计数。',true],
+      ['播放设置','',playerSettings(),'倍速和定时的当前值显示在行尾，音色进入可滚动的内页。切换内页时面板等高，返回保留播放状态。',true],
+      ['收起为播放器','has-mini',mini(),'根面板下滑、点收起、系统返回或点面板外都收起为播放器。点标题重开面板，独立按钮暂停。正文底部让出空间。',true],
+      ['锁屏媒体控件','night',systemMedia,'锁屏用系统媒体卡片显示章节、暂停／继续及上一段／下一段。点卡片解锁返回阅读页。系统版本和设备决定卡片样式。']
+    ]
+  },
+  {
+    id:'tts-details',title:'朗读 · 选项及异常',intro:'倍速和定时从设置行展开单选。设备音色数量不定，列表与安装入口放进面板内页。',
+    entries:[
+      ['选择播放倍速','',spinChoices(['0.75×','1.0×','1.25×','1.5×','2.0×'],'1.0×'),'点倍速设置行，从行尾展开单选菜单。当前值带勾；选择后收起并更新右侧读数，下一段采用新速度。',true],
+      ['选择中文音色','',playerChoice('朗读音色',card(row('普通话 · 离线',icon('check',true),'当前音色',true),row('普通话 · 另一音色',icon('right',true)),option('安装语音数据'))+note('列表来自设备上可用的离线语音。')),'优先可用离线中文音色；各设备的可用音色不同。点选从下一段生效，语音数据由 Android 引擎安装，返回后重新检查。',true],
+      ['设置定时停止','',spinChoices(['关闭','15 分钟','30 分钟','45 分钟','60 分钟','本章结束'],'关闭','timer-pop'),'点定时设置行展开单选菜单，可按分钟或章末停止。选择即收起；到点暂停并保存进度，最小播放器保留继续入口。'],
+      ['缺少离线音色','',sheet('朗读',card(row('缺少中文离线音色','','安装后可从当前位置继续。'),option('安装语音数据')),{height:43,right:'down',fixed:footer('稍后','返回正文')}),'首次缺音色时在原面板内提示。续章失败在相同位置显示「加载下一章失败／重试」。来电、耳机或蓝牙断开时暂停；结束朗读关闭播放器并定位最后段落。']
+    ]
+  },
+  {
+    id:'text-image',title:'文字选择、编辑与插图',intro:'工具条避开文本选择手柄，输入窗随系统键盘抬升，插图进入全屏。',
+    entries:[
+      ['文字选择工具条','',select,'工具条默认在页脚上方，遮挡选区手柄时向上避让。拖动手柄调整范围。复制后退出选区；删除为本书建立净化规则，替换弹窗可编辑。点空白或返回取消。',true],
+      ['替换文字','',dialog('替换文字','本章 2 处 · 仅对这本书生效',input('原文','海雾')+input('换成','薄雾')+note('灯塔第一次亮起时，<del>海雾</del> 薄雾刚越过屋顶。'),'取消','替换',{ime:true}),'支持原文、替换内容、命中数和上下文预览。原文为空时禁用，替换留空时主按钮变为删除；命中异常多时提示。取消回到选区，提交后回正文。',true],
+      ['插图查看器','night','<div class="shot"><div class="close">'+icon('close')+'</div><div class="photo" role="img" aria-label="灯塔插图示意"></div><div class="hint">双指缩放 · 双击放大 · 下滑关闭</div></div>','长按正文图片进入。支持双指缩放、双击、平移；原比例下滑或左上关闭、系统返回退出。加载中显示进度，失败显示「图片打不开」。'],
+      ['离开 · 加入书架','app-theme',dialog('加入书架','要把《潮汐来信》加入书架吗？','','不加入','加入'),'离开尚未入架的网络书时出现。加入或不加入后退出；点外侧或按返回取消弹窗并留在阅读页。提交期间两个动作禁用。']
+    ]
+  },
+  {
+    id:'feedback',title:'字体对话框与即时提示',intro:'需要决定的操作有明确按钮。短反馈占一条区域，正文位置不跳。',
+    entries:[
+      ['字体导入失败','',mainSettings()+dialog('字体导入失败','所选文件无法导入，请选择有效的 TTF 或 OTF 字体。','','取消','重新选择'),'「设置 → 字体 → ＋」调用系统文件选择器。失败后可重新选文件或退出提示，返回时保留原字体。'],
+      ['删除已导入字体','',mainSettings()+dialog('删除字体？','删除「长篇宋体」。若当前正在使用，正文将换回默认字体。','','取消','删除'),'长按导入字体确认删除。使用中的字体删除后按原正文位置重新排版；取消返回字体分组。'],
+      ['手势快调 · 亮度伴随读数','', '<div class="quickbar"><b>62%</b></div>','右边缘调亮度时，浮条离开手指区域。双指调字号改在顶部出现字号读数。松手收起，字号和亮度一并提供读屏反馈；滚动模式禁用右缘调亮。'],
+      ['进度提示与自动换源','',tip('已换到来源「北岸书库」　·　撤销',true),'自动换源提示在页脚上方，带撤销；菜单或选字工具条出现时让开。复制、净化、取章失败等用短提示，避开顶栏；末页提示靠正文页脚。朗读开始、结束或暂停明确反馈，短提示不接管焦点。']
+    ]
+  }
+];
+screens.push(
+  {
+    id:'reading-states',title:'阅读操作的状态变化',intro:'相同弹层在失败、空态或输入时改变内容，并保留原操作路径。',
+    entries:[
+      ['目录 · 输入状态','',toc('雾',card(row('第十二章　雾里的灯','在读','',true)),'1 个结果')+keyboard,'键盘位于目录列表下方。保留已输入的关键词和正倒序，返回先收键盘；点命中项跳章并收起目录。'],
+      ['换源 · 正在切换','',sourceState('找到 2 个来源',card(row('北岸书库','切换中…','最新：第九十二章　远行',true),row('码头文库','少 3 章','最新：第八十一章　潮声'))),'点击目标后让该行显示进度，禁用重复切换和刷新。失败恢复可点状态，同时展示失败原因。'],
+      ['自动翻页 · 滚动模式','has-bars',rail()+popup('<div class="unavailable">'+row('自动翻页','','滚动模式不可用')+'</div>'+row('重新获取本章','','从当前书源获取正文')),'滚动模式保留说明；原有自动翻页间隔仍在「设置 → 翻页」的分页模式中配置。'],
+      ['手势快调 · 字号','',tip('字号 24'),'双指缩放时顶部显示字号，松手提交并按原位置重排。一次只显示正在操作的读数。']
+    ]
+  },
+  {
+    id:'playback-states',title:'朗读暂停与恢复',intro:'暂停、失败、结束有独立状态，用户可以预期下一步和阅读位置。',
+    entries:[
+      ['朗读 · 暂停中','',playerPanel('已暂停',false),'手动暂停、来电或音频输出断开后显示「已暂停」，保留段落。用户点继续时，从当前段重新起播。',true],
+      ['朗读 · 续章失败','',sheet('朗读',card(row('下一章加载失败','','仍停在当前章节。'),option('重新加载下一章')),{height:43,right:'down',fixed:footer('播放设置','结束朗读')}),'本地或已缓存内容可继续播。网络续章失败暂停并保留最后听到的位置；重试成功后从新章首段起播。',true],
+      ['朗读 · 定时已到','has-mini',mini(false),'定时到点后停止当前朗读并保存进度，保留暂停状态的播放器。点播放继续听，已完成的定时自动关闭。',true],
+      ['结束朗读 · 回到正文','',tip('已定位到刚才朗读的段落',true),'结束后清除播放器和系统媒体控件。回到最后播放段落，短暂标记定位结果后恢复普通正文。',true]
+    ]
+  }
+);
+const screenComponents = {
+  '阅读菜单':'ReaderMenu · IconLabelButton · 章内进度',
+  '本地书 · 右上角更多':'AppIconButton · AppDropdownMenu',
+  '网络书 · 右上角更多':'AppDropdownMenu · AppMenuItem',
+  '夜间 · 朗读控制':'ReaderThemeScope · AppBottomSheet',
+  '目录':'AppBottomSheet · SearchField · ChapterListItem',
+  '目录 · 搜索空态':'EmptyState · SearchField',
+  '换源 · 搜索中／候选':'ChangeSourceSheet · DeterminateProgressBar',
+  '换源 · 空态与恢复':'EmptyState · AppFilterChip',
+  '阅读设置 · 一级':'AppBottomSheet · SheetPages · AppSlider',
+  '阅读配色':'PaperColorEditor · AppAlertDialog · SegmentedChoice · CompactTextField',
+  '排版 · 方案与微调':'SheetPageHeader · ReaderGroup',
+  '更多 · 阅读偏好':'SwitchRow · SegmentedChoice',
+  '翻页 · 分页模式':'SegmentedChoice · ChipRow · TapZoneEditor',
+  '翻页 · 滚动模式':'SwitchRow · TapZoneEditor',
+  '存为排版方案':'AppAlertDialog · CompactTextField',
+  '删除排版方案':'AppAlertDialog',
+  '朗读控制':'AppBottomSheet · SheetPages · AppIconButton',
+  '播放设置':'SheetPageHeader · SpinnerSettingRow · SettingRow',
+  '收起为播放器':'FloatingGlassBar · AppIconButton',
+  '锁屏媒体控件':'Android 系统媒体控件',
+  '选择播放倍速':'SpinnerSettingRow · GlassDropdownPopup',
+  '选择中文音色':'SheetPages · SettingGroup · ContentListItem',
+  '设置定时停止':'SpinnerSettingRow · GlassDropdownPopup',
+  '缺少离线音色':'EmptyState · AppTextButton',
+  '文字选择工具条':'FloatingToolbar · IconLabelButton',
+  '替换文字':'AppAlertDialog · CompactTextField',
+  '插图查看器':'ReaderImageViewer · AppIconButton',
+  '离开 · 加入书架':'AppAlertDialog · InkwellTheme',
+  '字体导入失败':'系统文件选择器 · AppAlertDialog',
+  '删除已导入字体':'AppAlertDialog',
+  '手势快调 · 亮度伴随读数':'QuickAdjustOverlay',
+  '进度提示与自动换源':'AutoChangedSourceHint · AppTextButton',
+  '目录 · 输入状态':'SearchField · IME 安全区',
+  '换源 · 正在切换':'ContentListItem · AppLoadingIndicator',
+  '自动翻页 · 滚动模式':'AppMenuItem(enabled = false)',
+  '手势快调 · 字号':'QuickAdjustOverlay · 读屏读数',
+  '朗读 · 暂停中':'AppIconButton · 播放状态',
+  '朗读 · 续章失败':'ErrorState · AppTextButton',
+  '朗读 · 定时已到':'FloatingGlassBar · 暂停状态',
+  '结束朗读 · 回到正文':'正文段落锚点 · 阅读提示'
+};
+const integrationRows = [
+  ['锚定菜单','AppDropdownMenu / SpinnerSettingRow','锚点与窗口同父布局。触屏、键盘和读屏都从行进入。选中项有勾，禁用项保留说明。关闭后焦点回原锚点。'],
+  ['动态列表与内页','AppBottomSheet / SheetPages / SheetPageHeader','目录与换源保留窗口标题；设置与朗读的内页标题随页面一起过渡。滚动内容末尾消费 sheetBottomInset()。返回先退内页，再关闭主层。'],
+  ['确认与输入','AppAlertDialog / CompactTextField','继承现有主题的主次按钮。手机贴底，宽屏居中，键盘抬起时表单与确认键保持可见；退场后再清理输入或选区。'],
+  ['朗读常驻条','FloatingGlassBar / AppIconButton','播放器和选字工具条共用底部空间；打开阅读主面板时收起播放器视图，继续播放；面板关闭后恢复。播放器出现时正文布局为其预留高度。'],
+  ['主题与渲染','ReaderThemeScope / AppShapes / AppTheme.motionScheme','玻璃菜单支持无窗口模糊时回退实色。纸色按语义槽位配对内容色。应用默认按钮与无色纸使用主题蓝，彩色纸沿用纸张强调色。']
+];
+const systemNotes = [
+  ['把焦点留在当前层','同一时间只打开一个主层。二级页先退回父层；键盘先退。模态框按返回取消，关闭后焦点回到触发控件。退场完成后由封装回调清理状态或打开下一个窗口。'],
+  ['按用途确定面板高度','阅读设置沿用现有定高公式，内容区为窗口高度 × 0.42（最多 420dp）再加 48dp 与底部安全区。换源候选区独立定高。朗读组共享高度，优先保证主控和按钮完整显示。'],
+  ['沿用现有组件与尺寸','52dp 窄顶栏、48dp 最小触控区、56dp 标准行、48dp 章节行、24dp 面板内容边距。16dp 分组卡和 28dp 面板使用连续圆角；字级跟随 Miuix textStyles。'],
+  ['纸色和颜色层次','HyperOS 默认主体沿用 App 配色。阅读页的底纸、弹层、分组卡使用 ReaderThemeScope 的色阶；象牙纸使用褐色，夜色纸使用应用强调色。排版与朗读预览保留清晰正文；目录、换源、弹出菜单与确认框使用各自窗口的遮罩／模糊设置。'],
+  ['听读切换','开始朗读停止自动翻页；主动在目录、进度条跳位置时，朗读切到新位置。每段完成或暂停时保存章节与字符偏移。收起继续听，结束才关播放器。'],
+  ['布局中的状态标记','加载保留原位，失败把重试放到失败内容旁。开关整行只保留一个读屏焦点。选中、暂停、禁用用文字或图标辅助颜色，图标按钮有可访问名称。系统媒体卡片、文件选择器和语音安装器遵循设备外观。']
+];
+function figure([name, theme, overlay, caption, highlight]) {
+  return '<figure><h3>'+name+'</h3><div class="phone '+theme+'">'+reading(highlight)+markup.status+
+    (theme.includes('has-bars')?markup.bar:'')+overlay+markup.gesture+'</div><figcaption><p>'+caption+
+    '</p><p class="component">'+screenComponents[name]+'</p></figcaption></figure>';
+}
+document.getElementById('index').innerHTML = screens.map(group=>'<a href="#'+group.id+'">'+group.title+'</a>').join('')+'<a href="#rules">共用规范</a>';
+document.getElementById('atlas').innerHTML = screens.map(group=>
+  '<section class="group" id="'+group.id+'"><h2>'+group.title+'</h2><p class="intro">'+group.intro+'</p><div class="grid">'+group.entries.map(figure).join('')+'</div></section>'
+).join('')+'<section class="group" id="rules"><h2>共用规范</h2><div class="rulegrid">'+
+  systemNotes.map(([title,description])=>'<article><h3>'+title+'</h3><p>'+description+'</p></article>').join('')+
+  '</div><table class="implementation"><thead><tr><th scope="col">场景</th><th scope="col">组件</th><th scope="col">交互约定</th></tr></thead><tbody>'+
+  integrationRows.map(([name,component,detail])=>'<tr><th scope="row">'+name+'</th><td><code>'+component+'</code></td><td>'+detail+'</td></tr>').join('')+
+  '</tbody></table><p class="intro" style="margin:14px 0 0">组件以项目锁定版本和 Inkwell 封装为准。 <a href="https://github.com/compose-miuix-ui/miuix/releases/tag/v0.9.4">Miuix 0.9.4 发布说明</a></p></section>';
+
+const previewPhones = document.querySelectorAll('.phone:not(.app-theme):not(:has(.system-media,.shot))');
+for (const radio of document.querySelectorAll('input[name="paper"]')) {
+  radio.addEventListener('change', () => {
+    for (const phone of previewPhones) {
+      if (radio.value === 'sample') delete phone.dataset.paper;
+      else phone.dataset.paper = radio.value;
+    }
+  });
+}
+</script>
+</body>
+</html>

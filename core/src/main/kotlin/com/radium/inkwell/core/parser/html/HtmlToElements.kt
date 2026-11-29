@@ -7,9 +7,13 @@ import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
 
+private val blockDisplay = Regex("(?i)(?:^|;)\\s*display\\s*:\\s*block\\b")
+
+internal fun hasBlockDisplay(declarations: String): Boolean = blockDisplay.containsMatchIn(declarations)
+
 /**
  * HTML → 段落流转换器。EPUB 章节、MOBI 正文、书源抓取的正文三方共用。
- * CSS 全部丢弃，只保留段落 / 标题 / 分隔线。
+ * 不套用原书的排版样式。[blockImages] 保留 EPUB 样式表中明确标为块级的插图。
  *
  * [keepImages] 关着（默认）时 `<img>` / `<image>` / svg 内嵌图直接抹掉。
  *
@@ -35,6 +39,7 @@ class HtmlToElements(
     private val keepBlocks: Boolean = keepImages,
     private val resolveImage: ((Element) -> String?)? = null,
     private val keepInlineImages: Boolean = false,
+    private val blockImages: Set<Element> = emptySet(),
 ) {
 
     fun convert(body: Element, anchors: MutableMap<String, Int>? = null): List<ContentElement> {
@@ -126,7 +131,7 @@ class HtmlToElements(
                         if (emoji != null) {
                             textBuf.append(emoji)
                         } else if (keepImages && keepInlineImages && tag == "img" &&
-                            !BLOCK_IMAGE_STYLE.containsMatchIn(node.attr("style"))
+                            node !in blockImages && !hasBlockDisplay(node.attr("style"))
                         ) {
                             imageOf(node)?.let {
                                 inlineImages += it
@@ -398,7 +403,6 @@ class HtmlToElements(
         )
         val WHITESPACE = Regex("[ \\t\\r\\n]+")
         const val INLINE_IMAGE_MARKER = '\uFFFC'
-        val BLOCK_IMAGE_STYLE = Regex("(?i)(?:^|;)\\s*display\\s*:\\s*block\\b")
 
         /** 懒加载放真地址的属性，常见的几种 */
         val LAZY_SRC_ATTRS = arrayOf("data-src", "data-original", "data-lazy-src", "data-actualsrc", "data-url")

@@ -195,10 +195,7 @@ internal fun ReleaseNotesPanel(
     val panel = MiuixTheme.colorScheme.surface
     val scroll = rememberScrollState()
     // 录的是面板这一块（滚动后可见的那段）；透明处先垫面板色，糊开时边缘不渗黑
-    val backdrop = rememberLayerBackdrop {
-        drawRect(panel)
-        drawContent()
-    }
+    val backdrop = rememberLayerBackdrop(backgroundColor = panel)
     AppSurface(cornerRadius = AppShapes.radiusLarge, modifier = modifier.fillMaxWidth(), color = panel) {
         Box {
             Column(

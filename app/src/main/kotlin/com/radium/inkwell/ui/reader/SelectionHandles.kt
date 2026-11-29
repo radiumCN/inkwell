@@ -5,18 +5,52 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import com.radium.inkwell.reader.render.SelectionEnd
 import com.radium.inkwell.reader.render.SelectionHandlePosition
 import com.radium.inkwell.ui.components.Dimens
+import kotlin.math.floor
+import kotlin.math.sqrt
 
 private val handleStem = Dimens.selectionHandleStem
 private val handleRadius = Dimens.selectionHandleKnob / 2
 private val handleTouchRadius = Dimens.touchTarget / 2
+
+/** 用实际工具条尺寸检测手柄触区，只有占住触区时才把工具条往上挪。 */
+internal fun selectionToolbarAlignment(
+    handles: Collection<SelectionHandlePosition>,
+    bottomPadding: Dp,
+    density: Density,
+): Alignment = with(density) {
+    val padding = bottomPadding.roundToPx()
+    val stem = handleStem.toPx()
+    val radius = handleTouchRadius.toPx()
+    Alignment { size, space, direction ->
+        val bottom = Alignment.BottomCenter.align(size, space, direction)
+        var top = (bottom.y - padding).coerceAtLeast(0)
+        val right = bottom.x + size.width
+        val occupied = handles.mapNotNull { handle ->
+            val dx = handle.anchor.x - handle.anchor.x.coerceIn(bottom.x.toFloat(), right.toFloat())
+            if (dx * dx >= radius * radius) return@mapNotNull null
+            val reach = sqrt(radius * radius - dx * dx)
+            val center = handle.anchor.y + stem
+            (center - reach) to (center + reach)
+        }
+        for ((handleTop, handleBottom) in occupied.sortedByDescending { it.second }) {
+            if (top < handleBottom && top + size.height > handleTop) {
+                top = floor(handleTop - size.height).toInt().coerceAtLeast(0)
+            }
+        }
+        bottom.copy(y = top)
+    }
+}
 
 @Composable
 internal fun SelectionHandles(

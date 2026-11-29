@@ -205,6 +205,17 @@ class InkwellNavigatorTest {
         assertEquals(listOf(BookshelfRoute, BookDetailRoute("a")), s)
     }
 
+    @Test
+    fun `宽屏阅读器的翻译模型返回到原书`() {
+        val reader = ReaderRoute("book")
+        val s = stack(BookshelfRoute, reader)
+        s.navigateTo(ReaderTranslationModelsRoute)
+        s.ensureSettingsList()
+        assertEquals(listOf(BookshelfRoute, reader, ReaderTranslationModelsRoute), s)
+        s.removeLast()
+        assertEquals(reader, s.last())
+    }
+
     // ---------- 书架 detail ----------
 
     @Test

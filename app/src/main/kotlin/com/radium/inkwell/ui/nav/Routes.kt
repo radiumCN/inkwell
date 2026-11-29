@@ -59,6 +59,10 @@ private fun decodeArg(s: String): String =
 @Serializable
 data class ReaderRoute(val bookId: String) : NavKey
 
+/** 从书内打开模型管理时，返回栈保持在阅读器里。 */
+@Serializable
+data object ReaderTranslationModelsRoute : NavKey
+
 @Serializable
 data class SearchRoute(val initialQuery: String? = null) : NavKey
 
@@ -178,7 +182,7 @@ internal fun NavKey?.diagnosticName(): String = when (this) {
     is ReadingStatsRoute -> "reading_stats"
     is AppearanceSettingsRoute -> "appearance_settings"
     is ReadingSettingsRoute -> "reading_settings"
-    is TranslationModelsRoute -> "translation_models"
+    is TranslationModelsRoute, is ReaderTranslationModelsRoute -> "translation_models"
     is AboutSettingsRoute -> "about"
     is ThemeSettingsRoute -> "theme_settings"
     is WebDavSettingsRoute -> "webdav"
