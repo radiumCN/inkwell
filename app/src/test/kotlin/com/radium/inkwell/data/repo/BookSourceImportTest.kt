@@ -10,9 +10,14 @@ import com.radium.inkwell.data.db.entity.BookSourceHitEntity
 import com.radium.inkwell.data.db.entity.BookSourceListItem
 import com.radium.inkwell.data.db.entity.CheckStatus
 import com.radium.inkwell.data.db.entity.EnabledSourceMeta
+import java.io.File
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotSame
@@ -20,6 +25,76 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class BookSourceImportTest {
+
+    @Test
+    fun `native imports keep raw format and reject conflicting revisions`() = runTest {
+        fun source(revision: Int, name: String) = """
+            {"format":"inkwell.book-source","schemaVersion":1,"id":"tests.source","revision":$revision,
+            "name":"$name","baseUrl":"https://example.test/",
+            "toc":{"list":{"css":"li"},"fields":{"title":{"css":"a"},"url":{"css":"a","attr":"href"}}},
+            "content":{"body":{"css":"main","read":"html"}}}
+        """.trimIndent()
+        val dao = FakeDao()
+        val repo = BookSourceRepository(dao, FakeHitDao())
+        val first = repo.confirmImport(repo.previewImport(source(1, "初版")), null)
+        assertEquals(1, first.added)
+        val id = dao.store.keys.single()
+        val original = dao.store.getValue(id)
+        assertTrue("inkwell.book-source" in original.json)
+        assertEquals(1L, repo.getRule(id)?.nativeRevision)
+
+        val conflicting = repo.confirmImport(repo.previewImport(source(1, "冲突")), null)
+        assertEquals(0, conflicting.imported)
+        assertEquals(original, dao.store.getValue(id))
+        val latest = repo.confirmImport(repo.previewImport(source(2, "更新")), null)
+        assertEquals(1, latest.updated)
+        assertEquals(2L, repo.getRule(id)?.nativeRevision)
+        assertEquals(0, repo.confirmImport(repo.previewImport(source(1, "初版")), null).imported)
+        assertTrue("inkwell.book-source" in repo.exportJson(listOf(id)))
+    }
+
+    @Test
+    fun `new portable imports use V1 while existing Legado sources keep their ID`() = checkPortableImport("portable-import")
+
+    @Test
+    fun `sources with portable forms preserve an existing Legado ID`() = checkPortableImport("portable-popular")
+
+    @Test
+    fun `sources with option pagination preserve an existing Legado ID`() = checkPortableImport("portable-options")
+
+    @Test
+    fun `sources with complete HTML extraction preserve an existing Legado ID`() = checkPortableImport("portable-html-all")
+
+    @Test
+    fun `sources with portable rewrites preserve an existing Legado ID`() = checkPortableImport("portable-rewrites")
+
+    private fun checkPortableImport(fixture: String) = runTest {
+        val sample = Json.parseToJsonElement(File("../docs/book-source-v1/fixtures/$fixture.json").readText()).jsonObject
+        val input = sample.getValue("source").jsonObject
+        val legacy = BookSourceRule.fromJson(input.toString())
+        val legacyId = legacy.id
+        val dao = FakeDao()
+        val repo = BookSourceRepository(dao, FakeHitDao())
+        val preview = repo.previewImport(input.toString())
+        assertEquals(1, preview.added)
+        val result = repo.confirmImport(preview, null)
+        assertEquals(1, result.converted)
+        val nativeId = dao.store.keys.single()
+        assertEquals(sample.getValue("expected"), Json.parseToJsonElement(dao.store.getValue(nativeId).json))
+        assertEquals(legacy.enabled, dao.store.getValue(nativeId).enabled)
+        assertEquals(legacy.group, dao.store.getValue(nativeId).groupName)
+        assertEquals(0, repo.importSources(input.toString()).imported)
+
+        val legacyDao = FakeDao()
+        val legacyRepo = BookSourceRepository(legacyDao, FakeHitDao())
+        val fallback = JsonObject(input + ("loginUrl" to JsonPrimitive("https://example.test/login")))
+        // Preview may be stale by the time the user confirms.
+        val stalePreview = legacyRepo.previewImport(input.toString())
+        assertEquals(0, legacyRepo.importSources(fallback.toString()).converted)
+        assertEquals(0, legacyRepo.confirmImport(stalePreview, null).converted)
+        assertEquals(listOf(legacyId), legacyDao.store.keys.toList())
+        assertEquals(null, legacyRepo.getRule(legacyId)?.nativeRevision)
+    }
 
     @Test
     fun `startup preparation warms current rows without writing source data`() = runTest {
@@ -142,10 +217,12 @@ class BookSourceImportTest {
     ]
     """.trimIndent()
 
+    // These tests exercise legacy IDs and updates. A source-specific rate limit requires Legado.
     private fun legadoSource(name: String, url: String) = """
     {
       "bookSourceUrl": "$url",
       "bookSourceName": "$name",
+      "concurrentRate": "1/1000",
       "searchUrl": "/s?q={{key}}",
       "ruleSearch": { "bookList": "class.item", "name": "tag.h3@text", "bookUrl": "tag.a@href" },
       "ruleToc": { "chapterList": "tag.dd@tag.a", "chapterName": "text", "chapterUrl": "href" },

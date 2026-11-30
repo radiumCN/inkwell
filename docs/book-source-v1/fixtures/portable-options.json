@@ -1,0 +1,65 @@
+{
+  "source": {
+    "bookSourceUrl": "https://toc-options.example.test/#options",
+    "bookSourceName": "目录下拉分页和分类清理",
+    "searchUrl": "/find?q={{key}}",
+    "ruleSearch": {
+      "bookList": "class.book",
+      "name": "tag.a@text",
+      "bookUrl": "tag.a@href",
+      "kind": "class.genre@text&&class.state@text##\\[|\\]"
+    },
+    "ruleBookInfo": {"author": "class.author@textNodes", "tocUrl": "class.toc@href"},
+    "ruleToc": {
+      "chapterList": "class.chapter",
+      "chapterName": "text",
+      "chapterUrl": "href",
+      "nextTocUrl": "id.pages@tag.option@value"
+    },
+    "ruleContent": {"content": "id.body@text"}
+  },
+  "expected": {
+    "format": "inkwell.book-source",
+    "schemaVersion": 1,
+    "id": "legado.67036a543000e1c706d408ff1faf20f954157d349080478a5c105562e98627c0",
+    "name": "目录下拉分页和分类清理",
+    "revision": 1,
+    "baseUrl": "https://toc-options.example.test/",
+    "legacyUserAgent": true,
+    "search": {
+      "request": {"url": "/find", "query": {"q": "{{keyword}}"}},
+      "list": {"css": ".book"},
+      "fields": {
+        "title": {"css": "a"},
+        "url": {"css": "a", "attr": "href"},
+        "kind": {
+          "alternatives": [{"css": ".genre"}, {"css": ".state"}],
+          "join": true,
+          "replace": [{"pattern": "\\[|\\]"}]
+        }
+      }
+    },
+    "detail": {"fields": {"author": {"css": ".author", "read": "textNodes"}, "tocUrl": {"css": ".toc", "attr": "href"}}},
+    "toc": {
+      "list": {"css": ".chapter"},
+      "fields": {"title": {"css": ":scope"}, "url": {"css": ":scope", "attr": "href"}},
+      "next": {"steps": [{"css": "#pages"}, {"css": "option"}], "attr": "value"},
+      "legacyNext": true
+    },
+    "content": {"body": {"css": "#body", "read": "textElements"}}
+  },
+  "pages": {
+    "/find": "<div class='book'><a href='/book'>样书</a><span class='genre'>[]</span><span class='genre'>[武侠]</span><span class='state'>[连载]</span></div>",
+    "/book": "<b class='author'>甲<span>站点标签</span>乙</b><a class='toc' href='/toc'>目录</a>",
+    "/toc": "<a class='chapter' href='/c/1'>第一章</a><select id='pages'><option value='/toc/2'>2</option><option value='/toc#current'>当前页</option><option value='/toc/3'>3</option><option value='/toc/2'>重复页</option><option value='/toc/missing'>不存在</option><option value='javascript:void(0)'>占位项</option></select>",
+    "/toc/2": "<a class='chapter' href='/c/2'>第二章</a>",
+    "/toc/3": "<a class='chapter' href='/c/3'>第三章</a>",
+    "/c/1": "<div id='body'>甲。</div>"
+  },
+  "fallback": [
+    {"ruleToc": {"chapterList": "class.chapter", "chapterName": "text", "chapterUrl": "href", "nextTocUrl": "tag.input@value"}},
+    {"ruleToc": {"chapterList": "class.chapter", "chapterName": "text", "chapterUrl": "href", "nextTocUrl": "tag.option@value##^javascript"}},
+    {"ruleSearch": {"bookList": "class.book", "name": "tag.a@text", "bookUrl": "tag.a@href", "kind": "class.genre@text||class.state@text##\\[|\\]"}},
+    {"ruleSearch": {"bookList": "class.book", "name": "tag.a@text", "bookUrl": "tag.a@href", "kind": "class.genre@text&&class.state@title##\\[|\\]"}}
+  ]
+}

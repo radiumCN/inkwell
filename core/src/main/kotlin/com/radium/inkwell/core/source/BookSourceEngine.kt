@@ -164,6 +164,7 @@ class BookSourceEngine(
 ) {
 
     private val jsHttp = com.radium.inkwell.core.source.js.EngineJsHttp(http)
+    private val publicNative = NativeBookSourceRuntime(http)
     private val evaluator = RuleEvaluator(
         scriptRuntime,
         jsHttp = jsHttp,
@@ -272,6 +273,7 @@ class BookSourceEngine(
         timing?.enter(SearchPageTiming.Stage.REQUEST_SETUP)
         return try {
             engineIo(source) {
+                if (source.publicNative != null) return@engineIo publicNative.search(source, keyword, page)
                 val searchUrl = source.searchUrl?.takeIf { it.isNotBlank() }
                     ?: throw SourceException("来源「${source.name}」未配置搜索规则")
                 val rule = source.ruleSearch ?: throw SourceException("来源「${source.name}」未配置搜索规则")
@@ -331,6 +333,7 @@ class BookSourceEngine(
 
     suspend fun explore(source: BookSourceRule, exploreIndex: Int, page: Int = 1): SearchPage =
         engineIo(source) {
+            if (source.publicNative != null) return@engineIo publicNative.explore(source, exploreIndex, page)
             val item = source.explore.getOrNull(exploreIndex)
                 ?: throw SourceException("来源「${source.name}」发现页下标越界: $exploreIndex")
             val rule = source.exploreRules
@@ -367,6 +370,7 @@ class BookSourceEngine(
         variables: Map<String, String> = emptyMap(),
     ): RemoteBookDetail =
         engineIo(source) {
+            if (source.publicNative != null) return@engineIo publicNative.detail(source, bookUrl)
             val url = resolveUrl(source.baseUrl, bookUrl)
             // 详情页解析不出来也不判死：书名/作者在搜索结果里早就拿到了，详情页只是「有就覆盖」。
             // 真正决定这本书能不能读的是目录 —— 让下一步去报错，那才是有信息量的错误。
@@ -467,6 +471,7 @@ class BookSourceEngine(
         variables: Map<String, String> = emptyMap(),
     ): List<RemoteChapter> =
         engineIo(source) {
+            if (source.publicNative != null) return@engineIo publicNative.toc(source, tocUrl, bookUrl)
             val rule = source.ruleToc ?: throw SourceException("来源「${source.name}」未配置目录规则")
             // 有书名、全都没地址的目录（见 collectToc）静态、渲染两回都是这样才用：链接是脚本填进去的站，渲染后才有地址
             var unlinked: List<RemoteChapter>? = null
@@ -642,6 +647,9 @@ class BookSourceEngine(
         bookTitle: String = "",
         variables: Map<String, String> = emptyMap(),
     ): RemoteChapterContent = engineIo(source) {
+        if (source.publicNative != null) {
+            return@engineIo publicNative.content(source, chapterUrl, otherChapterUrls, globalPurify(source, bookTitle))
+        }
         val rule = source.ruleContent ?: throw SourceException("来源「${source.name}」未配置正文规则")
         val result = if (allowJsRender) {
             withRenderFallback(source, "content") { render ->

@@ -704,7 +704,11 @@ private fun SourceListRow(
                 )
                 if (usesNativeRules != null) {
                     InlineTag(
-                        text = if (usesNativeRules) SourceFilter.NATIVE.label else SourceFilter.LEGADO.label,
+                        text = when {
+                            source.id.startsWith(com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX) -> "原生 V1"
+                            usesNativeRules -> "本机转换"
+                            else -> SourceFilter.LEGADO.label
+                        },
                         neutral = true,
                     )
                 }

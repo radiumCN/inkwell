@@ -344,6 +344,10 @@ class NetBookRepository(
          */
         alignFrom: ReadAnchor? = null,
     ): Result<Unit> = try {
+        val newNative = newRule.nativeRevision != null
+        require((book.sourceId?.startsWith(com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX) == true) == newNative) {
+            "当前书籍不能跨原生与 Legado 来源换源"
+        }
         val (detail, toc) = fetchDetailAndToc(newRule, newResult.bookUrl, newResult.variables)
         check(toc.isNotEmpty()) { "新来源目录为空" }
 
@@ -356,6 +360,7 @@ class NetBookRepository(
             // 那两步是成千次文件 IO，期间落库的进度/同步照样会被盖掉。
             // 行没了（试读在这期间被丢弃）就别写：给不存在的书写一套目录只会留下孤儿行。
             val fresh = bookDao.getById(book.id) ?: error("这本书已不在库里")
+            check((fresh.sourceId?.startsWith(com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX) == true) == newNative)
             val (newIndex, newOffset) = restore
                 ?.let { it.chapterIndex.coerceIn(0, toc.lastIndex) to it.charOffset }
                 ?: alignProgress(

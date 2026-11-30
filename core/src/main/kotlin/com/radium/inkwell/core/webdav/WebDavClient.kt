@@ -123,12 +123,19 @@ class WebDavClient(
     /** 文件与版本必须来自同一次 GET，不能拿另一次 HEAD 的版本给这份正文作担保。 */
     data class Snapshot(val bytes: ByteArray, val etag: String?)
 
-    suspend fun getSnapshot(path: String): Snapshot? {
+    suspend fun getSnapshot(path: String, limit: Int? = null): Snapshot? {
         execute(request(path).get().build()).use { response ->
             return when {
                 response.code == 404 || response.code == 409 -> null
                 response.isSuccessful -> withContext(Dispatchers.IO) {
-                    Snapshot(response.body.bytes(), response.strongEtag())
+                    val body = response.body
+                    val bytes = if (limit == null) body.bytes() else body.source().let { source ->
+                        if (body.contentLength() > limit || source.request(limit.toLong() + 1)) {
+                            throw IOException("远端文件超过允许的大小")
+                        }
+                        source.readByteArray()
+                    }
+                    Snapshot(bytes, response.strongEtag())
                 }
                 else -> throw WebDavException(response.code, "GET 失败: ${response.code}")
             }
@@ -145,6 +152,12 @@ class WebDavClient(
         execute(builder.build()).use { response ->
             if (!response.isSuccessful) throw WebDavException(response.code, "PUT 失败: ${response.code}")
             return response.strongEtag()
+        }
+    }
+
+    suspend fun deleteProbe(path: String) {
+        execute(request(path).delete().build()).use {
+            if (!it.isSuccessful && it.code != 404) throw WebDavException(it.code, "清理检测文件失败: ${it.code}")
         }
     }
 

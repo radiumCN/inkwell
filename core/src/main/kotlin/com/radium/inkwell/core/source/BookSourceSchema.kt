@@ -74,6 +74,7 @@ data class BookSourceRule(
      * 这个字段之前导入的书源没存它：重新导入一次才有
      */
     val jsLib: String? = null,
+    @Transient internal val publicNative: NativeBookSourceV1? = null,
 ) {
     /** 书源唯一标识 = 站点地址（含 Legado 的 `#后缀`，同站多源靠它区分） */
     val id: String get() = bookSourceUrl
@@ -84,7 +85,7 @@ data class BookSourceRule(
      * 相对链接解析基准。剥掉 Legado 的 `#后缀`（常含 emoji，用于区分同站重复书源），
      * 它不是真实地址；留着会污染相对链接、还会随 `Referer:{{baseUrl}}` 发出去被 OkHttp 拒收。
      */
-    val baseUrl: String get() = bookSourceUrl.substringBefore('#').trimEnd('/')
+    val baseUrl: String get() = publicNative?.baseUrl ?: bookSourceUrl.substringBefore('#').trimEnd('/')
 
     val group: String get() = bookSourceGroup
 
@@ -114,7 +115,9 @@ data class BookSourceRule(
     // headers / rateLimit / explore 是解析出来的，算一次就记住：每个请求都要读 headers 和 rateLimit
     // （JSON 解析 + 正则），搜一轮几百个源、目录几十页就是几百上千遍。规则对象不可变，懒算安全；
     // 带委托的属性不参与序列化，也不进 data class 的 equals / copy。
-    val headers: Map<String, String> by lazy(LazyThreadSafetyMode.PUBLICATION) { parseHeaderJson(header) }
+    val headers: Map<String, String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        publicNative?.rule?.headers ?: parseHeaderJson(header)
+    }
 
     /** [header] 写成脚本时的脚本本体（去掉 `@js:` / `<js>` 包装）；JSON 写法、没写为 null */
     val headerScript: String? by lazy(LazyThreadSafetyMode.PUBLICATION) { headerScriptOf(header) }
@@ -127,7 +130,10 @@ data class BookSourceRule(
      * 这里认的是之前做好、请求头里没写 UA 的那些，靠向导留下的备注认（[NATIVE_DRAFT_COMMENTS]）。
      */
     val defaultUserAgent: String
-        get() = if (isNativeDraft) SourceHttpClient.DEFAULT_UA else SourceHttpClient.LEGADO_UA
+        get() = publicNative?.rule?.let {
+            it.userAgent ?: if (it.legacyUserAgent) SourceHttpClient.LEGADO_UA else SourceHttpClient.DEFAULT_UA
+        }
+            ?: if (isNativeDraft) SourceHttpClient.DEFAULT_UA else SourceHttpClient.LEGADO_UA
 
     /**
      * 「新建来源」向导做的（不是从阅读导入的），靠向导留下的备注认（[NATIVE_DRAFT_COMMENTS]）。
@@ -139,10 +145,11 @@ data class BookSourceRule(
     val rateLimit: RateLimitRule? by lazy(LazyThreadSafetyMode.PUBLICATION) { parseConcurrentRate(concurrentRate) }
 
     /** 具备可用搜索能力时非空（有 searchUrl 且有列表规则），供上层 `search != null` 判断 */
-    val search: SearchRuleSet? get() = ruleSearch?.takeIf { !searchUrl.isNullOrBlank() }
+    val search: SearchRuleSet? get() = if (publicNative?.rule?.search != null) publicNative.searchMarker
+        else ruleSearch?.takeIf { !searchUrl.isNullOrBlank() }
 
     /** 发现页目录，从 exploreUrl 解析（`名称::地址` 多行 / JSON 数组）；动态(JS)地址得空列表 */
-    val explore: List<ExploreItem> get() = nativeRules?.discover ?: legacyExplore
+    val explore: List<ExploreItem> get() = publicNative?.explore ?: nativeRules?.discover ?: legacyExplore
 
     internal val legacyExplore: List<ExploreItem> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         parseExplore(exploreUrl, enabledExplore)
@@ -161,11 +168,13 @@ data class BookSourceRule(
         } else null
 
     /** 当前来源是否用已准备好的原生规则执行。 */
-    val usesNativeRules: Boolean get() = nativeRules != null
+    val usesNativeRules: Boolean get() = publicNative != null || nativeRules != null
+
+    val nativeRevision: Long? get() = publicNative?.revision
 
     /** 在后台准备。只有整份规则检查通过时才切换，这个派生结果不参与来源序列化。 */
     fun prepareNativeRules() {
-        nativePreparation.value
+        if (publicNative == null) nativePreparation.value
     }
 
     /**
@@ -195,11 +204,20 @@ data class BookSourceRule(
         )
     }
 
-    fun toJson(): String = BookSourceJson.encodeToString(serializer(), this)
+    fun toJson(): String = publicNative?.definition?.toString() ?: BookSourceJson.encodeToString(serializer(), this)
 
     companion object {
-        fun fromJson(text: String): BookSourceRule =
-            BookSourceJson.decodeFromString(serializer(), text)
+        fun fromJson(text: String): BookSourceRule {
+            val objectValue = BookSourceJson.parseToJsonElement(text).jsonObject
+            if ("format" !in objectValue) return BookSourceJson.decodeFromJsonElement(serializer(), objectValue)
+            val native = NativeBookSourceV1.parse(objectValue)
+            return BookSourceRule(
+                bookSourceUrl = NATIVE_SOURCE_ID_PREFIX + native.rule.id,
+                bookSourceName = native.rule.name,
+                bookSourceComment = native.rule.description.orEmpty(),
+                publicNative = native,
+            )
+        }
     }
 }
 

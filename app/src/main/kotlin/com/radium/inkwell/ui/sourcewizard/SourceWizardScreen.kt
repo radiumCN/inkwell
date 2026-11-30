@@ -318,12 +318,13 @@ private fun ReviewStep(state: SourceWizardUiState, viewModel: SourceWizardViewMo
                 placeholder = "来源名称",
             )
             PrimaryButton(
-                text = "保存来源并打开这本书",
-                onClick = viewModel::save,
+                text = "保存原生书源并打开这本书",
+                onClick = { viewModel.save() },
                 enabled = state.canSave,
                 loading = state.saving,
                 modifier = Modifier.fillMaxWidth(),
             )
+            SettingRow("保存为 Legado 书源", onClick = { if (state.canSave) viewModel.save(native = false) })
             if (state.saving) BusyLine("正在按规则试抓目录和正文…")
         }
     }

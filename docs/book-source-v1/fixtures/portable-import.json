@@ -1,0 +1,62 @@
+{
+  "source": {
+    "bookSourceUrl": "https://example.test/#portable",
+    "bookSourceName": "静态小说",
+    "bookSourceGroup": "测试",
+    "bookSourceType": 0,
+    "enabled": false,
+    "header": "{\"User-Agent\":\"Inkwell Fixture\"}",
+    "searchUrl": "/find?q={{key}}",
+    "ruleSearch": {
+      "bookList": "@css:ol > li.book",
+      "name": "@css:a@text",
+      "author": "@css:span.author@text",
+      "bookUrl": "@css:a@href"
+    },
+    "ruleBookInfo": {
+      "name": "@css:h1@text",
+      "tocUrl": "@css:a.toc@href"
+    },
+    "ruleToc": {
+      "chapterList": "-@css:ol.chapter > li > a",
+      "chapterName": "text",
+      "chapterUrl": "href",
+      "nextTocUrl": "@css:a.next@href"
+    },
+    "ruleContent": {
+      "content": "@css:div#chapter@html",
+      "nextContentUrl": "@css:a.next@href",
+      "replaceRegex": ""
+    }
+  },
+  "expected": {
+    "format": "inkwell.book-source",
+    "schemaVersion": 1,
+    "id": "legado.91d57f9a7e9eddf215cd1bfab299e4f9c27e73341356d71c5c7dc5de2b1fe41b",
+    "name": "静态小说",
+    "revision": 1,
+    "baseUrl": "https://example.test/",
+    "userAgent": "Inkwell Fixture",
+    "search": {
+      "request": {"url": "/find", "query": {"q": "{{keyword}}"}},
+      "list": {"css": "ol > li.book"},
+      "fields": {"title": {"css": "a"}, "author": {"css": "span.author"}, "url": {"css": "a", "attr": "href"}}
+    },
+    "detail": {"fields": {"title": {"css": "h1"}, "tocUrl": {"css": "a.toc", "attr": "href"}}},
+    "toc": {
+      "list": {"css": "ol.chapter > li > a"},
+      "fields": {"title": {"css": ":scope"}, "url": {"css": ":scope", "attr": "href"}},
+      "order": "reverse",
+      "next": {"css": "a.next", "attr": "href"}
+    },
+    "content": {"body": {"css": "div#chapter", "read": "html"}, "next": {"css": "a.next", "attr": "href"}}
+  },
+  "fallback": [
+    {"header": "{\"User-Agent\":\"Inkwell Fixture\",\"Cookie\":\"fixture=1\"}"},
+    {"loginUrl": "https://example.test/login"},
+    {"searchUrl": "/find?q={{key}}&date={{day}}"},
+    {"ruleBookInfo": {"name": "@js:result"}},
+    {"ruleContent": {"content": "@css:div#chapter@html", "replaceRegex": "##广告(?=请)"}},
+    {"ruleContent": {"content": "class.story@textNodes&&class.other@textNodes"}}
+  ]
+}

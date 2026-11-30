@@ -7,7 +7,10 @@ import kotlinx.coroutines.CancellationException
  * 一次可重试的读、合并、条件写入。放在纯 JVM 层，用两个客户端交错请求验证，
  * 不把多设备竞争留给真机上的偶然时序。服务器仍需正确实现 HTTP 条件请求。
  */
-class BackupSync(private val client: WebDavClient) {
+class BackupSync(
+    private val client: WebDavClient,
+    private val validateRemote: (BackupPayload) -> Unit = {},
+) {
     data class Result(val remoteVersion: String?)
 
     suspend fun run(
@@ -19,7 +22,7 @@ class BackupSync(private val client: WebDavClient) {
             val snapshot = client.getSnapshot(path)
             val remote = snapshot?.let {
                 try {
-                    BackupCodec.decode(it.bytes)
+                    BackupCodec.decode(it.bytes).also(validateRemote)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: OutOfMemoryError) {

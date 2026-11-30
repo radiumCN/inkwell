@@ -1,6 +1,7 @@
 package com.radium.inkwell.core.source.detect
 
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.textOrNull
 import com.radium.inkwell.core.source.BookSourceEngine
 import com.radium.inkwell.core.source.BookSourceRule
 import com.radium.inkwell.core.source.SourceHttpClient
@@ -282,6 +283,19 @@ class SiteAnalyzerTest {
         assertEquals("剑表1", first.title)
         assertEquals("表作者1", first.author)
         assertEquals("第1章 开篇1", first.latestChapter)
+
+        val (book, detected) = buildSource("$base/book/1234/", search = analysis.setup)
+        val saved = NativeWizardDraft.build(detected)
+        val native = BookSourceRule.fromJson(saved.toJson())
+        assertEquals(1L, native.nativeRevision)
+        val result = engine().search(native, "刀").items.first()
+        assertEquals("刀表1", result.title)
+        assertEquals("表作者1", result.author)
+        val detail = engine().getDetail(native, book.bookUrl)
+        val chapters = engine().getToc(native, detail.tocUrl, book.bookUrl)
+        assertEquals(30, chapters.size)
+        val text = engine().getContent(native, chapters.first().url, chapters.mapTo(HashSet()) { it.url })
+        assertTrue(text.elements.any { it.textOrNull?.contains("后半页第1段正文") == true })
     }
 
     @Test

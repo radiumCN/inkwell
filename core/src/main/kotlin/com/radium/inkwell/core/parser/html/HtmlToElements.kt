@@ -40,6 +40,7 @@ class HtmlToElements(
     private val resolveImage: ((Element) -> String?)? = null,
     private val keepInlineImages: Boolean = false,
     private val blockImages: Set<Element> = emptySet(),
+    private val preserveLineBreaks: Boolean = false,
 ) {
 
     fun convert(body: Element, anchors: MutableMap<String, Int>? = null): List<ContentElement> {
@@ -77,7 +78,8 @@ class HtmlToElements(
             raw.split(INDENT_BREAK).forEach { piece ->
                 val text = normalize(piece)
                 if (inlineImages.isEmpty() || INLINE_IMAGE_MARKER !in text) {
-                    if (text.isNotBlank()) out += ContentElement.Paragraph(text)
+                    val paragraph = restoreLineBreaks(text)
+                    if (paragraph.isNotBlank()) out += ContentElement.Paragraph(paragraph)
                     return@forEach
                 }
                 val parts = text.split(INLINE_IMAGE_MARKER)
@@ -96,7 +98,7 @@ class HtmlToElements(
                     }
                 }
                 if (paragraph.isEmpty()) images.forEach { out += it.image }
-                else out += ContentElement.Paragraph(paragraph.toString(), images)
+                else out += ContentElement.Paragraph(restoreLineBreaks(paragraph.toString()), images)
             }
             inlineImages.clear()
         }
@@ -105,9 +107,12 @@ class HtmlToElements(
             when (node) {
                 // 用 wholeText 而不是 text()：后者当场把换行归一化成空格，
                 // 上面那类源的段落结构在这一步就没了，再也救不回来
-                is TextNode -> textBuf.append(
-                    if (keepInlineImages) node.wholeText.replace(INLINE_IMAGE_MARKER, '\uFFFD') else node.wholeText,
-                )
+                is TextNode -> {
+                    var text = node.wholeText
+                    if (keepInlineImages) text = text.replace(INLINE_IMAGE_MARKER, '\uFFFD')
+                    if (preserveLineBreaks) text = text.replace(LINE_BREAK_MARKER, '\uFFFD')
+                    textBuf.append(text)
+                }
                 is Element -> walkElement(node)
             }
         }
@@ -146,7 +151,11 @@ class HtmlToElements(
                         flushText()
                         out += ContentElement.Divider
                     }
-                    "br" -> flushText()
+                    "br" -> if (preserveLineBreaks) {
+                        textBuf.append(LINE_BREAK_MARKER)
+                    } else {
+                        flushText()
+                    }
                     "pre" -> if (keepBlocks) {
                         flushText()
                         codeOf(node)?.let { out += it }
@@ -393,6 +402,13 @@ class HtmlToElements(
             .trim()
             .trimStart('　')
             .trim()
+            .let {
+                if (preserveLineBreaks) it.replace(" $LINE_BREAK_MARKER", "$LINE_BREAK_MARKER")
+                    .replace("$LINE_BREAK_MARKER ", "$LINE_BREAK_MARKER") else it
+            }
+
+    private fun restoreLineBreaks(text: String): String =
+        if (preserveLineBreaks) text.replace(LINE_BREAK_MARKER, '\n') else text
 
     private companion object {
         val HEADING_TAGS = setOf("h1", "h2", "h3", "h4", "h5", "h6")
@@ -403,6 +419,7 @@ class HtmlToElements(
         )
         val WHITESPACE = Regex("[ \\t\\r\\n]+")
         const val INLINE_IMAGE_MARKER = '\uFFFC'
+        const val LINE_BREAK_MARKER = '\uFDD0'
 
         /** 懒加载放真地址的属性，常见的几种 */
         val LAZY_SRC_ATTRS = arrayOf("data-src", "data-original", "data-lazy-src", "data-actualsrc", "data-url")

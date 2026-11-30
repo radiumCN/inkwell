@@ -9,8 +9,22 @@ import com.radium.inkwell.core.webdav.BackupReplaceRule
 import com.radium.inkwell.core.webdav.BackupRssSource
 import com.radium.inkwell.core.webdav.mergeBackupRssSource
 import com.radium.inkwell.core.webdav.BackupSource
+import com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX
 import com.radium.inkwell.core.webdav.WebDavClient
 import com.radium.inkwell.core.webdav.WebDavQuota
+import com.radium.inkwell.core.webdav.NativeBackup
+import com.radium.inkwell.core.webdav.NativeBackupBook
+import com.radium.inkwell.core.webdav.NativeBackupCodec
+import com.radium.inkwell.core.webdav.NativeBackupConflict
+import com.radium.inkwell.core.webdav.NativeBackupMerge
+import com.radium.inkwell.core.webdav.NativeBackupMissing
+import com.radium.inkwell.core.webdav.NativeBackupSync
+import com.radium.inkwell.core.webdav.NativeReadingAnchor
+import com.radium.inkwell.core.webdav.NativeResolution
+import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.textOrNull
+import com.radium.inkwell.core.util.toHex
+import java.security.MessageDigest
 import androidx.room3.withWriteTransaction
 import com.radium.inkwell.data.db.InkwellDb
 import com.radium.inkwell.data.db.dao.BookDao
@@ -38,6 +52,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlin.time.TimeSource
 
@@ -64,6 +79,7 @@ class WebDavRepository(
     private companion object {
         const val DIR = "inkwell"
         const val BACKUP = "inkwell/backup.json.gz"
+        const val MANUAL_NATIVE_BASE = "\u0000manual"
         const val UP_TO_DATE = "已是最新"
         private val backupJson = Json { ignoreUnknownKeys = true; isLenient = true }
     }
@@ -84,16 +100,45 @@ class WebDavRepository(
      * @param auto 自动同步（冷启动、退到后台）。两边都没动过就整次跳过，见 [syncLocked]；
      *   设置页手点的「立即同步」照常完整走一遍 —— 那是用户明说要同步。
      */
-    suspend fun sync(auto: Boolean = false): Result<String> = sync(auto, config = null)
+    suspend fun sync(
+        auto: Boolean = false,
+        resolution: NativeResolution? = null,
+        recreateMissing: Boolean = false,
+    ): Result<String> = sync(auto, config = null, resolution, recreateMissing)
 
-    private suspend fun sync(auto: Boolean, config: WebDavConfig?): Result<String> {
+    private suspend fun sync(
+        auto: Boolean,
+        config: WebDavConfig?,
+        resolution: NativeResolution? = null,
+        recreateMissing: Boolean = false,
+    ): Result<String> {
         val started = TimeSource.Monotonic.markNow()
         var outcome = "cancelled"
         var errorCategory: String? = null
         try {
             // 编解码、解析书源和双向合并都在 IO 执行，手动同步由主线程发起。
             val message = withContext(Dispatchers.IO) {
-                syncMutex.withLock { syncLocked(auto, config ?: prefs.config.first()) }
+                syncMutex.withLock {
+                    val target = config ?: prefs.config.first()
+                    val legacy = try {
+                        syncLocked(auto, target)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (config != null) throw e
+                        // A broken old file must not prevent recovery of the independent native file.
+                        try {
+                            syncNative(target, resolution, recreateMissing)
+                        } catch (native: Exception) {
+                            if (native is CancellationException) throw native
+                            if (native is NativeBackupConflict || native is NativeBackupMissing) throw native
+                            e.addSuppressed(native)
+                        }
+                        throw e
+                    }
+                    if (config != null || !syncNative(target, resolution, recreateMissing)) legacy
+                    else "$legacy · 原生书源已同步"
+                }
             }
             outcome = if (message == UP_TO_DATE) "up_to_date" else "ok"
             return Result.success(message)
@@ -146,7 +191,7 @@ class WebDavRepository(
 
         var localStamp = 0L
         var applied = 0
-        val result = BackupSync(client).run(
+        val result = BackupSync(client, ::validateLegacyBackup).run(
             BACKUP,
             local = {
                 // 每次冲突重试都重新拍快照；先记修改标记，期间落库的新修改留给下次同步。
@@ -165,6 +210,146 @@ class WebDavRepository(
         val url = if (OfficialWebDav.isLegacyDav(config.url)) OfficialWebDav.DAV else config.url
         if (syncShelf) sync(auto = false, config).getOrThrow()
         return clientFor(config, url)
+    }
+
+    private fun davAccount(config: WebDavConfig): String =
+        OfficialWebDav.resolveDavUrl(config.url).trimEnd('/') + "\u0000" + config.username
+
+    private suspend fun syncNative(config: WebDavConfig, resolution: NativeResolution?, recreateMissing: Boolean): Boolean {
+        if (!config.nativeSync) return false
+        val url = OfficialWebDav.resolveDavUrl(config.url)
+        val client = clientFor(config, url)
+        val account = davAccount(config)
+        val base = prefs.readNativeBase(account)
+        client.mkcol(DIR)
+        return NativeBackupSync(client).run(
+            initialBase = base?.snapshot,
+            verified = base?.verified == true,
+            resolution = resolution,
+            recreateMissing = recreateMissing,
+            local = { buildNativeBackup(localAnchorBase()) },
+            apply = ::applyNativeBackup,
+            saveBase = { snapshot, verified -> prefs.saveNativeBase(account, snapshot, verified) },
+        )
+    }
+
+    suspend fun exportNativeBackup(): ByteArray = withContext(Dispatchers.IO) {
+        syncMutex.withLock { NativeBackupCodec.encode(buildNativeBackup(localAnchorBase())) }
+    }
+
+    suspend fun importNativeBackup(bytes: ByteArray, resolution: NativeResolution? = null) = withContext(Dispatchers.IO) {
+        syncMutex.withLock {
+            val remote = NativeBackupCodec.decode(bytes)
+            val local = buildNativeBackup(localAnchorBase())
+            val merged = NativeBackupMerge.merge(local, remote, resolution = resolution)
+            check(applyNativeBackup(local, merged)) { "本机数据刚发生变化，请重试导入" }
+            prefs.saveNativeBase(MANUAL_NATIVE_BASE, merged, false)
+        }
+    }
+
+    internal suspend fun nativeAnchor(book: BookEntity): NativeReadingAnchor? = withContext(Dispatchers.IO) {
+        if (book.sourceId?.startsWith(NATIVE_SOURCE_ID_PREFIX) != true) return@withContext null
+        val synced = localAnchorBase()?.books?.firstOrNull {
+            it.book.id == book.id && it.book.readAt == book.readAt && it.book.sourceId == book.sourceId &&
+                it.book.bookUrl == book.bookUrl && it.book.readCharOffset == book.readCharOffset
+        }
+        if (synced == null || book.readAt <= 0) null else synced.anchor ?: NativeReadingAnchor("")
+    }
+
+    private suspend fun localAnchorBase(): NativeBackup? {
+        val config = prefs.config.first()
+        val synced = if (config.isConfigured) prefs.readNativeBase(davAccount(config))?.snapshot else null
+        val restored = prefs.readNativeBase(MANUAL_NATIVE_BASE)?.snapshot
+        if (restored == null) return synced
+        if (synced == null) return restored
+        val books = (synced.books + restored.books).groupBy { it.book.id }.values
+            .map { records -> records.maxBy { it.book.readAt } }
+        return synced.copy(books = books)
+    }
+
+    private suspend fun buildNativeBackup(base: NativeBackup?, includeAnchors: Boolean = true): NativeBackup {
+        val sources = sourceDao.getAllIdsIncludingDeleted().asSequence().filter { it.startsWith(NATIVE_SOURCE_ID_PREFIX) }
+            .toList().mapNotNull { sourceDao.getById(it)?.toBackupSource() }.sortedBy { it.id }
+        val oldBooks = base?.books?.associateBy { it.book.id }.orEmpty()
+        val books = bookDao.getAll().filter {
+            it.type == BookType.NET && it.sourceId?.startsWith(NATIVE_SOURCE_ID_PREFIX) == true &&
+                (it.inShelf || it.deleted || it.removedFromShelf)
+        }.map { entry ->
+            val book = entry.toBackupBook()
+            if (!includeAnchors) return@map NativeBackupBook(book)
+            val old = oldBooks[book.id]?.takeIf { it.book.readAt == book.readAt && it.book.sourceId == book.sourceId &&
+                it.book.bookUrl == book.bookUrl && it.book.readCharOffset == book.readCharOffset }
+            val chapter = chapterDao.get(book.id, book.readChapterIndex)
+            val anchor = when {
+                book.readAt <= 0 -> null
+                old != null -> old.anchor
+                else -> chapter?.url?.let {
+                    val hash = if (replaceRules.purifyForBook(book.id).isEmpty()) {
+                        cache.readEntry(book.id, it)?.takeIf { cached -> cached.lossless }?.content?.elements
+                            ?.let { elements -> nativeTextHash(chapter.title, elements) }
+                    } else null
+                    NativeReadingAnchor(it, hash)
+                }
+            }
+            NativeBackupBook(book, anchor)
+        }.sortedBy { it.book.id }
+        return NativeBackup(sources = sources, books = books)
+    }
+
+    private suspend fun applyNativeBackup(before: NativeBackup, merged: NativeBackup): Boolean {
+        if (before == merged) return true
+        val sources = before.sources.associateBy { it.id }
+        val books = before.books.associateBy { it.book.id }
+        val changedBooks = merged.books.filter { books[it.book.id]?.book != it.book }
+        val invalidate = linkedSetOf<String>()
+        val applied = db.withWriteTransaction {
+            val now = buildNativeBackup(null, includeAnchors = false)
+            if (now.sources != before.sources || now.books.map { it.book } != before.books.map { it.book }) {
+                return@withWriteTransaction false
+            }
+            for (source in merged.sources) {
+                val old = sources[source.id]
+                if (source == old) continue
+                val entity = sourceDao.getById(source.id)
+                if (old != null && old.json != source.json) {
+                    bookDao.getAll().filter { it.sourceId == source.id }.forEach { invalidate += it.id }
+                }
+                sourceDao.upsert(
+                    (entity?.takeIf { it.json == source.json }
+                        ?: BookSourceEntity(id = source.id, name = source.name, json = source.json, updatedAt = source.updatedAt))
+                        .copy(name = source.name, enabled = source.enabled, sortOrder = source.sortOrder,
+                            json = source.json,
+                            updatedAt = if (entity != null && entity.json != source.json) {
+                                maxOf(entity.updatedAt + 1, source.updatedAt)
+                            } else source.updatedAt, groupName = source.groupName,
+                            deleted = source.deleted),
+                )
+            }
+            for (record in changedBooks) {
+                val book = record.book
+                val existing = bookDao.getById(book.id)
+                check(existing == null || existing.sourceId?.startsWith(NATIVE_SOURCE_ID_PREFIX) == true) {
+                    "原生备份与旧书架有重复的书籍 ID"
+                }
+                if (existing != null && (existing.sourceId != book.sourceId || existing.bookUrl != book.bookUrl)) invalidate += book.id
+                bookDao.upsert(
+                    (existing ?: BookEntity(id = book.id, type = BookType.NET, title = book.title,
+                        addedAt = book.addedAt, updatedAt = book.updatedAt)).copy(
+                        title = book.title, author = book.author, intro = book.intro, coverPath = book.coverUrl,
+                        sourceId = book.sourceId, bookUrl = book.bookUrl, tocUrl = book.tocUrl,
+                        totalChapters = book.totalChapters, readChapterIndex = book.readChapterIndex,
+                        readCharOffset = book.readCharOffset, readAt = book.readAt, addedAt = book.addedAt,
+                        updatedAt = book.updatedAt, groupName = book.groupName, hidden = book.hidden,
+                        deleted = book.deleted, removedFromShelf = book.removedFromShelf,
+                        inShelf = !book.deleted && !book.removedFromShelf,
+                    ),
+                )
+            }
+            invalidate.forEach { chapterDao.deleteByBook(it) }
+            true
+        }
+        if (applied) invalidate.forEach { cache.clear(it) }
+        return applied
     }
 
     suspend fun officialQuota(): Result<WebDavQuota?> = try {
@@ -207,63 +392,81 @@ class WebDavRepository(
             null
         }
 
-    private suspend fun buildLocalPayload(): BackupPayload = BackupPayload(
-        deviceId = prefs.deviceId(),
-        exportedAt = System.currentTimeMillis(),
-        // 试读未上架不进备份：从没成为用户书架上的书，同步出去只会在别的设备
-        // 冒出一本看不见的书，或在用户点「不加入」之后变成凭空墓碑。
-        // 墓碑仍要带走（inShelf 可能是 false —— 删过又试读过），合并靠它表达「删过」。
-        books = bookDao.getAll().filter {
-            it.type != BookType.LOCAL_SERIES && (it.inShelf || it.deleted || it.removedFromShelf)
-        }.map { b ->
-            BackupBook(
-                id = b.id, type = b.type, title = b.title, author = b.author,
-                intro = b.intro,
-                // coverPath 这个列名对两类书是两种东西：网络书存的是远程 URL（跨设备可用），
-                // 本地书存的是本机绝对路径（换设备就是死路径）。只把前者带走。
-                coverUrl = b.coverPath?.takeIf { b.type == BookType.NET },
-                localFileHash = b.localFileHash?.takeIf { b.type != BookType.NET },
-                sourceId = b.sourceId, bookUrl = b.bookUrl, tocUrl = b.tocUrl,
-                totalChapters = b.totalChapters,
-                readChapterIndex = b.readChapterIndex, readCharOffset = b.readCharOffset,
-                readAt = b.readAt, addedAt = b.addedAt, updatedAt = b.updatedAt,
-                groupName = b.groupName,
-                hidden = b.hidden,
-                deleted = b.deleted,
-                removedFromShelf = b.removedFromShelf,
-            )
-        },
-        // 逐条取完整行：SELECT * 全表会把大 JSON 塞进 CursorWindow（~2MB）直接闪退。
-        // 单行超大读不出来就跳过这一条（远端那份照旧留在合并结果里）；取消照常往外抛
-        sources = sourceDao.getAllIdsIncludingDeleted().mapNotNull { id ->
-            try {
-                sourceDao.getById(id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-        }.map { s ->
-            BackupSource(
-                id = s.id, name = s.name, enabled = s.enabled, json = s.json,
-                updatedAt = s.updatedAt,
-                sortOrder = s.sortOrder,
-                groupName = s.groupName,
-                deleted = s.deleted,
-            )
-        },
-        replaceRules = replaceRules.getAll().map { r ->
-            BackupReplaceRule(
-                id = r.id, name = r.name, pattern = r.pattern, replacement = r.replacement,
-                isRegex = r.isRegex, scope = r.scope, bookId = r.bookId, enabled = r.enabled,
-                sortOrder = r.sortOrder, updatedAt = r.updatedAt, deleted = r.deleted,
-            )
-        },
-        rssSources = rssDao.getAll().map { it.toBackupRssSource() },
-        readerSettings = readerPrefs.exportForBackup(),
-        appSettings = appPrefs.exportForBackup(),
-        readingStats = readingStats.exportForBackup(),
-    )
+    private fun validateLegacyBackup(remote: BackupPayload) {
+        require(remote.sources.none { source ->
+            source.id.startsWith(NATIVE_SOURCE_ID_PREFIX) ||
+                runCatching {
+                    (backupJson.parseToJsonElement(source.json) as? JsonObject)?.get("format") ==
+                        JsonPrimitive("inkwell.book-source")
+                }.getOrNull() == true
+        } && remote.books.none { it.sourceId?.startsWith(NATIVE_SOURCE_ID_PREFIX) == true }) {
+            "旧备份包含原生书源"
+        }
+    }
+
+    private suspend fun buildLocalPayload(): BackupPayload {
+        val allBooks = bookDao.getAll()
+        val nativeBookIds = allBooks.asSequence().filter { it.sourceId?.startsWith(NATIVE_SOURCE_ID_PREFIX) == true }
+            .map { it.id }.toHashSet()
+        val readerSettings = readerPrefs.exportForBackup()
+        return BackupPayload(
+            deviceId = prefs.deviceId(),
+            exportedAt = System.currentTimeMillis(),
+            // 试读未上架不进备份：从没成为用户书架上的书，同步出去只会在别的设备
+            // 冒出一本看不见的书，或在用户点「不加入」之后变成凭空墓碑。
+            // 墓碑仍要带走（inShelf 可能是 false —— 删过又试读过），合并靠它表达「删过」。
+            books = allBooks.filter {
+                it.id !in nativeBookIds && it.type != BookType.LOCAL_SERIES && (it.inShelf || it.deleted || it.removedFromShelf)
+            }.map { b ->
+                BackupBook(
+                    id = b.id, type = b.type, title = b.title, author = b.author,
+                    intro = b.intro,
+                    // coverPath 这个列名对两类书是两种东西：网络书存的是远程 URL（跨设备可用），
+                    // 本地书存的是本机绝对路径（换设备就是死路径）。只把前者带走。
+                    coverUrl = b.coverPath?.takeIf { b.type == BookType.NET },
+                    localFileHash = b.localFileHash?.takeIf { b.type != BookType.NET },
+                    sourceId = b.sourceId, bookUrl = b.bookUrl, tocUrl = b.tocUrl,
+                    totalChapters = b.totalChapters,
+                    readChapterIndex = b.readChapterIndex, readCharOffset = b.readCharOffset,
+                    readAt = b.readAt, addedAt = b.addedAt, updatedAt = b.updatedAt,
+                    groupName = b.groupName,
+                    hidden = b.hidden,
+                    deleted = b.deleted,
+                    removedFromShelf = b.removedFromShelf,
+                )
+            },
+            // 逐条取完整行：SELECT * 全表会把大 JSON 塞进 CursorWindow（~2MB）直接闪退。
+            // 单行超大读不出来就跳过这一条（远端那份照旧留在合并结果里）；取消照常往外抛
+            sources = sourceDao.getAllIdsIncludingDeleted().filterNot { it.startsWith(NATIVE_SOURCE_ID_PREFIX) }.mapNotNull { id ->
+                try {
+                    sourceDao.getById(id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            }.map { s ->
+                BackupSource(
+                    id = s.id, name = s.name, enabled = s.enabled, json = s.json,
+                    updatedAt = s.updatedAt,
+                    sortOrder = s.sortOrder,
+                    groupName = s.groupName,
+                    deleted = s.deleted,
+                )
+            },
+            replaceRules = replaceRules.getAll().filterNot { it.bookId in nativeBookIds }.map { r ->
+                BackupReplaceRule(
+                    id = r.id, name = r.name, pattern = r.pattern, replacement = r.replacement,
+                    isRegex = r.isRegex, scope = r.scope, bookId = r.bookId, enabled = r.enabled,
+                    sortOrder = r.sortOrder, updatedAt = r.updatedAt, deleted = r.deleted,
+                )
+            },
+            rssSources = rssDao.getAll().map { it.toBackupRssSource() },
+            readerSettings = readerSettings.copy(bookLayouts = readerSettings.bookLayouts.filterKeys { it !in nativeBookIds }),
+            appSettings = appPrefs.exportForBackup(),
+            readingStats = readingStats.exportForBackup().filterNot { it.bookId in nativeBookIds },
+        )
+    }
 
     private suspend fun applyToLocal(merged: BackupMerger.MergeResult): Int {
         // 另一台设备换过源的书：sourceId / bookUrl 跟本地对不上。目录表不进备份，本地留着的
@@ -389,6 +592,32 @@ class WebDavRepository(
         val obj = root as? JsonObject ?: root.jsonObject
         BookSourceTypes.isTextNovel(BookSourceTypes.parse(obj))
     }.getOrDefault(false)
+}
+
+private fun BookSourceEntity.toBackupSource() = BackupSource(
+    id = id, name = name, enabled = enabled, json = json, updatedAt = updatedAt,
+    sortOrder = sortOrder, groupName = groupName, deleted = deleted,
+)
+
+private fun BookEntity.toBackupBook() = BackupBook(
+    id = id, type = type, title = title, author = author, intro = intro,
+    coverUrl = coverPath?.takeIf { type == BookType.NET },
+    localFileHash = localFileHash?.takeIf { type != BookType.NET },
+    sourceId = sourceId, bookUrl = bookUrl, tocUrl = tocUrl, totalChapters = totalChapters,
+    readChapterIndex = readChapterIndex, readCharOffset = readCharOffset, readAt = readAt,
+    addedAt = addedAt, updatedAt = updatedAt, groupName = groupName, hidden = hidden,
+    deleted = deleted, removedFromShelf = removedFromShelf,
+)
+
+internal fun nativeTextHash(title: String, elements: List<ContentElement>): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    digest.update(title.toByteArray(Charsets.UTF_8))
+    digest.update(0)
+    for (element in elements) {
+        val text = if (element == ContentElement.Divider) "\u000c" else element.textOrNull.orEmpty()
+        digest.update(text.toByteArray(Charsets.UTF_8))
+    }
+    return digest.digest().toHex()
 }
 
 /**

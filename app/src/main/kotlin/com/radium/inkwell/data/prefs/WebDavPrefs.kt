@@ -3,6 +3,7 @@ package com.radium.inkwell.data.prefs
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import android.content.Context
+import android.util.AtomicFile
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -14,6 +15,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import java.util.UUID
+import java.io.File
+import java.io.FileNotFoundException
+import java.security.MessageDigest
+import com.radium.inkwell.core.util.toHex
+import com.radium.inkwell.core.webdav.NATIVE_BACKUP_MAX_BYTES
+import com.radium.inkwell.core.webdav.NativeBackup
+import com.radium.inkwell.core.webdav.NativeBackupCodec
 
 private val Context.webDavDataStore by preferencesDataStore(
     name = "webdav",
@@ -40,6 +48,7 @@ data class WebDavConfig(
     val lastSyncErrorAt: Long = 0,
     /** 自动同步：冷启动 + 退到后台时静默同步 */
     val autoSync: Boolean = true,
+    val nativeSync: Boolean = true,
     val provider: WebDavProvider = WebDavProvider.CUSTOM,
     val officialEmail: String = "",
     val officialAccessToken: String = "",
@@ -63,6 +72,7 @@ class WebDavPrefs(
         val LAST_SYNC_ERROR_AT = longPreferencesKey("last_sync_error_at")
         val DEVICE_ID = stringPreferencesKey("device_id")
         val AUTO_SYNC = androidx.datastore.preferences.core.booleanPreferencesKey("auto_sync")
+        val NATIVE_SYNC = androidx.datastore.preferences.core.booleanPreferencesKey("native_sync")
         val PROVIDER = stringPreferencesKey("provider")
         val OFFICIAL_EMAIL = stringPreferencesKey("official_email")
         val OFFICIAL_ACCESS = stringPreferencesKey("official_access")
@@ -82,6 +92,7 @@ class WebDavPrefs(
             lastSyncError = p[Keys.LAST_SYNC_ERROR] ?: "",
             lastSyncErrorAt = p[Keys.LAST_SYNC_ERROR_AT] ?: 0,
             autoSync = p[Keys.AUTO_SYNC] ?: true,
+            nativeSync = p[Keys.NATIVE_SYNC] ?: true,
             provider = if (p[Keys.PROVIDER] == "official") WebDavProvider.OFFICIAL else WebDavProvider.CUSTOM,
             officialEmail = p[Keys.OFFICIAL_EMAIL] ?: "",
             officialAccessToken = cipher.read(p[Keys.OFFICIAL_ACCESS] ?: "").value,
@@ -213,6 +224,45 @@ class WebDavPrefs(
      * 自动同步据此判断两边都没动过、整次跳过，见 WebDavRepository.syncLocked。
      */
     data class SyncMark(val localStamp: Long, val remote: String?)
+
+    suspend fun setNativeSync(enabled: Boolean) {
+        context.webDavDataStore.edit { it[Keys.NATIVE_SYNC] = enabled }
+    }
+
+    internal data class NativeSyncBase(val snapshot: NativeBackup, val verified: Boolean)
+
+    internal fun readNativeBase(account: String): NativeSyncBase? {
+        val file = nativeState(account)
+        val stream = try {
+            file.openRead()
+        } catch (_: FileNotFoundException) {
+            return null
+        }
+        return stream.use {
+            val flag = it.read()
+            check(flag in 0..1 && file.baseFile.length() <= NATIVE_BACKUP_MAX_BYTES + 1L) { "原生同步记录异常" }
+            NativeSyncBase(NativeBackupCodec.decode(it.readBytes()), flag == 1)
+        }
+    }
+
+    internal fun saveNativeBase(account: String, snapshot: NativeBackup, verified: Boolean) {
+        val bytes = NativeBackupCodec.encode(snapshot)
+        val file = nativeState(account)
+        val stream = file.startWrite()
+        try {
+            stream.write(if (verified) 1 else 0)
+            stream.write(bytes)
+            file.finishWrite(stream)
+        } catch (e: Exception) {
+            file.failWrite(stream)
+            throw e
+        }
+    }
+
+    private fun nativeState(account: String): AtomicFile {
+        val key = MessageDigest.getInstance("SHA-256").digest(account.toByteArray()).toHex()
+        return AtomicFile(File(context.filesDir, "native-sync/$key"))
+    }
 
     suspend fun syncMark(): SyncMark {
         val p = context.webDavDataStore.data.first()

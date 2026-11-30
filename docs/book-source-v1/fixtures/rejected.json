@@ -1,0 +1,72 @@
+{
+  "base": {
+    "format": "inkwell.book-source",
+    "schemaVersion": 1,
+    "id": "test.example.direct",
+    "revision": 1,
+    "name": "按书籍地址打开",
+    "baseUrl": "https://library.example.test/",
+    "toc": {
+      "list": { "css": "li" },
+      "fields": { "title": { "css": "a" }, "url": { "css": "a", "attr": "href" } }
+    },
+    "content": { "body": { "css": "main", "read": "html" } }
+  },
+  "cases": [
+    {
+      "id": "unknown-format",
+      "set": { "format": "unknown.book-source", "bookSourceUrl": "https://library.example.test/" },
+      "expected": { "code": "unsupported_format", "path": "format" }
+    },
+    {
+      "id": "future-version",
+      "set": { "schemaVersion": 2 },
+      "expected": { "code": "unsupported_version", "path": "schemaVersion" }
+    },
+    {
+      "id": "missing-content",
+      "remove": ["content"],
+      "expected": { "code": "invalid_source", "path": "content" }
+    },
+    {
+      "id": "credentials-in-base-url",
+      "set": { "baseUrl": "https://name:secret@library.example.test/" },
+      "expected": { "code": "invalid_source", "path": "baseUrl" }
+    },
+    {
+      "id": "two-selector-types",
+      "set": { "content": { "body": { "css": "main", "jsonPath": "$.main" } } },
+      "expected": { "code": "invalid_source", "path": "content.body" }
+    },
+    {
+      "id": "attribute-and-html-together",
+      "set": { "content": { "body": { "css": "main", "attr": "class", "read": "html" } } },
+      "expected": { "code": "invalid_source", "path": "content.body" }
+    },
+    {
+      "id": "get-with-body",
+      "set": { "content": { "request": { "url": "{{chapter.url}}", "json": null }, "body": { "css": "main" } } },
+      "expected": { "code": "invalid_source", "path": "content.request" }
+    },
+    {
+      "id": "post-with-two-bodies",
+      "set": {
+        "content": {
+          "request": { "url": "{{chapter.url}}", "method": "POST", "form": {}, "json": {} },
+          "body": { "css": "main" }
+        }
+      },
+      "expected": { "code": "invalid_source", "path": "content.request" }
+    },
+    {
+      "id": "discover-without-extraction",
+      "set": { "discover": { "categories": [{ "title": "新书", "request": { "url": "new" } }] } },
+      "expected": { "code": "invalid_source", "path": "discover" }
+    },
+    {
+      "id": "unknown-execution-field",
+      "set": { "content": { "body": { "css": "main", "script": "empty" } } },
+      "expected": { "code": "invalid_source", "path": "content.body.script" }
+    }
+  ]
+}

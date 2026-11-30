@@ -29,6 +29,9 @@ interface BookDao {
     @Query("SELECT * FROM book WHERE id = :id")
     suspend fun getById(id: String): BookEntity?
 
+    @Query("SELECT DISTINCT sourceId FROM book WHERE sourceId IS NOT NULL")
+    suspend fun referencedSourceIds(): List<String>
+
     @Query("SELECT * FROM book WHERE id = :id")
     fun observeById(id: String): Flow<BookEntity?>
 

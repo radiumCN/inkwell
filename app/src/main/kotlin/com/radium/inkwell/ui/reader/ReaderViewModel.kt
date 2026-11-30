@@ -328,6 +328,7 @@ class ReaderViewModel(
     private val readingStats: ReadingStatsRepository,
     private val readHealth: SourceReadHealth,
     private val offlineDownloader: OfflineDownloader,
+    private val webDavRepo: com.radium.inkwell.data.repo.WebDavRepository,
 ) : ViewModel() {
 
     // 用已预热的真实设置播种首帧，避免进书先闪一帧浅色默认主题再切深色
@@ -646,6 +647,13 @@ class ReaderViewModel(
                 inShelf = b.inShelf && !b.deleted,
             )
             var chapters = chapterDao.getByBook(bookId)
+            val syncedAnchor = try {
+                webDavRepo.nativeAnchor(b)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
             var currentSourceName = ""
             val src = if (b.type == BookType.NET) {
                 val rule = b.sourceId?.let { sourceRepo.getRule(it) }
@@ -655,7 +663,8 @@ class ReaderViewModel(
                 // 章节数为 0，ensurePaginated 静默返回 null，页面永远转圈。先拉一次目录落库。
                 // 进度章号超出本地目录也补抓：另一台设备追更后读到了新章，同步来的是新进度，
                 // 本机目录却还是旧的。这一支抓不到不致命（下面会夹取到末章），所以不 throw。
-                if (chapters.isEmpty() || b.readChapterIndex >= chapters.size) {
+                if (chapters.isEmpty() || b.readChapterIndex >= chapters.size ||
+                    !syncedAnchor?.chapterUrl.isNullOrBlank() && chapters.none { it.url == syncedAnchor.chapterUrl }) {
                     val refreshed = netBookRepo.refreshToc(b, rule)
                     if (chapters.isEmpty()) refreshed.getOrThrow()
                     if (refreshed.isSuccess) {
@@ -691,6 +700,25 @@ class ReaderViewModel(
             // 补抓之后仍可能越界（离线抓不到目录、本地书文件换成了更短的版本）。越界时
             // ensurePaginated 静默返回 null，报「第 N 章读不出来」，重试还是同一个位置 —— 死路。
             progressHeld = false
+            if (syncedAnchor != null && src is NetReaderBookSource) {
+                val index = chapters.indexOfFirst { it.url == syncedAnchor.chapterUrl }
+                if (index >= 0) {
+                    val sameText = syncedAnchor.textHash != null && (b.readCharOffset == 0 || try {
+                        val body = loadPurified(src.loadChapter(index), index, reportTimeout = false)
+                        com.radium.inkwell.data.repo.nativeTextHash(chapters[index].title, body.elements) == syncedAnchor.textHash
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        false
+                    })
+                    position = ReadPosition(index, if (sameText) b.readCharOffset else 0)
+                    progressHeld = !sameText && b.readCharOffset != 0
+                } else {
+                    position = ReadPosition(position.chapterIndex.coerceIn(0, src.chapterCount - 1), 0)
+                    progressHeld = true
+                }
+                if (progressHeld) messageBus.emit("原生书源正文或目录已变化，已保留同步位置")
+            }
             if (position.chapterIndex !in 0 until src.chapterCount) {
                 position = ReadPosition(position.chapterIndex.coerceIn(0, src.chapterCount - 1), 0)
                 // 网络书走到这里，是同步来的进度比本机目录新、补抓又没成：夹出来的只是占位，别写回去。

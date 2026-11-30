@@ -1,0 +1,100 @@
+package com.radium.inkwell.core.webdav
+
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.zip.GZIPOutputStream
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+class NativeBackupTest {
+    private val fixture = ByteArrayOutputStream().also { output ->
+        GZIPOutputStream(output).use { it.write(File("../docs/book-source-v1/fixtures/native-sync.json").readBytes()) }
+    }.toByteArray()
+
+    @Test fun sharedEnvelopeAndRuleConflict() {
+        val base = NativeBackupCodec.decode(fixture)
+        assertEquals(base, NativeBackupCodec.decode(NativeBackupCodec.encode(base)))
+        assertFails { BackupCodec.decode(fixture) }
+        val original = base.sources.single()
+        fun edit(revision: Long, marker: String) = original.copy(
+            json = kotlinx.serialization.json.JsonObject(
+                NativeBackupCodec.json.parseToJsonElement(original.json).jsonObject +
+                    mapOf("revision" to JsonPrimitive(revision), "name" to JsonPrimitive(marker)),
+            ).toString(),
+        )
+        val local = base.copy(sources = listOf(edit(2, "local")))
+        val remote = base.copy(sources = listOf(edit(3, "remote").copy(groupName = "远端分组")))
+        assertEquals(local, NativeBackupMerge.merge(local, base, base))
+        val conflict = assertFailsWith<NativeBackupConflict> { NativeBackupMerge.merge(local, remote, base) }
+        val choice = NativeResolution(NativeConflictChoice.LOCAL, conflict.token)
+        val newer = remote.copy(sources = listOf(edit(4, "remote changed")))
+        assertFailsWith<NativeBackupConflict> { NativeBackupMerge.merge(local, newer, base, choice) }
+        val merged = NativeBackupMerge.merge(local, remote, base, choice)
+        val rule = NativeBackupCodec.json.parseToJsonElement(merged.sources.single().json).jsonObject
+        assertEquals("4", rule.getValue("revision").jsonPrimitive.content)
+        assertEquals("local", rule.getValue("name").jsonPrimitive.content)
+        assertEquals("远端分组", merged.sources.single().groupName)
+        val entry = base.books.single()
+        val deleted = base.copy(books = listOf(entry.copy(book = entry.book.copy(deleted = true))))
+        assertTrue(NativeBackupMerge.merge(deleted, base).books.single().book.deleted)
+        assertEquals(base, NativeBackupMerge.merge(deleted, base, deleted))
+    }
+
+    @Test fun missingRemoteRequiresExplicitRecreationAndStillUsesPreconditions() = runBlocking {
+        MockWebServer().use { server ->
+            val files = mutableMapOf<String, Pair<String, ByteArray>>()
+            var revision = 0
+            server.dispatcher = object : Dispatcher() {
+                @Synchronized override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    val previous = files[path]
+                    return when (request.method) {
+                        "GET" -> previous?.let {
+                            MockResponse().setHeader("ETag", it.first).setBody(Buffer().write(it.second))
+                        } ?: MockResponse().setResponseCode(404)
+                        "PUT" -> {
+                            val create = previous == null && request.getHeader("If-None-Match") == "*"
+                            val replace = previous != null && previous.first == request.getHeader("If-Match")
+                            if (!create && !replace) return MockResponse().setResponseCode(412)
+                            val tag = "\"v${++revision}\""
+                            files[path] = tag to request.body.readByteArray()
+                            MockResponse().setResponseCode(201).setHeader("ETag", tag)
+                        }
+                        "DELETE" -> {
+                            files.remove(path)
+                            MockResponse().setResponseCode(204)
+                        }
+                        else -> MockResponse().setResponseCode(405)
+                    }
+                }
+            }
+            val sync = NativeBackupSync(WebDavClient(server.url("/").toString(), "user", "pass"))
+            val original = NativeBackupCodec.decode(fixture)
+            var local = NativeBackup()
+            var base: NativeBackup? = original
+            var verified = false
+            suspend fun run(recreate: Boolean) = sync.run(
+                base, verified, null, recreate, { local },
+                { _, merged -> local = merged; true },
+                { saved, checked -> base = saved; verified = checked },
+            )
+            assertFailsWith<NativeBackupMissing> { run(false) }
+            assertTrue(run(true))
+            assertTrue(verified)
+            assertEquals(original, local)
+            assertTrue(run(false))
+        }
+    }
+}

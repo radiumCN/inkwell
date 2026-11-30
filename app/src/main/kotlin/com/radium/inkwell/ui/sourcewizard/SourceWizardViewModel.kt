@@ -18,6 +18,7 @@ import com.radium.inkwell.core.source.detect.SearchAnalysis
 import com.radium.inkwell.core.source.detect.SearchTemplates
 import com.radium.inkwell.core.source.detect.SiteAnalyzer
 import com.radium.inkwell.core.source.detect.SourceDraftBuilder
+import com.radium.inkwell.core.source.detect.NativeWizardDraft
 import com.radium.inkwell.core.source.detect.TocCandidate
 import com.radium.inkwell.data.repo.BookSourceRepository
 import com.radium.inkwell.data.repo.NetBookRepository
@@ -507,11 +508,17 @@ class SourceWizardViewModel(
 
     // ---- 保存 ----
 
-    fun save() {
+    fun save(native: Boolean = true) {
         val s = _state.value
         if (!s.canSave) return
         val book = s.book ?: return
-        val draft = currentDraft(s) ?: return
+        val detected = currentDraft(s) ?: return
+        val draft = try {
+            if (native) NativeWizardDraft.build(detected) else detected
+        } catch (e: IllegalArgumentException) {
+            _state.update { it.copy(saveError = "原生规则无法表达：${failureText(e)}") }
+            return
+        }
         job?.cancel()
         job = viewModelScope.launch {
             _state.update { it.copy(saving = true, saveError = null) }
@@ -541,7 +548,14 @@ class SourceWizardViewModel(
                 _state.update { it.copy(saving = false, saveError = "检查没通过：${failureText(e)}") }
                 return@launch
             }
-            val saved = sourceRepo.addCreated(draft)
+            val saved = try {
+                sourceRepo.addCreated(draft)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(saving = false, saveError = "保存失败：${failureText(e)}") }
+                return@launch
+            }
             val opened = SearchResult(
                 title = detail.title.ifBlank { book.info.name?.value ?: s.manualTitle.trim() },
                 bookUrl = book.bookUrl,

@@ -823,10 +823,7 @@ class RuleEvaluator(
             // Legado replaceFirst：取首个匹配、在其匹配区间内替换；未命中则清空（抽取语义）
             // 编译也放进 runCatching：坏正则同样按「未命中」清空，别抛出去
             runCatching {
-                val re = regexOf(op.pattern)
-                guardedRegex(op.pattern) {
-                    re.find(guarded(s))?.let { re.replaceFirst(it.value, op.replacement) } ?: ""
-                }
+                replaceLegadoFirstMatch(regexOf(op.pattern), s, op.replacement)
             }.getOrDefault("")
         }
         is PipeOp.Put -> {
@@ -1133,6 +1130,14 @@ class RuleEvaluator(
                 },
             )
         }
+    }
+}
+
+internal fun replaceLegadoFirstMatch(regex: Regex, value: String, replacement: String): String {
+    val pattern = regex.pattern
+    if (RegexWatchdog.isPoisoned(pattern)) throw RegexBudgetExceeded()
+    return RegexWatchdog.run(current = { pattern }) {
+        regex.find(GuardedText(value, Budget()))?.let { regex.replaceFirst(it.value, replacement) }.orEmpty()
     }
 }
 

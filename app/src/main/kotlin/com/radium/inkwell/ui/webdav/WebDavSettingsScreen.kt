@@ -36,6 +36,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import com.radium.inkwell.core.webdav.NativeConflictChoice
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
@@ -88,6 +90,13 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 fun WebDavSettingsScreen(onBack: () -> Unit, viewModel: WebDavViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    val resolver = LocalContext.current.applicationContext.contentResolver
+    val saveNative = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/gzip")) { uri ->
+        if (uri != null) viewModel.exportNativeBackup { resolver.openOutputStream(uri, "wt") }
+    }
+    val openNative = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.importNativeBackup({ resolver.openInputStream(uri) })
+    }
 
     CollectMessages(viewModel.messages, snackbar)
 
@@ -149,6 +158,30 @@ fun WebDavSettingsScreen(onBack: () -> Unit, viewModel: WebDavViewModel) {
                 OfficialSection(state, viewModel)
             } else {
                 CustomSection(state, viewModel)
+            }
+            SectionHeader("原生书源")
+            SettingGroup {
+                SwitchRow(
+                    title = "同步原生书源、书架和进度",
+                    checked = state.nativeSync,
+                    onCheckedChange = viewModel::setNativeSync,
+                    enabled = !state.busy,
+                )
+                SettingRow("导出原生备份", onClick = { if (!state.busy) saveNative.launch("native-backup-v1.json.gz") })
+                SettingRow("恢复原生备份", onClick = { if (!state.busy) openNative.launch(arrayOf("*/*")) })
+            }
+            state.nativeConflict?.let { conflict ->
+                SettingFootnote(conflict.message.orEmpty())
+                SettingGroup {
+                    SettingRow("保留本机规则", onClick = { viewModel.resolveNativeConflict(NativeConflictChoice.LOCAL) })
+                    SettingRow("采用远端或备份规则", onClick = { viewModel.resolveNativeConflict(NativeConflictChoice.REMOTE) })
+                    SettingRow("稍后处理", onClick = viewModel::dismissNativeConflict)
+                }
+            }
+            if (state.nativeMissing && state.nativeSync) {
+                SettingGroup {
+                    SettingRow("用上次同步数据重建远端备份", onClick = viewModel::recreateNativeBackup)
+                }
             }
             SyncFooter()
         }

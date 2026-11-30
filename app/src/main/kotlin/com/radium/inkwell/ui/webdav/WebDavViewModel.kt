@@ -11,6 +11,11 @@ import com.radium.inkwell.data.repo.BookFileBackupItem
 import com.radium.inkwell.data.repo.LocalBookBackupRepository
 import com.radium.inkwell.core.webdav.WebDavClient
 import com.radium.inkwell.core.webdav.WebDavQuota
+import com.radium.inkwell.core.webdav.NativeBackupConflict
+import com.radium.inkwell.core.webdav.NativeBackupMissing
+import com.radium.inkwell.core.webdav.NativeConflictChoice
+import com.radium.inkwell.core.webdav.NativeResolution
+import com.radium.inkwell.core.webdav.NATIVE_BACKUP_MAX_BYTES
 import com.radium.inkwell.data.repo.OfficialWebDavRepository
 import com.radium.inkwell.data.repo.WebDavRepository
 import com.radium.inkwell.data.repo.describeSyncError
@@ -26,6 +31,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.InputStream
+import java.io.OutputStream
 
 data class WebDavUiState(
     /**
@@ -57,6 +66,9 @@ data class WebDavUiState(
     val lastSyncError: String = "",
     val lastSyncErrorAt: Long = 0,
     val autoSync: Boolean = true,
+    val nativeSync: Boolean = true,
+    val nativeConflict: NativeBackupConflict? = null,
+    val nativeMissing: Boolean = false,
     val showConnectionInfo: Boolean = false,
     val confirmSwitchToCustom: Boolean = false,
     val confirmDisconnect: Boolean = false,
@@ -94,6 +106,7 @@ class WebDavViewModel(
     private var cooldownJob: Job? = null
     private var quotaJob: Job? = null
     private var bookFilesJob: Job? = null
+    private var pendingNativeImport: (() -> InputStream?)? = null
 
     /** 授权回来要接着做的那件事（测试并保存 / 立即同步）—— 用户点的是它，不是「授权」 */
     private var afterLocalNetworkGrant: (() -> Unit)? = null
@@ -119,6 +132,7 @@ class WebDavViewModel(
                 lastSyncError = c.lastSyncError,
                 lastSyncErrorAt = c.lastSyncErrorAt,
                 autoSync = c.autoSync,
+                nativeSync = c.nativeSync,
                 email = c.officialEmail,
                 quotaLoading = c.isOfficialConnected,
             )
@@ -317,27 +331,106 @@ class WebDavViewModel(
         }
     }
 
-    fun syncNow() {
+    fun syncNow() = syncNativeNow()
+
+    fun recreateNativeBackup() = syncNativeNow(recreateMissing = true)
+
+    private fun syncNativeNow(resolution: NativeResolution? = null, recreateMissing: Boolean = false) {
         UsageLog.event("ui.click", "action" to "webdav.sync")
         if (_state.value.busy) return
         viewModelScope.launch {
-            _state.update { it.copy(syncing = true) }
-            val result = repo.sync()
+            pendingNativeImport = null
+            _state.update { it.copy(syncing = true, nativeConflict = null, nativeMissing = false) }
+            val result = repo.sync(resolution = resolution, recreateMissing = recreateMissing)
             _state.update {
                 it.copy(
                     syncing = false,
                     lastSyncAt = if (result.isSuccess) System.currentTimeMillis() else it.lastSyncAt,
                     lastSyncError = result.exceptionOrNull()?.let(::describeSyncError).orEmpty(),
                     lastSyncErrorAt = if (result.isFailure) System.currentTimeMillis() else 0,
+                    nativeConflict = result.exceptionOrNull() as? NativeBackupConflict,
+                    nativeMissing = result.exceptionOrNull() is NativeBackupMissing,
                 )
             }
             // 判定放在仓库里：同步连的是**已保存**的地址，页面上的输入框可能改了还没存
             if (result.exceptionOrNull() is LocalNetworkPermissionMissing) {
-                askLocalNetwork(then = ::syncNow)
+                askLocalNetwork(then = { syncNativeNow(resolution, recreateMissing) })
                 return@launch
             }
             refreshQuota()
             messages.emit(result.getOrElse { "同步失败：" + describeSyncError(it) })
+        }
+    }
+
+    fun setNativeSync(enabled: Boolean) {
+        _state.update { it.copy(nativeSync = enabled) }
+        viewModelScope.launch { prefs.setNativeSync(enabled) }
+    }
+
+    fun resolveNativeConflict(choice: NativeConflictChoice) {
+        val conflict = _state.value.nativeConflict ?: return
+        val resolution = NativeResolution(choice, conflict.token)
+        val file = pendingNativeImport
+        if (file == null) syncNativeNow(resolution) else importNativeBackup(file, resolution)
+    }
+
+    fun dismissNativeConflict() {
+        pendingNativeImport = null
+        _state.update { it.copy(nativeConflict = null) }
+    }
+
+    fun exportNativeBackup(open: () -> OutputStream?) {
+        if (_state.value.busy) return
+        viewModelScope.launch {
+            _state.update { it.copy(syncing = true) }
+            try {
+                val data = repo.exportNativeBackup()
+                withContext(Dispatchers.IO) {
+                    (open() ?: error("无法打开导出文件")).use { it.write(data) }
+                }
+                messages.emit("原生备份已导出")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit("导出失败：${describeSyncError(e)}")
+            } finally {
+                _state.update { it.copy(syncing = false) }
+            }
+        }
+    }
+
+    fun importNativeBackup(open: () -> InputStream?, resolution: NativeResolution? = null) {
+        if (_state.value.busy) return
+        viewModelScope.launch {
+            _state.update { it.copy(syncing = true, nativeConflict = null) }
+            pendingNativeImport = open
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    (open() ?: error("无法读取备份文件")).use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            check(n <= NATIVE_BACKUP_MAX_BYTES - out.size()) { "原生备份超过 16 MiB" }
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    }
+                }
+                repo.importNativeBackup(bytes, resolution)
+                pendingNativeImport = null
+                messages.emit("原生书源、书架和阅读进度已合并")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NativeBackupConflict) {
+                _state.update { it.copy(nativeConflict = e) }
+            } catch (e: Exception) {
+                pendingNativeImport = null
+                messages.emit("恢复失败：${describeSyncError(e)}")
+            } finally {
+                _state.update { it.copy(syncing = false) }
+            }
         }
     }
 
@@ -461,6 +554,7 @@ class WebDavViewModel(
         _state.update {
             it.copy(
                 lastSyncAt = config.lastSyncAt,
+                nativeSync = config.nativeSync,
                 lastSyncError = config.lastSyncError,
                 lastSyncErrorAt = config.lastSyncErrorAt,
             )
