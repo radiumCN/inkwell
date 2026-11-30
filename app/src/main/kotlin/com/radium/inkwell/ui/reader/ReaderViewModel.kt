@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.radium.inkwell.core.source.BookSourceEngine
 import com.radium.inkwell.core.source.SearchResult
 import com.radium.inkwell.core.source.SourceVariables
+import com.radium.inkwell.core.webdav.nativeTextHash
 import com.radium.inkwell.core.util.VolumeChapterTitle
 import com.radium.inkwell.data.db.dao.BookSourceHitDao
 import com.radium.inkwell.data.db.dao.ChapterDao
@@ -664,6 +665,7 @@ class ReaderViewModel(
                 // 进度章号超出本地目录也补抓：另一台设备追更后读到了新章，同步来的是新进度，
                 // 本机目录却还是旧的。这一支抓不到不致命（下面会夹取到末章），所以不 throw。
                 if (chapters.isEmpty() || b.readChapterIndex >= chapters.size ||
+                    rule.nativeRevision != null && b.tocUrl == null ||
                     !syncedAnchor?.chapterUrl.isNullOrBlank() && chapters.none { it.url == syncedAnchor.chapterUrl }) {
                     val refreshed = netBookRepo.refreshToc(b, rule)
                     if (chapters.isEmpty()) refreshed.getOrThrow()
@@ -705,7 +707,7 @@ class ReaderViewModel(
                 if (index >= 0) {
                     val sameText = syncedAnchor.textHash != null && (b.readCharOffset == 0 || try {
                         val body = loadPurified(src.loadChapter(index), index, reportTimeout = false)
-                        com.radium.inkwell.data.repo.nativeTextHash(chapters[index].title, body.elements) == syncedAnchor.textHash
+                        nativeTextHash(chapters[index].title, body.elements) == syncedAnchor.textHash
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -2344,7 +2346,7 @@ class ReaderViewModel(
         val page = result.chapter.pages.getOrNull(pageIndex) ?: return null
         val failedImages = if (source is NetReaderBookSource) {
             page.items.filterIsInstance<PageItem.ImageBox>().mapNotNullTo(mutableSetOf()) { box ->
-                box.elementIndex.takeIf {
+                box.bitmapKey.takeIf {
                     readerImages.isUndecodable(box.resourceId, box.width.toInt().coerceAtLeast(1), box.height.toInt().coerceAtLeast(1))
                 }
             }

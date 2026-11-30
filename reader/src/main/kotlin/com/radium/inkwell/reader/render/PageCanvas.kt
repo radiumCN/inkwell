@@ -35,7 +35,7 @@ import com.radium.inkwell.reader.paginate.PageSpec
 
 /**
  * 水合后的可渲染页：PageSpec + 各元素的测量句柄/图片。
- * [images] 按 [PageItem.ImageBox.bitmapKey] 存已解码图片。分页先保留尺寸，解码后文字位置不变。
+ * [images] 和 [failedImages] 都用 [PageItem.ImageBox.bitmapKey]。分页先保留尺寸，解码后文字位置不变。
  */
 class RenderablePage(
     val spec: PageSpec,
@@ -113,9 +113,9 @@ fun DrawScope.drawPageItems(
                 val dst = Rect(Offset(contentLeft + item.left, originY + item.top), Size(item.width, item.height))
                 val radius = if (item.bitmapKey == item.elementIndex) IMAGE_CORNER_DP.dp.toPx() else 0f
                 when {
-                    item.failed || item.elementIndex in page.failedImages -> drawFailedImageRow(
+                    item.failed || item.bitmapKey in page.failedImages -> drawFailedImageRow(
                         dst, radius, theme,
-                        page.measured[item.elementIndex]?.renderHandle as? TextLayoutResult,
+                        if (item.bitmapKey >= 0) page.measured[item.elementIndex]?.renderHandle as? TextLayoutResult else null,
                     )
                     else -> {
                         val bmp = page.images[item.bitmapKey]
@@ -147,7 +147,7 @@ private fun DrawScope.drawFailedImageRow(dst: Rect, radius: Float, theme: Reader
         Color(theme.textColor).copy(alpha = PLACEHOLDER_ALPHA),
         topLeft = dst.topLeft, size = dst.size, cornerRadius = CornerRadius(radius),
     )
-    val icon = FAILED_ICON_DP.dp.toPx()
+    val icon = minOf(FAILED_ICON_DP.dp.toPx(), dst.width, dst.height)
     val gap = FAILED_ICON_GAP_DP.dp.toPx()
     val textW = label?.let { l -> (0 until l.lineCount).maxOf { l.getLineRight(it) - l.getLineLeft(it) } } ?: 0f
     val textH = label?.size?.height?.toFloat() ?: 0f
@@ -295,7 +295,7 @@ internal fun DrawScope.drawFittedImage(bitmap: ImageBitmap, dst: Rect) {
 fun RenderablePage.accessibleText(): String = buildString {
     for (item in spec.items) {
         val piece = when (item) {
-            is PageItem.ImageBox -> if (item.failed || item.elementIndex in failedImages) IMAGE_FAILED_LABEL else "插图"
+            is PageItem.ImageBox -> if (item.failed || item.bitmapKey in failedImages) IMAGE_FAILED_LABEL else "插图"
             is PageItem.TextSlice -> {
                 val layout = measured[item.elementIndex]?.renderHandle as? TextLayoutResult ?: continue
                 val text = layout.layoutInput.text.text

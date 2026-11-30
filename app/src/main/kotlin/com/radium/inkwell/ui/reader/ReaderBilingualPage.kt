@@ -327,7 +327,7 @@ private fun OriginalPart(part: BilingualPart, page: RenderablePage, style: TextS
         is BilingualPart.Picture -> {
             val bitmap = page.images[part.box.bitmapKey]
             if (bitmap != null) Image(bitmap, "插图", Modifier.fillMaxWidth().aspectRatio(part.box.width / part.box.height))
-            else if (part.box.failed || part.box.elementIndex in page.failedImages) {
+            else if (part.box.failed || part.box.bitmapKey in page.failedImages) {
                 AppTextButton("插图加载失败，点按重试", onClick = { onImage(part.box) })
             }
         }

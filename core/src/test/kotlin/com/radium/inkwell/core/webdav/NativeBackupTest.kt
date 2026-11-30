@@ -4,6 +4,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -50,6 +52,37 @@ class NativeBackupTest {
         val deleted = base.copy(books = listOf(entry.copy(book = entry.book.copy(deleted = true))))
         assertTrue(NativeBackupMerge.merge(deleted, base).books.single().book.deleted)
         assertEquals(base, NativeBackupMerge.merge(deleted, base, deleted))
+    }
+
+    @Test fun invalidNativeRulesStopSyncBeforeLocalApplyOrRemoteWrite() = runBlocking {
+        val valid = NativeBackupCodec.decode(fixture)
+        val source = valid.sources.single()
+        val rule = NativeBackupCodec.json.parseToJsonElement(source.json).jsonObject
+        for ((field, value) in listOf(
+            "schemaVersion" to JsonPrimitive(2),
+            "revision" to JsonPrimitive("1"),
+            "content" to JsonObject(mapOf("body" to JsonObject(mapOf("css" to JsonPrimitive("["))))),
+        )) {
+            val badRule = JsonObject(rule + (field to value))
+            val invalid = valid.copy(sources = listOf(source.copy(json = badRule.toString())))
+            assertFailsWith<IllegalArgumentException> { NativeBackupCodec.encode(invalid) }
+            val raw = NativeBackupCodec.json.encodeToString(ListSerializer(NativeBackup.serializer()), listOf(invalid))
+            val bytes = ByteArrayOutputStream().also { output ->
+                GZIPOutputStream(output).use { it.write(raw.toByteArray()) }
+            }.toByteArray()
+
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setHeader("ETag", "\"invalid\"").setBody(Buffer().write(bytes)))
+                val sync = NativeBackupSync(WebDavClient(server.url("/").toString(), "user", "pass"))
+                val error = assertFailsWith<IllegalArgumentException> {
+                    sync.run(null, true, null, local = { valid },
+                        apply = { _, _ -> error("不得写入本机数据") }, saveBase = { _, _ -> error("不得写入同步基线") })
+                }
+                assertTrue(error.message.orEmpty().contains(source.name))
+                assertEquals(1, server.requestCount)
+                assertEquals("GET", server.takeRequest().method)
+            }
+        }
     }
 
     @Test fun missingRemoteRequiresExplicitRecreationAndStillUsesPreconditions() = runBlocking {

@@ -88,7 +88,7 @@
     {
       "id": "json-body-html",
       "operation": "content",
-      "input": { "chapterUrl": "https://catalog.example.test/chapter/%E7%AB%A0%201" },
+      "input": { "chapterUrl": "https://catalog.example.test/chapter/%E7%AB%A0%201", "chapterTitle": "第一章" },
       "exchanges": [
         {
           "request": { "method": "GET", "url": "https://catalog.example.test/chapter/%E7%AB%A0%201" },
@@ -99,6 +99,7 @@
         }
       ],
       "expected": {
+        "textHash": "ef96cb50b37bdd48f72627e8d6a03a62eef07314af9c474b061625e62a28b1fc",
         "paragraphs": [{ "text": "看见星河。", "images": [] }, { "text": "云开。\n有光。", "images": [] }]
       }
     }

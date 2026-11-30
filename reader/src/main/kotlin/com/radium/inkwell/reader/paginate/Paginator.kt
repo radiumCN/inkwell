@@ -206,16 +206,25 @@ class Paginator(private val measurer: TextMeasureFacade) {
     ): List<InlineImageSpan> = element.inlineImages.mapNotNull { inline ->
         val before = if (inline.spaceBefore) spec.fontSizePx / 4f else 0f
         val after = if (inline.spaceAfter) spec.fontSizePx / 4f else 0f
-        val info = if (spec.showImages) images(inline.image) as? ImageInfo.Sized else null
-        if (info == null) {
-            // 图片隐藏或资源缺失时保留词间空白，字符进度仍按原文计算。
-            if (before + after == 0f) return@mapNotNull null
-            return@mapNotNull InlineImageSpan(inline.offset, null, 0f, 0f, maxOf(before, after), 0f)
-        }
         val availableWidth = (spec.contentWidthPx - spec.fontSizePx * spec.firstLineIndentEm -
             before - after - 1f).coerceAtLeast(1f)
-        val scale = minOf(spec.fontSizePx / info.height, availableWidth / info.width)
-        InlineImageSpan(inline.offset, inline.image.resourceId, info.width * scale, info.height * scale, before, after)
+        val size = when (val info = if (spec.showImages) images(inline.image) else null) {
+            is ImageInfo.Sized -> {
+                val scale = minOf(spec.fontSizePx / info.height, availableWidth / info.width)
+                ImageSize(info.width * scale, info.height * scale)
+            }
+            is ImageInfo.Reserved -> {
+                val side = minOf(spec.fontSizePx, availableWidth)
+                ImageSize(side, side)
+            }
+            else -> null
+        }
+        if (size != null) {
+            InlineImageSpan(inline.offset, inline.image.resourceId, size.width, size.height, before, after)
+        } else {
+            // 图片隐藏或资源缺失时保留词间空白，字符进度仍按原文计算。
+            if (before + after == 0f) null else InlineImageSpan(inline.offset, null, 0f, 0f, maxOf(before, after), 0f)
+        }
     }
 
     private inline fun placeParagraph(

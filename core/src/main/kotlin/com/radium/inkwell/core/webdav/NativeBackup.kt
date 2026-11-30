@@ -1,6 +1,10 @@
 package com.radium.inkwell.core.webdav
 
+import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.textOrNull
 import com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX
+import com.radium.inkwell.core.source.NativeBookSourceV1
+import com.radium.inkwell.core.util.toHex
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Required
 import kotlinx.serialization.builtins.ListSerializer
@@ -40,6 +44,17 @@ data class NativeReadingAnchor(
     val textHash: String? = null,
 )
 
+fun nativeTextHash(title: String, elements: List<ContentElement>): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    digest.update(title.toByteArray(Charsets.UTF_8))
+    digest.update(0)
+    for (element in elements) {
+        val text = if (element == ContentElement.Divider) "\u000c" else element.textOrNull.orEmpty()
+        digest.update(text.toByteArray(Charsets.UTF_8))
+    }
+    return digest.digest().toHex()
+}
+
 object NativeBackupCodec {
     internal val json = Json { encodeDefaults = true }
     private val serializer = ListSerializer(NativeBackup.serializer())
@@ -76,12 +91,20 @@ object NativeBackupCodec {
         require(payload.format == FORMAT && payload.version == 1) { "原生备份版本不受支持" }
         val ids = HashSet<String>()
         for (source in payload.sources) {
-            val rule = nativeRule(source)
-            require(ids.add(source.id) && source.id.startsWith(NATIVE_SOURCE_ID_PREFIX) &&
-                rule["format"] == JsonPrimitive("inkwell.book-source") &&
-                rule["id"] == JsonPrimitive(source.id.removePrefix(NATIVE_SOURCE_ID_PREFIX)) &&
-                (rule["revision"] as? JsonPrimitive)?.let { !it.isString && (it.longOrNull ?: 0) > 0 } == true) {
+            require(ids.add(source.id) && source.id.startsWith(NATIVE_SOURCE_ID_PREFIX)) {
                 "原生备份来源无效"
+            }
+            try {
+                val definition = nativeRule(source)
+                require(definition["id"] == JsonPrimitive(source.id.removePrefix(NATIVE_SOURCE_ID_PREFIX))) {
+                    "原生备份来源 ID 不匹配"
+                }
+                require((definition["revision"] as? JsonPrimitive)?.let { !it.isString && it.longOrNull != null } == true) {
+                    "修订号须为整数: revision"
+                }
+                NativeBookSourceV1.parse(definition)
+            } catch (e: IllegalArgumentException) {
+                throw IllegalArgumentException("原生备份书源「${source.name}」无效：${e.message}", e)
             }
         }
         ids.clear()
@@ -96,7 +119,9 @@ object NativeBackupCodec {
 
 private fun NativeBackup.sorted() = copy(sources = sources.sortedBy { it.id }, books = books.sortedBy { it.book.id })
 
-private fun nativeRule(source: BackupSource): JsonObject = NativeBackupCodec.json.parseToJsonElement(source.json) as JsonObject
+private fun nativeRule(source: BackupSource): JsonObject =
+    NativeBackupCodec.json.parseToJsonElement(source.json) as? JsonObject
+        ?: throw IllegalArgumentException("规则须为 JSON 对象")
 
 enum class NativeConflictChoice { LOCAL, REMOTE }
 

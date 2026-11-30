@@ -1,5 +1,7 @@
 package com.radium.inkwell.data.repo
 
+import com.radium.inkwell.core.webdav.nativeTextHash
+
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.InlineImage

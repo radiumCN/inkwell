@@ -114,7 +114,7 @@
     {
       "id": "content-images-purify-and-loop",
       "operation": "content",
-      "input": { "chapterUrl": "https://library.example.test/mobile/wind/chapters/1.html" },
+      "input": { "chapterUrl": "https://library.example.test/mobile/wind/chapters/1.html", "chapterTitle": "第一章" },
       "exchanges": [
         {
           "request": { "method": "GET", "url": "https://library.example.test/mobile/wind/chapters/1.html" },
@@ -128,6 +128,7 @@
         }
       ],
       "expected": {
+        "textHash": "232ff63a0de1b504be0466ff837c54b10217e8359af67cf69068b8ea4cff111c",
         "dividersAt": [1],
         "paragraphs": [
           {

@@ -19,6 +19,10 @@ import org.jsoup.nodes.Element
 import java.net.URLEncoder
 import java.nio.charset.Charset
 
+private const val MAX_TOC_PAGES = 200
+private const val MAX_CONTENT_PAGES = 16
+private val PORTABLE_LEGADO_ID = Regex("legado\\.[a-f0-9]{64}")
+
 internal class NativeBookSourceRuntime(private val http: SourceHttpClient) {
     suspend fun search(source: BookSourceRule, keyword: String, page: Int): SearchPage {
         val rule = source.definition.search ?: throw SourceException("来源「${source.name}」未配置搜索规则")
@@ -63,20 +67,41 @@ internal class NativeBookSourceRuntime(private val http: SourceHttpClient) {
         return SearchPage(items, pageable && items.isNotEmpty())
     }
 
-    suspend fun detail(source: BookSourceRule, bookUrl: String): RemoteBookDetail {
+    data class DetailPage(val detail: RemoteBookDetail, val response: FetchedPage?)
+
+    suspend fun detail(source: BookSourceRule, bookUrl: String): DetailPage {
         val url = requireNativeUrl(source.baseUrl, bookUrl)
-        val rule = source.definition.detail ?: return RemoteBookDetail("", null, null, null, url)
+        val rule = source.definition.detail ?: return DetailPage(RemoteBookDetail("", null, null, null, url), null)
         val response = fetch(source, rule.request, url, mapOf("book.url" to url), rule.response, rule.responseCharset)
         val root = response.root(rule.response)
-        return RemoteBookDetail(
+        val parsed = RemoteBookDetail(
             rule.fields["title"]?.value(root).orEmpty(), rule.fields["author"]?.value(root),
             rule.fields["coverUrl"]?.url(root, response.finalUrl), rule.fields["intro"]?.value(root),
             rule.fields["tocUrl"]?.url(root, response.finalUrl) ?: url,
         )
+        return DetailPage(parsed, response)
     }
 
-    suspend fun toc(source: BookSourceRule, tocUrl: String, bookUrl: String): List<RemoteChapter> {
-        val rule = source.definition.toc
+    suspend fun tocForDetail(source: BookSourceRule, bookUrl: String, page: DetailPage): List<RemoteChapter> {
+        val detail = source.definition.detail
+        val toc = source.definition.toc
+        val tocUrl = page.detail.tocUrl
+        val sharedPage = page.response?.takeIf { response ->
+            detail != null && detail.request == null && toc.request == null &&
+                toc.response == detail.response && toc.responseCharset == detail.responseCharset &&
+                (tocUrl == nativeUrl(source.baseUrl, bookUrl) || tocUrl == nativeUrl(source.baseUrl, response.finalUrl))
+        }
+        return toc(source, tocUrl, bookUrl, sharedPage)
+    }
+
+    suspend fun toc(
+        source: BookSourceRule, tocUrl: String, bookUrl: String, sharedPage: FetchedPage? = null,
+    ): List<RemoteChapter> {
+        val definition = source.definition
+        val rule = definition.toc
+        // Older converters persisted link lists in the single-next field under a generated revision-one ID.
+        val legacyPagination = rule.legacyNext || rule.response == "html" && definition.revision == 1L &&
+            PORTABLE_LEGADO_ID.matches(definition.id) && rule.next?.isPortableTocLink() == true
         val initial = requireNativeUrl(source.baseUrl, tocUrl)
         val variables = mapOf("book.url" to bookUrl.ifBlank { initial }, "book.tocUrl" to initial)
         val visited = hashSetOf<String>()
@@ -85,9 +110,15 @@ internal class NativeBookSourceRuntime(private val http: SourceHttpClient) {
         val titleRule = rule.fields.getValue("title")
         val urlRule = rule.fields.getValue("url")
         var requested = 0
-        while (pending.isNotEmpty() && requested < 200) {
-            val wave = pending.asSequence().filterNot(visited::contains).take(200 - requested).toList()
-            pending.clear()
+        while (pending.isNotEmpty() && requested < MAX_TOC_PAGES) {
+            val candidates = pending.iterator()
+            val wave = buildList {
+                while (candidates.hasNext() && size < MAX_TOC_PAGES - requested) {
+                    val candidate = candidates.next()
+                    candidates.remove()
+                    if (candidate !in visited) add(candidate)
+                }
+            }
             if (wave.isEmpty()) break
             val first = requested == 0
             requested += wave.size
@@ -96,9 +127,10 @@ internal class NativeBookSourceRuntime(private val http: SourceHttpClient) {
                 val pages = wave.map { current ->
                     async { lanes.withPermit {
                         try {
-                            fetch(source, rule.request.takeIf { first }, current, variables, rule.response, rule.responseCharset)
+                            sharedPage.takeIf { first }
+                                ?: fetch(source, rule.request.takeIf { first }, current, variables, rule.response, rule.responseCharset)
                         } catch (e: SourceHttpClient.HttpStatusException) {
-                            if (rule.legacyNext && !first && (e.code == 404 || e.code == 410)) null else throw e
+                            if (legacyPagination && !first && (e.code == 404 || e.code == 410)) null else throw e
                         }
                     } }
                 }
@@ -111,6 +143,7 @@ internal class NativeBookSourceRuntime(private val http: SourceHttpClient) {
                     val finalUrl = requireNativeUrl(source.baseUrl, response.finalUrl)
                     val unseen = visited.add(finalUrl)
                     visited.add(current)
+                    if (first && sharedPage != null) nativeUrl(source.baseUrl, bookUrl)?.let(visited::add)
                     if (!unseen) continue
                     val pageBase = checkNotNull(finalUrl.toHttpUrlOrNull())
                     val root = response.root(rule.response)
@@ -120,10 +153,8 @@ internal class NativeBookSourceRuntime(private val http: SourceHttpClient) {
                         chapters.putIfAbsent(chapterUrl, title)
                     }
                     rule.next?.let { next ->
-                        if (rule.legacyNext && root is NativeNode.Html) {
-                            next.htmlMatches(root.element).mapNotNullTo(pending) { option ->
-                                option.attr("value").trim().takeIf(String::isNotEmpty)?.let { nativeUrl(pageBase, it) }
-                            }
+                        if (legacyPagination && root is NativeNode.Html) {
+                            next.legacyTocValues(root.element).mapNotNullTo(pending) { nativeUrl(pageBase, it) }
                         } else {
                             next.url(root, pageBase)?.let(pending::add)
                         }
@@ -131,7 +162,13 @@ internal class NativeBookSourceRuntime(private val http: SourceHttpClient) {
                 }
             }
         }
-        if (chapters.isEmpty()) throw SourceException("目录规则未匹配到章节: $tocUrl")
+        if (pending.any { it !in visited }) {
+            throw SourceException("目录分页超过 $MAX_TOC_PAGES 页，请检查下一页规则")
+        }
+        if (chapters.isEmpty()) {
+            if (sharedPage != null) return toc(source, tocUrl, bookUrl)
+            throw SourceException("目录规则未匹配到章节: $tocUrl")
+        }
         val entries = chapters.entries.toList()
         return (if (rule.order == "reverse") entries.asReversed() else entries).mapIndexed { index, (url, title) ->
             RemoteChapter(index, title, url)
@@ -147,9 +184,12 @@ internal class NativeBookSourceRuntime(private val http: SourceHttpClient) {
         val visited = hashSetOf<String>()
         val otherPages = otherChapterUrls.mapNotNullTo(hashSetOf()) { nativeUrl(source.baseUrl, it) }
         val elements = mutableListOf<ContentElement>()
-        for (page in 0 until 16) {
+        for (page in 0..MAX_CONTENT_PAGES) {
             val current = url ?: break
             if (current in visited || page > 0 && current in otherPages) break
+            if (page == MAX_CONTENT_PAGES) {
+                throw SourceException("本章正文分页超过 $MAX_CONTENT_PAGES 页，请检查下一页规则")
+            }
             val response = fetch(source, rule.request.takeIf { page == 0 }, current, variables, rule.response, rule.responseCharset)
             val finalUrl = requireNativeUrl(source.baseUrl, response.finalUrl)
             if (page > 0 && finalUrl in otherPages || !visited.add(finalUrl)) break
@@ -321,6 +361,23 @@ private fun NativeSelector.htmlMatches(root: Element): List<Element> = when {
     css == ":scope" -> listOf(root)
     steps != null -> steps.select(root)
     else -> root.select(checkNotNull(cssEvaluator))
+}
+
+private fun NativeSelector.isPortableTocLink(): Boolean =
+    alternatives?.all { it.isPortableTocLink() } ?: (urlTemplate == null && (attr == "href" || attr == "content"))
+
+private fun NativeSelector.legacyTocValues(root: Element): List<String> {
+    alternatives?.let { options ->
+        return options.firstNotNullOfOrNull { it.legacyTocValues(root).takeIf(List<String>::isNotEmpty) }.orEmpty()
+    }
+    val attribute = checkNotNull(attr)
+    return htmlMatches(root).asSequence()
+        .map { it.attr(attribute) }
+        .filter(String::isNotBlank)
+        .map { if (replace.isEmpty()) it else purifier.apply(it) }
+        .map(String::trim)
+        .filter(String::isNotEmpty)
+        .toList()
 }
 
 private fun NativeSelector.value(root: NativeNode): String? {

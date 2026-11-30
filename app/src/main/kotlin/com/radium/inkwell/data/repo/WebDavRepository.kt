@@ -21,10 +21,7 @@ import com.radium.inkwell.core.webdav.NativeBackupMissing
 import com.radium.inkwell.core.webdav.NativeBackupSync
 import com.radium.inkwell.core.webdav.NativeReadingAnchor
 import com.radium.inkwell.core.webdav.NativeResolution
-import com.radium.inkwell.core.model.ContentElement
-import com.radium.inkwell.core.model.textOrNull
-import com.radium.inkwell.core.util.toHex
-import java.security.MessageDigest
+import com.radium.inkwell.core.webdav.nativeTextHash
 import androidx.room3.withWriteTransaction
 import com.radium.inkwell.data.db.InkwellDb
 import com.radium.inkwell.data.db.dao.BookDao
@@ -301,19 +298,21 @@ class WebDavRepository(
         val sources = before.sources.associateBy { it.id }
         val books = before.books.associateBy { it.book.id }
         val changedBooks = merged.books.filter { books[it.book.id]?.book != it.book }
+        val changedRules = merged.sources.mapNotNullTo(hashSetOf()) { source ->
+            source.id.takeIf { sources[it]?.let { old -> old.json != source.json } == true }
+        }
         val invalidate = linkedSetOf<String>()
         val applied = db.withWriteTransaction {
             val now = buildNativeBackup(null, includeAnchors = false)
             if (now.sources != before.sources || now.books.map { it.book } != before.books.map { it.book }) {
                 return@withWriteTransaction false
             }
+            if (changedRules.isNotEmpty()) {
+                bookDao.getAll().filter { it.sourceId in changedRules }.forEach { invalidate += it.id }
+            }
             for (source in merged.sources) {
-                val old = sources[source.id]
-                if (source == old) continue
+                if (source == sources[source.id]) continue
                 val entity = sourceDao.getById(source.id)
-                if (old != null && old.json != source.json) {
-                    bookDao.getAll().filter { it.sourceId == source.id }.forEach { invalidate += it.id }
-                }
                 sourceDao.upsert(
                     (entity?.takeIf { it.json == source.json }
                         ?: BookSourceEntity(id = source.id, name = source.name, json = source.json, updatedAt = source.updatedAt))
@@ -331,20 +330,24 @@ class WebDavRepository(
                 check(existing == null || existing.sourceId?.startsWith(NATIVE_SOURCE_ID_PREFIX) == true) {
                     "原生备份与旧书架有重复的书籍 ID"
                 }
-                if (existing != null && (existing.sourceId != book.sourceId || existing.bookUrl != book.bookUrl)) invalidate += book.id
-                bookDao.upsert(
-                    (existing ?: BookEntity(id = book.id, type = BookType.NET, title = book.title,
-                        addedAt = book.addedAt, updatedAt = book.updatedAt)).copy(
-                        title = book.title, author = book.author, intro = book.intro, coverPath = book.coverUrl,
-                        sourceId = book.sourceId, bookUrl = book.bookUrl, tocUrl = book.tocUrl,
-                        totalChapters = book.totalChapters, readChapterIndex = book.readChapterIndex,
-                        readCharOffset = book.readCharOffset, readAt = book.readAt, addedAt = book.addedAt,
-                        updatedAt = book.updatedAt, groupName = book.groupName, hidden = book.hidden,
-                        deleted = book.deleted, removedFromShelf = book.removedFromShelf,
-                        inShelf = !book.deleted && !book.removedFromShelf,
-                    ),
+                val sameBinding = existing != null && existing.sourceId == book.sourceId && existing.bookUrl == book.bookUrl
+                if (existing != null && !sameBinding) invalidate += book.id
+                // The directory address is derived locally for an existing binding. A later sync must not
+                // restore an obsolete remote address while refresh is pending or after it has succeeded.
+                val tocUrl = if (sameBinding) existing.tocUrl else book.tocUrl
+                val updated = (existing ?: BookEntity(id = book.id, type = BookType.NET, title = book.title,
+                    addedAt = book.addedAt, updatedAt = book.updatedAt)).copy(
+                    title = book.title, author = book.author, intro = book.intro, coverPath = book.coverUrl,
+                    sourceId = book.sourceId, bookUrl = book.bookUrl, tocUrl = tocUrl,
+                    totalChapters = book.totalChapters, readChapterIndex = book.readChapterIndex,
+                    readCharOffset = book.readCharOffset, readAt = book.readAt, addedAt = book.addedAt,
+                    updatedAt = book.updatedAt, groupName = book.groupName, hidden = book.hidden,
+                    deleted = book.deleted, removedFromShelf = book.removedFromShelf,
+                    inShelf = !book.deleted && !book.removedFromShelf,
                 )
+                if (updated != existing) bookDao.upsert(updated)
             }
+            changedRules.forEach { bookDao.invalidateTocForSource(it) }
             invalidate.forEach { chapterDao.deleteByBook(it) }
             true
         }
@@ -608,17 +611,6 @@ private fun BookEntity.toBackupBook() = BackupBook(
     addedAt = addedAt, updatedAt = updatedAt, groupName = groupName, hidden = hidden,
     deleted = deleted, removedFromShelf = removedFromShelf,
 )
-
-internal fun nativeTextHash(title: String, elements: List<ContentElement>): String {
-    val digest = MessageDigest.getInstance("SHA-256")
-    digest.update(title.toByteArray(Charsets.UTF_8))
-    digest.update(0)
-    for (element in elements) {
-        val text = if (element == ContentElement.Divider) "\u000c" else element.textOrNull.orEmpty()
-        digest.update(text.toByteArray(Charsets.UTF_8))
-    }
-    return digest.digest().toHex()
-}
 
 /**
  * 远端封面只对网络书采纳 —— 与导出侧 `buildLocalPayload` 的约定一致：本地书的封面是本机路径，

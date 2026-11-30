@@ -2,6 +2,12 @@ package com.radium.inkwell.reader.paginate
 
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.InlineImage
+import com.radium.inkwell.reader.measure.InlineImagePlacement
+import com.radium.inkwell.reader.measure.InlineImageSpan
+import com.radium.inkwell.reader.measure.MeasuredParagraph
+import com.radium.inkwell.reader.measure.ResolvedTextStyle
+import com.radium.inkwell.reader.measure.TextMeasureFacade
 import com.radium.inkwell.reader.render.RenderablePage
 import com.radium.inkwell.reader.render.imageAt
 import com.radium.inkwell.reader.render.loneImageShift
@@ -155,6 +161,43 @@ class PaginatorImageTest {
         assertEquals(image.top + image.height, (page.items[2] as PageItem.TextSlice).yTopInPage)
         assertEquals(30, result.chapter.totalChars)
         assertEquals(IMAGE_FAILED_LABEL, assertNotNull(result.measured[image.elementIndex]).text)
+    }
+
+    @Test
+    fun `在线行内图片留出字宽并按图片独立重试`() {
+        val fake = FakeTextMeasureFacade()
+        val paginator = Paginator(object : TextMeasureFacade by fake {
+            override fun measureParagraph(
+                text: String, style: ResolvedTextStyle, widthPx: Int, inlineImages: List<InlineImageSpan>,
+            ): MeasuredParagraph {
+                val measured = fake.measureParagraph(text, style, widthPx)
+                return object : MeasuredParagraph by measured {
+                    override val inlineImages = inlineImages.map { span ->
+                        InlineImagePlacement(span, line = 0, left = span.offset * style.fontSizePx, top = 0f)
+                    }
+                }
+            }
+        })
+        val second = ContentElement.Image("https://ex.com/b.jpg")
+        val content = ChapterContent(listOf(ContentElement.Paragraph("甲乙丙", inlineImages = listOf(
+            InlineImage(1, pic, spaceBefore = true), InlineImage(2, second),
+        ))))
+        val layout = spec()
+        val result = paginator.paginate(0, "", content, layout, images = { ImageInfo.Reserved(false) })
+        val page = result.chapter.pages.single()
+        val boxes = page.items.filterIsInstance<PageItem.ImageBox>()
+        assertEquals(listOf(pic.resourceId, second.resourceId), boxes.map { it.resourceId })
+        assertTrue(boxes.all { it.width == 20f && it.height == 20f && it.bitmapKey < 0 })
+        assertEquals(3, page.endCharOffset)
+        assertEquals(3, result.chapter.totalChars)
+
+        val failed = RenderablePage(page, result.measured, failedImages = setOf(boxes.first().bitmapKey))
+        assertTrue(assertNotNull(failed.imageAt(25f, 5f, layout)).failed)
+        assertFalse(assertNotNull(failed.imageAt(45f, 5f, layout)).failed)
+
+        val hidden = paginator.paginate(0, "", content, spec(showImages = false), images = { error("图片已隐藏") })
+        assertTrue(hidden.chapter.pages.single().items.none { it is PageItem.ImageBox })
+        assertEquals(result.chapter.totalChars, hidden.chapter.totalChars)
     }
 
     // ---- 翻页模式的「整页一张图」居中，与命中测试 ----

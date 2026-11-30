@@ -44,6 +44,17 @@ class NetBookRepository(
         /** 详情页拿到了、开始取目录时调一下。书源校验靠它分清坏在详情页还是目录 */
         onDetailFetched: () -> Unit = {},
     ): Pair<RemoteBookDetail, List<RemoteChapter>> {
+        if (rule.nativeRevision != null) {
+            var stage = ReadStage.DETAIL
+            suspend fun load() = engine.getNativeDetailAndToc(rule, bookUrl) {
+                if (trackReadHealth) readHealth.record(rule, ReadStage.DETAIL, true)
+                stage = ReadStage.TOC
+                onDetailFetched()
+            }
+            return if (trackReadHealth) {
+                readHealth.measure(rule, { stage }, usable = { it.second.isNotEmpty() }) { load() }
+            } else load()
+        }
         suspend fun detail() = engine.getDetail(rule, bookUrl, variables)
         val detail = if (trackReadHealth) readHealth.measure(rule, ReadStage.DETAIL) { detail() } else detail()
         onDetailFetched()
@@ -181,7 +192,10 @@ class NetBookRepository(
 
     /** 刷新目录（追更）。返回**新增的章节数**（0 = 已经是最新的） */
     suspend fun refreshToc(book: BookEntity, rule: BookSourceRule): Result<Int> = try {
-        val toc = engine.getToc(
+        val repair = if (rule.nativeRevision != null && book.tocUrl == null) {
+            book.bookUrl?.let { fetchDetailAndToc(rule, it) }
+        } else null
+        val toc = repair?.second ?: engine.getToc(
             rule, book.tocUrl ?: book.bookUrl ?: error("缺少目录地址"),
             bookUrl = book.bookUrl.orEmpty(),
             bookTitle = book.title,
@@ -198,7 +212,7 @@ class NetBookRepository(
         // 这一趟也是网络往返，所以必须放在下面「重读最新行」**之前** —— 放在之后，
         // 这几秒里用户删书/隐藏/改分组/读了几页，都会被随后的整行 copy 抹回去（删掉的书复活）。
         val detailUrl = book.bookUrl
-        val detail = if (book.coverPath.isNullOrBlank() && !detailUrl.isNullOrBlank()) {
+        val detail = repair?.first ?: if (book.coverPath.isNullOrBlank() && !detailUrl.isNullOrBlank()) {
             try {
                 engine.getDetail(rule, detailUrl)
             } catch (e: CancellationException) {
@@ -209,6 +223,8 @@ class NetBookRepository(
         } else {
             null
         }
+        // 新规则的目录已可用，再清旧规则生成的正文；离线或重抓失败时还能使用旧缓存。
+        if (repair != null) withContext(Dispatchers.IO) { cache.clear(book.id) }
         // 逐章查缓存是文件 IO，算好了再进事务
         val entities = buildToc(book.id, toc)
 
@@ -227,11 +243,19 @@ class NetBookRepository(
             ) {
                 return@withWriteTransaction
             }
+            if (repair != null) {
+                val latest = db.bookSourceDao().getById(rule.id)
+                check(latest != null && !latest.deleted && BookSourceRule.fromJson(latest.json).toJson() == rule.toJson()) {
+                    "来源规则已变化，请重新刷新目录"
+                }
+            }
             // 追更同样要对齐进度：站点在前面插入公告章/防盗章后目录整体后移，沿用旧序号会直接跳章
             // （从前只有换源做了对齐，追更没做）。对齐要读旧目录，必须在 replaceToc 之前
-            val (readIndex, readOffset) = alignProgress(fresh.id, fresh, toc)
+            val (readIndex, readOffset) = alignProgress(fresh.id, fresh, toc, preferUrl = repair != null)
             added = (toc.size - fresh.totalChapters).coerceAtLeast(0)
             val refreshed = fresh.copy(
+                tocUrl = repair?.first?.tocUrl?.ifBlank { book.bookUrl.orEmpty() } ?: fresh.tocUrl,
+                variable = repair?.first?.let { SourceVariables.encode(it.variables) } ?: fresh.variable,
                 totalChapters = toc.size,
                 latestChapterTitle = toc.lastOrNull()?.title,
                 readChapterIndex = readIndex,
@@ -304,11 +328,16 @@ class NetBookRepository(
         bookId: String,
         book: BookEntity?,
         toc: List<RemoteChapter>,
+        preferUrl: Boolean = false,
     ): Pair<Int, Int> {
         if (book == null) return 0 to 0
+        val oldChapter = chapterDao.get(bookId, book.readChapterIndex)
+        if (preferUrl && oldChapter?.url != null) {
+            toc.firstOrNull { it.url == oldChapter.url }?.let { return it.index to book.readCharOffset }
+        }
         // 本机没有这一章的目录行（同步来的书目录不进备份，或进度来自追更更快的另一台设备）：
         // 没有旧标题可比，也就没有「目录错位」的证据，偏移照旧信任；只有序号被夹取时才作废。
-        val oldTitle = chapterDao.get(bookId, book.readChapterIndex)?.title
+        val oldTitle = oldChapter?.title
             ?: return book.readChapterIndex.coerceIn(0, toc.lastIndex).let { index ->
                 index to if (index == book.readChapterIndex) book.readCharOffset else 0
             }

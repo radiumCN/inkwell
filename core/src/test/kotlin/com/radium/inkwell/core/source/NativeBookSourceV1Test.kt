@@ -1,6 +1,7 @@
 package com.radium.inkwell.core.source
 
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.webdav.nativeTextHash
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
@@ -13,6 +14,10 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.Dispatcher
@@ -21,6 +26,7 @@ import okio.Buffer
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -30,7 +36,126 @@ class NativeBookSourceV1Test {
 
     @Test fun catalog() = replay("catalog", "https://catalog.example.test")
 
+    @Test fun samePageDetailAndTocSharesOneResponse() = runBlocking {
+        val source = BookSourceRule.fromJson(fixture("html").getValue("source").toString())
+        var requests = 0
+        val engine = nativeEngine {
+            requests++
+            "<h1>同页样书</h1><ul class='catalog'><li><a href='c1'>第一章</a></li></ul>"
+        }
+        val bookUrl = "https://library.example.test/books/title"
+        val detail = engine.getDetail(source, bookUrl)
+        val chapters = engine.getToc(source, detail.tocUrl, bookUrl)
+        assertEquals(2, requests)
+        requests = 0
+        assertEquals(detail to chapters, engine.getNativeDetailAndToc(source, bookUrl))
+        assertEquals(1, requests)
+    }
+
+    @Test fun sharedPageFallsBackWhenItContainsNoChapters() = runBlocking {
+        val source = BookSourceRule.fromJson(fixture("html").getValue("source").toString())
+        var requests = 0
+        val engine = nativeEngine {
+            requests++
+            if (requests == 1) "<h1>同页样书</h1>"
+            else "<ul class='catalog'><li><a href='c1'>第一章</a></li></ul>"
+        }
+        val (detail, chapters) = engine.getNativeDetailAndToc(source, "https://library.example.test/books/title")
+        assertEquals("同页样书", detail.title)
+        assertEquals(listOf("第一章"), chapters.map { it.title })
+        assertEquals(2, requests)
+    }
+
+    @Test fun limitReportsUnfetchedTocPagesButAllowsCycleAtLimit() = runBlocking {
+        val source = BookSourceRule.fromJson(fixture("html").getValue("source").toString())
+        var requests = 0
+        var stopAtLimit = false
+        val engine = nativeEngine { address ->
+            val page = address.substringAfterLast('/').toInt()
+            requests++
+            val next = if (page == 200 && stopAtLimit) "1#top" else "${page + 1}"
+            "<ul class='catalog'><li><a href='/chapter/$page'>第$page 章</a></li></ul><a class='next' href='$next'>下页</a>"
+        }
+        val url = "https://library.example.test/toc/1"
+        val error = assertFailsWith<SourceException> { engine.getToc(source, url) }
+        assertTrue(error.message.orEmpty().contains("目录分页超过 200 页"))
+        assertEquals(200, requests)
+        stopAtLimit = true
+        assertEquals(200, engine.getToc(source, url).size)
+        assertEquals(400, requests)
+    }
+
+    @Test fun limitReportsUnfetchedContentButAllowsNextChapterAtLimit() = runBlocking {
+        val source = BookSourceRule.fromJson(fixture("html").getValue("source").toString())
+        var requests = 0
+        val engine = nativeEngine { address ->
+            val page = address.substringAfterLast('/').toInt()
+            requests++
+            "<main><p>正文 $page</p></main><a class='next' href='${page + 1}'>下页</a>"
+        }
+        val origin = "https://library.example.test"
+        val error = assertFailsWith<SourceException> { engine.getContent(source, "$origin/chapter/1") }
+        assertTrue(error.message.orEmpty().contains("正文分页超过 16 页"))
+        assertEquals(16, requests)
+        val complete = engine.getContent(source, "$origin/chapter/1", setOf("$origin/chapter/17"))
+        assertEquals(16, complete.elements.size)
+        assertEquals(32, requests)
+    }
+
+    private fun nativeEngine(body: (String) -> String): BookSourceEngine {
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body(request.url.toString()).toResponseBody()).build()
+        }.build()
+        return BookSourceEngine(SourceHttpClient(http))
+    }
+
     @Test fun portableLegadoImport() = assertPortable("portable-import")
+
+    @Test fun multiLinkTocStaysLegadoWhileIndexedNextConverts() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val input = fixture("portable-import").getValue("source").jsonObject
+            val toc = input.getValue("ruleToc").jsonObject
+            val raw = JsonObject(input + mapOf(
+                "bookSourceUrl" to JsonPrimitive(server.url("/").toString()),
+                "ruleToc" to JsonObject(toc + ("nextTocUrl" to JsonPrimitive("@css:.pages a@href"))),
+            ))
+            val legacy = BookSourceRule.fromJson(raw.toString())
+            assertNull(PortableSourceImport.convert(raw, legacy))
+
+            val pages = mapOf(
+                "/toc" to "<ol class='chapter'><li><a href='/c/2'>第二章</a></li></ol>" +
+                    "<nav class='pages'><a href='/toc'>当前页</a><a class='next' href='/toc/2'>下一页</a></nav>",
+                "/toc/2" to "<ol class='chapter'><li><a href='/c/1'>第一章</a></li></ol>",
+            )
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    pages[request.requestUrl?.encodedPath]?.let { MockResponse().setBody(it) }
+                        ?: MockResponse().setResponseCode(404)
+            }
+            val engine = BookSourceEngine(SourceHttpClient(allowPrivateNetwork = true))
+            val address = server.url("/toc").toString()
+            assertEquals(listOf("第一章", "第二章"), engine.getToc(legacy, address).map { it.title })
+
+            val indexed = JsonObject(raw + ("ruleToc" to toc))
+            val indexedLegacy = BookSourceRule.fromJson(indexed.toString())
+            val native = assertNotNull(PortableSourceImport.convert(indexed, indexedLegacy))
+            assertEquals(engine.getToc(indexedLegacy, address), engine.getToc(native, address))
+
+            val definition = Json.parseToJsonElement(native.toJson()).jsonObject
+            val oldNext = JsonObject(mapOf("css" to JsonPrimitive(".pages a"), "attr" to JsonPrimitive("href")))
+            val oldToc = JsonObject(definition.getValue("toc").jsonObject + ("next" to oldNext))
+            val previous = JsonObject(definition + ("toc" to oldToc))
+            val restored = BookSourceRule.fromJson(previous.toString())
+            assertEquals(native.id, restored.id)
+            assertEquals(listOf("第一章", "第二章"), engine.getToc(restored, address).map { it.title })
+
+            val authored = BookSourceRule.fromJson(JsonObject(previous + ("id" to JsonPrimitive("tests.native-next"))).toString())
+            assertEquals(listOf("第二章"), engine.getToc(authored, address).map { it.title })
+        }
+    }
 
     @Test fun portableCommonLegadoImport() = assertPortable("portable-common")
 
@@ -280,17 +405,18 @@ class NativeBookSourceV1Test {
                     }
                     "toc" -> {
                         val bookUrl = input.text("bookUrl")
-                        val detail = engine.getDetail(rule, bookUrl)
+                        val (detail, chapters) = engine.getNativeDetailAndToc(rule, bookUrl)
                         expected["detail"]?.jsonObject?.let {
                             assertEquals(it.text("title"), detail.title)
                             assertEquals(it.text("tocUrl"), detail.tocUrl)
                         }
-                        val chapters = engine.getToc(rule, detail.tocUrl, bookUrl = bookUrl)
                         val rows = expected.getValue("chapters").jsonArray.map { it.jsonObject }
+                        assertEquals(rows.indices.toList(), chapters.map { it.index })
                         assertEquals(rows.map { it.text("url") to it.text("title") }, chapters.map { it.url to it.title })
                     }
                     "content" -> {
                         val content = engine.getContent(rule, input.text("chapterUrl")).elements
+                        assertEquals(expected.text("textHash"), nativeTextHash(input.text("chapterTitle"), content))
                         val dividers = expected["dividersAt"]?.jsonArray.orEmpty().map { it.jsonPrimitive.int }
                         assertEquals(dividers, content.indices.filter { content[it] == ContentElement.Divider })
                         val actual = content.filterIsInstance<ContentElement.Paragraph>()

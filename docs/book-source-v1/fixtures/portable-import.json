@@ -21,7 +21,7 @@
       "chapterList": "-@css:ol.chapter > li > a",
       "chapterName": "text",
       "chapterUrl": "href",
-      "nextTocUrl": "@css:a.next@href"
+      "nextTocUrl": "class.next.0@href"
     },
     "ruleContent": {
       "content": "@css:div#chapter@html",
@@ -47,7 +47,7 @@
       "list": {"css": "ol.chapter > li > a"},
       "fields": {"title": {"css": ":scope"}, "url": {"css": ":scope", "attr": "href"}},
       "order": "reverse",
-      "next": {"css": "a.next", "attr": "href"}
+      "next": {"steps": [{"css": ".next", "index": 0}], "attr": "href"}
     },
     "content": {"body": {"css": "div#chapter", "read": "html"}, "next": {"css": "a.next", "attr": "href"}}
   },

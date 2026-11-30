@@ -370,7 +370,7 @@ class BookSourceEngine(
         variables: Map<String, String> = emptyMap(),
     ): RemoteBookDetail =
         engineIo(source) {
-            if (source.publicNative != null) return@engineIo publicNative.detail(source, bookUrl)
+            if (source.publicNative != null) return@engineIo publicNative.detail(source, bookUrl).detail
             val url = resolveUrl(source.baseUrl, bookUrl)
             // 详情页解析不出来也不判死：书名/作者在搜索结果里早就拿到了，详情页只是「有就覆盖」。
             // 真正决定这本书能不能读的是目录 —— 让下一步去报错，那才是有信息量的错误。
@@ -380,6 +380,17 @@ class BookSourceEngine(
                     title = "", author = null, coverUrl = null, intro = null, tocUrl = url, variables = variables,
                 )
         }
+
+    /** 原生详情和目录使用同一默认请求时，共用该次响应。 */
+    suspend fun getNativeDetailAndToc(
+        source: BookSourceRule,
+        bookUrl: String,
+        onDetailFetched: () -> Unit = {},
+    ): Pair<RemoteBookDetail, List<RemoteChapter>> {
+        val detail = engineIo(source) { publicNative.detail(source, bookUrl) }
+        onDetailFetched()
+        return detail.detail to engineIo(source) { publicNative.tocForDetail(source, bookUrl, detail) }
+    }
 
     private suspend fun parseDetail(
         source: BookSourceRule,

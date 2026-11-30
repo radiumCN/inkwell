@@ -14,6 +14,7 @@ Schema 验证字段、必填项和互斥结构。V1 执行对象采用封闭字�
 - 构造请求时，对路径段、查询参数和表单按场景分别编码一次。纯数字页码可参与路径段拼接，例如 `/new/{{page}}.html`。其他路径变量须占据整个路径段。在 HTML 和 JSON 响应中提取的相对地址以该次响应的最终 URL 为基准。网络请求中的 URL 不带片段。目录和正文翻页去重保留查询参数。
 - 公开书目先提取行和必填字段并记录无效行，再按配置的字段匹配关键词，按 URL 保留首次有效命中。空关键词返回空结果。配置的筛选字段需已声明。无命中属于正常结果，非空输入行全部缺失必填字段时报告错误。
 - 正文样例使用阅读段落投影。段落保留换行，图片用它在净化后段落文本里的 UTF-16 偏移表示，连续图片可以共用偏移。Kotlin 与 Go 各自从正式正文结果映射到这一投影。
+- 目录最多读取 200 页，章内正文最多读取 16 页。达到上限且下一页尚未读取时报告对应阶段的错误。循环链接和指向目录中另一章的正文翻页链接按正常结束处理。
 
 ## Legado 自动导入
 
@@ -24,6 +25,8 @@ Android 与 Web 将合格的新导入条目保存为原生 V1，且为同一完�
 发现分类允许在地址路径中使用 `{{page}}`。JSON 发现列表中的空标题或空地址项按旧规则跳过，逐行分类允许在行末使用 `&&`。如果显式声明了发现规则但未提供列表规则，两端旧执行器的回退行为有差异，来源继续按 Legado 导入。
 
 `toc.legacyNext` 用于从 HTML `option@value` 提取目录分页地址。Android 按选项顺序取各页并跳过已访问的地址，Web 沿用 Legado 首个非空地址的行为。作者等文本字段可以使用 `textNodes`。用 `&&` 合并纯文本分类时，可以配置受限的正则替换，替换作用于每条文本。 [目录分页与分类回放](fixtures/portable-options.json)
+
+Android 导入普通目录分页规则时，仅当规则最多返回一个地址才会自动转换。例如 `class.next.0@href` 显式选择第一个匹配元素。可能返回整组页码地址的 `@css:.pages a@href` 保留为 Legado 规则。对先前已转换、仍使用 `legado.<哈希>` 初始修订的 HTML 目录，Android 按 Legado 文档顺序跟进所有匹配链接，沿用原书源 ID。
 
 正文的 `htmlAll` 对应 Legado 的 `@all`。替换作用于匹配元素的完整外层 HTML，再提取正文。当前页没有匹配时仍可按下一页规则继续。封面可读 `href`，简介可用 `attr: "title"` 与 `join: true` 沿用旧属性聚合。封面与详情目录允许用受限的正则捕获组改写地址。`legacyAttr` 保留各端旧引擎在属性替换前后处理空白的顺序。 [完整正文与链接捕获回放](fixtures/portable-html-all.json)
 
@@ -44,13 +47,14 @@ HTML 的 `list` 和字段选择器可用 `steps` 逐步选择。每一步使用 
 - 正例的 `source` 是可直接导入的来源对象。每个 `case` 独立运行，`operation` 为 `search`、`toc` 或 `content`，输入取自 `input`。`toc` 从书籍 URL 进入，有详情阶段时一并执行。
 - 用测试传输层按顺序返回 `exchanges`。对比 HTTP 方法、编码后的地址、声明的请求头及请求体。响应省略 `status` 时按 `200`，省略 `body` 时按空字节串。正文用 UTF-8 给出，测试中不解析 DNS 或访问样例站点。
 - 对比 `expected` 中声明的输出字段，保留集合中的项顺序，并断言请求序列已用完。请求过多、过少或顺序变化都应失败。
+- 目录回放核对从零开始的章节索引、顺序、标题和 URL。正文样例以 `input.chapterTitle` 提供原始章名，在 `expected.textHash` 固定正式续读算法生成的正文摘要，共同比对净化、段落和分隔线对续读位置的影响。
 - 反例从 `base` 复制来源对象，先删除 `remove` 指定的顶层键，再用 `set` 替换顶层键。两端导入测试核对 `expected.code` 和 `expected.path`。Schema 校验器只检查结构拒绝。
 
 ## 本地检查
 
 在 `tools/book-source-v1-check` 运行 `go test ./...`。它校验 Schema 引用和默认值、来源正反例、回放请求的基本结构及内嵌 JSON 响应。
 
-Android 使用 Gradle 的 `:core:test --tests '*NativeBookSourceV1Test'`。Web 将 `INKWELL_NATIVE_FIXTURES` 指向本目录下 `fixtures` 的绝对路径，在 `inkwell-web/server` 运行 `go test ./internal/engine -run TestNativeSourceFixtureReplay`。两端通过正式引擎回放同一份请求并比对阅读结果。
+Android 使用 Gradle 的 `:core:test --tests '*NativeBookSourceV1Test'`。Web 将 `INKWELL_NATIVE_FIXTURES` 指向本目录下 `fixtures` 的绝对路径，在 `inkwell-web/server` 运行 `go test ./internal/engine -run 'TestNativeSourceFixtureReplay/(html|catalog)|TestNativePaginationLimits'`。两端通过正式引擎回放 HTML 与 JSON 请求，核对阅读结果和分页边界。
 
 ## 原生备份 V1
 

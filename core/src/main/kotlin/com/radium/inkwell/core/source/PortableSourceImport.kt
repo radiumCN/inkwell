@@ -67,6 +67,9 @@ object PortableSourceImport {
         val toc = raw.stage("ruleToc", setOf("chapterList", "chapterName", "chapterUrl", "nextTocUrl", "updateTime", "isVip", "isVolume", "isPay"))
         val tocList = toc.text("chapterList")
         val tocNext = toc.text("nextTocUrl").takeIf(String::isNotBlank)?.let { selector(it, "tocNext") }
+        // Legado follows every URL. V1 follows one, except for its option list compatibility mode.
+        require(tocNext == null || tocNext.attr == "value" || tocNext.replace.isEmpty() &&
+            (tocNext.css == ":scope" || tocNext.steps?.all { it.index != null } == true))
         val content = raw.stage("ruleContent", setOf("content", "nextContentUrl", "replaceRegex", "imageStyle", "title"))
         val detail = raw.stage("ruleBookInfo", detailFields.keys + setOf("kind", "lastChapter", "wordCount", "updateTime", "status", "downloadUrls"))
             .fields(detailFields).takeIf { it.isNotEmpty() }

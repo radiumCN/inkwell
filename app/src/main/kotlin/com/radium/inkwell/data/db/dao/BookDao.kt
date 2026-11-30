@@ -32,6 +32,10 @@ interface BookDao {
     @Query("SELECT DISTINCT sourceId FROM book WHERE sourceId IS NOT NULL")
     suspend fun referencedSourceIds(): List<String>
 
+    /** 清除规则生成的目录地址，已删除但以后可能恢复的书也需要重新解析。 */
+    @Query("UPDATE book SET tocUrl = NULL WHERE sourceId = :sourceId AND tocUrl IS NOT NULL")
+    suspend fun invalidateTocForSource(sourceId: String)
+
     @Query("SELECT * FROM book WHERE id = :id")
     fun observeById(id: String): Flow<BookEntity?>
 

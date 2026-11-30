@@ -507,7 +507,44 @@ class BookSourceRepository(
         runCatching { BookSourceRule.fromJson(text.trim()) }
 
     fun encodeRule(rule: BookSourceRule): String =
-        if (rule.nativeRevision != null) rule.toJson() else json.encodeToString(BookSourceRule.serializer(), rule)
+        if (rule.nativeRevision != null) {
+            json.encodeToString(JsonObject.serializer(), nativeDefinition(rule))
+        } else json.encodeToString(BookSourceRule.serializer(), rule)
+
+    internal fun prepareNativeRepair(original: BookSourceRule, draftText: String): BookSourceRule {
+        val revision = requireNotNull(original.nativeRevision)
+        require(revision < Long.MAX_VALUE) { "来源修订号已达上限" }
+        val draft = json.parseToJsonElement(draftText) as? JsonObject ?: error("规则须为一个 JSON 对象")
+        val previous = nativeDefinition(original)
+        require(draft["id"] == previous["id"]) { "请保留当前来源的 ID" }
+        require(draft - "revision" != previous - "revision") { "规则还没有修改" }
+        return parseRule(JsonObject(draft + ("revision" to JsonPrimitive(revision + 1))).toString())
+            .getOrThrow().also { require(it.nativeRevision == revision + 1 && it.id == original.id) { "需要原生 V1 规则" } }
+    }
+
+    internal suspend fun saveNativeRepair(original: BookSourceRule, verified: BookSourceRule) =
+        withContext(Dispatchers.Default) {
+            val revision = requireNotNull(original.nativeRevision)
+            require(verified.id == original.id && verified.nativeRevision == revision + 1)
+            val before = nativeDefinition(original)
+            val after = nativeDefinition(verified)
+            val readingFields = listOf("baseUrl", "headers", "userAgent", "legacyUserAgent", "detail", "toc", "content")
+            val write: suspend () -> Unit = {
+                val current = dao.getById(original.id)
+                check(current != null && !current.deleted && json.parseToJsonElement(current.json) == before) {
+                    "来源已更新或删除，请重新打开详情后再试"
+                }
+                val report = upsertRules(listOf(verified))
+                check(report.updated == 1) { "保存修订失败" }
+                if (readingFields.any { before[it] != after[it] }) {
+                    db?.bookDao()?.invalidateTocForSource(original.id)
+                }
+            }
+            db?.withWriteTransaction { write() } ?: write()
+        }
+
+    private fun nativeDefinition(rule: BookSourceRule): JsonObject =
+        json.decodeFromString(JsonObject.serializer(), rule.toJson())
 
     // ---- 校验结果 / 排序 / 分组 ----
 

@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.sourcedetail
 
+import androidx.activity.compose.BackHandler
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import com.radium.inkwell.ui.components.AppSnackbarHost
@@ -21,11 +23,17 @@ import com.radium.inkwell.ui.components.rememberAppTopBarScroll
 import com.radium.inkwell.ui.components.topBarScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.radium.inkwell.ui.components.AppAlertDialog
+import com.radium.inkwell.ui.components.AppFormField
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.CompactTextField
 import com.radium.inkwell.ui.components.SettingGroup
@@ -35,6 +43,8 @@ import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.SecondaryButton
 import com.radium.inkwell.ui.components.EmptyState
 import com.radium.inkwell.ui.components.LoadingState
+import com.radium.inkwell.ui.components.PrimaryButton
+import com.radium.inkwell.ui.components.SettingRow
 import com.radium.inkwell.ui.components.settingsPageColor
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
@@ -42,9 +52,6 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.icon.extended.Report
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 
-/**
- * 书源详情：只读展示规则原文 + 一键全链路测试。书源不在应用内编辑，改规则请重新导入。
- */
 @Composable
 fun SourceDetailScreen(
     sourceId: String,
@@ -53,6 +60,30 @@ fun SourceDetailScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    val repair = state.repair
+    var discardRepair by remember { mutableStateOf(false) }
+    val navigateBack: () -> Unit = {
+        when {
+            repair == null -> onBack()
+            repair.saving -> Unit
+            repair.json != state.jsonText -> discardRepair = true
+            else -> viewModel.closeRepair()
+        }
+    }
+    BackHandler(repair != null, onBack = navigateBack)
+    if (discardRepair) {
+        AppAlertDialog(
+            onDismissRequest = { discardRepair = false },
+            title = "放弃修复草稿？",
+            confirmText = "放弃",
+            dismissText = "继续编辑",
+            closeOnConfirm = true,
+            onConfirm = {
+                discardRepair = false
+                viewModel.closeRepair()
+            },
+        )
+    }
 
     CollectMessages(viewModel.messages, snackbar)
     val loginBrowser = state.loginBrowser
@@ -63,14 +94,16 @@ fun SourceDetailScreen(
 
     val pageColor = settingsPageColor()
     val topBarScroll = rememberAppTopBarScroll()
+    val detailScroll = rememberScrollState()
+    val scroll = if (repair == null) detailScroll else rememberScrollState()
     AppScaffold(
         modifier = Modifier.topBarScroll(topBarScroll),
         containerColor = pageColor,
         topBar = {
             AppTopBar(
-                state.name.ifBlank { "来源详情" },
+                if (repair != null) "修复来源" else state.name.ifBlank { "来源详情" },
                 topBarScroll,
-                onBack = onBack,
+                onBack = navigateBack,
                 containerColor = pageColor,
             )
         },
@@ -101,9 +134,13 @@ fun SourceDetailScreen(
                 // 顶上有测试关键词输入框：edge-to-edge 下键盘弹起会盖住下面的测试报告与规则
                 .imePadding()
                 .pageScroll()
-                .verticalScroll(rememberScrollState(), overscrollEffect = null)
+                .verticalScroll(scroll, overscrollEffect = null)
                 .padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()),
         ) {
+            if (repair != null) {
+                SourceRepairForm(repair, viewModel)
+                return@Column
+            }
             if (state.hasLogin) {
                 SectionHeader("来源登录")
                 SettingGroup {
@@ -162,7 +199,15 @@ fun SourceDetailScreen(
                 }
             }
 
-            SectionHeader("规则（只读，要改请重新导入或重新新建）")
+            val revision = state.revision
+            SectionHeader(if (revision == null) "规则（只读，要改请重新导入或重新新建）" else "规则")
+            if (revision != null) {
+                SettingRow(
+                    title = "修复来源",
+                    subtitle = "原生 V1 · 修订 $revision",
+                    onClick = if (state.testing) null else viewModel::openRepair,
+                )
+            }
             SettingGroup {
                 SettingBlock {
                     // 只读展示：可选中复制，横向滚动避免长规则折行
@@ -173,6 +218,66 @@ fun SourceDetailScreen(
                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceRepairForm(state: SourceRepairUiState, viewModel: SourceDetailViewModel) {
+    val editable = !state.testing && !state.saving
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    SectionHeader("编辑规则")
+    SettingGroup {
+        SettingBlock {
+            AppFormField(
+                value = state.json,
+                onValueChange = viewModel::setRepairJson,
+                label = "规则 JSON",
+                singleLine = false,
+                minLines = 8,
+                maxLines = 12,
+                enabled = editable,
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                supportingText = "保留来源 ID。保存时会自动生成下一修订。",
+            )
+        }
+    }
+    SectionHeader("试读")
+    SettingGroup {
+        SettingBlock {
+            AppFormField(
+                value = state.sample,
+                onValueChange = viewModel::setRepairSample,
+                label = "试读样书",
+                placeholder = "书的网址或搜索关键词",
+                enabled = editable,
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Dimens.gapM)) {
+                SecondaryButton(
+                    text = "试读草稿",
+                    onClick = {
+                        focus.clearFocus()
+                        keyboard?.hide()
+                        viewModel.testRepair()
+                    },
+                    modifier = Modifier.weight(1f),
+                    enabled = editable && state.sample.isNotBlank(),
+                    loading = state.testing,
+                )
+                PrimaryButton(
+                    text = "保存修订",
+                    onClick = viewModel::saveRepair,
+                    modifier = Modifier.weight(1f),
+                    enabled = editable && state.passed,
+                    loading = state.saving,
+                )
+            }
+            if (state.report.isNotBlank()) {
+                SelectionContainer {
+                    Text(state.report, style = MiuixTheme.textStyles.footnote1)
                 }
             }
         }

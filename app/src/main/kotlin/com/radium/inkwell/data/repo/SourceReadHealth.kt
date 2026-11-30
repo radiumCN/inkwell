@@ -58,22 +58,29 @@ class SourceReadHealth(
         stage: ReadStage,
         usable: (T) -> Boolean = { true },
         fetch: suspend () -> T,
+    ): T = measure(rule, { stage }, usable, fetch)
+
+    internal suspend fun <T> measure(
+        rule: BookSourceRule,
+        stage: () -> ReadStage,
+        usable: (T) -> Boolean,
+        fetch: suspend () -> T,
     ): T {
         val result = try {
             fetch()
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            record(rule, stage, false)
+            record(rule, stage(), false)
             throw e
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            record(rule, stage, false)
+            record(rule, stage(), false)
             throw e
         }
         currentCoroutineContext().ensureActive()
-        record(rule, stage, usable(result))
+        record(rule, stage(), usable(result))
         return result
     }
 

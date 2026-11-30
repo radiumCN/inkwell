@@ -20,6 +20,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotSame
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -52,6 +53,57 @@ class BookSourceImportTest {
         assertEquals(0, repo.confirmImport(repo.previewImport(source(1, "初版")), null).imported)
         assertTrue("inkwell.book-source" in repo.exportJson(listOf(id)))
     }
+
+    @Test
+    fun `native repair advances revision on the same source and keeps current user settings`() = runTest {
+        val dao = FakeDao()
+        val repo = BookSourceRepository(dao, FakeHitDao())
+        repo.importSources(nativeSource())
+        val id = dao.store.keys.single()
+        val original = checkNotNull(repo.getRule(id))
+        val draft = repo.prepareNativeRepair(original, nativeSource(revision = 99, selector = "article"))
+        assertEquals(2L, draft.nativeRevision)
+        assertEquals(id, draft.id)
+        assertEquals(1L, repo.getRule(id)?.nativeRevision)
+
+        // 试读期间调整的用户设置应保留，旧规则的校验和测速则失效。
+        val current = dao.store.getValue(id).copy(
+            enabled = false, groupName = "收藏", sortOrder = 12, checkStatus = CheckStatus.OK, searchMs = 42,
+        )
+        dao.store[id] = current
+        repo.saveNativeRepair(original, draft)
+        assertEquals(listOf(id), dao.store.keys.toList())
+        assertEquals(2L, repo.getRule(id)?.nativeRevision)
+        val saved = dao.store.getValue(id)
+        assertEquals(current.copy(
+            json = draft.toJson(), updatedAt = saved.updatedAt, checkStatus = CheckStatus.UNCHECKED, searchMs = -1,
+        ), saved)
+        assertTrue(saved.updatedAt > current.updatedAt)
+    }
+
+    @Test
+    fun `native repair rejects no-op and identity change and loses to a concurrent import`() = runTest {
+        val dao = FakeDao()
+        val repo = BookSourceRepository(dao, FakeHitDao())
+        repo.importSources(nativeSource())
+        val id = dao.store.keys.single()
+        val original = checkNotNull(repo.getRule(id))
+        assertFailsWith<IllegalArgumentException> { repo.prepareNativeRepair(original, nativeSource(revision = 90)) }
+        assertFailsWith<IllegalArgumentException> { repo.prepareNativeRepair(original, nativeSource(id = "other")) }
+        val verified = repo.prepareNativeRepair(original, nativeSource(selector = "article"))
+
+        repo.importSources(nativeSource(revision = 2, selector = "section"))
+        val imported = dao.store.getValue(id)
+        assertFailsWith<IllegalStateException> { repo.saveNativeRepair(original, verified) }
+        assertEquals(imported, dao.store.getValue(id))
+    }
+
+    private fun nativeSource(revision: Int = 1, id: String = "tests.repair", selector: String = "main") = """
+        {"format":"inkwell.book-source","schemaVersion":1,"id":"$id","revision":$revision,
+        "name":"试读来源","baseUrl":"https://example.test/",
+        "toc":{"list":{"css":"li"},"fields":{"title":{"css":"a"},"url":{"css":"a","attr":"href"}}},
+        "content":{"body":{"css":"$selector","read":"html"}}}
+    """.trimIndent()
 
     @Test
     fun `new portable imports use V1 while existing Legado sources keep their ID`() = checkPortableImport("portable-import")
