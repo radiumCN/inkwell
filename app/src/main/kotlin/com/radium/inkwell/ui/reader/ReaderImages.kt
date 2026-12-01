@@ -52,8 +52,15 @@ internal class ReaderImages {
      * 那几张由读者点「重试」再取 —— 不然一章二十张图的漫画式插图章能让人对着转圈等一分钟。
      */
     suspend fun measure(src: ReaderBookSource, content: ChapterContent) {
-        val ids = content.elements.mapNotNullTo(LinkedHashSet()) { (it as? ContentElement.Image)?.resourceId }
-            .filter { !sizes.containsKey(it) }
+        val ids = buildSet {
+            for (element in content.elements) {
+                when (element) {
+                    is ContentElement.Image -> add(element.resourceId)
+                    is ContentElement.Paragraph -> element.inlineImages.forEach { add(it.image.resourceId) }
+                    else -> Unit
+                }
+            }
+        }.filter { !sizes.containsKey(it) }
         if (ids.isEmpty()) return
         val finished = withTimeoutOrNull(CHAPTER_BUDGET_MS) {
             coroutineScope { ids.map { id -> async { measureOne(src, id) } }.awaitAll() }

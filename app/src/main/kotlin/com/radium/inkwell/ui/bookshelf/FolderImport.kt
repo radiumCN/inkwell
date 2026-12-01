@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import com.radium.inkwell.data.repo.FolderBook
 import com.radium.inkwell.data.repo.LocalFolderScanner
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppBottomSheet
 import com.radium.inkwell.ui.components.AppDropdownMenu
 import com.radium.inkwell.ui.components.AppIconButton
@@ -48,9 +49,6 @@ import com.radium.inkwell.ui.components.pageScroll
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.Notes
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -112,7 +110,7 @@ internal fun FolderImportSheet(
         title = "导入文件夹",
         startAction = {
             AppIconButton(onClick = { dismiss() }) {
-                Icon(MiuixIcons.Close, contentDescription = "关闭")
+                Icon(AppIcons.Close, contentDescription = "关闭")
             }
         },
     ) {

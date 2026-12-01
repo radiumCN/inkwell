@@ -1,5 +1,7 @@
 package com.radium.inkwell.ui.components
 
+import android.os.Build
+import androidx.annotation.ChecksSdkIntAtLeast
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -31,6 +33,16 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
  */
 internal val LocalBarBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
 
+@ChecksSdkIntAtLeast(api = Build.VERSION_CODES.TIRAMISU)
+internal fun supportsGlassEffects(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
+@Composable
+internal fun rememberGlassBackdrop(backgroundColor: Color = Color.Unspecified): LayerBackdrop? =
+    if (supportsGlassEffects()) rememberLayerBackdrop(backgroundColor = backgroundColor) else null
+
+internal fun Modifier.recordGlassBackdrop(backdrop: LayerBackdrop?): Modifier =
+    if (backdrop != null) layerBackdrop(backdrop) else this
+
 /**
  * 页面骨架：Miuix [Scaffold] + HyperOS 的顶栏毛玻璃。页面一律用它，别再直接铺 Miuix `Scaffold`。
  *
@@ -43,7 +55,7 @@ internal val LocalBarBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null 
  * 外层照旧 `padding(padding)` 整块往下推的话，顶栏下面永远只有页面底色，模糊等于没做。
  * 不滚动的居中态（加载、空态、错误态）照旧整块 `padding(padding)`。
  *
- * 模糊要 RuntimeShader（API 33），我们 minSdk 33，不必做降级。
+ * 模糊要 RuntimeShader（API 33），Android 12 通过空背景层走实色顶栏。
  *
  * @param blurBars false 时退回实色顶栏：内容里有 WebView 这类不在 Compose 里画的东西时关掉 ——
  *   录不进图层，顶栏下面会是一片空白
@@ -64,10 +76,7 @@ fun AppScaffold(
     // 录下来的内容自己不带底色（页面底是 Scaffold 画的，不在这一层里）：透明处先垫页面底，
     // 否则模糊时四周会渗进黑边（miuix-blur 文档点名的坑）
     val backdrop = if (blurBars) {
-        rememberLayerBackdrop {
-            drawRect(containerColor)
-            drawContent()
-        }
+        rememberGlassBackdrop(containerColor)
     } else {
         null
     }
@@ -81,7 +90,7 @@ fun AppScaffold(
             containerColor = containerColor,
         ) { padding ->
             CompositionLocalProvider(LocalBarBackdrop provides null) {
-                Box(if (backdrop != null) Modifier.fillMaxSize().layerBackdrop(backdrop) else Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize().recordGlassBackdrop(backdrop)) {
                     content(padding)
                 }
             }

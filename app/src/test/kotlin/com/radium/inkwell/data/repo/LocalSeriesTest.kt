@@ -6,6 +6,7 @@ import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ChapterRef
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.ImageBlob
+import com.radium.inkwell.core.model.InlineImage
 import com.radium.inkwell.core.model.TocEntry
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
@@ -57,8 +58,18 @@ class LocalSeriesTest {
                 override val metadata = BookMetadata(volumes[volume].title)
                 override val chapters = listOf(ChapterRef(0, metadata.title))
                 override val toc = catalogs[volume].toc
-                override fun loadChapter(index: Int) = ChapterContent(listOf(ContentElement.Image("image")))
-                override fun loadResource(resourceId: String) = ImageBlob(byteArrayOf(volume.toByte()))
+                override fun loadChapter(index: Int) = ChapterContent(
+                    listOf(
+                        ContentElement.Image("image"),
+                        ContentElement.Paragraph(
+                            "正文", listOf(InlineImage(1, ContentElement.Image("images/formula.png"), spaceAfter = true)),
+                        ),
+                    ),
+                )
+                override fun loadResource(resourceId: String): ImageBlob {
+                    assertTrue(resourceId in listOf("image", "images/formula.png"))
+                    return ImageBlob(byteArrayOf(volume.toByte()))
+                }
                 override fun close() { live-- }
             }
         }
@@ -66,7 +77,11 @@ class LocalSeriesTest {
             assertEquals(listOf("一", "二"), it.chapters.map { ref -> ref.title })
             assertEquals(TocEntry("二", 1, "part", 1), it.toc.last())
             assertTrue(opened.isEmpty())
-            assertEquals(ContentElement.Image("1:image"), it.loadChapter(1).elements.single())
+            val elements = it.loadChapter(1).elements
+            assertEquals(ContentElement.Image("1:image"), elements[0])
+            val inline = (elements[1] as ContentElement.Paragraph).inlineImages.single()
+            assertEquals(InlineImage(1, ContentElement.Image("1:images/formula.png"), spaceAfter = true), inline)
+            assertEquals(1.toByte(), it.loadResource(inline.image.resourceId)?.data?.single())
             assertEquals(1.toByte(), it.loadResource("1:image")?.data?.single())
             assertEquals(0.toByte(), it.loadResource("0:image")?.data?.single())
             assertEquals(listOf(1, 0), opened)

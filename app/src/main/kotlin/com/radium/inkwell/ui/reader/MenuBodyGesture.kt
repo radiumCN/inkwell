@@ -9,25 +9,22 @@ import com.radium.inkwell.reader.api.FlipDirection
 import com.radium.inkwell.reader.flip.FLIP_COMMIT_VELOCITY_PX
 import com.radium.inkwell.reader.flip.FlipReleaseBeforeSlop
 import com.radium.inkwell.reader.flip.classifyReleaseBeforeSlop
-import com.radium.inkwell.reader.flip.classifyReleaseBeforeSlopVertical
 import com.radium.inkwell.reader.flip.passedFlipSlop
-import com.radium.inkwell.reader.flip.passedScrollSlop
 
 /**
- * 菜单中间空白：点一下只关菜单；按当前翻页方向滑一下 = 关菜单并翻一页。
+ * 翻页模式的菜单正文区：点按收起菜单，横划收起并翻页。滚动模式直接由正文接手。
  *
  * 目录 / 设置 / 换源这些 Modal 面板盖着时不要挂 —— 会跟列表滚动抢手势。
  * 只在 [enabled] 时拦截：菜单退场动画还在播时若仍吃手势，关完会短暂翻不了页。
  */
 fun Modifier.menuBodyGesture(
     enabled: Boolean,
-    vertical: Boolean,
     slopPx: Float,
     onTap: () -> Unit,
     onFlip: (FlipDirection) -> Unit,
 ): Modifier {
     if (!enabled) return this
-    return pointerInput(vertical, slopPx) {
+    return pointerInput(slopPx) {
         awaitEachGesture {
             val down = awaitFirstDown()
             val tracker = VelocityTracker()
@@ -42,11 +39,7 @@ fun Modifier.menuBodyGesture(
                 last = change
                 val dx = change.position.x - down.position.x
                 val dy = change.position.y - down.position.y
-                val dir = if (vertical) {
-                    passedScrollSlop(dx, dy, slopPx)
-                } else {
-                    passedFlipSlop(dx, dy, slopPx)
-                }
+                val dir = passedFlipSlop(dx, dy, slopPx)
                 if (dir != null) {
                     change.consume()
                     onFlip(dir)
@@ -67,11 +60,7 @@ fun Modifier.menuBodyGesture(
             val dx = last.position.x - down.position.x
             val dy = last.position.y - down.position.y
             val vel = tracker.calculateVelocity()
-            val action = if (vertical) {
-                classifyReleaseBeforeSlopVertical(dx, dy, vel.y, slopPx, FLIP_COMMIT_VELOCITY_PX)
-            } else {
-                classifyReleaseBeforeSlop(dx, dy, vel.x, slopPx, FLIP_COMMIT_VELOCITY_PX)
-            }
+            val action = classifyReleaseBeforeSlop(dx, dy, vel.x, slopPx, FLIP_COMMIT_VELOCITY_PX)
             when (action) {
                 is FlipReleaseBeforeSlop.Flick -> onFlip(action.direction)
                 FlipReleaseBeforeSlop.Tap -> onTap()

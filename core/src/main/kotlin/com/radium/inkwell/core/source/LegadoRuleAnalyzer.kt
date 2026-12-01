@@ -418,7 +418,7 @@ object LegadoRuleAnalyzer {
      * [i] 处是 `{{` 时，返回与它配对的 `}}` 之后的下标（嵌套的 `{{…}}` 一并计入）；不是模板开头、或者没配上，返回 -1
      * —— 没配上的 `{{` 照普通字符走，别把后面整条规则都吞进去。
      */
-    private fun templateEnd(text: String, i: Int): Int {
+    internal fun templateEnd(text: String, i: Int): Int {
         if (!text.startsWith("{{", i)) return -1
         var depth = 0
         var j = i

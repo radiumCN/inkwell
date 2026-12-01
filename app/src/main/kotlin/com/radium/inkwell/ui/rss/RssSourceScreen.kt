@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.data.db.entity.RssSourceEntity
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppDropdownMenu
 import com.radium.inkwell.ui.components.AppIconButton
@@ -64,13 +65,6 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Add
-import top.yukonga.miuix.kmp.icon.extended.Blocklist
-import top.yukonga.miuix.kmp.icon.extended.Delete
-import top.yukonga.miuix.kmp.icon.extended.Ok
-import top.yukonga.miuix.kmp.icon.extended.Search
-import top.yukonga.miuix.kmp.icon.extended.Share
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -159,7 +153,7 @@ fun RssSourceScreen(
                             }
                         } else {
                             AppIconButton(onClick = { showImportMenu = true }) {
-                                Icon(MiuixIcons.Add, contentDescription = "添加订阅源")
+                                Icon(AppIcons.Add, contentDescription = "添加订阅源")
                             }
                         }
                         AppDropdownMenu(
@@ -196,10 +190,10 @@ fun RssSourceScreen(
             BatchActionBar(
                 visible = selectionMode,
                 actions = listOf(
-                    BatchAction(MiuixIcons.Ok, "启用", onClick = { viewModel.setEnabledSelected(true) }),
-                    BatchAction(MiuixIcons.Blocklist, "禁用", onClick = { viewModel.setEnabledSelected(false) }),
-                    BatchAction(MiuixIcons.Share, "导出", onClick = viewModel::exportSelected),
-                    BatchAction(MiuixIcons.Delete, "删除", onClick = { confirmBatchDelete = true }, destructive = true),
+                    BatchAction(AppIcons.Ok, "启用", onClick = { viewModel.setEnabledSelected(true) }),
+                    BatchAction(AppIcons.Blocklist, "禁用", onClick = { viewModel.setEnabledSelected(false) }),
+                    BatchAction(AppIcons.Share, "导出", onClick = viewModel::exportSelected),
+                    BatchAction(AppIcons.Delete, "删除", onClick = { confirmBatchDelete = true }, destructive = true),
                 ),
                 more = listOf(
                     AppMenuItem("设置分组", onClick = {
@@ -227,7 +221,7 @@ fun RssSourceScreen(
         } else if (l.visible.isEmpty()) {
             // 有订阅源、显示的却是空的，只可能是搜了或筛了：说一句并给出口，不是一片空白（同来源管理）
             EmptyState(
-                icon = MiuixIcons.Search,
+                icon = AppIcons.Search,
                 title = "没有符合条件的订阅源",
                 hint = "换个关键词，或放宽筛选条件",
                 actionLabel = "清除筛选",

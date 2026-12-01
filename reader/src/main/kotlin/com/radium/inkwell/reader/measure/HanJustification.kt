@@ -19,23 +19,24 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.floor
 
-internal fun supportsHanJustification(text: String): Boolean =
+internal fun supportsMeasuredJustification(text: String): Boolean =
     text.none { it == '\n' || it == '\r' || it == '\u2028' || it == '\u2029' || it == '\u0085' } &&
-        text.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN }
+        (' ' in text || text.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN })
 
 /** 先按正文断行，再用原文字偏移给每行分配字距，供绘制、分页和选字共用。 */
-internal fun measureJustifiedHanParagraph(
+internal fun measureJustifiedParagraph(
     measurer: TextMeasurer,
     text: AnnotatedString,
     style: TextStyle,
     width: Int,
     letterSpacingEm: Float,
     density: Density,
+    placeholders: List<AnnotatedString.Range<Placeholder>> = emptyList(),
 ): TextLayoutResult {
     val constraints = Constraints(maxWidth = width)
-    fun nativeJustification() = measurer.measure(text, style, constraints = constraints)
+    fun nativeJustification() = measurer.measure(text, style, constraints = constraints, placeholders = placeholders)
     val startStyle = style.copy(textAlign = TextAlign.Start)
-    val plain = measurer.measure(text, startStyle, constraints = constraints)
+    val plain = measurer.measure(text, startStyle, constraints = constraints, placeholders = placeholders)
     if (plain.lineCount <= 1) return plain
     if (plain.getParagraphDirection(0) != ResolvedTextDirection.Ltr) {
         return nativeJustification()
@@ -55,7 +56,21 @@ internal fun measureJustifiedHanParagraph(
         } else emptyList()
         HanLine(start, end, ranges, characterCount, wordGaps)
     }
-    if (lines.none { it.characterCount >= 2 }) return nativeJustification()
+    if (lines.none { it.characterCount >= 2 || it.wordGaps.isNotEmpty() }) return nativeJustification()
+
+    // 软折行后的空格在原段落里没有宽度。拆成独立行后，系统会把它当成段末空格计宽。
+    // 让这些空格保留原偏移和零宽度，行内分配才和未拆分时一致。
+    val trailingSpaces = buildList {
+        val zeroWidth = Placeholder(0.sp, 0.sp, PlaceholderVerticalAlign.AboveBaseline)
+        for (index in 0 until lines.lastIndex) {
+            val visibleEnd = plain.getLineEnd(index, visibleEnd = true)
+            for (offset in visibleEnd until lines[index].end) {
+                if (text.text[offset] == ' ' || text.text[offset] == '\t') {
+                    add(AnnotatedString.Range(zeroWidth, offset, offset + 1))
+                }
+            }
+        }
+    }
 
     fun measureLines(
         spacing: FloatArray,
@@ -72,9 +87,10 @@ internal fun measureJustifiedHanParagraph(
                 for ((start, end) in line.ranges) builder.addStyle(tracking, start, end)
             }
         }
+        val allPlaceholders = (placeholders + trailingSpaces + wordSpaces).sortedBy { it.start }
         return measurer.measure(
             builder.toAnnotatedString(), startStyle,
-            softWrap = false, constraints = constraints, placeholders = wordSpaces,
+            softWrap = false, constraints = constraints, placeholders = allPlaceholders,
         )
     }
 

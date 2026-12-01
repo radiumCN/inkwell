@@ -14,7 +14,8 @@ android {
 
     defaultConfig {
         applicationId = "com.radium.inkwell"
-        minSdk = 33
+        manifestPlaceholders["translationEnginePackage"] = "com.radium.inkwell.translationengine"
+        minSdk = 31
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 37
         // 版本号单点配置在 gradle/libs.versions.toml 的 [versions] inkwell
@@ -55,6 +56,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            manifestPlaceholders["translationEnginePackage"] = "com.radium.inkwell.translationengine.debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -131,6 +135,7 @@ dependencies {
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
+    implementation(project(":translation-ipc"))
 
     val composeBom = platform(libs.compose.bom)
     implementation(composeBom)
@@ -139,7 +144,7 @@ dependencies {
     implementation(libs.compose.foundation)
     implementation(libs.miuix.ui)
     implementation(libs.miuix.preference)
-    implementation(libs.miuix.icons)
+    implementation(libs.miuix.icons.symbol)
     implementation(libs.miuix.blur)
     implementation(libs.miuix.material)
     implementation(libs.compose.material.icons)

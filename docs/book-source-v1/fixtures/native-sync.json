@@ -1,0 +1,35 @@
+[
+  {
+    "format": "inkwell.native-backup",
+    "version": 1,
+    "sources": [
+      {
+        "id": "inkwell-v1:test.example.library",
+        "name": "静态 HTML 样例",
+        "enabled": true,
+        "json": "{\"format\":\"inkwell.book-source\",\"schemaVersion\":1,\"id\":\"test.example.library\",\"revision\":1,\"name\":\"静态 HTML 样例\",\"baseUrl\":\"https://library.example.test/site/\",\"search\":{\"request\":{\"url\":\"search/{{keyword}}?view=old\",\"method\":\"POST\",\"charset\":\"GBK\",\"query\":{\"view\":\"list\"},\"form\":{\"page\":\"{{page}}\"}},\"pagination\":{\"mode\":\"page\",\"start\":1},\"list\":{\"css\":\"article.book\"},\"fields\":{\"title\":{\"css\":\"a.title\"},\"url\":{\"css\":\"a.title\",\"attr\":\"href\"}}},\"detail\":{\"fields\":{\"title\":{\"css\":\"h1\"},\"tocUrl\":{\"css\":\"a.toc\",\"attr\":\"href\"}}},\"toc\":{\"list\":{\"css\":\".catalog li\"},\"fields\":{\"title\":{\"css\":\"a\"},\"url\":{\"css\":\"a\",\"attr\":\"href\"}},\"next\":{\"css\":\"a.next\",\"attr\":\"href\"},\"order\":\"reverse\"},\"content\":{\"body\":{\"css\":\"main\",\"read\":\"html\"},\"next\":{\"css\":\"a.next\",\"attr\":\"href\"},\"remove\":[\".ad\"],\"purify\":[{\"pattern\":\"^站点声明$\"}]}}",
+        "updatedAt": 20,
+        "groupName": "跨端"
+      }
+    ],
+    "books": [
+      {
+        "book": {
+          "id": "fixture-book",
+          "type": 3,
+          "title": "样书 🐈",
+          "sourceId": "inkwell-v1:test.example.library",
+          "bookUrl": "https://library.example.test/site/book/1",
+          "readChapterIndex": 2,
+          "readCharOffset": 12,
+          "readAt": 40,
+          "updatedAt": 30
+        },
+        "anchor": {
+          "chapterUrl": "https://library.example.test/site/book/1/ch2",
+          "textHash": "36f8ac0183984db87c17176accd226f47fed6b05826eb1813fbd3d031f3a709b2"
+        }
+      }
+    ]
+  }
+]

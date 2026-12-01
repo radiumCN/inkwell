@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.unit.Dp
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppDropdownMenu
 import com.radium.inkwell.ui.components.AppMenuItem
 import com.radium.inkwell.ui.components.AppScaffold
@@ -72,10 +73,7 @@ import com.radium.inkwell.ui.components.animationsEnabled
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.icon.extended.Report
 
 @Composable
 fun BookDetailScreen(
@@ -90,6 +88,7 @@ fun BookDetailScreen(
     val recovering by viewModel.recovering.collectAsStateWithLifecycle()
     val seriesVolumes by viewModel.seriesVolumes.collectAsStateWithLifecycle()
     val savingSeries by viewModel.savingSeries.collectAsStateWithLifecycle()
+    val coverEditor by viewModel.coverEditor.collectAsStateWithLifecycle()
     var showSeriesMenu by remember { mutableStateOf(false) }
     var confirmSplit by remember { mutableStateOf(false) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -138,7 +137,18 @@ fun BookDetailScreen(
     // 两行标题，大的那行没有信息量。栏里的书名等头部的书名滚到栏底下才淡出来（见 ToolbarTitleReveal）
     val reveal = rememberToolbarTitleReveal(listState)
     // 整页换上封面的强调色（只换 primary 一族，底色不动），见 CoverTintedTheme
-    CoverTintedTheme(rememberCoverSeed(book?.coverPath)) {
+    CoverTintedTheme(rememberCoverSeed(book?.displayCoverPath)) {
+        coverEditor?.let { editor ->
+            BookCoverEditorSheet(
+                state = editor,
+                onQuery = viewModel::setCoverQuery,
+                onSearch = viewModel::searchCovers,
+                onStop = viewModel::stopCoverSearch,
+                onSelect = viewModel::selectCover,
+                onSave = viewModel::saveCover,
+                onDismiss = viewModel::closeCoverEditor,
+            )
+        }
         AppScaffold(
             topBar = {
                 // 双栏布局里详情页是右侧面板，没有返回键。
@@ -174,7 +184,7 @@ fun BookDetailScreen(
                                 if (refreshing) {
                                     AppLoadingIndicator(size = Dimens.buttonSpinner)
                                 } else {
-                                    Icon(MiuixIcons.Refresh, contentDescription = "刷新目录")
+                                    Icon(AppIcons.Refresh, contentDescription = "刷新目录")
                                 }
                             }
                         }
@@ -189,7 +199,7 @@ fun BookDetailScreen(
             if (b == null) {
                 if (state.loaded) {
                     EmptyState(
-                        icon = MiuixIcons.Report,
+                        icon = AppIcons.Report,
                         title = "书籍不存在",
                         hint = "它可能已被删除",
                         actionLabel = "返回",
@@ -227,6 +237,7 @@ fun BookDetailScreen(
                         onStartDownload = viewModel::startDownload,
                         onResumeDownload = viewModel::resumeDownload,
                         onCancelDownload = viewModel::cancelDownload,
+                        onEditCover = viewModel::openCoverEditor,
                     )
                 }
                 item {
@@ -350,10 +361,11 @@ private fun Header(
     onStartDownload: (OfflineRange) -> Unit,
     onResumeDownload: () -> Unit,
     onCancelDownload: () -> Unit,
+    onEditCover: () -> Unit,
 ) {
     Box {
         // 底的终点是页面底 surface（Miuix 的分层），与 Scaffold 画布同色，化进去不留边
-        CoverHeaderBackground(book.title, book.coverPath, Modifier.matchParentSize())
+        CoverHeaderBackground(book.title, book.displayCoverPath, Modifier.matchParentSize())
         // 左右与下面目录卡的边对齐（listHorizontal）：封面、按钮、简介和目录卡是一条竖线。
         // 从前是 screenPadding（20dp），比目录卡（16dp）往里缩一截，两个按钮比下面的卡窄
         Column(
@@ -365,7 +377,7 @@ private fun Header(
             Row {
                 BookCover(
                     title = book.title,
-                    coverModel = book.coverPath,
+                    coverModel = book.displayCoverPath,
                     modifier = Modifier.size(
                         width = Dimens.coverDetailWidth,
                         height = Dimens.coverDetailHeight,
@@ -394,6 +406,7 @@ private fun Header(
                         style = MiuixTheme.textStyles.footnote1,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
+                    AppTextButton("换封面", onClick = onEditCover)
                 }
             }
             val readLabel = when {

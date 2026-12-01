@@ -1,5 +1,8 @@
 package com.radium.inkwell.data.repo
 
+import com.radium.inkwell.core.source.BookSourceRule
+import com.radium.inkwell.core.source.ContentRuleSet
+import com.radium.inkwell.core.source.TocRuleSet
 import com.radium.inkwell.data.db.dao.BookSourceDao
 import com.radium.inkwell.data.db.dao.BookSourceHitDao
 import com.radium.inkwell.data.db.entity.BookSourceEntity
@@ -7,16 +10,175 @@ import com.radium.inkwell.data.db.entity.BookSourceHitEntity
 import com.radium.inkwell.data.db.entity.BookSourceListItem
 import com.radium.inkwell.data.db.entity.CheckStatus
 import com.radium.inkwell.data.db.entity.EnabledSourceMeta
+import java.io.File
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotSame
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class BookSourceImportTest {
+
+    @Test
+    fun `native imports keep raw format and reject conflicting revisions`() = runTest {
+        fun source(revision: Int, name: String) = """
+            {"format":"inkwell.book-source","schemaVersion":1,"id":"tests.source","revision":$revision,
+            "name":"$name","baseUrl":"https://example.test/",
+            "toc":{"list":{"css":"li"},"fields":{"title":{"css":"a"},"url":{"css":"a","attr":"href"}}},
+            "content":{"body":{"css":"main","read":"html"}}}
+        """.trimIndent()
+        val dao = FakeDao()
+        val repo = BookSourceRepository(dao, FakeHitDao())
+        val first = repo.confirmImport(repo.previewImport(source(1, "初版")), null)
+        assertEquals(1, first.added)
+        val id = dao.store.keys.single()
+        val original = dao.store.getValue(id)
+        assertTrue("inkwell.book-source" in original.json)
+        assertEquals(1L, repo.getRule(id)?.nativeRevision)
+
+        val conflicting = repo.confirmImport(repo.previewImport(source(1, "冲突")), null)
+        assertEquals(0, conflicting.imported)
+        assertEquals(original, dao.store.getValue(id))
+        val latest = repo.confirmImport(repo.previewImport(source(2, "更新")), null)
+        assertEquals(1, latest.updated)
+        assertEquals(2L, repo.getRule(id)?.nativeRevision)
+        assertEquals(0, repo.confirmImport(repo.previewImport(source(1, "初版")), null).imported)
+        assertTrue("inkwell.book-source" in repo.exportJson(listOf(id)))
+    }
+
+    @Test
+    fun `native repair advances revision on the same source and keeps current user settings`() = runTest {
+        val dao = FakeDao()
+        val repo = BookSourceRepository(dao, FakeHitDao())
+        repo.importSources(nativeSource())
+        val id = dao.store.keys.single()
+        val original = checkNotNull(repo.getRule(id))
+        val draft = repo.prepareNativeRepair(original, nativeSource(revision = 99, selector = "article"))
+        assertEquals(2L, draft.nativeRevision)
+        assertEquals(id, draft.id)
+        assertEquals(1L, repo.getRule(id)?.nativeRevision)
+
+        // 试读期间调整的用户设置应保留，旧规则的校验和测速则失效。
+        val current = dao.store.getValue(id).copy(
+            enabled = false, groupName = "收藏", sortOrder = 12, checkStatus = CheckStatus.OK, searchMs = 42,
+        )
+        dao.store[id] = current
+        repo.saveNativeRepair(original, draft)
+        assertEquals(listOf(id), dao.store.keys.toList())
+        assertEquals(2L, repo.getRule(id)?.nativeRevision)
+        val saved = dao.store.getValue(id)
+        assertEquals(current.copy(
+            json = draft.toJson(), updatedAt = saved.updatedAt, checkStatus = CheckStatus.UNCHECKED, searchMs = -1,
+        ), saved)
+        assertTrue(saved.updatedAt > current.updatedAt)
+    }
+
+    @Test
+    fun `native repair rejects no-op and identity change and loses to a concurrent import`() = runTest {
+        val dao = FakeDao()
+        val repo = BookSourceRepository(dao, FakeHitDao())
+        repo.importSources(nativeSource())
+        val id = dao.store.keys.single()
+        val original = checkNotNull(repo.getRule(id))
+        assertFailsWith<IllegalArgumentException> { repo.prepareNativeRepair(original, nativeSource(revision = 90)) }
+        assertFailsWith<IllegalArgumentException> { repo.prepareNativeRepair(original, nativeSource(id = "other")) }
+        val verified = repo.prepareNativeRepair(original, nativeSource(selector = "article"))
+
+        repo.importSources(nativeSource(revision = 2, selector = "section"))
+        val imported = dao.store.getValue(id)
+        assertFailsWith<IllegalStateException> { repo.saveNativeRepair(original, verified) }
+        assertEquals(imported, dao.store.getValue(id))
+    }
+
+    private fun nativeSource(revision: Int = 1, id: String = "tests.repair", selector: String = "main") = """
+        {"format":"inkwell.book-source","schemaVersion":1,"id":"$id","revision":$revision,
+        "name":"试读来源","baseUrl":"https://example.test/",
+        "toc":{"list":{"css":"li"},"fields":{"title":{"css":"a"},"url":{"css":"a","attr":"href"}}},
+        "content":{"body":{"css":"$selector","read":"html"}}}
+    """.trimIndent()
+
+    @Test
+    fun `new portable imports use V1 while existing Legado sources keep their ID`() = checkPortableImport("portable-import")
+
+    @Test
+    fun `sources with portable forms preserve an existing Legado ID`() = checkPortableImport("portable-popular")
+
+    @Test
+    fun `sources with option pagination preserve an existing Legado ID`() = checkPortableImport("portable-options")
+
+    @Test
+    fun `sources with complete HTML extraction preserve an existing Legado ID`() = checkPortableImport("portable-html-all")
+
+    @Test
+    fun `sources with portable rewrites preserve an existing Legado ID`() = checkPortableImport("portable-rewrites")
+
+    private fun checkPortableImport(fixture: String) = runTest {
+        val sample = Json.parseToJsonElement(File("../docs/book-source-v1/fixtures/$fixture.json").readText()).jsonObject
+        val input = sample.getValue("source").jsonObject
+        val legacy = BookSourceRule.fromJson(input.toString())
+        val legacyId = legacy.id
+        val dao = FakeDao()
+        val repo = BookSourceRepository(dao, FakeHitDao())
+        val preview = repo.previewImport(input.toString())
+        assertEquals(1, preview.added)
+        val result = repo.confirmImport(preview, null)
+        assertEquals(1, result.converted)
+        val nativeId = dao.store.keys.single()
+        assertEquals(sample.getValue("expected"), Json.parseToJsonElement(dao.store.getValue(nativeId).json))
+        assertEquals(legacy.enabled, dao.store.getValue(nativeId).enabled)
+        assertEquals(legacy.group, dao.store.getValue(nativeId).groupName)
+        assertEquals(0, repo.importSources(input.toString()).imported)
+
+        val legacyDao = FakeDao()
+        val legacyRepo = BookSourceRepository(legacyDao, FakeHitDao())
+        val fallback = JsonObject(input + ("loginUrl" to JsonPrimitive("https://example.test/login")))
+        // Preview may be stale by the time the user confirms.
+        val stalePreview = legacyRepo.previewImport(input.toString())
+        assertEquals(0, legacyRepo.importSources(fallback.toString()).converted)
+        assertEquals(0, legacyRepo.confirmImport(stalePreview, null).converted)
+        assertEquals(listOf(legacyId), legacyDao.store.keys.toList())
+        assertEquals(null, legacyRepo.getRule(legacyId)?.nativeRevision)
+    }
+
+    @Test
+    fun `startup preparation warms current rows without writing source data`() = runTest {
+        val dao = FakeDao()
+        val repo = BookSourceRepository(dao, FakeHitDao())
+        val rule = BookSourceRule(
+            "https://example.invalid#existing",
+            ruleToc = TocRuleSet("a.chapter", "text", "href"),
+            ruleContent = ContentRuleSet("main@html"),
+        )
+        val existing = BookSourceEntity(
+            id = rule.id, name = "测试书源", json = rule.toJson(), updatedAt = 42, groupName = "我的分组",
+        )
+        val deleted = existing.copy(id = "https://example.invalid#deleted", deleted = true)
+        dao.store[existing.id] = existing
+        dao.store[deleted.id] = deleted
+
+        repo.prepareExistingNativeRules()
+        val cached = repo.getEnabledRules().single()
+        assertEquals(rule.id, cached.id)
+        val initialInfo = repo.ruleInfoFor(listOf(existing.id to existing.updatedAt)).getValue(existing.id)
+        assertEquals(true, initialInfo.usesNativeRules)
+        assertEquals(1, dao.getByIdCalls)
+        assertEquals(mapOf(existing.id to existing, deleted.id to deleted), dao.store)
+        assertEquals(0, dao.upsertAllCalls + dao.singleUpsertCalls)
+
+        val updatedRule = rule.copy(ruleContent = ContentRuleSet("@js:result"))
+        dao.store[existing.id] = existing.copy(json = updatedRule.toJson(), updatedAt = 43)
+        assertEquals(updatedRule, repo.getEnabledRules().single())
+        val updatedInfo = repo.ruleInfoFor(listOf(existing.id to 43L)).getValue(existing.id)
+        assertEquals(false, updatedInfo.usesNativeRules)
+    }
 
     /** 内存版 DAO：记录 upsertAll 被调用的次数，验证单事务批量写 */
     private class FakeDao : BookSourceDao {
@@ -107,10 +269,12 @@ class BookSourceImportTest {
     ]
     """.trimIndent()
 
+    // These tests exercise legacy IDs and updates. A source-specific rate limit requires Legado.
     private fun legadoSource(name: String, url: String) = """
     {
       "bookSourceUrl": "$url",
       "bookSourceName": "$name",
+      "concurrentRate": "1/1000",
       "searchUrl": "/s?q={{key}}",
       "ruleSearch": { "bookList": "class.item", "name": "tag.h3@text", "bookUrl": "tag.a@href" },
       "ruleToc": { "chapterList": "tag.dd@tag.a", "chapterName": "text", "chapterUrl": "href" },
@@ -526,8 +690,8 @@ class BookSourceImportTest {
         )
         repo.addCreated(created("https://x.com"))
         val items = dao.store.values.map { it.id to it.updatedAt }
-        val searchless = repo.searchlessIds(items)
-        assertEquals(setOf("https://e.com"), searchless.exploreOnly)
-        assertEquals(setOf("https://x.com"), searchless.urlOnly)
+        val info = repo.ruleInfoFor(items)
+        assertEquals(BookSourceRepository.SearchKind.EXPLORE_ONLY, info.getValue("https://e.com").searchKind)
+        assertEquals(BookSourceRepository.SearchKind.URL_ONLY, info.getValue("https://x.com").searchKind)
     }
 }

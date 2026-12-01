@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import com.radium.inkwell.reader.api.ReaderTheme
+import com.radium.inkwell.ui.theme.AppThemes
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -34,8 +35,8 @@ fun ReaderThemeScope(theme: ReaderTheme, content: @Composable () -> Unit) {
     val base = MiuixTheme.colorScheme
     val scheme = remember(theme, base.primary) {
         val bg = Color(theme.background)
-        val fg = Color(theme.textColor)
-        val secondaryText = Color(theme.secondaryTextColor)
+        val fg = AppThemes.readableOn(Color(theme.textColor), bg)
+        val secondaryText = AppThemes.readableOn(Color(theme.secondaryTextColor), bg)
         val lightPaper = bg.luminance() > 0.5f
 
         // 强调色：有色的纸从纸的色相里取（见 paperAccent），无色的纸沿用 App 主色。无论哪种，在这张纸上都必须看得清 ——

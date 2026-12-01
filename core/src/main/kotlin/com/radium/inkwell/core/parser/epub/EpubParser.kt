@@ -10,6 +10,7 @@ import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.ImageBlob
 import com.radium.inkwell.core.model.TocEntry
 import com.radium.inkwell.core.parser.html.HtmlToElements
+import com.radium.inkwell.core.parser.html.hasBlockDisplay
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -21,7 +22,7 @@ import java.util.Base64
 
 /**
  * 自研 EPUB 解析：zip + container.xml + OPF + nav.xhtml/NCX。
- * CSS 全部丢弃，章节 = spine item，逻辑目录单独解析（支持锚点与嵌套）。
+ * 章节 = spine item，逻辑目录单独解析（支持锚点与嵌套）。
  */
 class EpubParser : BookParser {
 
@@ -81,10 +82,37 @@ private class EpubBookHandle(
                 src.startsWith("data:", ignoreCase = true) -> null
                 else -> resolvePath(dir, src.substringBefore('#').substringBefore('?'))
             }
-        })
+        }, keepInlineImages = true, blockImages = blockImages(doc, dir))
         val anchors = mutableMapOf<String, Int>()
         val elements = converter.convert(doc.body(), anchors)
         return ChapterContent(elements, anchors)
+    }
+
+    /** 只读包内样式的块级图片声明，避免与图注同段的大图被压成字高。 */
+    private fun blockImages(doc: Document, dir: String): Set<Element> {
+        if (doc.getElementsByTag("img").isEmpty()) return emptySet()
+        return buildSet {
+            for (style in doc.select("style, link[href]")) {
+                val css = if (style.normalName() == "style") style.data() else {
+                    if (!style.attr("rel").equals("stylesheet", ignoreCase = true)) continue
+                    val href = style.attr("href").trim().substringBefore('#').substringBefore('?')
+                    if (href.isEmpty() || EXTERNAL_STYLE.containsMatchIn(href)) continue
+                    readEntry(resolvePath(dir, href))?.decodeToString() ?: continue
+                }
+                for (rule in STYLE_RULE.findAll(CSS_COMMENT.replace(css, ""))) {
+                    if (!hasBlockDisplay(rule.groupValues[2])) continue
+                    rule.groupValues[1].split(',').forEach { raw ->
+                        val selector = raw.trim()
+                        // 只识别常见的标签、类、ID 及组合选择器，不计算整套 CSS 层叠。
+                        if (IMAGE_SELECTOR.matches(selector)) {
+                            runCatching { doc.select(selector) }.getOrNull()?.forEach { element ->
+                                if (element.normalName() == "img") add(element)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     override fun loadResource(resourceId: String): ImageBlob? {
@@ -102,6 +130,11 @@ private class EpubBookHandle(
     }
 
     companion object {
+        private val EXTERNAL_STYLE = Regex("(?i)^(?:[a-z][a-z0-9+.-]*:|//)")
+        private val CSS_COMMENT = Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL)
+        private val STYLE_RULE = Regex("(?<![^{};])([^{};]+)\\{([^{}]*)\\}")
+        private val IMAGE_SELECTOR = Regex("[\\p{L}\\p{N}_#.*>+~\\s-]+")
+
         fun create(zip: ZipFile): EpubBookHandle {
             // 大小写不敏感的 entry 索引（真实 EPUB 常见 href 大小写不匹配）
             val entryIndex = buildMap {

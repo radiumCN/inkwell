@@ -17,8 +17,6 @@ import androidx.compose.ui.text.style.TextAlign
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.icon.extended.Report
-import top.yukonga.miuix.kmp.icon.MiuixIcons
 
 /**
  * 错误态。与 [EmptyState] 对称。
@@ -41,7 +39,7 @@ fun ErrorState(
     Box(modifier.fillMaxSize().padding(Dimens.gapXXL), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(
-                MiuixIcons.Report,
+                AppIcons.Report,
                 contentDescription = null,
                 Modifier.size(Dimens.iconXL),
                 tint = MiuixTheme.colorScheme.dividerLine,

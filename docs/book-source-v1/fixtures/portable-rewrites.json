@@ -1,0 +1,60 @@
+{
+  "source": {
+    "bookSourceUrl": "https://portable-rewrites.example.test/#fixture",
+    "bookSourceName": "封面抽取、表单与正文净化",
+    "searchUrl": "/find,{\"method\":\"POST\",\"body\":\"fields=title,author&q={{key}}&page={{page}}\"}",
+    "ruleSearch": {
+      "bookList": "class.book",
+      "name": "tag.a@text",
+      "bookUrl": "tag.a@href",
+      "coverUrl": "tag.img@src##/cover/(\\d+)\\.png##/assets/$1.png###"
+    },
+    "ruleBookInfo": {"name": "tag.h1@text", "tocUrl": "class.toc@href"},
+    "ruleToc": {"chapterList": "class.chapter", "chapterName": "text", "chapterUrl": "href"},
+    "ruleContent": {"content": "id.prose@text", "replaceRegex": "##广告\\（甲\\）\n##去掉"}
+  },
+  "expected": {
+    "format": "inkwell.book-source",
+    "schemaVersion": 1,
+    "id": "legado.e75384cd5dd7c8abf8ccb82d1436b92065ff7bb27b51f880c9dfce5caa35df70",
+    "name": "封面抽取、表单与正文净化",
+    "revision": 1,
+    "baseUrl": "https://portable-rewrites.example.test/",
+    "legacyUserAgent": true,
+    "search": {
+      "request": {"url": "/find", "method": "POST", "legacyHttp": {"body": "fields=title,author&q={{keyword}}&page={{page}}"}},
+      "list": {"css": ".book"},
+      "fields": {
+        "title": {"css": "a"},
+        "url": {"css": "a", "attr": "href"},
+        "coverUrl": {
+          "css": "img", "attr": "src", "legacyAttr": true,
+          "replace": [{"pattern": "/cover/(\\d+)\\.png", "replacement": "/assets/$1.png", "legacyFirstMatch": true}]
+        }
+      },
+      "pagination": {"mode": "page", "start": 1}
+    },
+    "detail": {"fields": {"title": {"css": "h1"}, "tocUrl": {"css": ".toc", "attr": "href"}}},
+    "toc": {
+      "list": {"css": ".chapter"},
+      "fields": {"title": {"css": ":scope"}, "url": {"css": ":scope", "attr": "href"}}
+    },
+    "content": {
+      "body": {"css": "#prose", "read": "textElements"},
+      "purify": [{"pattern": "广告\\（甲\\）", "legacyUnicodeEscapes": true}, {"pattern": "去掉"}]
+    }
+  },
+  "pages": {
+    "/find": "<div class='book'><a href='/book'>样书</a><img src='/cache/cover/27.png.thumb'></div><div class='book'><a href='/book/2'>另一本</a><img src='/unchanged.jpg'></div>",
+    "/book": "<h1>样书</h1><a class='toc' href='/toc'>目录</a>",
+    "/toc": "<a class='chapter' href='/c/1'>第一章</a><a class='chapter' href='/c/2'>第二章</a>",
+    "/c/1": "<div id='prose'>正文广告（甲）去掉</div>"
+  },
+  "fallback": [
+    {"ruleContent": {}},
+    {"ruleContent": {"content": "id.prose@html", "replaceRegex": "##\\（(?=正文)"}},
+    {"ruleSearch": {"bookList": "class.book", "name": "tag.a@text", "bookUrl": "tag.a@href##\\.html##.txt###"}},
+    {"searchUrl": "/find?fields=title,author&q={{key}}"},
+    {"searchUrl": "/find,{\"method\":\"POST\",\"body\":\"fields=%2,C&q={{key}}\"}"}
+  ]
+}

@@ -38,6 +38,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.IntSize
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.Dimens
@@ -46,8 +47,6 @@ import com.radium.inkwell.ui.theme.AppTheme
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -180,7 +179,7 @@ internal fun ReaderImageViewer(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(Dimens.gapL),
         ) {
-            Icon(MiuixIcons.Close, contentDescription = "关闭")
+            Icon(AppIcons.Close, contentDescription = "关闭")
         }
 
         if (shown != null && dragFraction == 0f) {

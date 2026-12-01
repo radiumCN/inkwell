@@ -30,6 +30,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.data.source.GuardedWebViewClient
 import com.radium.inkwell.data.source.WEB_RENDERER_ERROR
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppSnackbarHost
@@ -46,9 +47,6 @@ import com.radium.inkwell.ui.components.rememberExternalLinkOpener
 import com.radium.inkwell.ui.components.settingsPageColor
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Forward
-import top.yukonga.miuix.kmp.icon.extended.Refresh
 
 /**
  * 应用内的网页页（单网页源、文章的原网页）：窄顶栏 + 网页铺满（阅读的 singleUrl 点开就是内置浏览器，照做）。
@@ -100,10 +98,10 @@ fun RssWebScreen(
                     val url = currentUrl ?: state.url
                     if (url != null) {
                         AppIconButton(onClick = ::reload, enabled = webView != null) {
-                            Icon(MiuixIcons.Refresh, contentDescription = "刷新")
+                            Icon(AppIcons.Refresh, contentDescription = "刷新")
                         }
                         AppIconButton(onClick = { links.open(url) }) {
-                            Icon(MiuixIcons.Forward, contentDescription = "用浏览器打开")
+                            Icon(AppIcons.Forward, contentDescription = "用浏览器打开")
                         }
                     }
                 },

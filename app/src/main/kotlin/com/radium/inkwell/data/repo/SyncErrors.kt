@@ -1,6 +1,7 @@
 package com.radium.inkwell.data.repo
 
 import com.radium.inkwell.core.webdav.WebDavClient
+import com.radium.inkwell.core.webdav.WebDavCertificateChanged
 import com.radium.inkwell.util.LocalNetworkPermissionMissing
 import java.io.InterruptedIOException
 import java.net.ConnectException
@@ -10,6 +11,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.cert.CertificateException
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 internal fun syncErrorCategory(error: Throwable): String {
     var cause: Throwable? = error
@@ -58,11 +60,16 @@ private fun describeOne(e: Throwable): String? = when (e) {
     is NoRouteToHostException, is ConnectException -> "连不上服务器：网络不通，或者服务器没有开"
     // SocketTimeoutException 是 InterruptedIOException 的子类；后者在 OkHttp 里也表示整次调用超时
     is SocketTimeoutException, is InterruptedIOException -> "连接超时：网络太慢，或者服务器没有响应"
+    is WebDavCertificateChanged -> e.message
     is CertificateException -> UNTRUSTED_CERT
     // 证书不受信任时外层是 SSLHandshakeException、证书错误在 cause 里：外层先被认出来的话，
     // 用户只会看到笼统的「安全连接失败」，不知道是证书的事
-    is SSLException -> if (e.hasCause<CertificateException>()) UNTRUSTED_CERT
-    else "安全连接没能建立：检查地址是否写对，以及该用 https 还是 http"
+    is SSLPeerUnverifiedException -> "服务器证书与 WebDAV 地址的域名不匹配"
+    is SSLException -> when {
+        e.hasCause<WebDavCertificateChanged>() -> "WebDAV 服务器证书已变更，请核对新证书后重新测试并保存"
+        e.hasCause<CertificateException>() -> UNTRUSTED_CERT
+        else -> "安全连接没能建立：检查地址是否写对，以及该用 https 还是 http"
+    }
     // 连接被本机系统掐断（ECONNABORTED）、被对面重置、管道断了：多半是 App 退到后台被断网，或网络刚好在切换
     is SocketException -> "同步被中断：App 退到后台时系统切断了网络，或者网络刚好在切换。下次同步时会再试"
     else -> e.message?.takeIf { it.containsCjk() }
@@ -95,5 +102,5 @@ private inline fun <reified T : Throwable> Throwable.hasCause(): Boolean {
     return false
 }
 
-private const val UNTRUSTED_CERT = "服务器的证书不受信任：检查地址是否写对，自建服务器要配好 HTTPS 证书"
+private const val UNTRUSTED_CERT = "服务器的证书不受信任。自备 WebDAV 使用自签名证书时，可在设置中核对并信任证书"
 private const val MAX_CAUSE_DEPTH = 5

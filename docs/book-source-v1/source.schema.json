@@ -1,0 +1,332 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Inkwell Book Source V1",
+  "description": "One native source. Dispatch mixed collections by format before validation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "schemaVersion", "id", "revision", "name", "baseUrl", "toc", "content"],
+  "properties": {
+    "format": { "const": "inkwell.book-source" },
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "id": { "$ref": "#/$defs/nonBlank" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "name": { "$ref": "#/$defs/nonBlank" },
+    "baseUrl": { "type": "string", "pattern": "^https?://[^/@?#\\s]+/(?:[^?#\\s]*/)?$" },
+    "userAgent": { "$ref": "#/$defs/nonBlank" },
+    "legacyUserAgent": { "type": "boolean", "default": false },
+    "description": { "type": "string" },
+    "headers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accept": { "$ref": "#/$defs/nonBlank" },
+        "accept-language": { "$ref": "#/$defs/nonBlank" },
+        "referer": { "$ref": "#/$defs/nonBlank" }
+      }
+    },
+    "search": { "$ref": "#/$defs/search" },
+    "discover": { "$ref": "#/$defs/discover" },
+    "detail": { "$ref": "#/$defs/detail" },
+    "toc": { "$ref": "#/$defs/toc" },
+    "content": { "$ref": "#/$defs/content" }
+  },
+  "if": {
+    "required": ["discover"],
+    "properties": { "discover": { "not": { "required": ["list"] } } }
+  },
+  "then": { "required": ["search"] },
+  "not": {
+    "required": ["userAgent", "legacyUserAgent"],
+    "properties": { "legacyUserAgent": { "const": true } }
+  },
+  "$defs": {
+    "nonBlank": { "type": "string", "pattern": "\\S" },
+    "parameters": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url"],
+      "properties": {
+        "url": { "$ref": "#/$defs/nonBlank" },
+        "method": { "enum": ["GET", "POST"], "default": "GET" },
+        "query": { "$ref": "#/$defs/parameters" },
+        "charset": { "$ref": "#/$defs/nonBlank", "default": "UTF-8" },
+        "form": { "$ref": "#/$defs/parameters" },
+        "json": true,
+        "legacyHttp": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "query": { "type": "string", "minLength": 1, "maxLength": 1500 },
+            "body": { "type": "string", "minLength": 1, "maxLength": 1500 },
+            "responseCharset": { "enum": ["utf-8", "gbk", "gb2312", "gb18030"] },
+            "inputCharset": { "enum": ["utf-8", "gbk", "gb2312", "gb18030"] }
+          }
+        }
+      },
+      "dependentSchemas": {
+        "legacyHttp": { "not": { "anyOf": [{"required": ["query"]}, {"required": ["form"]}, {"required": ["json"]}] } },
+        "form": {
+          "required": ["method"],
+          "properties": { "method": { "const": "POST" } },
+          "not": { "required": ["json"] }
+        },
+        "json": {
+          "required": ["method"],
+          "properties": { "method": { "const": "POST" } }
+        }
+      }
+    },
+    "replacements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pattern"],
+        "properties": {
+          "pattern": { "type": "string", "minLength": 1 },
+          "replacement": { "type": "string", "default": "" },
+          "legacyFirstMatch": { "type": "boolean", "default": false },
+          "legacyUnicodeEscapes": { "type": "boolean", "default": false }
+        }
+      }
+    },
+    "htmlSteps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "css": { "$ref": "#/$defs/nonBlank" },
+          "children": { "type": "boolean", "default": false },
+          "index": { "type": "integer", "minimum": -10000, "maximum": 10000 },
+          "exclude": {
+            "type": "array", "minItems": 1, "maxItems": 32,
+            "items": { "type": "integer", "minimum": -10000, "maximum": 10000 }
+          },
+          "text": { "type": "string", "minLength": 1, "maxLength": 48 }
+        },
+        "oneOf": [
+          { "required": ["css"], "properties": { "children": { "const": false } } },
+          { "required": ["children"], "properties": { "children": { "const": true } } },
+          { "required": ["text"], "properties": { "children": { "const": false } } }
+        ],
+        "not": { "required": ["index", "exclude"] }
+      }
+    },
+    "list": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "css": { "$ref": "#/$defs/nonBlank" },
+        "jsonPath": { "$ref": "#/$defs/nonBlank" },
+        "steps": { "$ref": "#/$defs/htmlSteps" },
+        "alternatives": { "type": "array", "minItems": 2, "maxItems": 6, "items": { "$ref": "#/$defs/list" } }
+      },
+      "oneOf": [{"required": ["css"]}, {"required": ["jsonPath"]}, {"required": ["steps"]}, {"required": ["alternatives"]}]
+    },
+    "value": {
+      "type": "object",
+      "properties": {
+        "css": { "$ref": "#/$defs/nonBlank" },
+        "jsonPath": { "$ref": "#/$defs/nonBlank" },
+        "steps": { "$ref": "#/$defs/htmlSteps" },
+        "attr": { "$ref": "#/$defs/nonBlank" },
+        "read": { "enum": ["html", "htmlElements", "htmlAll", "textNodes", "textElements", "ownText"] },
+        "replace": { "$ref": "#/$defs/replacements" },
+        "alternatives": { "type": "array", "minItems": 2, "maxItems": 6, "items": { "$ref": "#/$defs/selector" } },
+        "join": { "type": "boolean", "default": false },
+        "legacyAttr": { "type": "boolean", "default": false }
+      },
+      "oneOf": [{"required": ["css"]}, {"required": ["jsonPath"]}, {"required": ["steps"]}, {"required": ["alternatives"]}],
+      "not": { "anyOf": [{"required": ["attr", "read"]}, {"required": ["attr", "jsonPath"]}] }
+    },
+    "selector": {
+      "$ref": "#/$defs/value",
+      "unevaluatedProperties": false
+    },
+    "urlSelector": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/value",
+          "properties": { "urlTemplate": { "$ref": "#/$defs/nonBlank" } },
+          "unevaluatedProperties": false
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["urlTemplate", "parts"],
+          "properties": {
+            "urlTemplate": { "$ref": "#/$defs/nonBlank" },
+            "parts": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+              "additionalProperties": { "$ref": "#/$defs/selector" }
+            }
+          }
+        }
+      ]
+    },
+    "bookFields": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "url"],
+      "properties": {
+        "title": { "$ref": "#/$defs/selector" },
+        "url": { "$ref": "#/$defs/urlSelector" },
+        "author": { "$ref": "#/$defs/selector" },
+        "kind": { "$ref": "#/$defs/selector" },
+        "coverUrl": { "$ref": "#/$defs/urlSelector" },
+        "intro": { "$ref": "#/$defs/selector" },
+        "latestChapter": { "$ref": "#/$defs/selector" },
+        "wordCount": { "$ref": "#/$defs/selector" },
+        "updateTime": { "$ref": "#/$defs/selector" }
+      }
+    },
+    "response": { "enum": ["html", "json"], "default": "html" },
+    "search": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request", "list", "fields"],
+      "properties": {
+        "mode": { "enum": ["request", "catalog"], "default": "request" },
+        "request": { "$ref": "#/$defs/request" },
+        "response": { "$ref": "#/$defs/response" },
+        "responseCharset": { "$ref": "#/$defs/nonBlank" },
+        "list": { "$ref": "#/$defs/list" },
+        "fields": { "$ref": "#/$defs/bookFields" },
+        "checkKeyword": { "$ref": "#/$defs/nonBlank" },
+        "pagination": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "start"],
+          "properties": {
+            "mode": { "const": "page" },
+            "start": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "filterFields": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["title", "author", "kind"] }
+        }
+      },
+      "if": {
+        "required": ["mode"],
+        "properties": { "mode": { "const": "catalog" } }
+      },
+      "then": {
+        "required": ["response"],
+        "properties": {
+          "response": { "const": "json" },
+          "request": { "properties": { "method": { "const": "GET" } } }
+        },
+        "not": { "required": ["pagination"] }
+      },
+      "else": { "not": { "required": ["filterFields"] } }
+    },
+    "discover": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["categories"],
+      "properties": {
+        "categories": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["title", "request"],
+            "properties": {
+              "title": { "$ref": "#/$defs/nonBlank" },
+              "request": { "$ref": "#/$defs/request" }
+            }
+          }
+        },
+        "response": { "$ref": "#/$defs/response" },
+        "responseCharset": { "$ref": "#/$defs/nonBlank" },
+        "list": { "$ref": "#/$defs/list" },
+        "fields": { "$ref": "#/$defs/bookFields" }
+      },
+      "dependentRequired": { "list": ["fields"], "fields": ["list"] }
+    },
+    "detail": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fields"],
+      "properties": {
+        "request": { "$ref": "#/$defs/request" },
+        "response": { "$ref": "#/$defs/response" },
+        "responseCharset": { "$ref": "#/$defs/nonBlank" },
+        "fields": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "title": { "$ref": "#/$defs/selector" },
+            "author": { "$ref": "#/$defs/selector" },
+            "coverUrl": { "$ref": "#/$defs/urlSelector" },
+            "intro": { "$ref": "#/$defs/selector" },
+            "tocUrl": { "$ref": "#/$defs/urlSelector" }
+          }
+        }
+      }
+    },
+    "toc": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["list", "fields"],
+      "properties": {
+        "request": { "$ref": "#/$defs/request" },
+        "response": { "$ref": "#/$defs/response" },
+        "responseCharset": { "$ref": "#/$defs/nonBlank" },
+        "list": { "$ref": "#/$defs/list" },
+        "fields": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["title", "url"],
+          "properties": {
+            "title": { "$ref": "#/$defs/selector" },
+            "url": { "$ref": "#/$defs/urlSelector" }
+          }
+        },
+        "next": { "$ref": "#/$defs/urlSelector" },
+        "legacyNext": { "type": "boolean", "default": false },
+        "order": { "enum": ["document", "reverse"], "default": "document" }
+      },
+      "allOf": [
+        {
+          "if": { "required": ["legacyNext"], "properties": { "legacyNext": { "const": true } } },
+          "then": {
+            "required": ["next"],
+            "properties": {
+              "response": { "const": "html" },
+              "next": { "required": ["attr"], "properties": { "attr": { "const": "value" } } }
+            }
+          }
+        }
+      ]
+    },
+    "content": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["body"],
+      "properties": {
+        "request": { "$ref": "#/$defs/request" },
+        "response": { "$ref": "#/$defs/response" },
+        "responseCharset": { "$ref": "#/$defs/nonBlank" },
+        "body": { "$ref": "#/$defs/selector" },
+        "next": { "$ref": "#/$defs/urlSelector" },
+        "remove": { "type": "array", "items": { "$ref": "#/$defs/nonBlank" } },
+        "purify": { "$ref": "#/$defs/replacements" }
+      }
+    }
+  }
+}

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
@@ -16,15 +17,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
+import kotlin.math.ceil
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.Check
 import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -85,7 +95,7 @@ fun SwatchChoice(
             )
             if (selected) {
                 Icon(
-                    MiuixIcons.Basic.Check,
+                    AppIcons.Ok,
                     contentDescription = null,
                     Modifier
                         .align(Alignment.BottomEnd)
@@ -96,12 +106,86 @@ fun SwatchChoice(
                 )
             }
         }
-        Text(
-            label,
-            Modifier.padding(top = Dimens.gapXS),
-            style = MiuixTheme.textStyles.footnote2,
-            color = if (selected) scheme.primary else scheme.onSurfaceVariantSummary,
-            fontWeight = if (selected) FontWeight.Medium else null,
-        )
+        SwatchLabel(label, selected, if (selected) scheme.primary else scheme.onSurfaceVariantSummary)
     }
+}
+
+/** 主题页的圆形色板与名称共用同一个可选节点，圆形绘制在文字上方。 */
+@Composable
+internal fun ColorSwatchChoice(
+    bg: Color,
+    accent: Color,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MiuixTheme.colorScheme
+    val outline = if (selected) scheme.primary else scheme.dividerLine
+    val strokeWidth = if (selected) Dimens.strokeThick else Dimens.strokeThin
+    val check = if (selected) rememberVectorPainter(AppIcons.Ok) else null
+    val press = remember { MutableInteractionSource() }
+    SwatchLabel(
+        label = label,
+        selected = selected,
+        color = if (selected) scheme.primary else scheme.onSurfaceVariantSummary,
+        textAlign = TextAlign.Center,
+        modifier = modifier
+            .widthIn(min = Dimens.swatch)
+            .sinkOnPress(press)
+            .drawWithCache {
+                val radius = Dimens.swatch.roundToPx() / 2f
+                val center = Offset(size.width / 2f, radius)
+                val stroke = ceil(strokeWidth.toPx()).coerceAtMost(radius)
+                val border = Stroke(stroke)
+                val dotRadius = Dimens.iconSm.toPx() / 2f
+                val checkRadius = dotRadius - Dimens.gapXS.toPx()
+                val badgeInset = radius - dotRadius
+                val badge = Offset(
+                    if (layoutDirection == LayoutDirection.Ltr) center.x + badgeInset else center.x - badgeInset,
+                    center.y + badgeInset,
+                )
+                val tint = ColorFilter.tint(scheme.onPrimary)
+                onDrawWithContent {
+                    drawCircle(bg, radius, center)
+                    drawCircle(accent, dotRadius, center)
+                    drawCircle(outline, radius - stroke / 2f, center, style = border)
+                    if (check != null) {
+                        drawCircle(scheme.primary, dotRadius, badge)
+                        translate(badge.x - checkRadius, badge.y - checkRadius) {
+                            with(check) {
+                                draw(Size(checkRadius * 2f, checkRadius * 2f), colorFilter = tint)
+                            }
+                        }
+                    }
+                    drawContent()
+                }
+            }
+            .selectable(
+                selected = selected,
+                interactionSource = press,
+                indication = null,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .padding(top = Dimens.swatch + Dimens.gapXS),
+    )
+}
+
+@Composable
+private fun SwatchLabel(
+    label: String,
+    selected: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier.padding(top = Dimens.gapXS),
+    textAlign: TextAlign = TextAlign.Unspecified,
+) {
+    Text(
+        label,
+        modifier,
+        style = MiuixTheme.textStyles.footnote2,
+        color = color,
+        fontWeight = if (selected) FontWeight.Medium else null,
+        textAlign = textAlign,
+    )
 }

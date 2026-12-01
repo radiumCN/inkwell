@@ -40,6 +40,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.data.db.entity.BookSourceListItem
 import com.radium.inkwell.data.db.entity.CheckStatus
 import com.radium.inkwell.data.repo.BookSourceRepository
+import com.radium.inkwell.data.repo.BookSourceRepository.SearchKind
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppDropdownMenu
 import com.radium.inkwell.ui.components.AppIconButton
@@ -79,16 +81,6 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Add
-import top.yukonga.miuix.kmp.icon.extended.Blocklist
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.Delete
-import top.yukonga.miuix.kmp.icon.extended.Import
-import top.yukonga.miuix.kmp.icon.extended.Ok
-import top.yukonga.miuix.kmp.icon.extended.Search
-import top.yukonga.miuix.kmp.icon.extended.Sort
-import top.yukonga.miuix.kmp.icon.extended.Tasks
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -102,7 +94,7 @@ fun SourceManageScreen(
     val sources by viewModel.sources.collectAsStateWithLifecycle()
     val sourcesLoaded by viewModel.sourcesLoaded.collectAsStateWithLifecycle()
     val visible by viewModel.visibleSources.collectAsStateWithLifecycle()
-    val searchless by viewModel.searchless.collectAsStateWithLifecycle()
+    val ruleInfo by viewModel.ruleInfo.collectAsStateWithLifecycle()
     val selected by viewModel.selected.collectAsStateWithLifecycle()
     val checkProgress by viewModel.checkProgress.collectAsStateWithLifecycle()
     val query by viewModel.query.collectAsStateWithLifecycle()
@@ -182,12 +174,12 @@ fun SourceManageScreen(
                 actions = {
                     if (sources.isNotEmpty() && checkProgress == null) {
                         AppIconButton(onClick = { showCheckOptions = true }) {
-                            Icon(MiuixIcons.Tasks, contentDescription = "校验来源")
+                            Icon(AppIcons.Tasks, contentDescription = "校验来源")
                         }
                     }
                     Box {
                         AppIconButton(onClick = { showSortPicker = true }) {
-                            Icon(MiuixIcons.Sort, contentDescription = "排序")
+                            Icon(AppIcons.Sort, contentDescription = "排序")
                         }
                         AppDropdownMenu(
                             expanded = showSortPicker,
@@ -206,7 +198,7 @@ fun SourceManageScreen(
                     }
                     Box {
                         AppIconButton(onClick = { showImportMenu = true }) {
-                            Icon(MiuixIcons.Add, contentDescription = "添加来源")
+                            Icon(AppIcons.Add, contentDescription = "添加来源")
                         }
                         AppDropdownMenu(
                             expanded = showImportMenu,
@@ -243,15 +235,15 @@ fun SourceManageScreen(
             BatchActionBar(
                 visible = selectionMode,
                 actions = listOf(
-                    BatchAction(MiuixIcons.Ok, "启用", onClick = { viewModel.setEnabledSelected(true) }),
-                    BatchAction(MiuixIcons.Blocklist, "禁用", onClick = { viewModel.setEnabledSelected(false) }),
+                    BatchAction(AppIcons.Ok, "启用", onClick = { viewModel.setEnabledSelected(true) }),
+                    BatchAction(AppIcons.Blocklist, "禁用", onClick = { viewModel.setEnabledSelected(false) }),
                     BatchAction(
-                        MiuixIcons.Tasks,
+                        AppIcons.Tasks,
                         "校验",
                         onClick = { showCheckOptions = true },
                         enabled = checkProgress == null,
                     ),
-                    BatchAction(MiuixIcons.Delete, "删除", onClick = { confirmBatchDelete = true }, destructive = true),
+                    BatchAction(AppIcons.Delete, "删除", onClick = { confirmBatchDelete = true }, destructive = true),
                 ),
                 more = listOf(
                     AppMenuItem("置顶", onClick = viewModel::moveToTop),
@@ -273,7 +265,7 @@ fun SourceManageScreen(
             LoadingState(Modifier.padding(padding), label = "正在导入来源…")
         } else if (sources.isEmpty()) {
             EmptyState(
-                icon = MiuixIcons.Import,
+                icon = AppIcons.Import,
                 title = "还没有来源",
                 hint = "支持导入 Inkwell 与 Legado（阅读）格式的来源；" +
                     "没有现成来源的网站，可以点右上角「＋」按书的网址新建",
@@ -285,13 +277,15 @@ fun SourceManageScreen(
                 },
                 modifier = Modifier.padding(padding),
             )
+        } else if (filter.needsRuleInfo && ruleInfo == null) {
+            LoadingState(Modifier.padding(padding), label = "正在读取来源规则…")
         } else {
             // 搜不到 / 筛完是空的：从前就是一个空的列表，一片空白，也没有退出这个筛选的出口
             // （「失效」筛选下把失效源删完就是这样）。只在真的筛了的时候说 —— 没筛却是空的只可能是还没算完
             val narrowed = query.isNotBlank() || filter != SourceFilter.ALL || groupFilter != null
             if (visible.isEmpty() && narrowed) {
                 EmptyState(
-                    icon = MiuixIcons.Search,
+                    icon = AppIcons.Search,
                     title = "没有符合条件的来源",
                     hint = "换个关键词，或放宽筛选条件",
                     actionLabel = "清除筛选",
@@ -319,13 +313,15 @@ fun SourceManageScreen(
                 // 一张卡装下整个列表（HyperOS 的灰底白卡），行与行之间不留缝
                 itemsIndexed(visible, key = { _, it -> it.id }) { index, source ->
                     val progress = checkProgress
+                    val info = ruleInfo?.get(source.id)?.takeIf { it.updatedAt == source.updatedAt }
                     SourceListRow(
                         source = source,
-                        tag = when (source.id) {
-                            in searchless.exploreOnly -> "仅发现"
-                            in searchless.urlOnly -> "无搜索"
+                        tag = when (info?.searchKind) {
+                            SearchKind.EXPLORE_ONLY -> "仅发现"
+                            SearchKind.URL_ONLY -> "无搜索"
                             else -> null
                         },
+                        usesNativeRules = info?.usesNativeRules,
                         checkState = when {
                             progress == null -> RowCheck.IDLE
                             source.id in progress.running -> RowCheck.RUNNING
@@ -654,6 +650,7 @@ private fun SourceListRow(
     source: BookSourceListItem,
     /** 没有搜索规则的源挂在标题后的标签：「仅发现」「无搜索」；能搜索的为 null */
     tag: String?,
+    usesNativeRules: Boolean?,
     checkState: RowCheck,
     selected: Boolean,
     selectionMode: Boolean,
@@ -688,12 +685,25 @@ private fun SourceListRow(
     }
     val supporting: @Composable () -> Unit = {
         Column {
-            Text(
-                remember(source.id, query, accent) { highlightMatches(source.id, query, accent) },
-                style = ContentListDefaults.supportingStyle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    remember(source.id, query, accent) { highlightMatches(source.id, query, accent) },
+                    style = ContentListDefaults.supportingStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (usesNativeRules != null) {
+                    InlineTag(
+                        text = when {
+                            source.id.startsWith(com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX) -> "原生 V1"
+                            usesNativeRules -> "本机转换"
+                            else -> SourceFilter.LEGADO.label
+                        },
+                        neutral = true,
+                    )
+                }
+            }
             // 没有搜索规则的源一步都没校验（库里只记了一句「不校验搜索」）：不写状态，标题后的标签已经说清了。
             // 从前它们和「可用」一样打蓝勾，十几个字每个这类源重复一遍
             CheckStatusLine(
@@ -775,7 +785,7 @@ private fun CheckStatusLine(source: BookSourceListItem, state: RowCheck, searchl
         horizontalArrangement = Arrangement.spacedBy(Dimens.gapXS),
     ) {
         if (!ok) {
-            Icon(MiuixIcons.Close, contentDescription = null, Modifier.size(Dimens.iconSm), tint = color)
+            Icon(AppIcons.Close, contentDescription = null, Modifier.size(Dimens.iconSm), tint = color)
         }
         Text(
             if (ok) {

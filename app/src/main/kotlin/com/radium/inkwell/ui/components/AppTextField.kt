@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import top.yukonga.miuix.kmp.icon.basic.SearchCleanup
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -29,8 +28,6 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.basic.TextFieldDefaults
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Search
 import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -139,7 +136,7 @@ fun SearchField(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    MiuixIcons.Search,
+                    AppIcons.Search,
                     contentDescription = null,
                     Modifier.size(Dimens.iconSm),
                     tint = style.placeholder,
@@ -157,7 +154,7 @@ fun SearchField(
                         modifier = Modifier.heightIn(max = Dimens.searchFieldHeight),
                     ) {
                         Icon(
-                            MiuixIcons.Basic.SearchCleanup,
+                            AppIcons.SearchCleanup,
                             contentDescription = "清空",
                             Modifier.size(Dimens.iconSm),
                             tint = style.placeholder,

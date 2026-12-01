@@ -42,6 +42,28 @@ sealed interface RuleNode {
     data class Interleave(val parts: List<RuleNode>) : RuleNode
 }
 
+internal class HtmlSelection(val selection: LegadoSelector.Selection) : RuleNode
+
+/** A bare selector chooses its branch from the response, with the same precedence as Legado. */
+internal class InferredSelection(val html: RuleNode, val json: RuleNode) : RuleNode
+
+internal class TemplateValue(val template: NativeTemplate) : RuleNode
+
+internal class StoredSourceVariable(val name: String) : RuleNode
+
+/** Single-brace interpolation applies to string extraction. List extraction still evaluates the path. */
+internal class JsonInterpolation(val template: NativeTemplate, val path: RuleNode) : RuleNode
+
+internal class NativeTemplate(val text: String, val bindings: List<Binding>) {
+    data class Binding(val start: Int, val end: Int, val expression: Expression)
+
+    sealed interface Expression {
+        data object BaseUrl : Expression
+        data class Json(val node: RuleNode) : Expression
+        data class Html(val node: RuleNode) : Expression
+    }
+}
+
 sealed interface PipeOp {
     /** `##正则##替换`（Legado replaceRegex）；replacement 为空表示删除匹配 */
     data class RegexReplace(val pattern: String, val replacement: String) : PipeOp
@@ -68,3 +90,5 @@ sealed interface PipeOp {
      */
     data class Rule(val rule: String) : PipeOp
 }
+
+internal class BindSourceVariables(val rules: List<Pair<String, RuleNode>>) : PipeOp

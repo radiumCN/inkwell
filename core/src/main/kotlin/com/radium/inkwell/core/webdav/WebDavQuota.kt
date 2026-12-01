@@ -10,10 +10,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 data class WebDavQuota(val usedBytes: Long, val totalBytes: Long)
 
 internal fun parseWebDavQuota(xml: String): WebDavQuota? {
-    if ("<!DOCTYPE" in xml) throw IOException("WebDAV 容量响应包含不支持的文档类型")
-    val builder = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder()
-    builder.setEntityResolver { _, _ -> throw SAXException("WebDAV 容量响应不允许外部实体") }
-    val root = builder.parse(InputSource(StringReader(xml))).documentElement
+    val root = davXmlRoot(xml)
     if (root.namespaceURI != "DAV:" || root.localName != "multistatus") return null
     val response = root.davChildren("response").singleOrNull() ?: return null
     val properties = response.davChildren("propstat")
@@ -29,7 +26,14 @@ internal fun parseWebDavQuota(xml: String): WebDavQuota? {
     return WebDavQuota(used, used + available)
 }
 
-private fun Element.davChildren(name: String): List<Element> = buildList {
+internal fun davXmlRoot(xml: String): Element {
+    if ("<!DOCTYPE" in xml) throw IOException("WebDAV 响应包含不支持的文档类型")
+    val builder = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder()
+    builder.setEntityResolver { _, _ -> throw SAXException("WebDAV 响应不允许外部实体") }
+    return builder.parse(InputSource(StringReader(xml))).documentElement
+}
+
+internal fun Element.davChildren(name: String): List<Element> = buildList {
     var child = firstChild
     while (child != null) {
         if (child is Element && child.namespaceURI == "DAV:" && child.localName == name) add(child)

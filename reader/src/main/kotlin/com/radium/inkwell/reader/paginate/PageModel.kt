@@ -85,6 +85,8 @@ sealed interface PageItem {
         val width: Float,
         val height: Float,
         val failed: Boolean = false,
+        /** 同一段可以有多张行内图。行内图用页内负下标保存位图。 */
+        val bitmapKey: Int = elementIndex,
     ) : PageItem
 }
 

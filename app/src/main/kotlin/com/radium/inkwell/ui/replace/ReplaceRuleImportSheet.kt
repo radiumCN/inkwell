@@ -19,6 +19,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.radium.inkwell.core.source.ImportedPurifyRule
 import com.radium.inkwell.data.repo.RuleImportItem
 import com.radium.inkwell.data.repo.RuleImportStatus
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppBottomSheet
 import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppTextButton
@@ -35,8 +36,6 @@ import com.radium.inkwell.ui.components.pageScroll
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -66,7 +65,7 @@ internal fun ReplaceRuleImportSheet(
         title = "导入净化规则",
         startAction = {
             AppIconButton(onClick = { dismiss() }) {
-                Icon(MiuixIcons.Close, contentDescription = "关闭")
+                Icon(AppIcons.Close, contentDescription = "关闭")
             }
         },
     ) {

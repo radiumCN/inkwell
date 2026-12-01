@@ -8,19 +8,37 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import com.radium.inkwell.core.util.toHex
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
+import kotlin.time.TimeSource
 
 /**
  * 中转服务器更新的下载 + 校验 + 安装。
  *
- * 下载边下边算 sha256，与服务端给的对不上就删文件报错（绝不安装未校验的包）。
+ * 下载完成后核对整包 SHA-256，与服务端给的对不上就删文件报错。
  * 但 sha256 只证明「下到的就是服务端说的那个文件」—— 它和下载地址出自同一份元数据，中转服务器或
  * 那份元数据一旦被人改了，两样一起改就过了。所以校验通过之后还要过 [authenticity]：包名与签名证书
  * 必须和本机已装的这一份对得上，才轮得到系统安装器。
@@ -30,59 +48,223 @@ class UpdateInstaller(
     private val http: OkHttpClient,
     private val authenticity: ApkAuthenticity,
 ) {
+    private val downloadLock = Mutex()
 
     /**
-     * 下载并校验 sha256、包名与签名，返回落地的 APK 文件。任何一步不过（含中途取消）都删文件再抛。
+     * 下载并校验 sha256、包名与签名，返回落地的 APK 文件。失败或取消时清理本次的临时文件。
      * [onProgress] 回调 0f..1f（Compose State 可跨线程写，这里在 IO 线程回调）。
      */
     suspend fun downloadAndVerify(
         install: DirectInstall,
         cacheDir: File,
+        maxBytes: Long = Long.MAX_VALUE,
+        parallel: Boolean = false,
         onProgress: (Float) -> Unit,
     ): File = withContext(Dispatchers.IO) {
-        val dir = File(cacheDir, "updates").apply { mkdirs() }
-        // 清掉上次的残留：避免占空间，也避免装到半截的旧包
-        dir.listFiles()?.forEach { it.delete() }
-        // 文件名来自服务端：`../../databases/inkwell.db` 这种会跳出 updates/，下面先截断写入、
-        // 校验不过再删 —— 应用私有目录里任何文件都能被覆盖或删掉。只取最后一段，拿不到就用固定名
-        val out = File(dir, File(install.filename).name.takeIf { it.isNotBlank() && it != ".." } ?: "inkwell-update.apk")
-
-        try {
-            val req = Request.Builder().url(install.url).build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw IOException("下载失败: HTTP ${resp.code}")
-                val body = resp.body
-                val total = install.size.takeIf { it > 0 } ?: body.contentLength()
-                val md = MessageDigest.getInstance("SHA-256")
-                body.byteStream().use { input ->
-                    out.outputStream().use { output ->
-                        val buf = ByteArray(64 * 1024)
-                        var read = 0L
-                        while (true) {
-                            // 阻塞读循环不认协程取消：不自己看一眼的话，用户离开页面后几十 MB 的包
-                            // 照样在后台下完，白耗流量还占着连接。每读一块查一次，取消了就停
-                            ensureActive()
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            output.write(buf, 0, n)
-                            md.update(buf, 0, n)
-                            read += n
-                            if (total > 0) onProgress((read.toFloat() / total).coerceIn(0f, 1f))
-                        }
-                    }
+        downloadLock.withLock {
+            val dir = File(cacheDir, "updates").apply { mkdirs() }
+            // 服务端文件名只取最后一段，下载和校验使用同目录下的临时 APK。
+            val name = File(install.filename).name.takeIf { it.isNotBlank() && it != "." && it != ".." }
+            val out = File(dir, name ?: "inkwell-update.apk")
+            val partial = File.createTempFile("update-", ".apk", dir)
+            try {
+                val request = Request.Builder().url(install.url).build()
+                val actual = if (parallel && install.size in MIN_PARALLEL_SIZE..maxBytes && SHA256.matches(install.sha256)) {
+                    downloadWithRanges(request, install, partial, maxBytes, onProgress)
+                } else {
+                    withResponse(http.newCall(request)) { writeWhole(it, install, partial, maxBytes, onProgress) }
                 }
-                val actual = md.digest().toHex()
                 if (!actual.equals(install.sha256, ignoreCase = true)) {
                     throw IOException("文件校验失败（sha256 不一致）")
                 }
+                authenticity.verify(partial)
+                ensureActive()
+                Files.move(partial.toPath(), out.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+                dir.listFiles()?.filterNot { it == out }?.forEach { it.delete() }
+                out
+            } finally {
+                partial.delete()
             }
-            authenticity.verify(out)
-        } catch (e: Exception) {
-            // 取消、断网、校验不过：半截的、来路不明的包一个都别留。取消（CancellationException）照原样抛出去
-            out.delete()
-            throw e
         }
-        out
+    }
+
+    private suspend fun downloadWithRanges(
+        request: Request,
+        install: DirectInstall,
+        out: File,
+        maxBytes: Long,
+        onProgress: (Float) -> Unit,
+    ): String {
+        // 官方中转以 APK 的 SHA-256 作为强 ETag。频道地址会切换版本，每段都必须属于同一份包。
+        val etag = "\"${install.sha256.lowercase()}\""
+        val total = install.size
+        val firstPartSize = total / DOWNLOAD_PARTS
+        fun rangeRequest(range: LongRange) = request.newBuilder()
+            .header("Accept-Encoding", "identity")
+            .header("Range", "bytes=${range.first}-${range.last}")
+            .header("If-Range", etag)
+            .build()
+
+        val progressLock = Any()
+        var written = 0L
+        fun reportProgress(n: Int) {
+            synchronized(progressLock) {
+                written += n
+                onProgress((written.toDouble() / total).toFloat().coerceIn(0f, 1f))
+            }
+        }
+        fun checkRange(response: Response, range: LongRange) {
+            if (response.code != 206 || response.header("ETag") != etag ||
+                response.header("Content-Range") != "bytes ${range.first}-${range.last}/$total" ||
+                response.header("Content-Encoding")?.equals("identity", ignoreCase = true) == false
+            ) {
+                throw IOException("分段下载响应与请求不一致")
+            }
+        }
+        suspend fun writeRange(response: Response, range: LongRange) {
+            val length = range.last - range.first + 1
+            RandomAccessFile(out, "rw").use { file ->
+                file.seek(range.first)
+                val copied = copyBytes(response.body.byteStream(), length) { buffer, n ->
+                    file.write(buffer, 0, n)
+                    reportProgress(n)
+                }
+                if (copied != length) throw IOException("分段下载长度不一致")
+            }
+        }
+        suspend fun writeRemainingRanges(): Boolean = try {
+            coroutineScope {
+                listOf(firstPartSize until firstPartSize * 2, firstPartSize * 2 until total).map { range ->
+                    async {
+                        withResponse(http.newCall(rangeRequest(range))) {
+                            checkRange(it, range)
+                            writeRange(it, range)
+                        }
+                    }
+                }.awaitAll()
+            }
+            true
+        } catch (_: IOException) {
+            currentCoroutineContext().ensureActive()
+            false
+        }
+
+        var startedRanges = false
+        return try {
+            val firstCall = http.newCall(request)
+            withResponse(firstCall) { response ->
+                if (response.code != 200 || response.body.contentLength() != total ||
+                    response.header("ETag") != etag || !"bytes".equals(response.header("Accept-Ranges"), ignoreCase = true) ||
+                    response.header("Content-Encoding")?.equals("identity", ignoreCase = true) == false
+                ) {
+                    return@withResponse writeWhole(response, install, out, maxBytes, onProgress)
+                }
+                val input = response.body.byteStream()
+                val digest = MessageDigest.getInstance("SHA-256")
+                out.outputStream().use { output ->
+                    fun writeFirstStream(buffer: ByteArray, n: Int) {
+                        output.write(buffer, 0, n)
+                        digest.update(buffer, 0, n)
+                        reportProgress(n)
+                    }
+                    val start = TimeSource.Monotonic.markNow()
+                    val sampled = copyBytes(input, SAMPLE_BYTES, expectEnd = false, write = ::writeFirstStream)
+                    if (sampled != SAMPLE_BYTES || start.elapsedNow().inWholeMilliseconds < SLOW_SAMPLE_MS) {
+                        copyBytes(input, maxBytes - sampled, write = ::writeFirstStream)
+                        return@withResponse digest.digest().toHex()
+                    }
+
+                    // 沿用已读到的开头，只给尚未读取的后两段发新请求。
+                    startedRanges = true
+                    val completed = supervisorScope {
+                        val remaining = async { writeRemainingRanges() }
+                        val rest = firstPartSize - sampled
+                        if (copyBytes(input, rest, expectEnd = false, write = ::writeFirstStream) != rest) {
+                            throw IOException("安装包下载不完整")
+                        }
+                        remaining.await()
+                    }
+                    if (!completed) {
+                        // 分段失败后，主请求仍可继续。其余写者已退出，主请求覆盖它们写过的区间。
+                        written = firstPartSize
+                        onProgress((written.toDouble() / total).toFloat())
+                        copyBytes(input, maxBytes - firstPartSize, write = ::writeFirstStream)
+                        return@withResponse digest.digest().toHex()
+                    }
+                    response.close()
+                }
+                digest.reset()
+                out.inputStream().use { file ->
+                    copyBytes(file, total) { buffer, n -> digest.update(buffer, 0, n) }
+                }
+                digest.digest().toHex()
+            }
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            if (!startedRanges) throw e
+            onProgress(0f)
+            withResponse(http.newCall(request)) { writeWhole(it, install, out, maxBytes, onProgress) }
+        }
+    }
+
+    private suspend fun writeWhole(
+        response: Response, install: DirectInstall, out: File, maxBytes: Long, onProgress: (Float) -> Unit,
+    ): String {
+        if (!response.isSuccessful) throw IOException("下载失败: HTTP ${response.code}")
+        val total = install.size.takeIf { it > 0 } ?: response.body.contentLength()
+        val digest = MessageDigest.getInstance("SHA-256")
+        var written = 0L
+        out.outputStream().use { output ->
+            copyBytes(response.body.byteStream(), maxBytes) { buffer, n ->
+                output.write(buffer, 0, n)
+                digest.update(buffer, 0, n)
+                written += n
+                if (total > 0) onProgress((written.toDouble() / total).toFloat().coerceIn(0f, 1f))
+            }
+        }
+        return digest.digest().toHex()
+    }
+
+    private suspend fun copyBytes(
+        input: InputStream, maxBytes: Long, expectEnd: Boolean = true, write: (ByteArray, Int) -> Unit,
+    ): Long {
+        if (maxBytes < 0) throw IOException("安装包超过大小限制")
+        val buffer = ByteArray(64 * 1024)
+        val context = currentCoroutineContext()
+        var copied = 0L
+        while (copied < maxBytes) {
+            context.ensureActive()
+            val n = input.read(buffer, 0, minOf(buffer.size.toLong(), maxBytes - copied).toInt())
+            if (n < 0) return copied
+            write(buffer, n)
+            copied += n
+        }
+        context.ensureActive()
+        if (expectEnd && input.read() != -1) throw IOException("安装包超过大小限制")
+        return copied
+    }
+
+    private suspend fun <T> withResponse(call: Call, block: suspend (Response) -> T): T = coroutineScope {
+        // 取消时关闭连接，阻塞的读取可以立即退出。作用域会等写盘结束后再清理临时文件。
+        val cancelCall = launch(start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { call.cancel() }
+        }
+        try {
+            call.execute().use { block(it) }
+        } catch (e: IOException) {
+            ensureActive()
+            throw e
+        } finally {
+            cancelCall.cancel()
+        }
+    }
+
+    private companion object {
+        const val MIN_PARALLEL_SIZE = 8L * 1024 * 1024
+        const val SAMPLE_BYTES = 512L * 1024
+        const val SLOW_SAMPLE_MS = 600
+        const val DOWNLOAD_PARTS = 3
+        val SHA256 = Regex("[0-9a-fA-F]{64}")
     }
 
     /**
@@ -126,9 +308,10 @@ fun interface ApkAuthenticity {
  * 解析签名块要把整个 APK 读一遍，只在 [UpdateInstaller.downloadAndVerify] 的 IO 线程里调，别放主线程。
  */
 class InstalledAppAuthenticity(private val context: Context) : ApkAuthenticity {
+    @Suppress("DEPRECATION") // Int flags 保持 Android 12 上读取同一份签名与轮换历史。
     override fun verify(apk: File) {
         val pm = context.packageManager
-        val flags = PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+        val flags = PackageManager.GET_SIGNING_CERTIFICATES
         val archive = pm.getPackageArchiveInfo(apk.path, flags)
             ?: throw SecurityException("安装包无法解析，已删除")
         if (archive.packageName != context.packageName) {

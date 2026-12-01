@@ -22,5 +22,5 @@ fun RenderablePage.imageAt(
             localX >= item.left && localX <= item.left + item.width &&
             localY >= item.top && localY <= item.top + item.height
     } as PageItem.ImageBox? ?: return null
-    return if (hit.elementIndex in failedImages) hit.copy(failed = true) else hit
+    return if (hit.bitmapKey in failedImages) hit.copy(failed = true) else hit
 }

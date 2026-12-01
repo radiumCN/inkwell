@@ -1,0 +1,143 @@
+{
+  "source": {
+    "format": "inkwell.book-source",
+    "schemaVersion": 1,
+    "id": "test.example.library",
+    "revision": 1,
+    "name": "静态 HTML 样例",
+    "baseUrl": "https://library.example.test/site/",
+    "search": {
+      "request": {
+        "url": "search/{{keyword}}?view=old",
+        "method": "POST",
+        "charset": "GBK",
+        "query": { "view": "list" },
+        "form": { "page": "{{page}}" }
+      },
+      "pagination": { "mode": "page", "start": 1 },
+      "list": { "css": "article.book" },
+      "fields": {
+        "title": { "css": "a.title" },
+        "url": { "css": "a.title", "attr": "href" }
+      }
+    },
+    "detail": {
+      "fields": {
+        "title": { "css": "h1" },
+        "tocUrl": { "css": "a.toc", "attr": "href" }
+      }
+    },
+    "toc": {
+      "list": { "css": ".catalog li" },
+      "fields": { "title": { "css": "a" }, "url": { "css": "a", "attr": "href" } },
+      "next": { "css": "a.next", "attr": "href" },
+      "order": "reverse"
+    },
+    "content": {
+      "body": { "css": "main", "read": "html" },
+      "next": { "css": "a.next", "attr": "href" },
+      "remove": [".ad"],
+      "purify": [{ "pattern": "^站点声明$" }]
+    }
+  },
+  "cases": [
+    {
+      "id": "gbk-path-post-pagination",
+      "operation": "search",
+      "input": { "keyword": "中文/新" },
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "url": "https://library.example.test/site/search/%D6%D0%CE%C4%2F%D0%C2?view=list",
+            "headers": { "Content-Type": "application/x-www-form-urlencoded" },
+            "body": "page=1"
+          },
+          "response": {
+            "headers": { "Content-Type": "text/html; charset=UTF-8" },
+            "body": "<article class='book'><a class='title' href='../books/wind'>山风</a></article><article class='book'><a class='title'>无地址</a></article>"
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "url": "https://library.example.test/site/search/%D6%D0%CE%C4%2F%D0%C2?view=list",
+            "headers": { "Content-Type": "application/x-www-form-urlencoded" },
+            "body": "page=2"
+          },
+          "response": {
+            "headers": { "Content-Type": "text/html; charset=UTF-8" },
+            "body": "<article class='book'><a class='title' href='/site/books/wind'>重复结果</a></article>"
+          }
+        }
+      ],
+      "expected": {
+        "books": [{ "title": "山风", "url": "https://library.example.test/site/books/wind" }],
+        "invalidRows": 1
+      }
+    },
+    {
+      "id": "redirect-toc-dedup-and-reverse",
+      "operation": "toc",
+      "input": { "bookUrl": "https://library.example.test/site/books/wind" },
+      "exchanges": [
+        {
+          "request": { "method": "GET", "url": "https://library.example.test/site/books/wind" },
+          "response": { "status": 302, "headers": { "Location": "/mobile/wind/index.html" } }
+        },
+        {
+          "request": { "method": "GET", "url": "https://library.example.test/mobile/wind/index.html" },
+          "response": { "body": "<h1>山风</h1><a class='toc' href='toc/1.html'>目录</a>" }
+        },
+        {
+          "request": { "method": "GET", "url": "https://library.example.test/mobile/wind/toc/1.html" },
+          "response": {
+            "body": "<ul class='catalog'><li><a href='../chapters/2.html'>第二章</a></li></ul><a class='next' href='2.html'>下页</a>"
+          }
+        },
+        {
+          "request": { "method": "GET", "url": "https://library.example.test/mobile/wind/toc/2.html" },
+          "response": {
+            "body": "<ul class='catalog'><li><a href='../chapters/2.html#top'>重复</a></li><li><a href='../chapters/1.html'>第一章</a></li></ul>"
+          }
+        }
+      ],
+      "expected": {
+        "detail": { "title": "山风", "tocUrl": "https://library.example.test/mobile/wind/toc/1.html" },
+        "chapters": [
+          { "title": "第一章", "url": "https://library.example.test/mobile/wind/chapters/1.html" },
+          { "title": "第二章", "url": "https://library.example.test/mobile/wind/chapters/2.html" }
+        ],
+        "invalidRows": 0
+      }
+    },
+    {
+      "id": "content-images-purify-and-loop",
+      "operation": "content",
+      "input": { "chapterUrl": "https://library.example.test/mobile/wind/chapters/1.html", "chapterTitle": "第一章" },
+      "exchanges": [
+        {
+          "request": { "method": "GET", "url": "https://library.example.test/mobile/wind/chapters/1.html" },
+          "response": {
+            "body": "<main><aside class='ad'>广告</aside><p>站点声明</p><p>山😀<img src='../img/map.png'>风<br>起</p></main><a class='next' href='1.html?page=2'>下页</a>"
+          }
+        },
+        {
+          "request": { "method": "GET", "url": "https://library.example.test/mobile/wind/chapters/1.html?page=2" },
+          "response": { "body": "<main><hr><p>归来。</p></main><a class='next' href='1.html#top'>回首页</a>" }
+        }
+      ],
+      "expected": {
+        "textHash": "232ff63a0de1b504be0466ff837c54b10217e8359af67cf69068b8ea4cff111c",
+        "dividersAt": [1],
+        "paragraphs": [
+          {
+            "text": "山😀风\n起",
+            "images": [{ "offsetUtf16": 3, "url": "https://library.example.test/mobile/wind/img/map.png" }]
+          },
+          { "text": "归来。", "images": [] }
+        ]
+      }
+    }
+  ]
+}

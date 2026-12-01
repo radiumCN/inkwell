@@ -5,6 +5,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.ResolvedTextDirection
+import com.radium.inkwell.core.model.withInlineImageSpaces
 import com.radium.inkwell.reader.measure.MeasuredParagraph
 import com.radium.inkwell.reader.paginate.LayoutSpec
 import com.radium.inkwell.reader.paginate.PageItem
@@ -71,12 +72,28 @@ fun RenderablePage.selectWordAt(x: Float, y: Float, layout: LayoutSpec): TextSel
     val visibleStart = para.lineStartOffset(slice.startLine)
     val visibleEnd = para.lineEndOffset(slice.endLine).coerceAtMost(para.text.length)
     if (visibleStart >= visibleEnd) return null
-    val word = para.wordBoundary(offset.coerceIn(visibleStart, visibleEnd - 1))
+    val local = toParagraphLocal(slice, x, y, layout, para)
+    val caretRange = para.caretRange(slice, local.second)
+    if (caretRange.first >= caretRange.last) return null
+    val breaks = characterBreaks(para.text)
+    val caret = offset.coerceIn(caretRange)
+    val previous = breaks.preceding(caret)
+    val onPreviousGlyph = previous >= caretRange.first && run {
+        val result = para.renderHandle as? TextLayoutResult ?: return@run false
+        val from = para.layoutOffset(previous, afterImages = true)
+        val to = para.layoutOffset(caret, afterImages = false)
+        var hit = false
+        // 这里命中的是字形范围。触点在末字母右半时，最近的光标可能已经落到词后的空格。
+        if (from < to) result.forEachSelectionBox(from, to) { box ->
+            hit = hit || box.contains(Offset(local.first, local.second))
+        }
+        hit
+    }
+    val word = para.wordBoundary((if (onPreviousGlyph) previous else caret).coerceAtMost(caretRange.last - 1))
     if (word.isEmpty()) return null
     val start = maxOf(word.first, visibleStart)
     val end = minOf(word.last + 1, visibleEnd)
     if (start >= end) return null
-    val breaks = characterBreaks(para.text)
     val from = breaks.boundaryAt(start, SelectionEnd.START)
     val to = breaks.boundaryAt(end, SelectionEnd.END)
     return TextSelection(slice.elementIndex, from, to, para.text.substring(from, to))
@@ -150,12 +167,12 @@ fun RenderablePage.selectionHandlePosition(
     val result = para.renderHandle as? TextLayoutResult ?: return null
     val adjacent = if (start) selection.start else selection.end - 1
     if (adjacent !in para.text.indices) return null
-    val line = result.getLineForOffset(adjacent)
+    val line = result.getLineForOffset(para.layoutOffset(adjacent, afterImages = true))
     if (line !in slice.lineRange) return null
     val boundary = if (start) selection.start else selection.end
     val breaks = characterBreaks(para.text)
-    val clusterStart = if (start) boundary else breaks.preceding(boundary)
-    val clusterEnd = if (start) breaks.following(boundary) else boundary
+    val clusterStart = para.layoutOffset(if (start) boundary else breaks.preceding(boundary), afterImages = true)
+    val clusterEnd = para.layoutOffset(if (start) breaks.following(boundary) else boundary, afterImages = false)
     val rtl = result.getBidiRunDirection(clusterStart) == ResolvedTextDirection.Rtl
     val useLeft = start != rtl
     var x = if (useLeft) Float.POSITIVE_INFINITY else Float.NEGATIVE_INFINITY
@@ -192,6 +209,15 @@ private fun RenderablePage.textSlices(): List<PageItem.TextSlice> =
         val para = measured[slice.elementIndex] ?: return@filter false
         para.visibleStart(slice) < para.visibleEnd(slice)
     }
+
+/** 复制和翻译用带词间空格的文字，净化规则和选区坐标仍使用原文。 */
+fun RenderablePage.readableSelectionText(selection: TextSelection): String =
+    textSlices().filter { selection.covers(it.elementIndex) }.joinToString("\n") { slice ->
+        val para = measured.getValue(slice.elementIndex)
+        val start = if (slice.elementIndex == selection.elementIndex) selection.start else para.visibleStart(slice)
+        val end = if (slice.elementIndex == selection.endElementIndex) selection.end else para.visibleEnd(slice)
+        para.text.withInlineImageSpaces(para.inlineImageSpaceOffsets, start, end)
+    }.ifEmpty { selection.text }
 
 private fun MeasuredParagraph.visibleStart(slice: PageItem.TextSlice): Int = lineStartOffset(slice.startLine)
 
@@ -301,7 +327,18 @@ private fun offsetOnSlice(
     if (localY < top) return para.lineStartOffset(slice.startLine)
     if (localY >= bottom) return para.lineEndOffset(slice.endLine)
     return para.offsetForPosition(localX, localY)
-        .coerceIn(para.lineStartOffset(slice.startLine), para.lineEndOffset(slice.endLine))
+        .coerceIn(para.caretRange(slice, localY))
+}
+
+/** 末尾折行空格可能和下一行首字共用一个光标位置，按触点所在行限制可选边界。 */
+private fun MeasuredParagraph.caretRange(slice: PageItem.TextSlice, y: Float): IntRange {
+    val layout = renderHandle as? TextLayoutResult
+        ?: return visibleStart(slice)..visibleEnd(slice)
+    val line = layout.getLineForVerticalPosition(y).coerceIn(slice.startLine, slice.endLine)
+    val start = lineStartOffset(line)
+    var end = lineEndOffset(line).coerceAtMost(text.length)
+    while (end > start && text[end - 1].isWhitespace()) end--
+    return start..end
 }
 
 private fun characterBreaks(text: String): BreakIterator =

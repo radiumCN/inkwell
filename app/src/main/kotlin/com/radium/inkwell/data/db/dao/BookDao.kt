@@ -29,6 +29,13 @@ interface BookDao {
     @Query("SELECT * FROM book WHERE id = :id")
     suspend fun getById(id: String): BookEntity?
 
+    @Query("SELECT DISTINCT sourceId FROM book WHERE sourceId IS NOT NULL")
+    suspend fun referencedSourceIds(): List<String>
+
+    /** 清除规则生成的目录地址，已删除但以后可能恢复的书也需要重新解析。 */
+    @Query("UPDATE book SET tocUrl = NULL WHERE sourceId = :sourceId AND tocUrl IS NOT NULL")
+    suspend fun invalidateTocForSource(sourceId: String)
+
     @Query("SELECT * FROM book WHERE id = :id")
     fun observeById(id: String): Flow<BookEntity?>
 
@@ -42,7 +49,7 @@ interface BookDao {
      * 软删除：打标记而不是删行，并**同时更新 updatedAt** —— 合并靠它做 LWW 裁决，
      * 不更新的话远端那份旧副本会比墓碑还"新"，删除又被覆盖回来。
      */
-    @Query("UPDATE book SET deleted = 1, updatedAt = :now WHERE id = :id")
+    @Query("UPDATE book SET deleted = 1, updatedAt = :now, customCoverPath = NULL WHERE id = :id")
     suspend fun softDelete(id: String, now: Long)
 
     @Query("UPDATE book SET inShelf = 0, removedFromShelf = 1, newChapterCount = 0, updatedAt = :now WHERE id = :id AND deleted = 0")
@@ -66,6 +73,10 @@ interface BookDao {
         UPDATE book SET
             readAt = CASE WHEN readChapterIndex != :chapterIndex OR readCharOffset != :charOffset
                 THEN :readAt ELSE readAt END,
+            nativeChapterUrl = CASE WHEN readChapterIndex != :chapterIndex OR readCharOffset != :charOffset
+                THEN NULL ELSE nativeChapterUrl END,
+            nativeTextHash = CASE WHEN readChapterIndex != :chapterIndex OR readCharOffset != :charOffset
+                THEN NULL ELSE nativeTextHash END,
             readChapterIndex = :chapterIndex,
             readCharOffset = :charOffset
         WHERE id = :id

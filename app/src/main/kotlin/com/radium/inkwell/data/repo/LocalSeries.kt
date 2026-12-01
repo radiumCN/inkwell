@@ -168,7 +168,15 @@ internal class LocalSeriesHandle(
         val volume = indexById.getValue(bookId)
         val content = withVolume(volume) { it.loadChapter(chapterIndex) }
         return content.copy(elements = content.elements.map { element ->
-            if (element is ContentElement.Image) element.copy(resourceId = "$volume:${element.resourceId}") else element
+            when (element) {
+                is ContentElement.Image -> element.copy(resourceId = "$volume:${element.resourceId}")
+                is ContentElement.Paragraph -> if (element.inlineImages.isEmpty()) element else element.copy(
+                    inlineImages = element.inlineImages.map { inline ->
+                        inline.copy(image = inline.image.copy(resourceId = "$volume:${inline.image.resourceId}"))
+                    },
+                )
+                else -> element
+            }
         })
     }
 

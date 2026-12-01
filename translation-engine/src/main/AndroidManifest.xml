@@ -1,0 +1,16 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <permission android:name="${applicationId}.BIND" android:protectionLevel="signature" />
+    <application android:label="Inkwell 翻译引擎" android:allowBackup="false">
+        <activity
+            android:name=".TranslationEngineActivationActivity"
+            android:exported="true"
+            android:permission="${applicationId}.BIND"
+            android:theme="@android:style/Theme.NoDisplay" />
+        <service
+            android:name=".TranslationEngineService"
+            android:exported="true"
+            android:permission="${applicationId}.BIND">
+            <meta-data android:name="com.radium.inkwell.translation.PROTOCOL" android:value="1" />
+        </service>
+    </application>
+</manifest>

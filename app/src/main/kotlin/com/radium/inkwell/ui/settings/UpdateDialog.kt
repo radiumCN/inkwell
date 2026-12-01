@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppSurface
 import com.radium.inkwell.ui.components.DeterminateProgressBar
 import com.radium.inkwell.ui.components.Dimens
@@ -43,11 +44,9 @@ import top.yukonga.miuix.kmp.blur.BlendColorEntry
 import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.ProgressiveBlur
-import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.progressiveTextureBlur
-import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowRight
+import com.radium.inkwell.ui.components.recordGlassBackdrop
+import com.radium.inkwell.ui.components.rememberGlassBackdrop
 import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -92,7 +91,7 @@ internal fun UpdateHero(currentVersion: String, info: UpdateInfo, modifier: Modi
             Text("v$currentVersion", style = MiuixTheme.textStyles.body2, color = scheme.onSurfaceVariantSummary)
             val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             Icon(
-                MiuixIcons.Basic.ArrowRight,
+                AppIcons.ArrowRight,
                 contentDescription = null,
                 tint = scheme.onSurfaceVariantSummary,
                 modifier = Modifier
@@ -195,17 +194,14 @@ internal fun ReleaseNotesPanel(
     val panel = MiuixTheme.colorScheme.surface
     val scroll = rememberScrollState()
     // 录的是面板这一块（滚动后可见的那段）；透明处先垫面板色，糊开时边缘不渗黑
-    val backdrop = rememberLayerBackdrop {
-        drawRect(panel)
-        drawContent()
-    }
+    val backdrop = rememberGlassBackdrop(panel)
     AppSurface(cornerRadius = AppShapes.radiusLarge, modifier = modifier.fillMaxWidth(), color = panel) {
         Box {
             Column(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(max = Dimens.dialogBodyMaxHeight)
-                    .layerBackdrop(backdrop)
+                    .recordGlassBackdrop(backdrop)
                     .verticalScroll(scroll)
                     .padding(Dimens.gapL),
                 verticalArrangement = Arrangement.spacedBy(Dimens.gapL),
@@ -219,8 +215,10 @@ internal fun ReleaseNotesPanel(
                 }
                 sections.forEach { NoteGroup(it) }
             }
-            ScrollEdgeFade(backdrop, panel, atTop = true, visible = scroll.canScrollBackward)
-            ScrollEdgeFade(backdrop, panel, atTop = false, visible = scroll.canScrollForward)
+            if (backdrop != null) {
+                ScrollEdgeFade(backdrop, panel, atTop = true, visible = scroll.canScrollBackward)
+                ScrollEdgeFade(backdrop, panel, atTop = false, visible = scroll.canScrollForward)
+            }
         }
     }
 }

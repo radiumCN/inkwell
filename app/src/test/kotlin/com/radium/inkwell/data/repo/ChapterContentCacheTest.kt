@@ -1,7 +1,10 @@
 package com.radium.inkwell.data.repo
 
+import com.radium.inkwell.core.webdav.nativeTextHash
+
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.InlineImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import java.io.File
@@ -15,6 +18,29 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ChapterContentCacheTest {
+    @Test
+    fun `native chapter digest and layout survive a cold cache read`() {
+        val url = "https://ex.com/1.html"
+        val title = "例章👋"
+        val chapter = ChapterContent(listOf(
+            ContentElement.Paragraph("第一行\n👋\r\n第二行",
+                listOf(InlineImage(6, ContentElement.Image("https://ex.com/inline.png", "插图"), spaceAfter = true))),
+            ContentElement.Divider,
+            ContentElement.Heading(2, "第三行\n第四行"),
+            ContentElement.Paragraph("\u0001J原样"),
+        ))
+        cache.write("b1", url, chapter)
+        val entry = ChapterContentCache(root).readEntry("b1", url)!!
+        assertTrue(entry.lossless)
+        assertEquals(chapter.elements, entry.content.elements)
+        assertEquals(nativeTextHash(title, chapter.elements), nativeTextHash(title, entry.content.elements))
+
+        File(root, "b1").listFiles()!!.single().writeText("\u0001V5\n旧段落\nIMG:https://ex.com/old.png")
+        val legacy = cache.readEntry("b1", url)!!
+        assertTrue(legacy.withImages)
+        assertFalse(legacy.lossless)
+        assertEquals(2, legacy.content.elements.size)
+    }
 
     @Test
     fun resumedPlanRetainsOnlyExistingTargetsInOriginalOrder() {

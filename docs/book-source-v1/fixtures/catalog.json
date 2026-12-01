@@ -1,0 +1,107 @@
+{
+  "source": {
+    "format": "inkwell.book-source",
+    "schemaVersion": 1,
+    "id": "test.example.catalog",
+    "revision": 1,
+    "name": "公开 JSON 书目样例",
+    "baseUrl": "https://catalog.example.test/",
+    "search": {
+      "mode": "catalog",
+      "request": { "url": "catalog.json" },
+      "response": "json",
+      "list": { "jsonPath": "$.books[*]" },
+      "filterFields": ["title", "author"],
+      "fields": {
+        "title": { "jsonPath": "$.title" },
+        "author": { "jsonPath": "$.author" },
+        "url": {
+          "urlTemplate": "/books/{{folder}}/{{file}}",
+          "parts": {
+            "folder": { "jsonPath": "$.folder" },
+            "file": { "jsonPath": "$.indexFile" }
+          }
+        }
+      }
+    },
+    "toc": {
+      "response": "json",
+      "list": { "jsonPath": "$.chapters[*]" },
+      "fields": {
+        "title": { "jsonPath": "$.title" },
+        "url": { "jsonPath": "$.id", "urlTemplate": "/chapter/{{value}}" }
+      }
+    },
+    "content": {
+      "response": "json",
+      "body": { "jsonPath": "$.chapters[0].text", "read": "html" }
+    }
+  },
+  "cases": [
+    {
+      "id": "catalog-filter-and-url-parts",
+      "operation": "search",
+      "input": { "keyword": " ÉLAN " },
+      "exchanges": [
+        {
+          "request": { "method": "GET", "url": "https://catalog.example.test/catalog.json" },
+          "response": {
+            "headers": { "Content-Type": "application/json" },
+            "body": "{\"books\":[{\"title\":\"星河\",\"author\":\"éLan\",\"folder\":\"分类/甲\",\"indexFile\":\"第一#册.json\"},{\"title\":\"重复\",\"author\":\"ÉLAN\",\"folder\":\"分类/甲\",\"indexFile\":\"第一#册.json\"},{\"title\":\"无效路径\",\"author\":\"ÉLAN\",\"folder\":\"..\",\"indexFile\":\"index.json\"},{\"title\":\"远山\",\"author\":\"匿名\",\"folder\":\"分类\",\"indexFile\":\"mountain.json\"}]}"
+          }
+        }
+      ],
+      "expected": {
+        "books": [
+          {
+            "title": "星河",
+            "author": "éLan",
+            "url": "https://catalog.example.test/books/%E5%88%86%E7%B1%BB%2F%E7%94%B2/%E7%AC%AC%E4%B8%80%23%E5%86%8C.json"
+          }
+        ],
+        "invalidRows": 1
+      }
+    },
+    {
+      "id": "catalog-direct-book",
+      "operation": "toc",
+      "input": {
+        "bookUrl": "https://catalog.example.test/books/%E5%88%86%E7%B1%BB%2F%E7%94%B2/%E7%AC%AC%E4%B8%80%23%E5%86%8C.json"
+      },
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "url": "https://catalog.example.test/books/%E5%88%86%E7%B1%BB%2F%E7%94%B2/%E7%AC%AC%E4%B8%80%23%E5%86%8C.json"
+          },
+          "response": {
+            "headers": { "Content-Type": "application/json" },
+            "body": "{\"chapters\":[{\"id\":\"章 1\",\"title\":\"第一章\"},{\"id\":null,\"title\":\"缺少地址\"}]}"
+          }
+        }
+      ],
+      "expected": {
+        "chapters": [{ "title": "第一章", "url": "https://catalog.example.test/chapter/%E7%AB%A0%201" }],
+        "invalidRows": 1
+      }
+    },
+    {
+      "id": "json-body-html",
+      "operation": "content",
+      "input": { "chapterUrl": "https://catalog.example.test/chapter/%E7%AB%A0%201", "chapterTitle": "第一章" },
+      "exchanges": [
+        {
+          "request": { "method": "GET", "url": "https://catalog.example.test/chapter/%E7%AB%A0%201" },
+          "response": {
+            "headers": { "Content-Type": "application/json" },
+            "body": "{\"chapters\":[{\"text\":\"<p>看见星河。</p><p>云开。<br>有光。</p>\"}]}"
+          }
+        }
+      ],
+      "expected": {
+        "textHash": "ef96cb50b37bdd48f72627e8d6a03a62eef07314af9c474b061625e62a28b1fc",
+        "paragraphs": [{ "text": "看见星河。", "images": [] }, { "text": "云开。\n有光。", "images": [] }]
+      }
+    }
+  ]
+}

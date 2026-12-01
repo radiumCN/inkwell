@@ -2,6 +2,8 @@ package com.radium.inkwell.reader.measure
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
@@ -18,6 +20,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.Font
+import com.radium.inkwell.core.model.inlineImageSpaceOffsets
 import com.radium.inkwell.reader.api.ReaderSettings
 import java.io.File
 
@@ -97,12 +100,51 @@ class ComposeTextMeasureFacade(
         val width = widthPx.coerceAtLeast(1)
         val composeStyle = textStyleOf(style)
         val annotated = AnnotatedString(text)
-        val result = if (style.justify && supportsHanJustification(text)) {
-            measureJustifiedHanParagraph(measurer, annotated, composeStyle, width, style.letterSpacingEm, density)
+        val result = if (style.justify && supportsMeasuredJustification(text)) {
+            measureJustifiedParagraph(measurer, annotated, composeStyle, width, style.letterSpacingEm, density)
         } else {
             measurer.measure(annotated, composeStyle, constraints = Constraints(maxWidth = width))
         }
         return ComposeMeasuredParagraph(result)
+    }
+
+    override fun measureParagraph(
+        text: String,
+        style: ResolvedTextStyle,
+        widthPx: Int,
+        inlineImages: List<InlineImageSpan>,
+    ): MeasuredParagraph {
+        if (inlineImages.isEmpty()) return measureParagraph(text, style, widthPx)
+        val positions = IntArray(inlineImages.size)
+        val annotated = buildString {
+            var start = 0
+            for ((index, image) in inlineImages.withIndex()) {
+                append(text, start, image.offset)
+                positions[index] = length
+                append('\uFFFC')
+                start = image.offset
+            }
+            append(text, start, text.length)
+        }
+        val placeholders = inlineImages.mapIndexed { index, image ->
+            val placeholder = with(density) {
+                Placeholder(
+                    width = (image.width + image.spaceBefore + image.spaceAfter).toSp(),
+                    height = image.height.toSp(),
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+                )
+            }
+            AnnotatedString.Range(placeholder, positions[index], positions[index] + 1)
+        }
+        val width = widthPx.coerceAtLeast(1)
+        val composeStyle = textStyleOf(style)
+        val input = AnnotatedString(annotated)
+        val result = if (style.justify && supportsMeasuredJustification(text)) {
+            measureJustifiedParagraph(measurer, input, composeStyle, width, style.letterSpacingEm, density, placeholders)
+        } else {
+            measurer.measure(input, composeStyle, constraints = Constraints(maxWidth = width), placeholders = placeholders)
+        }
+        return ComposeMeasuredParagraph(result, text, positions, inlineImages)
     }
 
     private fun textStyleOf(style: ResolvedTextStyle): TextStyle = styleCache.getOrPut(style) {
@@ -133,6 +175,9 @@ class ComposeTextMeasureFacade(
 
     private class ComposeMeasuredParagraph(
         private val result: TextLayoutResult,
+        override val text: String = result.layoutInput.text.text,
+        private val imagePositions: IntArray = NO_IMAGES,
+        spans: List<InlineImageSpan> = emptyList(),
     ) : MeasuredParagraph {
         // 行高/偏移抽成连续数组：分页装箱只扫这些，不再每次虚调用进 TextLayoutResult 对象图
         private val lineTops: FloatArray
@@ -149,8 +194,8 @@ class ComposeTextMeasureFacade(
             for (i in 0 until n) {
                 lineTops[i] = result.getLineTop(i)
                 lineBottoms[i] = result.getLineBottom(i)
-                lineStarts[i] = result.getLineStart(i)
-                lineEnds[i] = result.getLineEnd(i)
+                lineStarts[i] = textOffset(result.getLineStart(i))
+                lineEnds[i] = textOffset(result.getLineEnd(i))
             }
         }
 
@@ -159,25 +204,54 @@ class ComposeTextMeasureFacade(
         override fun lineBottom(line: Int): Float = lineBottoms[line]
         override fun lineStartOffset(line: Int): Int = lineStarts[line]
         override fun lineEndOffset(line: Int): Int = lineEnds[line]
-        override val text: String get() = result.layoutInput.text.text
+        override val inlineImageSpaceOffsets = text.inlineImageSpaceOffsets(
+            spans.asSequence().filter { it.spaceBefore > 0f || it.spaceAfter > 0f }.map(InlineImageSpan::offset),
+        )
+        override val inlineImages = spans.mapIndexedNotNull { index, span ->
+            if (span.resourceId == null) return@mapIndexedNotNull null
+            val position = imagePositions[index]
+            val placeholder = result.layoutInput.placeholders.indexOfFirst { it.start == position }
+            val rect = result.placeholderRects.getOrNull(placeholder) ?: return@mapIndexedNotNull null
+            InlineImagePlacement(span, result.getLineForOffset(imagePositions[index]), rect.left + span.spaceBefore, rect.top)
+        }
+
+        private fun textOffset(offset: Int): Int {
+            val index = imagePositions.binarySearch(offset)
+            return offset - if (index >= 0) index else -index - 1
+        }
+
+        override fun layoutOffset(textOffset: Int, afterImages: Boolean): Int {
+            var offset = textOffset
+            for (position in imagePositions) {
+                if (position > offset || (position == offset && !afterImages)) break
+                offset++
+            }
+            return offset
+        }
 
         override fun offsetForPosition(x: Float, y: Float): Int =
-            result.getOffsetForPosition(Offset(x, y))
+            textOffset(result.getOffsetForPosition(Offset(x, y)))
 
         override fun wordBoundary(offset: Int): IntRange {
             val len = text.length
             if (len == 0) return IntRange.EMPTY
             val safe = offset.coerceIn(0, len - 1)
-            val range = result.getWordBoundary(safe)
+            val range = result.getWordBoundary(layoutOffset(safe, afterImages = true))
+            val start = textOffset(range.start)
+            val end = textOffset(range.end)
             // 中文常常整段没有词边界，退化成"整个偏移点"——此时至少给一个字，
             // 否则长按下去什么都没选中，用户以为功能坏了
-            return if (range.end > range.start) {
-                range.start until range.end
+            return if (end > start) {
+                start until end
             } else {
                 safe until (safe + 1).coerceAtMost(len)
             }
         }
 
         override val renderHandle: Any get() = result
+
+        private companion object {
+            val NO_IMAGES = IntArray(0)
+        }
     }
 }

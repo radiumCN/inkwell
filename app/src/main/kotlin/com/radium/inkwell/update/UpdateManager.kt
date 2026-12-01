@@ -71,7 +71,7 @@ class UpdateManager(
         install: DirectInstall,
         cacheDir: File,
         onProgress: (Float) -> Unit,
-    ): File = installer.downloadAndVerify(install, cacheDir, onProgress)
+    ): File = installer.downloadAndVerify(install, cacheDir, parallel = true, onProgress = onProgress)
 
     /** @return true 已拉起安装；false 需先授予「安装未知应用」权限 */
     fun install(context: Context, apk: File): Boolean = installer.install(context, apk)

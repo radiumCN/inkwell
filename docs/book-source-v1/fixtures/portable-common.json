@@ -1,0 +1,97 @@
+{
+  "source": {
+    "bookSourceUrl": "https://expanded.example.test/library/catalog.html#",
+    "bookSourceName": "常见 HTML 规则",
+    "bookSourceComment": "站点规则说明",
+    "enabledCookieJar": true,
+    "eventListener": false,
+    "customButton": false,
+    "header": {"Accept-Language": "zh-CN", "Referer": "{{baseUrl}}"},
+    "searchUrl": "/search/{{page}}?kw={{key}}&sort=hot",
+    "exploreUrl": [
+      {"title": "分类栏", "url": ""},
+      {"title": "新书", "url": "/new/{{page}}.html"},
+      {"title": "", "url": "/ignored"},
+      {"title": "分区", "url": "/genre/{{page}},{\"method\":\"GET\",\"charset\":\"utf-8\"}"}
+    ],
+    "ruleExplore": [],
+    "ruleSearch": {
+      "bookList": "id.results.0@children",
+      "name": "tag.a.0@text",
+      "bookUrl": "tag.a.0@href",
+      "lastChapter": "class.latest@text",
+      "wordCount": "class.count@text",
+      "checkKeyWord": "样书"
+    },
+    "ruleBookInfo": {"name": "@css:h1", "tocUrl": "tag.a.0@href"},
+    "ruleToc": {
+      "chapterList": "id.catalog.0@children[0]@tag.a",
+      "chapterName": "text##^章节：",
+      "chapterUrl": "href"
+    },
+    "ruleContent": {
+      "content": "@css:p[class=chapter]@html",
+      "replaceRegex": "##站点广告",
+      "imageStyle": "DEFAULT"
+    }
+  },
+  "expected": {
+    "format": "inkwell.book-source",
+    "schemaVersion": 1,
+    "id": "legado.0ce1a9fe52b9bd810bc9eeb96fcc689a330c50d1edf67ded95ad06f6201a7e7b",
+    "name": "常见 HTML 规则",
+    "description": "站点规则说明",
+    "revision": 1,
+    "baseUrl": "https://expanded.example.test/library/",
+    "legacyUserAgent": true,
+    "headers": {"accept-language": "zh-CN", "referer": "https://expanded.example.test/library/catalog.html"},
+    "search": {
+      "request": {"url": "/search/{{page}}", "query": {"kw": "{{keyword}}", "sort": "hot"}},
+      "list": {"steps": [{"css": "#results", "index": 0}, {"children": true}]},
+      "fields": {
+        "title": {"steps": [{"css": "a", "index": 0}]},
+        "url": {"steps": [{"css": "a", "index": 0}], "attr": "href"},
+        "latestChapter": {"css": ".latest"},
+        "wordCount": {"css": ".count"}
+      },
+      "pagination": {"mode": "page", "start": 1},
+      "checkKeyword": "样书"
+    },
+    "discover": {"categories": [
+      {"title": "新书", "request": {"url": "/new/{{page}}.html"}},
+      {"title": "分区", "request": {"url": "/genre/{{page}}", "legacyHttp": {"responseCharset": "utf-8"}}}
+    ]},
+    "detail": {"fields": {"title": {"css": "h1"}, "tocUrl": {"steps": [{"css": "a", "index": 0}], "attr": "href"}}},
+    "toc": {
+      "list": {"steps": [{"css": "#catalog", "index": 0}, {"children": true, "index": 0}, {"css": "a"}]},
+      "fields": {"title": {"css": ":scope", "replace": [{"pattern": "^章节："}]}, "url": {"css": ":scope", "attr": "href"}}
+    },
+    "content": {
+      "body": {"css": "p[class=chapter]", "read": "htmlElements"},
+      "purify": [{"pattern": "站点广告"}]
+    }
+  },
+  "exploreLines": "新书::/new/{{page}}.html&&\n分区::/genre/{{page}},{\"method\":\"GET\",\"charset\":\"utf-8\"}",
+  "pages": {
+    "/search/2": "<ul id='results'><li><a href='/book'>样书</a><span class='latest'>终章</span><span class='count'>10万字</span></li></ul>",
+    "/new/2.html": "<ul id='results'><li><a href='/book'>样书</a></li></ul>",
+    "/genre/3": "<ul id='results'><li><a href='/book'>样书</a></li></ul>",
+    "/book": "<h1>样书</h1><a href='/toc'>目录</a>",
+    "/toc": "<div id='catalog'><ol><li><a href='/one'>章节：第一章</a></li><li><a href='/two'>章节：第二章</a></li></ol><ol><li><a href='/ignore'>无关链接</a></li></ol></div>",
+    "/one": "<p class='chapter'>甲。站点广告</p><p class='chapter'>乙。</p><p>站点页脚</p>"
+  },
+  "fallback": [
+    {"loginUi": "{}"},
+    {"eventListener": true},
+    {"header": {"Authorization": "secret-fixture"}},
+    {"header": {"Referer": "https://different.example.test/"}},
+    {"searchUrl": "/search?kw={{key}}, {\"method\":\"POST\"}"},
+    {"exploreUrl": "甲::/one/{{page}}&&乙::/two/{{page}}"},
+    {"exploreUrl": "甲::/one/{{page}}&&\r乙::/two/{{page}}"},
+    {"exploreUrl": "动态页::/new/{{page+1}}"},
+    {"ruleExplore": {}},
+    {"ruleContent": {}},
+    {"ruleToc": {"chapterList": "id.catalog[1:3]", "chapterName": "text", "chapterUrl": "href"}},
+    {"ruleContent": {"content": "id.body@html", "replaceRegex": "##(广告)##$9"}}
+  ]
+}

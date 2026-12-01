@@ -69,6 +69,7 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
         // 放后台：构造它要连带建网络客户端，别占 onCreate 的主线程
         appScope.launch { runCatching { koin.get<RssRepository>() } }
         appScope.launch { koin.get<BookRepository>().migrateSeriesManifests() }
+        appScope.launch { koin.get<BookSourceRepository>().prepareExistingNativeRules() }
 
         // 开发者模式下的运行日志：开关跟着偏好走，设置页拨开关、关开发者模式都在这里生效。
         // 放得靠前 —— 越早起 logcat，越不用担心启动那段被系统缓冲区挤掉

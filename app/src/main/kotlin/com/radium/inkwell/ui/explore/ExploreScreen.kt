@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.core.source.SearchResult
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppSnackbarHost
@@ -53,10 +54,6 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.VerticalDivider
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowUpDown
-import top.yukonga.miuix.kmp.icon.extended.Replace
-import top.yukonga.miuix.kmp.icon.extended.SearchDevice
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -147,7 +144,7 @@ fun ExploreScreen(
         if (!state.sourcesLoaded) return@AppScaffold
         if (state.sources.isEmpty()) {
             EmptyState(
-                icon = MiuixIcons.SearchDevice,
+                icon = AppIcons.SearchDevice,
                 title = "没有可用的发现来源",
                 hint = "导入支持发现页的来源后，可在此浏览分类列表",
                 actionLabel = "去导入来源",
@@ -165,7 +162,7 @@ fun ExploreScreen(
                 modifier = Modifier.padding(padding),
             )
             state.books.isEmpty() -> EmptyState(
-                icon = MiuixIcons.SearchDevice,
+                icon = AppIcons.SearchDevice,
                 title = "这个分类没有内容",
                 actionLabel = "重试",
                 onAction = { viewModel.retry() },
@@ -266,7 +263,7 @@ private fun SourceCapsule(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                MiuixIcons.Replace,
+                AppIcons.Replace,
                 contentDescription = null,
                 tint = scheme.onSurface,
                 modifier = Modifier.size(Dimens.iconSm),
@@ -295,7 +292,7 @@ private fun SourceCapsule(
                 modifier = Modifier.padding(end = Dimens.gapXS),
             )
             Icon(
-                MiuixIcons.Basic.ArrowUpDown,
+                AppIcons.ArrowUpDown,
                 contentDescription = null,
                 tint = scheme.onSurface,
                 modifier = Modifier.size(Dimens.iconSm),

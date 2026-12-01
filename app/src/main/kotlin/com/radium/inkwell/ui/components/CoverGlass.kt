@@ -24,7 +24,6 @@ import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.ProgressiveBlur
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.progressiveTextureBlur
-import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.material.EdgeStroke
 import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
@@ -36,8 +35,7 @@ import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 封面毛玻璃卡：这本书的封面放大铺满整张卡，上面盖一层 HyperOS 的玻璃。书架「继续阅读」、设置页概览、
- * 阅读记录「今天」三张卡用它 —— 一页上唯一带颜色的面，颜色就是这本书自己的。
+ * 封面毛玻璃卡：这本书的封面放大铺满整张卡，上面盖一层 HyperOS 的玻璃。用于书架「继续阅读」和阅读记录「今天」。
  *
  * 一层一层往上（Miuix 示例 App 模糊页「Texture Blur」那一节的做法）：
  * 1. **封面**：[BookCover] 裁切铺满，录进这张卡自己的图层。没封面 / 抓不下来时是按书名取色的默认封面，
@@ -53,8 +51,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 字色是主题的 onSurface（经 [LocalContentColor] 给下去，卡里的字读它）：薄底就是卡片色，字也就是卡片上的字。
  * 层级靠字号拉开，别在卡里用 onSurfaceVariantSummary —— 它是给不透明的卡片底算的，压在半透明的玻璃上对比度没保证。
  *
- * [coverTitle] 为 null（设置页、阅读记录里还没读过任何书）时退回实色卡：primaryContainer 底、onPrimaryContainer 字，
- * 也就是这三张卡换玻璃之前的样子。**还在查是哪本书**时传 [pending]：先画成底下没有封面的玻璃（看上去就是一张普通的卡），
+ * [coverTitle] 为 null（还没读过任何书）时退回实色卡：primaryContainer 底、onPrimaryContainer 字。
+ * **还在查是哪本书**时传 [pending]：先画成底下没有封面的玻璃（看上去就是一张普通的卡），
  * 查到了封面淡进来；查完了确实没书才换实色卡。不分这一步的话，每次进页面卡片先按「没书」画成实色卡、
  * 下一帧再变成封面玻璃，闪一下。
  *
@@ -62,7 +60,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 边缘高光按 shape 报的圆角半径画，给直角的话高光在四个角被裁掉一截，给认不出半径的 Shape 则多出一个椭圆（见 squircleShape）。
  *
  * @param tiltHighlight 边缘高光跟着手机倾斜移动（Miuix `rememberTiltLight`，陀螺仪驱动，示例 App 的 Texture Blur
- *   默认就开着）。只给书架「继续阅读」这一张开：它是首页最显眼的一块，其余两张在设置里，不值得为它们开传感器。
+ *   默认就开着）。只给书架「继续阅读」这一张开。
  *   监听跟着生命周期走（退到后台就停）；系统关了动画时高光不动 —— 那个开关的意思就是「别让界面自己动」
  */
 @Composable
@@ -77,19 +75,19 @@ fun CoverGlassCard(
     content: @Composable () -> Unit,
 ) {
     val scheme = MiuixTheme.colorScheme
-    if (coverTitle == null && !pending) {
-        Box(modifier.squircleSurface(scheme.primaryContainer, AppShapes.radiusLarge)) {
-            CompositionLocalProvider(LocalContentColor provides scheme.onPrimaryContainer, content = content)
+    val showCover = coverTitle != null || pending
+    val card = scheme.surfaceContainer
+    // 录下来的封面四角是透明的（BookCover 自己切了小圆角）：先垫卡片色，模糊时才不往里渗黑边
+    val backdrop = if (showCover) rememberGlassBackdrop(card) else null
+    if (backdrop == null) {
+        val fill = if (showCover) card else scheme.primaryContainer
+        val ink = if (showCover) scheme.onSurface else scheme.onPrimaryContainer
+        Box(modifier.squircleSurface(fill, AppShapes.radiusLarge)) {
+            CompositionLocalProvider(LocalContentColor provides ink, content = content)
         }
         return
     }
-    val card = scheme.surfaceContainer
     val dark = scheme.surface.luminance() < 0.5f
-    // 录下来的封面四角是透明的（BookCover 自己切了小圆角）：先垫卡片色，模糊时才不往里渗黑边
-    val backdrop = rememberLayerBackdrop {
-        drawRect(card)
-        drawContent()
-    }
     val colors = BlurDefaults.blurColors(blendColors = if (dark) ColoredThickDark else ColoredThickLight)
     val shape = remember { squircleShape(AppShapes.radiusLarge) }
     val stroke = smallGlassStroke(dark)
@@ -156,11 +154,14 @@ fun CoverMosaicGlassCard(
 ) {
     val scheme = MiuixTheme.colorScheme
     val card = scheme.surfaceContainer
-    val dark = scheme.surface.luminance() < 0.5f
-    val backdrop = rememberLayerBackdrop {
-        drawRect(card)
-        drawContent()
+    val backdrop = rememberGlassBackdrop(card)
+    if (backdrop == null) {
+        Box(modifier.squircleSurface(card, AppShapes.radiusLarge)) {
+            CompositionLocalProvider(LocalContentColor provides scheme.onSurface, content = content)
+        }
+        return
     }
+    val dark = scheme.surface.luminance() < 0.5f
     val colors = BlurDefaults.blurColors(blendColors = if (dark) ColoredThickDark else ColoredThickLight)
     val shape = remember { squircleShape(AppShapes.radiusLarge) }
     Box(modifier.squircleClip(AppShapes.radiusLarge)) {
@@ -206,11 +207,12 @@ fun CoverMosaicGlassCard(
 @Composable
 fun CoverHeaderBackground(title: String, coverModel: Any?, modifier: Modifier = Modifier) {
     val page = MiuixTheme.colorScheme.surface
-    val dark = page.luminance() < 0.5f
-    val backdrop = rememberLayerBackdrop {
-        drawRect(page)
-        drawContent()
+    val backdrop = rememberGlassBackdrop(page)
+    if (backdrop == null) {
+        Box(modifier.background(page))
+        return
     }
+    val dark = page.luminance() < 0.5f
     val veil = coverHeaderVeil(page, dark)
     Box(modifier) {
         Box(Modifier.matchParentSize().layerBackdrop(backdrop)) {

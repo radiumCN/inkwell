@@ -89,13 +89,18 @@ internal fun scrollPagePlacements(
     current: RenderablePage?,
     prev: RenderablePage?,
     next: RenderablePage?,
+    afterNext: RenderablePage? = null,
 ): List<ScrollPagePlacement> {
     if (current == null) return emptyList()
     val currentHeight = scrollPageHeight(current).coerceAtLeast(1f)
     val prevHeight = scrollPageHeight(prev)
     return buildList {
         add(ScrollPagePlacement(current, 0f, currentHeight))
-        if (next != null) add(ScrollPagePlacement(next, currentHeight, scrollPageHeight(next)))
+        if (next != null) {
+            val nextHeight = scrollPageHeight(next)
+            add(ScrollPagePlacement(next, currentHeight, nextHeight))
+            if (afterNext != null) add(ScrollPagePlacement(afterNext, currentHeight + nextHeight, scrollPageHeight(afterNext)))
+        }
         if (prev != null) add(ScrollPagePlacement(prev, -prevHeight, prevHeight))
     }
 }

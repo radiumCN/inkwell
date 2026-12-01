@@ -288,6 +288,7 @@ class SourceHttpClient(
         followRedirects: Boolean = true,
         sourceId: String? = null,
         credentialHeaders: Set<String> = emptySet(),
+        requestBodyCharset: String? = charsetOverride,
     ): FetchedPage {
         dataUriPage(url)?.let { return it }
         val httpUrl = url.toHttpUrlOrNull() ?: throw IOException("非法 URL: $url")
@@ -298,7 +299,7 @@ class SourceHttpClient(
         var attempt = 0
         var disconnectRetried = false
         while (true) {
-            val request = buildRequest(httpUrl, method, body, headers, charsetOverride, sourceId, credentialHeaders)
+            val request = buildRequest(httpUrl, method, body, headers, requestBodyCharset, sourceId, credentialHeaders)
             val startNs = System.nanoTime()
             val response = try {
                 execute((if (followRedirects) session.client else session.noRedirect).newCall(request))

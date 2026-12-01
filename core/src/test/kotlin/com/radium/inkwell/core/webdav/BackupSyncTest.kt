@@ -7,12 +7,12 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
-import okhttp3.OkHttpClient
 import okio.Buffer
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -122,8 +122,9 @@ class BackupSyncTest {
         assertEquals(2, server.requestCount)
     }
 
-    @Test fun `missing or weak ETag permits pull but never blind overwrite`() = runBlocking {
-        for (etag in listOf(null, "W/\"v1\"")) {
+    @Test fun `ordinary servers require a single strong ETag for overwrite`() = runBlocking {
+        val invalidTags = listOf(null, "W/\"v1\"", "v1", "*", "\"v1\", \"v2\"")
+        for (etag in invalidTags) {
             server.enqueue(response(payload("b"), etag))
             var applied = false
             val e = assertFailsWith<IOException> {
@@ -133,7 +134,7 @@ class BackupSyncTest {
             assertTrue(applied)
             assertEquals("GET", server.takeRequest().method)
         }
-        assertEquals(2, server.requestCount)
+        assertEquals(invalidTags.size, server.requestCount)
     }
 
     @Test fun `unchanged backup requires no PUT and uses the GET version`() = runBlocking {

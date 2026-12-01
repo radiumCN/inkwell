@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.webdav
 
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.SectionHeader
@@ -36,6 +37,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import com.radium.inkwell.core.webdav.NativeConflictChoice
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
@@ -77,17 +80,19 @@ import top.yukonga.miuix.kmp.basic.Icon
 import com.radium.inkwell.ui.components.AppScaffold
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.Check
-import top.yukonga.miuix.kmp.icon.extended.Copy
-import top.yukonga.miuix.kmp.icon.extended.Hide
-import top.yukonga.miuix.kmp.icon.extended.Show
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 fun WebDavSettingsScreen(onBack: () -> Unit, viewModel: WebDavViewModel) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    val resolver = LocalContext.current.applicationContext.contentResolver
+    val saveNative = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/gzip")) { uri ->
+        if (uri != null) viewModel.exportNativeBackup { resolver.openOutputStream(uri, "wt") }
+    }
+    val openNative = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.importNativeBackup({ resolver.openInputStream(uri) })
+    }
 
     CollectMessages(viewModel.messages, snackbar)
 
@@ -150,6 +155,30 @@ fun WebDavSettingsScreen(onBack: () -> Unit, viewModel: WebDavViewModel) {
             } else {
                 CustomSection(state, viewModel)
             }
+            SectionHeader("原生来源")
+            SettingGroup {
+                SwitchRow(
+                    title = "同步原生来源、书架和进度",
+                    checked = state.nativeSync,
+                    onCheckedChange = viewModel::setNativeSync,
+                    enabled = !state.busy,
+                )
+                SettingRow("导出原生备份", onClick = { if (!state.busy) saveNative.launch("native-backup-v1.json.gz") })
+                SettingRow("恢复原生备份", onClick = { if (!state.busy) openNative.launch(arrayOf("*/*")) })
+            }
+            state.nativeConflict?.let { conflict ->
+                SettingFootnote(conflict.message.orEmpty())
+                SettingGroup {
+                    SettingRow("保留本机规则", onClick = { viewModel.resolveNativeConflict(NativeConflictChoice.LOCAL) })
+                    SettingRow("采用远端或备份规则", onClick = { viewModel.resolveNativeConflict(NativeConflictChoice.REMOTE) })
+                    SettingRow("稍后处理", onClick = viewModel::dismissNativeConflict)
+                }
+            }
+            if (state.nativeMissing && state.nativeSync) {
+                SettingGroup {
+                    SettingRow("用上次同步数据重建远端备份", onClick = viewModel::recreateNativeBackup)
+                }
+            }
             SyncFooter()
         }
     }
@@ -179,6 +208,17 @@ fun WebDavSettingsScreen(onBack: () -> Unit, viewModel: WebDavViewModel) {
             text = "旧应用码会立刻失效。其他已填过旧码的设备需要重新登录一次。",
             confirmText = "生成",
             onConfirm = viewModel::regenerateAppPassword,
+        )
+    }
+    state.certificateCandidate?.let { certificate ->
+        val fingerprint = certificate.sha256.chunked(2).joinToString(":").uppercase()
+        AppAlertDialog(
+            onDismissRequest = viewModel::dismissCertificate,
+            title = if (state.trustedCertificate?.matches(state.url) == true) "核对新服务器证书" else "核对服务器证书",
+            text = "${certificate.origin}\n\n" +
+                "请与服务器上查看到的 SHA-256 指纹核对。一致后继续测试并保存。\n\n$fingerprint",
+            confirmText = "指纹一致，继续",
+            onConfirm = viewModel::confirmCertificate,
         )
     }
     if (state.askLocalNetwork) {
@@ -370,6 +410,7 @@ private fun OfficialLoginFields(state: WebDavUiState, viewModel: WebDavViewModel
 
 @Composable
 private fun CustomSection(state: WebDavUiState, viewModel: WebDavViewModel) {
+    val https = state.url.trim().startsWith("https://", ignoreCase = true)
     SectionHeader("服务器")
     SettingGroup {
         SettingBlock {
@@ -381,9 +422,10 @@ private fun CustomSection(state: WebDavUiState, viewModel: WebDavViewModel) {
                 label = "服务器地址",
                 placeholder = "https://dav.jianguoyun.com/dav/",
                 singleLine = true,
+                enabled = !state.testing,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
-            if (state.url.isNotBlank() && !state.url.trim().startsWith("https://", ignoreCase = true)) {
+            if (state.url.isNotBlank() && !https) {
                 Text(
                     "该地址不是 HTTPS，账号与密码将以明文在网络上传输。公网请务必改用 https://",
                     style = MiuixTheme.textStyles.footnote1,
@@ -395,11 +437,13 @@ private fun CustomSection(state: WebDavUiState, viewModel: WebDavViewModel) {
                 onValueChange = viewModel::setDavUsername,
                 label = "账号",
                 singleLine = true,
+                enabled = !state.testing,
             )
             SecretField(
                 value = state.davPassword,
                 onValueChange = viewModel::setDavPassword,
                 label = "密码 / 应用密码",
+                enabled = !state.testing,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(Dimens.gapM)) {
                 SecondaryButton(
@@ -421,11 +465,21 @@ private fun CustomSection(state: WebDavUiState, viewModel: WebDavViewModel) {
     }
     SyncStatus(state)
     SettingGroup {
+        if (https) {
+            SwitchRow(
+                title = "信任自签名证书",
+                subtitle = "点「测试并保存」后核对服务器证书指纹。",
+                checked = state.allowSelfSignedCertificate,
+                onCheckedChange = viewModel::setAllowSelfSignedCertificate,
+                enabled = !state.busy,
+                position = SettingGroupPosition.First,
+            )
+        }
         SwitchRow(
             title = "自动同步",
             checked = state.autoSync,
             onCheckedChange = viewModel::setAutoSync,
-            position = SettingGroupPosition.Alone,
+            position = if (https) SettingGroupPosition.Last else SettingGroupPosition.Alone,
         )
     }
     BookFilesEntry(state, viewModel)
@@ -530,6 +584,7 @@ private fun SecretField(
     value: String,
     onValueChange: (String) -> Unit,
     label: String,
+    enabled: Boolean,
 ) {
     var visible by remember { mutableStateOf(false) }
     AppFormField(
@@ -537,11 +592,12 @@ private fun SecretField(
         onValueChange = onValueChange,
         label = label,
         singleLine = true,
+        enabled = enabled,
         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
         trailingIcon = {
             AppIconButton(onClick = { visible = !visible }) {
                 Icon(
-                    if (visible) MiuixIcons.Hide else MiuixIcons.Show,
+                    if (visible) AppIcons.Hide else AppIcons.Show,
                     contentDescription = if (visible) "隐藏密码" else "显示密码",
                 )
             }
@@ -653,7 +709,7 @@ private fun CopyRow(
                     if (canReveal) {
                         // 点的是整块（上面的 clickable），图标只是个提示
                         Icon(
-                            if (revealed) MiuixIcons.Hide else MiuixIcons.Show,
+                            if (revealed) AppIcons.Hide else AppIcons.Show,
                             contentDescription = null,
                             tint = scheme.onSurfaceVariantSummary,
                             modifier = Modifier.size(Dimens.iconSm),
@@ -664,7 +720,7 @@ private fun CopyRow(
         }
         AppIconButton(onClick = { onCopy(value) }, enabled = value.isNotBlank()) {
             Icon(
-                if (copied) MiuixIcons.Basic.Check else MiuixIcons.Copy,
+                if (copied) AppIcons.Ok else AppIcons.Copy,
                 contentDescription = if (copied) "已复制$label" else "复制$label",
                 tint = if (copied) scheme.primary else scheme.onSurface,
             )

@@ -10,7 +10,13 @@ import com.radium.inkwell.data.prefs.WebDavProvider
 import com.radium.inkwell.data.repo.BookFileBackupItem
 import com.radium.inkwell.data.repo.LocalBookBackupRepository
 import com.radium.inkwell.core.webdav.WebDavClient
+import com.radium.inkwell.core.webdav.WebDavCertificatePin
 import com.radium.inkwell.core.webdav.WebDavQuota
+import com.radium.inkwell.core.webdav.NativeBackupConflict
+import com.radium.inkwell.core.webdav.NativeBackupMissing
+import com.radium.inkwell.core.webdav.NativeConflictChoice
+import com.radium.inkwell.core.webdav.NativeResolution
+import com.radium.inkwell.core.webdav.NATIVE_BACKUP_MAX_BYTES
 import com.radium.inkwell.data.repo.OfficialWebDavRepository
 import com.radium.inkwell.data.repo.WebDavRepository
 import com.radium.inkwell.data.repo.describeSyncError
@@ -26,6 +32,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.InputStream
+import java.io.OutputStream
 
 data class WebDavUiState(
     /**
@@ -49,6 +59,9 @@ data class WebDavUiState(
     val url: String = "",
     val davUsername: String = "",
     val davPassword: String = "",
+    val allowSelfSignedCertificate: Boolean = false,
+    val trustedCertificate: WebDavCertificatePin? = null,
+    val certificateCandidate: WebDavCertificatePin? = null,
     val configured: Boolean = false,
     val testing: Boolean = false,
     val syncing: Boolean = false,
@@ -57,6 +70,9 @@ data class WebDavUiState(
     val lastSyncError: String = "",
     val lastSyncErrorAt: Long = 0,
     val autoSync: Boolean = true,
+    val nativeSync: Boolean = true,
+    val nativeConflict: NativeBackupConflict? = null,
+    val nativeMissing: Boolean = false,
     val showConnectionInfo: Boolean = false,
     val confirmSwitchToCustom: Boolean = false,
     val confirmDisconnect: Boolean = false,
@@ -94,6 +110,7 @@ class WebDavViewModel(
     private var cooldownJob: Job? = null
     private var quotaJob: Job? = null
     private var bookFilesJob: Job? = null
+    private var pendingNativeImport: (() -> InputStream?)? = null
 
     /** 授权回来要接着做的那件事（测试并保存 / 立即同步）—— 用户点的是它，不是「授权」 */
     private var afterLocalNetworkGrant: (() -> Unit)? = null
@@ -114,11 +131,14 @@ class WebDavViewModel(
                 url = OfficialWebDav.resolveDavUrl(c.url).takeIf { c.url.isNotBlank() }.orEmpty(),
                 davUsername = c.username,
                 davPassword = c.password,
+                allowSelfSignedCertificate = c.trustedCertificate != null,
+                trustedCertificate = c.trustedCertificate,
                 configured = c.isConfigured,
                 lastSyncAt = c.lastSyncAt,
                 lastSyncError = c.lastSyncError,
                 lastSyncErrorAt = c.lastSyncErrorAt,
                 autoSync = c.autoSync,
+                nativeSync = c.nativeSync,
                 email = c.officialEmail,
                 quotaLoading = c.isOfficialConnected,
             )
@@ -136,12 +156,12 @@ class WebDavViewModel(
 
     fun setProvider(provider: WebDavProvider) {
         val s = _state.value
-        if (s.provider == provider) return
+        if (s.provider == provider || s.testing) return
         if (s.officialConnected && provider == WebDavProvider.CUSTOM) {
             _state.update { it.copy(confirmSwitchToCustom = true) }
             return
         }
-        _state.update { it.copy(provider = provider) }
+        _state.update { it.copy(provider = provider, certificateCandidate = null) }
     }
 
     fun confirmSwitchToCustom() {
@@ -170,9 +190,18 @@ class WebDavViewModel(
 
     fun setEmail(v: String) = _state.update { it.copy(email = v) }
     fun setCode(v: String) = _state.update { it.copy(code = v) }
-    fun setUrl(v: String) = _state.update { it.copy(url = v) }
-    fun setDavUsername(v: String) = _state.update { it.copy(davUsername = v) }
-    fun setDavPassword(v: String) = _state.update { it.copy(davPassword = v) }
+    fun setUrl(v: String) = _state.update {
+        if (it.testing) it else it.copy(url = v, certificateCandidate = null)
+    }
+    fun setDavUsername(v: String) = _state.update {
+        if (it.testing) it else it.copy(davUsername = v, certificateCandidate = null)
+    }
+    fun setDavPassword(v: String) = _state.update {
+        if (it.testing) it else it.copy(davPassword = v, certificateCandidate = null)
+    }
+    fun setAllowSelfSignedCertificate(enabled: Boolean) = _state.update {
+        if (it.busy) it else it.copy(allowSelfSignedCertificate = enabled, certificateCandidate = null)
+    }
 
     fun setAutoSync(on: Boolean) {
         _state.update { it.copy(autoSync = on) }
@@ -217,6 +246,9 @@ class WebDavViewModel(
                         url = OfficialWebDav.resolveDavUrl(c.url),
                         davUsername = c.username,
                         davPassword = c.password,
+                        allowSelfSignedCertificate = false,
+                        trustedCertificate = null,
+                        certificateCandidate = null,
                         configured = true,
                         code = "",
                         quotaAppPasswordInvalid = false,
@@ -280,6 +312,9 @@ class WebDavViewModel(
                     url = "",
                     davUsername = "",
                     davPassword = "",
+                    allowSelfSignedCertificate = false,
+                    trustedCertificate = null,
+                    certificateCandidate = null,
                     lastSyncAt = 0,
                 )
             }
@@ -290,54 +325,166 @@ class WebDavViewModel(
     fun testAndSave() {
         UsageLog.event("ui.click", "action" to "webdav.test_save")
         val s = _state.value
-        if (s.busy) return
+        if (s.certificateCandidate != null) return
+        testAndSave(s)
+    }
+
+    fun dismissCertificate() = _state.update { it.copy(certificateCandidate = null) }
+
+    fun confirmCertificate() {
+        val s = _state.value
+        val candidate = s.certificateCandidate ?: return
+        if (s.allowSelfSignedCertificate && candidate.matches(s.url)) testAndSave(s, candidate)
+    }
+
+    private fun testAndSave(draft: WebDavUiState, confirmed: WebDavCertificatePin? = null) {
+        val current = _state.value
+        if (current.busy || current.provider != WebDavProvider.CUSTOM ||
+            current.url != draft.url || current.davUsername != draft.davUsername ||
+            current.davPassword != draft.davPassword ||
+            current.allowSelfSignedCertificate != draft.allowSelfSignedCertificate
+        ) return
+        _state.update { it.copy(testing = true, certificateCandidate = null) }
         viewModelScope.launch {
-            _state.update { it.copy(testing = true) }
-            if (localNetwork.isBlocked(s.url)) {
-                askLocalNetwork(then = ::testAndSave)
-                return@launch
-            }
-            val result = repo.testConnection(s.url, s.davUsername, s.davPassword)
-            if (result.isSuccess) {
-                prefs.save(s.url, s.davUsername, s.davPassword)
+            try {
+                val url = draft.url.trim()
+                if (localNetwork.isBlocked(url)) {
+                    askLocalNetwork { testAndSave(draft, confirmed) }
+                    return@launch
+                }
+                val certificate = if (draft.allowSelfSignedCertificate && url.startsWith("https://", ignoreCase = true)) {
+                    confirmed ?: repo.inspectCertificate(url)
+                } else {
+                    null
+                }
+                if (certificate != null && certificate != draft.trustedCertificate && confirmed == null) {
+                    _state.update { it.copy(certificateCandidate = certificate) }
+                    return@launch
+                }
+                val username = draft.davUsername.trim()
+                repo.testConnection(url, username, draft.davPassword, certificate).getOrThrow()
+                prefs.save(url, username, draft.davPassword, certificate)
                 _state.update {
                     it.copy(
-                        testing = false,
                         configured = true,
                         provider = WebDavProvider.CUSTOM,
                         officialConnected = false,
                         officialEmail = "",
+                        allowSelfSignedCertificate = certificate != null,
+                        trustedCertificate = certificate,
                     )
                 }
                 messages.emit("连接成功，已保存")
-            } else {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit("连接失败：" + describeSyncError(e))
+            } finally {
                 _state.update { it.copy(testing = false) }
-                messages.emit("连接失败：" + result.exceptionOrNull()?.let(::describeSyncError).orEmpty())
             }
         }
     }
 
-    fun syncNow() {
+    fun syncNow() = syncNativeNow()
+
+    fun recreateNativeBackup() = syncNativeNow(recreateMissing = true)
+
+    private fun syncNativeNow(resolution: NativeResolution? = null, recreateMissing: Boolean = false) {
         UsageLog.event("ui.click", "action" to "webdav.sync")
         if (_state.value.busy) return
         viewModelScope.launch {
-            _state.update { it.copy(syncing = true) }
-            val result = repo.sync()
+            pendingNativeImport = null
+            _state.update { it.copy(syncing = true, nativeConflict = null, nativeMissing = false) }
+            val result = repo.sync(resolution = resolution, recreateMissing = recreateMissing)
             _state.update {
                 it.copy(
                     syncing = false,
                     lastSyncAt = if (result.isSuccess) System.currentTimeMillis() else it.lastSyncAt,
                     lastSyncError = result.exceptionOrNull()?.let(::describeSyncError).orEmpty(),
                     lastSyncErrorAt = if (result.isFailure) System.currentTimeMillis() else 0,
+                    nativeConflict = result.exceptionOrNull() as? NativeBackupConflict,
+                    nativeMissing = result.exceptionOrNull() is NativeBackupMissing,
                 )
             }
             // 判定放在仓库里：同步连的是**已保存**的地址，页面上的输入框可能改了还没存
             if (result.exceptionOrNull() is LocalNetworkPermissionMissing) {
-                askLocalNetwork(then = ::syncNow)
+                askLocalNetwork(then = { syncNativeNow(resolution, recreateMissing) })
                 return@launch
             }
             refreshQuota()
             messages.emit(result.getOrElse { "同步失败：" + describeSyncError(it) })
+        }
+    }
+
+    fun setNativeSync(enabled: Boolean) {
+        _state.update { it.copy(nativeSync = enabled) }
+        viewModelScope.launch { prefs.setNativeSync(enabled) }
+    }
+
+    fun resolveNativeConflict(choice: NativeConflictChoice) {
+        val conflict = _state.value.nativeConflict ?: return
+        val resolution = NativeResolution(choice, conflict.token)
+        val file = pendingNativeImport
+        if (file == null) syncNativeNow(resolution) else importNativeBackup(file, resolution)
+    }
+
+    fun dismissNativeConflict() {
+        pendingNativeImport = null
+        _state.update { it.copy(nativeConflict = null) }
+    }
+
+    fun exportNativeBackup(open: () -> OutputStream?) {
+        if (_state.value.busy) return
+        viewModelScope.launch {
+            _state.update { it.copy(syncing = true) }
+            try {
+                val data = repo.exportNativeBackup()
+                withContext(Dispatchers.IO) {
+                    (open() ?: error("无法打开导出文件")).use { it.write(data) }
+                }
+                messages.emit("原生备份已导出")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit("导出失败：${describeSyncError(e)}")
+            } finally {
+                _state.update { it.copy(syncing = false) }
+            }
+        }
+    }
+
+    fun importNativeBackup(open: () -> InputStream?, resolution: NativeResolution? = null) {
+        if (_state.value.busy) return
+        viewModelScope.launch {
+            _state.update { it.copy(syncing = true, nativeConflict = null) }
+            pendingNativeImport = open
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    (open() ?: error("无法读取备份文件")).use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            check(n <= NATIVE_BACKUP_MAX_BYTES - out.size()) { "原生备份超过 16 MiB" }
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    }
+                }
+                repo.importNativeBackup(bytes, resolution)
+                pendingNativeImport = null
+                messages.emit("原生来源、书架和阅读进度已合并")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NativeBackupConflict) {
+                _state.update { it.copy(nativeConflict = e) }
+            } catch (e: Exception) {
+                pendingNativeImport = null
+                messages.emit("恢复失败：${describeSyncError(e)}")
+            } finally {
+                _state.update { it.copy(syncing = false) }
+            }
         }
     }
 
@@ -461,6 +608,7 @@ class WebDavViewModel(
         _state.update {
             it.copy(
                 lastSyncAt = config.lastSyncAt,
+                nativeSync = config.nativeSync,
                 lastSyncError = config.lastSyncError,
                 lastSyncErrorAt = config.lastSyncErrorAt,
             )

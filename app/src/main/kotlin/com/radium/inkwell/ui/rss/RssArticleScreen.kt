@@ -37,6 +37,7 @@ import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import coil3.size.Precision
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.AppScaffold
@@ -62,8 +63,6 @@ import com.radium.inkwell.ui.theme.AppShapes
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Forward
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 /**
  * 文章阅读。
@@ -112,7 +111,7 @@ fun RssArticleScreen(
                     if (state.hasWebPage) {
                         AppIconButton(onClick = ::openInBrowser) {
                             Icon(
-                                MiuixIcons.Forward,
+                                AppIcons.Forward,
                                 contentDescription = "浏览器打开原文",
                             )
                         }

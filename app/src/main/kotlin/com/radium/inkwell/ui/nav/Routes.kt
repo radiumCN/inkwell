@@ -59,6 +59,10 @@ private fun decodeArg(s: String): String =
 @Serializable
 data class ReaderRoute(val bookId: String) : NavKey
 
+/** 从书内打开模型管理时，返回栈保持在阅读器里。 */
+@Serializable
+data object ReaderTranslationModelsRoute : NavKey
+
 @Serializable
 data class SearchRoute(val initialQuery: String? = null) : NavKey
 
@@ -131,6 +135,9 @@ data object AppearanceSettingsRoute : NavKey
 data object ReadingSettingsRoute : NavKey
 
 @Serializable
+data object TranslationModelsRoute : NavKey
+
+@Serializable
 data object AboutSettingsRoute : NavKey
 
 @Serializable
@@ -175,6 +182,7 @@ internal fun NavKey?.diagnosticName(): String = when (this) {
     is ReadingStatsRoute -> "reading_stats"
     is AppearanceSettingsRoute -> "appearance_settings"
     is ReadingSettingsRoute -> "reading_settings"
+    is TranslationModelsRoute, is ReaderTranslationModelsRoute -> "translation_models"
     is AboutSettingsRoute -> "about"
     is ThemeSettingsRoute -> "theme_settings"
     is WebDavSettingsRoute -> "webdav"
@@ -203,6 +211,7 @@ internal fun NavKey?.diagnosticName(): String = when (this) {
  * ├─ 阅读 (2) ─┬ 书源管理 (3) ─┬ 书源详情 (4)
  * │            │               └ 新建书源 (4)
  * │            └ 替换规则 (3)
+ * ├─ 翻译模型 (2)
  * ├─ 订阅源 (2) ── 单网页源的网页 (3)
  * ├─ WebDAV (2)
  * └─ 关于 (2) ─┬ 意见反馈 (3)
@@ -220,6 +229,7 @@ internal fun NavKey.settingsDetailDepth(): Int? = when (this) {
     is ReadingStatsRoute,
     is AppearanceSettingsRoute,
     is ReadingSettingsRoute,
+    is TranslationModelsRoute,
     is AboutSettingsRoute,
     is WebDavSettingsRoute,
     is RssSourceRoute,

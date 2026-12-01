@@ -2,9 +2,12 @@ package com.radium.inkwell.ui.reader
 
 import android.content.Context
 import com.radium.inkwell.core.model.ChapterContent
+import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.asParagraph
 import com.radium.inkwell.core.model.charLength
+import com.radium.inkwell.core.model.inlineImageSpaceOffsets
 import com.radium.inkwell.core.model.textOrNull
+import com.radium.inkwell.core.model.withInlineImageSpaces
 import java.security.MessageDigest
 import java.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,7 +18,23 @@ internal val experimentalSpeechRates = listOf(3f, 4f, 5f)
 
 internal fun Float.speechRateLabel(): String = "${toString().removeSuffix(".0")}×"
 
-internal data class SpeechParagraph(val offset: Int, val elementIndex: Int, val text: String) {
+internal data class SpeechParagraph(
+    val offset: Int, val elementIndex: Int, val text: String, private val imageSpaces: List<Int> = emptyList(),
+) {
+    val spokenText = text.withInlineImageSpaces(imageSpaces)
+
+    fun toSpokenOffset(original: Int): Int = original + imageSpaces.count { it <= original }
+
+    /** 引擎回调带上了补入的空格，保存进度前换回正文偏移。 */
+    fun toOriginalOffset(spoken: Int): Int {
+        var original = spoken
+        for (space in imageSpaces) {
+            if (space >= original) break
+            original--
+        }
+        return original
+    }
+
     fun startWithin(chapterOffset: Int): Int {
         val start = chapterOffset - offset
         if (start !in text.indices) return 0
@@ -42,7 +61,9 @@ internal fun speechChapter(index: Int, title: String, content: ChapterContent): 
         content.elements.forEachIndexed { index, original ->
             val element = original.asParagraph()
             val text = element.textOrNull
-            if (!text.isNullOrBlank()) add(SpeechParagraph(offset, index + 1, text))
+            if (!text.isNullOrBlank()) {
+                add(SpeechParagraph(offset, index + 1, text, (element as? ContentElement.Paragraph)?.inlineImageSpaceOffsets().orEmpty()))
+            }
             offset += element.charLength
         }
     }

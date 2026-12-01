@@ -15,6 +15,30 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class BackupPreferencesTest {
+    @Test fun `preset paper colors and resets round trip through backup`() = runTest {
+        val store = object : DataStore<Preferences> {
+            override val data = MutableStateFlow<Preferences>(mutablePreferencesOf())
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
+                transform(data.value).also { data.value = it }
+        }
+        val prefs = ReaderPrefs(store, initiallyDark = false, fontAvailable = { true }, scope = backgroundScope)
+        val warm = ReaderTheme.PAPER.withPaperColors(0xFFE8E8D0, 0xFF112233)
+        val night = ReaderTheme.NIGHT.withPaperBackground(0xFF192135)
+        prefs.savePaperColor(warm)
+        prefs.savePaperColor(night)
+
+        val restored = mutablePreferencesOf()
+        assertTrue(ReaderBackupImport.apply(restored, prefs.backupSnapshot()) { true })
+        assertEquals(warm, ReaderPaperPrefs.active(restored, dark = false))
+        assertEquals(night, ReaderPaperPrefs.active(restored, dark = true))
+
+        prefs.savePaperColor(ReaderTheme.PAPER)
+        assertTrue(ReaderBackupImport.apply(restored, prefs.backupSnapshot()) { true })
+        assertEquals(mapOf(ReaderTheme.NIGHT.id to night), ReaderPaperPrefs.presets(restored))
+        assertEquals(ReaderTheme.PAPER, ReaderPaperPrefs.active(restored, dark = false))
+        assertEquals(night, ReaderPaperPrefs.active(restored, dark = true))
+    }
+
     @Test fun `directory display rule is saved by book and excluded from backup`() = runTest {
         val store = object : DataStore<Preferences> {
             override val data = MutableStateFlow<Preferences>(mutablePreferencesOf())

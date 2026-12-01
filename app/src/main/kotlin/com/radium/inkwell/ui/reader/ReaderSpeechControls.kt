@@ -32,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppBottomSheet
 import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppLoadingIndicator
@@ -52,13 +53,6 @@ import com.radium.inkwell.ui.components.pageScroll
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.Check
-import top.yukonga.miuix.kmp.icon.extended.ExpandMore
-import top.yukonga.miuix.kmp.icon.extended.Back
-import top.yukonga.miuix.kmp.icon.extended.Pause
-import top.yukonga.miuix.kmp.icon.extended.Play
-import top.yukonga.miuix.kmp.icon.extended.VolumeUp
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private enum class SpeechPanel { CONTROLS, SETTINGS, VOICES }
@@ -135,7 +129,7 @@ internal fun ReaderSpeechSheet(
                             fontWeight = FontWeight.Medium,
                         )
                         AppIconButton(onClick = { dismiss {} }, modifier = Modifier.align(Alignment.CenterEnd)) {
-                            Icon(MiuixIcons.ExpandMore, contentDescription = "收起朗读面板")
+                            Icon(AppIcons.ExpandMore, contentDescription = "收起朗读面板")
                         }
                     }
                 } else {
@@ -166,7 +160,7 @@ internal fun ReaderSpeechSheet(
                                         onSecondary = if (hasEngines) ({ page = SpeechPanel.SETTINGS }) else manageVoices,
                                     )
                                 } else EmptyState(
-                                    icon = MiuixIcons.VolumeUp,
+                                    icon = AppIcons.VolumeUp,
                                     title = when {
                                         hasVoices -> "请选择朗读音色"
                                         hasEngines -> "当前引擎没有可用音色"
@@ -342,7 +336,7 @@ private fun SpeechVoiceRow(
             Box(Modifier.size(Dimens.iconSm), contentAlignment = Alignment.Center) {
                 when {
                     showPending && state.pendingVoice == choice -> AppLoadingIndicator(size = Dimens.iconSm)
-                    selected -> Icon(MiuixIcons.Basic.Check, contentDescription = "当前音色", tint = MiuixTheme.colorScheme.primary)
+                    selected -> Icon(AppIcons.Ok, contentDescription = "当前音色", tint = MiuixTheme.colorScheme.primary)
                 }
             }
         },
@@ -374,7 +368,7 @@ private fun SpeechTransport(state: SpeechState, speech: ReaderSpeech) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Dimens.gapL)) {
             val canStep = chapter != null && !loading && state.status != SpeechStatus.COMPLETE
             AppIconButton(onClick = { speech.service?.step(-1) }, enabled = canStep) {
-                Icon(MiuixIcons.Back, contentDescription = "上一段")
+                Icon(AppIcons.Back, contentDescription = "上一段")
             }
             if (loading) {
                 Box(Modifier.height(Dimens.touchTarget), contentAlignment = Alignment.Center) { AppLoadingIndicator() }
@@ -385,11 +379,11 @@ private fun SpeechTransport(state: SpeechState, speech: ReaderSpeech) {
                     backgroundColor = MiuixTheme.colorScheme.primary,
                     contentColor = MiuixTheme.colorScheme.onPrimary,
                 ) {
-                    Icon(if (playing) MiuixIcons.Pause else MiuixIcons.Play, contentDescription = if (playing) "暂停朗读" else "继续朗读")
+                    Icon(if (playing) AppIcons.Pause else AppIcons.Play, contentDescription = if (playing) "暂停朗读" else "继续朗读")
                 }
             }
             AppIconButton(onClick = { speech.service?.step(1) }, enabled = canStep) {
-                Icon(MiuixIcons.Back, contentDescription = "下一段", modifier = Modifier.graphicsLayer { scaleX = -1f })
+                Icon(AppIcons.Back, contentDescription = "下一段", modifier = Modifier.graphicsLayer { scaleX = -1f })
             }
         }
     }
@@ -429,7 +423,7 @@ internal fun MiniSpeechPlayer(
             }
             if (state.status == SpeechStatus.PLAYING || state.status == SpeechStatus.PAUSED) {
                 AppIconButton(onClick = { if (playing) speech.service?.pause() else speech.service?.play() }) {
-                    Icon(if (playing) MiuixIcons.Pause else MiuixIcons.Play, contentDescription = if (playing) "暂停朗读" else "继续朗读")
+                    Icon(if (playing) AppIcons.Pause else AppIcons.Play, contentDescription = if (playing) "暂停朗读" else "继续朗读")
                 }
             }
         }

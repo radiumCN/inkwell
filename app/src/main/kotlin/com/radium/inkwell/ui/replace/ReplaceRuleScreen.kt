@@ -42,6 +42,7 @@ import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
 import com.radium.inkwell.data.db.entity.ReplaceRuleEntity
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppBottomSheet
 import com.radium.inkwell.ui.components.AppDropdownMenu
@@ -85,16 +86,6 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Add
-import top.yukonga.miuix.kmp.icon.extended.Blocklist
-import top.yukonga.miuix.kmp.icon.extended.Clear
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.Delete
-import top.yukonga.miuix.kmp.icon.extended.Import
-import top.yukonga.miuix.kmp.icon.extended.Ok
-import top.yukonga.miuix.kmp.icon.extended.Search
-import top.yukonga.miuix.kmp.icon.extended.Share
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -165,7 +156,7 @@ fun ReplaceRuleScreen(
                             if (state.importLoading) {
                                 AppLoadingIndicator(color = LocalContentColor.current, size = Dimens.buttonSpinner)
                             } else {
-                                Icon(MiuixIcons.Import, contentDescription = "导入规则")
+                                Icon(AppIcons.Import, contentDescription = "导入规则")
                             }
                         }
                         AppDropdownMenu(
@@ -210,7 +201,7 @@ fun ReplaceRuleScreen(
             AnimatedVisibility(visible = !selectionMode, enter = bottomBarEnter(), exit = bottomBarExit()) {
                 FloatingActionButton(onClick = viewModel::newRule) {
                     // Miuix 的悬浮按钮不替内容设前景色，图标色自己给
-                    Icon(MiuixIcons.Add, contentDescription = "新建规则", tint = MiuixTheme.colorScheme.onPrimary)
+                    Icon(AppIcons.Add, contentDescription = "新建规则", tint = MiuixTheme.colorScheme.onPrimary)
                 }
             }
         },
@@ -220,10 +211,10 @@ fun ReplaceRuleScreen(
             BatchActionBar(
                 visible = selectionMode,
                 actions = listOf(
-                    BatchAction(MiuixIcons.Ok, "启用", onClick = { viewModel.setEnabledSelected(true) }),
-                    BatchAction(MiuixIcons.Blocklist, "禁用", onClick = { viewModel.setEnabledSelected(false) }),
-                    BatchAction(MiuixIcons.Share, "导出", onClick = viewModel::exportSelected),
-                    BatchAction(MiuixIcons.Delete, "删除", onClick = { confirmBatchDelete = true }, destructive = true),
+                    BatchAction(AppIcons.Ok, "启用", onClick = { viewModel.setEnabledSelected(true) }),
+                    BatchAction(AppIcons.Blocklist, "禁用", onClick = { viewModel.setEnabledSelected(false) }),
+                    BatchAction(AppIcons.Share, "导出", onClick = viewModel::exportSelected),
+                    BatchAction(AppIcons.Delete, "删除", onClick = { confirmBatchDelete = true }, destructive = true),
                 ),
                 onHeightChange = { batchBarHeight = it },
             )
@@ -234,7 +225,7 @@ fun ReplaceRuleScreen(
         } else if (state.rules.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(padding)) {
                 EmptyState(
-                    icon = MiuixIcons.Clear,
+                    icon = AppIcons.Clear,
                     title = "还没有净化规则",
                     hint = "用来删掉正文里的广告、水印和防盗段落。" +
                         "支持导入阅读（Legado）格式的净化规则，链接和剪贴板在右上角",
@@ -245,7 +236,7 @@ fun ReplaceRuleScreen(
         } else if (state.visibleRules.isEmpty() && state.narrowed) {
             // 搜不到 / 筛完是空的：说一句并给出口，不是一片空白（同来源管理）
             EmptyState(
-                icon = MiuixIcons.Search,
+                icon = AppIcons.Search,
                 title = "没有符合条件的规则",
                 hint = "换个关键词，或放宽筛选条件",
                 actionLabel = "清除筛选",
@@ -310,7 +301,7 @@ fun ReplaceRuleScreen(
             title = if (draft.id.isEmpty()) "新建净化规则" else "编辑净化规则",
             startAction = {
                 AppIconButton(onClick = { if (guarded) askDiscard = true else dismiss() }) {
-                    Icon(MiuixIcons.Close, contentDescription = "关闭")
+                    Icon(AppIcons.Close, contentDescription = "关闭")
                 }
             },
             // HyperOS 编辑面板的「✓」= 保存（从前是表单末尾右下角一个「保存」按钮，长表单得滚到底才找得到）。
@@ -322,7 +313,7 @@ fun ReplaceRuleScreen(
                     }
                 } else {
                     AppIconButton(onClick = viewModel::save, enabled = state.patternError == null) {
-                        Icon(MiuixIcons.Ok, contentDescription = "保存")
+                        Icon(AppIcons.Ok, contentDescription = "保存")
                     }
                 }
             },

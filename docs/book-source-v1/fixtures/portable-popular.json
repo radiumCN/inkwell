@@ -1,0 +1,70 @@
+{
+  "source": {
+    "bookSourceUrl": "https://popular.example.test/#fixture",
+    "bookSourceName": "常见表单与文本正文",
+    "searchUrl": "/search?mode=novel,{\"method\":\"post\",\"charset\":\"gbk\",\"inputCharset\":\"gbk\",\"body\":\"searchkey={{key}}&page={{page}}\"}",
+    "ruleSearch": {
+      "bookList": "class.empty@tag.tr||class.grid@tag.tr!0",
+      "name": "tag.a.0@text||class.backup@text",
+      "bookUrl": "@tag.a.0@href",
+      "coverUrl": "img@_src",
+      "kind": "class.genre@text&&class.state@text"
+    },
+    "ruleBookInfo": {
+      "name": "[property$=book_name]@content",
+      "coverUrl": "meta[property='og:image']@content",
+      "tocUrl": "text.章节目录@href"
+    },
+    "ruleToc": {"chapterList": "id.list@tag.li!0:-1", "chapterName": "a@text", "chapterUrl": "a@href"},
+    "ruleContent": {"content": "id.read@textNodes##广告\\d+"}
+  },
+  "expected": {
+    "format": "inkwell.book-source",
+    "schemaVersion": 1,
+    "id": "legado.e5d12fcd19254dc8bf8e74ada03a6f3dcbb11f1a30534066388b5b83a2c51700",
+    "name": "常见表单与文本正文",
+    "revision": 1,
+    "baseUrl": "https://popular.example.test/",
+    "legacyUserAgent": true,
+    "search": {
+      "request": {"url": "/search", "method": "POST", "legacyHttp": {
+        "query": "mode=novel", "body": "searchkey={{keyword}}&page={{page}}",
+        "responseCharset": "gbk", "inputCharset": "gbk"
+      }},
+      "list": {"alternatives": [
+        {"steps": [{"css": ".empty"}, {"css": "tr"}]},
+        {"steps": [{"css": ".grid"}, {"css": "tr", "exclude": [0]}]}
+      ]},
+      "fields": {
+        "title": {"alternatives": [{"steps": [{"css": "a", "index": 0}]}, {"css": ".backup"}]},
+        "url": {"steps": [{"css": "a", "index": 0}], "attr": "href"},
+        "coverUrl": {"css": "img", "attr": "_src"},
+        "kind": {"alternatives": [{"css": ".genre"}, {"css": ".state"}], "join": true}
+      },
+      "pagination": {"mode": "page", "start": 1}
+    },
+    "detail": {"fields": {
+      "title": {"css": "[property$=book_name]", "attr": "content"},
+      "coverUrl": {"css": "meta[property='og:image']", "attr": "content"},
+      "tocUrl": {"steps": [{"text": "章节目录"}], "attr": "href"}
+    }},
+    "toc": {"list": {"steps": [{"css": "#list"}, {"css": "li", "exclude": [0, -1]}]},
+      "fields": {"title": {"css": "a"}, "url": {"css": "a", "attr": "href"}}
+    },
+    "content": {"body": {"css": "#read", "read": "textNodes", "replace": [{"pattern": "广告\\d+"}]}}
+  },
+  "pages": {
+    "/search": "<table class='grid'><tr><th>表头</th></tr><tr><td><a href='/book'>样书</a><img _src='/cover.png'><span class='genre'>武侠</span><span class='state'>完结</span></td></tr></table>",
+    "/book": "<meta property='og:novel:book_name' content='样书'><meta property='og:image' content='/cover.png'><a href='/toc'>章节目录</a>",
+    "/toc": "<ul id='list'><li>最近更新</li><li><a href='/one'>第一章</a></li><li><a href='/two'>第二章</a></li><li>站点页脚</li></ul>",
+    "/one": "<div id='read'>　　甲。<br>　　乙。广告123</div>"
+  },
+  "fallback": [
+    {"searchUrl": "/s,{\"method\":\"POST\",\"body\":\"q={{java.encodeURI(key)}}\"}"},
+    {"searchUrl": "/s?kw={{key}},{\"webView\":true}"},
+    {"searchUrl": "/s,{\"method\":\"POST\",\"body\":{\"q\":\"{{key}}\"}}"},
+    {"ruleToc": {"chapterList": "tag.li||class.row&&tag.p", "chapterName": "text", "chapterUrl": "href"}},
+    {"ruleContent": {"content": "id.read@textNodes##{{chapter.title}}"}},
+    {"ruleContent": {"content": "id.read@html##(广告)##$9"}}
+  ]
+}

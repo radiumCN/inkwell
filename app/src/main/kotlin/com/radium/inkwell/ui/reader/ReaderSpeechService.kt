@@ -24,6 +24,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
 import com.radium.inkwell.MainActivity
 import com.radium.inkwell.R
@@ -96,7 +97,9 @@ internal class ReaderSpeechService : Service() {
             .setWillPauseWhenDucked(true)
             .setOnAudioFocusChangeListener({ change -> if (change < 0) pause() }, handler)
             .build()
-        registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(
+            this, noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         media = MediaSession(this, CHANNEL).apply {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() = play()
@@ -275,7 +278,8 @@ internal class ReaderSpeechService : Service() {
         override fun onRangeStart(id: String, start: Int, end: Int, frame: Int) {
             handler.post {
                 if (tts === engine && utterance == id && start in 0 until nextChunk - chunkStart) {
-                    spokenOffset = maxOf(spokenOffset, chunkStart + start)
+                    val paragraph = owner?.state?.value?.paragraph ?: return@post
+                    spokenOffset = maxOf(spokenOffset, paragraph.toOriginalOffset(chunkStart + start))
                 }
             }
         }
@@ -347,7 +351,7 @@ internal class ReaderSpeechService : Service() {
             // 没有字词回调时 spokenOffset 仍是片段开头。新播报用 QUEUE_FLUSH 换掉当前这一段。
             val restart = paragraph.startWithin(paragraph.offset + spokenOffset)
             stopUtterance(sendStop = false)
-            nextChunk = restart
+            nextChunk = paragraph.toSpokenOffset(restart)
             speakNextChunk()
         }
     }
@@ -498,7 +502,7 @@ internal class ReaderSpeechService : Service() {
         val paragraph = chapter.paragraphs.getOrNull(index) ?: return
         current.setTarget(chapter.index, paragraph.offset + start)
         stopUtterance()
-        nextChunk = start
+        nextChunk = paragraph.toSpokenOffset(start)
         publish(state.copy(paragraphIndex = index, paragraphStart = start, error = null))
     }
 
@@ -522,7 +526,7 @@ internal class ReaderSpeechService : Service() {
         val chapter = state.chapter ?: return
         val paragraph = state.paragraph ?: return
         val engine = tts ?: return
-        if (nextChunk >= paragraph.text.length) {
+        if (nextChunk >= paragraph.spokenText.length) {
             val next = state.paragraphIndex + 1
             if (next < chapter.paragraphs.size) startParagraph(next)
             else nextChapter(chapter, autoplay = true, reachedEnd = true)
@@ -530,12 +534,13 @@ internal class ReaderSpeechService : Service() {
         }
         val start = nextChunk
         chunkStart = start
-        spokenOffset = start
-        val end = speechChunkEnd(paragraph.text, start, TextToSpeech.getMaxSpeechInputLength())
+        val originalStart = paragraph.toOriginalOffset(start)
+        spokenOffset = originalStart
+        val end = speechChunkEnd(paragraph.spokenText, start, TextToSpeech.getMaxSpeechInputLength())
         val id = (++utteranceSequence).toString()
         utterance = id
         nextChunk = end
-        val text = paragraph.text.substring(start, end)
+        val text = paragraph.spokenText.substring(start, end)
         speechSubmission = scope.launch {
             val accepted = try {
                 engine.speak(text, state.rate, id)
@@ -546,7 +551,7 @@ internal class ReaderSpeechService : Service() {
             }
             if (tts !== engine || utterance != id) return@launch
             if (!accepted) engineUnavailable("语音引擎未接收朗读请求，请重试或切换引擎。")
-            else if (start == state.paragraphStart) recordPosition()
+            else if (originalStart == state.paragraphStart) recordPosition()
         }
     }
 

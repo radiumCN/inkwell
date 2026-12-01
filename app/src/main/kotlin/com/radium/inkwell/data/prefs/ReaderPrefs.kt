@@ -176,6 +176,7 @@ class ReaderPrefs internal constructor(
 
     private fun readSettings(p: Preferences, dark: Boolean): ReaderSettings {
         val customPaper = ReaderPaperPrefs.custom(p, dark)
+        val paperPresets = ReaderPaperPrefs.presets(p)
         val headerSpacing = p[Keys.HEADER_TOP_SPACING]
         return ReaderSettings(
             fontSizeSp = p[Keys.FONT_SIZE] ?: 18f,
@@ -192,8 +193,9 @@ class ReaderPrefs internal constructor(
             firstLineIndentEm = p[Keys.FIRST_LINE_INDENT] ?: 2f,
             justify = p[Keys.JUSTIFY] ?: true,
             letterSpacingEm = p[Keys.LETTER_SPACING] ?: 0f,
-            theme = ReaderPaperPrefs.active(p, dark, customPaper),
+            theme = ReaderPaperPrefs.active(p, dark, customPaper, paperPresets),
             customPaper = customPaper,
+            paperPresets = paperPresets,
             flipAnimation = p[Keys.FLIP]?.let { runCatching { FlipAnimation.valueOf(it) }.getOrNull() }
                 ?: FlipAnimation.COVER,
             brightnessOverride = p[Keys.BRIGHTNESS]?.takeIf { it >= 0f },
@@ -344,10 +346,11 @@ class ReaderPrefs internal constructor(
         }
     }
 
-    suspend fun saveCustomPaper(theme: ReaderTheme) {
+    suspend fun savePaperColor(theme: ReaderTheme) {
         val dark = darkActive.value
         store.edit { p ->
-            ReaderPaperPrefs.saveCustom(p, dark, theme)
+            if (theme.id == ReaderTheme.CUSTOM_ID) ReaderPaperPrefs.saveCustom(p, dark, theme)
+            else ReaderPaperPrefs.savePreset(p, theme)
             p[Keys.UPDATED_AT] = maxOf(System.currentTimeMillis(), (p[Keys.UPDATED_AT] ?: 0L) + 1)
         }
     }
@@ -421,7 +424,7 @@ class ReaderPrefs internal constructor(
                 "tap_zones" to s.tapZones.encode(),
                 "auto_flip_seconds" to s.autoFlipSeconds.toString(),
                 "preload_chapters" to s.preloadChapters.toString(),
-            ),
+            ) + ReaderPaperPrefs.exportPresets(p),
             bookLayouts = p.asMap().entries.mapNotNull { (key, value) ->
                 if (!key.name.startsWith(BOOK_LAYOUT_PREFIX) || value !is String) return@mapNotNull null
                 val layout = decodeBookLayout(value) ?: return@mapNotNull null
@@ -458,6 +461,30 @@ private fun writeHeaderTopSpacing(p: MutablePreferences, spacing: Float?) {
 /** 日夜分别记当前主题和自定义配色；旧单槽只迁移到日间。 */
 internal object ReaderPaperPrefs {
     private val keys = ReaderPrefs.Keys
+    private val presetBackgroundKeys = ReaderTheme.ALL.associate { it.id to longPreferencesKey("paper_${it.id}_bg") }
+    private val presetTextKeys = ReaderTheme.ALL.associate { it.id to longPreferencesKey("paper_${it.id}_text") }
+    private val presetColorKeys = presetBackgroundKeys.values + presetTextKeys.values
+
+    fun presets(p: Preferences): Map<String, ReaderTheme> = buildMap {
+        for (preset in ReaderTheme.ALL) {
+            val background = p[presetBackgroundKeys.getValue(preset.id)]
+            val textColor = p[presetTextKeys.getValue(preset.id)]
+            if (background == null && textColor == null) continue
+            val paper = background ?: preset.background
+            put(preset.id, if (textColor == null) preset.withPaperBackground(paper) else preset.withPaperColors(paper, textColor))
+        }
+    }
+
+    fun exportPresets(p: Preferences): Map<String, String> =
+        presetColorKeys.associate { key -> key.name to p[key]?.toString().orEmpty() }
+
+    fun restorePresets(p: MutablePreferences, values: Map<String, String>) {
+        for (key in presetColorKeys) {
+            val value = values[key.name]
+            if (value == "") p.remove(key)
+            else value?.toLongOrNull()?.takeIf { it in 0xFF000000L..0xFFFFFFFFL }?.let { p[key] = it }
+        }
+    }
 
     fun custom(p: Preferences, dark: Boolean): ReaderTheme {
         val bg = if (dark) p[keys.CUSTOM_NIGHT_BG] else p[keys.CUSTOM_DAY_BG] ?: p[keys.CUSTOM_BG]
@@ -465,11 +492,16 @@ internal object ReaderPaperPrefs {
         return if (bg != null && text != null) ReaderTheme.custom(bg, text) else ReaderTheme.DEFAULT_CUSTOM
     }
 
-    fun active(p: Preferences, dark: Boolean, custom: ReaderTheme = custom(p, dark)): ReaderTheme {
+    fun active(
+        p: Preferences,
+        dark: Boolean,
+        custom: ReaderTheme = custom(p, dark),
+        presets: Map<String, ReaderTheme> = presets(p),
+    ): ReaderTheme {
         val id = if (dark) p[keys.THEME_NIGHT] else p[keys.THEME_DAY] ?: p[keys.THEME]
-        val fallback = if (dark) ReaderTheme.NIGHT else ReaderTheme.PAPER
         if (id == ReaderTheme.CUSTOM_ID) return custom
-        return ReaderTheme.ALL.firstOrNull { it.id == id } ?: fallback
+        val preset = ReaderTheme.ALL.firstOrNull { it.id == id } ?: if (dark) ReaderTheme.NIGHT else ReaderTheme.PAPER
+        return presets[preset.id] ?: preset
     }
 
     fun select(p: MutablePreferences, dark: Boolean, themeId: String) {
@@ -481,6 +513,16 @@ internal object ReaderPaperPrefs {
     fun saveCustom(p: MutablePreferences, dark: Boolean, theme: ReaderTheme) {
         p[if (dark) keys.CUSTOM_NIGHT_BG else keys.CUSTOM_DAY_BG] = theme.background
         p[if (dark) keys.CUSTOM_NIGHT_TEXT else keys.CUSTOM_DAY_TEXT] = theme.textColor
+    }
+
+    fun savePreset(p: MutablePreferences, theme: ReaderTheme) {
+        val preset = theme.basePaperPreset ?: return
+        val backgroundKey = presetBackgroundKeys.getValue(theme.id)
+        val textKey = presetTextKeys.getValue(theme.id)
+        if (theme.background == preset.background) p.remove(backgroundKey)
+        else p[backgroundKey] = theme.background
+        if (theme.textColor == preset.withPaperBackground(theme.background).textColor) p.remove(textKey)
+        else p[textKey] = theme.textColor
     }
 }
 
@@ -545,6 +587,7 @@ internal object ReaderBackupImport {
         (v["custom_day_text"] ?: v["theme_custom_text"])?.toLongOrNull()?.let { p[keys.CUSTOM_DAY_TEXT] = it }
         v["custom_night_bg"]?.toLongOrNull()?.let { p[keys.CUSTOM_NIGHT_BG] = it }
         v["custom_night_text"]?.toLongOrNull()?.let { p[keys.CUSTOM_NIGHT_TEXT] = it }
+        ReaderPaperPrefs.restorePresets(p, v)
         v["layout_schemes"]?.let { p[keys.LAYOUT_SCHEMES] = it }
         p[keys.UPDATED_AT] = backup.updatedAt
         return true

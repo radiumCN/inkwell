@@ -1,7 +1,12 @@
 package com.radium.inkwell.ui.theme
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.InfiniteRepeatableSpec
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -72,9 +77,11 @@ object AppShapes {
  */
 @Stable
 interface AppMotionScheme {
+    val flowBackgroundSpec: InfiniteRepeatableSpec<Float>?
     fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T>
     fun <T> fastSpatialSpec(): FiniteAnimationSpec<T>
     fun <T> slowSpatialSpec(): FiniteAnimationSpec<T>
+    fun <T> linearSpatialSpec(): FiniteAnimationSpec<T>
     fun <T> defaultEffectsSpec(): FiniteAnimationSpec<T>
     fun <T> fastEffectsSpec(): FiniteAnimationSpec<T>
     fun <T> slowEffectsSpec(): FiniteAnimationSpec<T>
@@ -87,22 +94,29 @@ interface AppMotionScheme {
          * effects 一律不回弹（阻尼 1），刚度与 M3 一致。
          */
         val Default: AppMotionScheme = object : AppMotionScheme {
+            override val flowBackgroundSpec = infiniteRepeatable<Float>(
+                animation = tween(7_500, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            )
             override fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> = spring(0.9f, 700f)
             override fun <T> fastSpatialSpec(): FiniteAnimationSpec<T> = spring(0.9f, 1400f)
             override fun <T> slowSpatialSpec(): FiniteAnimationSpec<T> = spring(0.9f, 300f)
+            override fun <T> linearSpatialSpec(): FiniteAnimationSpec<T> = tween(120, easing = LinearEasing)
             override fun <T> defaultEffectsSpec(): FiniteAnimationSpec<T> = spring(Spring.DampingRatioNoBouncy, 1600f)
             override fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> = spring(Spring.DampingRatioNoBouncy, 3800f)
             override fun <T> slowEffectsSpec(): FiniteAnimationSpec<T> = spring(Spring.DampingRatioNoBouncy, 800f)
         }
 
         /**
-         * 系统「移除动画」时顶替整套方案：六个 spec 全 `tween(0)`，读令牌的动画一律立刻到位。
+         * 系统「移除动画」时顶替整套方案：各档 spec 都用 `tween(0)`，读令牌的动画立刻到位。
          * 在 [com.radium.inkwell.ui.theme.InkwellTheme] 里按开关切换，帮手里不必再判 animationsEnabled()。
          */
         val Instant: AppMotionScheme = object : AppMotionScheme {
+            override val flowBackgroundSpec: InfiniteRepeatableSpec<Float>? = null
             override fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> = tween(0)
             override fun <T> fastSpatialSpec(): FiniteAnimationSpec<T> = tween(0)
             override fun <T> slowSpatialSpec(): FiniteAnimationSpec<T> = tween(0)
+            override fun <T> linearSpatialSpec(): FiniteAnimationSpec<T> = tween(0)
             override fun <T> defaultEffectsSpec(): FiniteAnimationSpec<T> = tween(0)
             override fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> = tween(0)
             override fun <T> slowEffectsSpec(): FiniteAnimationSpec<T> = tween(0)

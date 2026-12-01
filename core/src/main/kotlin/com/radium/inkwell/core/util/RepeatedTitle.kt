@@ -46,7 +46,7 @@ object RepeatedTitle {
             val el = elements[i]
             val text = when (el) {
                 is ContentElement.Heading -> el.text
-                is ContentElement.Paragraph -> el.text
+                is ContentElement.Paragraph -> if (el.inlineImages.isEmpty()) el.text else break
                 else -> break
             }
             val k = key(text)

@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.prefs.BookTocRule
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppBottomSheet
 import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.CardViewport
@@ -76,11 +77,6 @@ import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.Check
-import top.yukonga.miuix.kmp.icon.extended.ExpandLess
-import top.yukonga.miuix.kmp.icon.extended.ExpandMore
-import top.yukonga.miuix.kmp.icon.extended.Tune
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -210,7 +206,7 @@ internal fun ReaderTocSheet(
                             enabled = toc.isNotEmpty(),
                             contentColor = if (rule == BookTocRule.ORIGINAL) colors.onSurface else colors.primary,
                         ) {
-                            Icon(MiuixIcons.Tune, contentDescription = "目录规则")
+                            Icon(AppIcons.Tune, contentDescription = "目录规则")
                         }
                         TocOrderButton(
                             reversed = reversed,
@@ -268,7 +264,7 @@ private fun TocRuleEditor(
                         contentPadding = ContentListDefaults.MediaPadding,
                         supportingContent = { Text(option.summary, style = ContentListDefaults.supportingStyle) },
                         trailingContent = if (selected) {
-                            { Icon(MiuixIcons.Basic.Check, contentDescription = null, modifier = Modifier.size(Dimens.iconSm)) }
+                            { Icon(AppIcons.Ok, contentDescription = null, modifier = Modifier.size(Dimens.iconSm)) }
                         } else null,
                     ) {
                         Text(option.label, style = ContentListDefaults.titleStyle)
@@ -538,7 +534,7 @@ private fun CurrentChapterPill(
             horizontalArrangement = Arrangement.spacedBy(Dimens.gapXS),
         ) {
             Icon(
-                if (above) MiuixIcons.ExpandLess else MiuixIcons.ExpandMore,
+                if (above) AppIcons.ExpandLess else AppIcons.ExpandMore,
                 contentDescription = null,
                 tint = scheme.onPrimary,
                 modifier = Modifier.size(Dimens.iconSm),

@@ -1,0 +1,255 @@
+package com.radium.inkwell.core.webdav
+
+import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.textOrNull
+import com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX
+import com.radium.inkwell.core.source.NativeBookSourceV1
+import com.radium.inkwell.core.util.toHex
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.Required
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+
+const val NATIVE_BACKUP_PATH = "inkwell/native-backup-v1.json.gz"
+const val NATIVE_BACKUP_MAX_BYTES = 16 * 1024 * 1024
+private const val DECODED_LIMIT = 64 * 1024 * 1024
+private const val FORMAT = "inkwell.native-backup"
+
+@Serializable
+@OptIn(ExperimentalSerializationApi::class)
+data class NativeBackup(
+    @Required val format: String = FORMAT,
+    @Required val version: Int = 1,
+    @Required val sources: List<BackupSource> = emptyList(),
+    @Required val books: List<NativeBackupBook> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val ruleHistory: Map<String, List<String>> = emptyMap(),
+)
+
+@Serializable
+data class NativeBackupBook(
+    val book: BackupBook,
+    val anchor: NativeReadingAnchor? = null,
+)
+
+/** Positions apply only to the chapter and text projection used to record them. */
+@Serializable
+data class NativeReadingAnchor(
+    val chapterUrl: String,
+    val textHash: String? = null,
+)
+
+fun nativeTextHash(title: String, elements: List<ContentElement>): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    digest.update(title.toByteArray(Charsets.UTF_8))
+    digest.update(0)
+    for (element in elements) {
+        val text = if (element == ContentElement.Divider) "\u000c" else element.textOrNull.orEmpty()
+        digest.update(text.toByteArray(Charsets.UTF_8))
+    }
+    return digest.digest().toHex()
+}
+
+object NativeBackupCodec {
+    internal val json = Json { encodeDefaults = true }
+    private val serializer = ListSerializer(NativeBackup.serializer())
+
+    fun encode(payload: NativeBackup): ByteArray {
+        validate(payload)
+        val raw = json.encodeToString(serializer, listOf(payload.sorted())).toByteArray()
+        require(raw.size <= DECODED_LIMIT) { "原生备份解压后超过 64 MiB" }
+        val output = ByteArrayOutputStream()
+        GZIPOutputStream(output).use { it.write(raw) }
+        require(output.size() <= NATIVE_BACKUP_MAX_BYTES) { "原生备份超过 16 MiB" }
+        return output.toByteArray()
+    }
+
+    fun decode(bytes: ByteArray): NativeBackup {
+        require(bytes.size <= NATIVE_BACKUP_MAX_BYTES) { "原生备份超过 16 MiB" }
+        val raw = GZIPInputStream(bytes.inputStream()).use { stream ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            while (true) {
+                val count = stream.read(buffer)
+                if (count < 0) break
+                require(count <= DECODED_LIMIT - output.size()) { "原生备份解压后超过 64 MiB" }
+                output.write(buffer, 0, count)
+            }
+            output.toByteArray()
+        }
+        val root = json.decodeFromString(serializer, raw.decodeToString(throwOnInvalidSequence = true))
+        require(root.size == 1) { "原生备份封装无效" }
+        return root.single().also(::validate).sorted()
+    }
+
+    private fun validate(payload: NativeBackup) {
+        require(payload.format == FORMAT && payload.version == 1) { "原生备份版本不受支持" }
+        val ids = HashSet<String>()
+        for (source in payload.sources) {
+            require(ids.add(source.id) && source.id.startsWith(NATIVE_SOURCE_ID_PREFIX)) {
+                "原生备份来源无效"
+            }
+            try {
+                val definition = nativeRule(source)
+                require(definition["id"] == JsonPrimitive(source.id.removePrefix(NATIVE_SOURCE_ID_PREFIX))) {
+                    "原生备份来源 ID 不匹配"
+                }
+                require((definition["revision"] as? JsonPrimitive)?.let { !it.isString && it.longOrNull != null } == true) {
+                    "修订号须为整数: revision"
+                }
+                NativeBookSourceV1.parse(definition)
+            } catch (e: IllegalArgumentException) {
+                throw IllegalArgumentException("原生备份中的来源「${source.name}」无效：${e.message}", e)
+            }
+        }
+        require(payload.ruleHistory.all { (id, history) ->
+            id in ids && history.all(NATIVE_RULE_DIGEST::matches)
+        }) { "原生备份规则历史无效" }
+        ids.clear()
+        for ((book, anchor) in payload.books) {
+            require(ids.add(book.id) && book.id.isNotBlank() && book.type == 3 &&
+                book.sourceId?.startsWith(NATIVE_SOURCE_ID_PREFIX) == true && !book.bookUrl.isNullOrBlank() &&
+                book.readChapterIndex >= 0 && book.readCharOffset >= 0 &&
+                (anchor == null || anchor.chapterUrl.isNotBlank())) { "原生备份书籍无效" }
+        }
+    }
+
+    private val NATIVE_RULE_DIGEST = Regex("[a-f0-9]{64}")
+}
+
+private fun NativeBackup.sorted() = copy(sources = sources.sortedBy { it.id }, books = books.sortedBy { it.book.id })
+
+internal fun nativeRule(source: BackupSource): JsonObject =
+    NativeBackupCodec.json.parseToJsonElement(source.json) as? JsonObject
+        ?: throw IllegalArgumentException("规则须为 JSON 对象")
+
+enum class NativeConflictChoice { LOCAL, REMOTE }
+
+data class NativeResolution(val choice: NativeConflictChoice, val token: String)
+
+class NativeBackupConflict(val sourceNames: List<String>, val token: String) :
+    IOException("原生来源在两端都有修改：${sourceNames.joinToString("、")}。请选择保留本机或远端规则。")
+
+object NativeBackupMerge {
+    fun merge(
+        local: NativeBackup,
+        remote: NativeBackup,
+        base: NativeBackup? = null,
+        resolution: NativeResolution? = null,
+    ): NativeBackup {
+        val left = local.sources.associateBy { it.id }
+        val right = remote.sources.associateBy { it.id }
+        val previous = base?.sources?.associateBy { it.id }.orEmpty()
+        val conflicts = mutableListOf<String>()
+        val fingerprint = MessageDigest.getInstance("SHA-256")
+        val sources = (left.keys + right.keys).sorted().map { id ->
+            val l = left[id] ?: return@map right.getValue(id)
+            val r = right[id] ?: return@map l
+            val before = previous[id]
+            val lRule = nativeRule(l)
+            val rRule = nativeRule(r)
+            val baseRule = before?.let(::nativeRule)
+            val rule = when {
+                lRule == rRule -> if (l.json <= r.json) l else r
+                lRule == baseRule && revision(rRule) > revision(lRule) -> r
+                rRule == baseRule && revision(lRule) > revision(rRule) -> l
+                else -> {
+                    conflicts += l.name.ifBlank { id }
+                    for (part in listOf(id, l.json, r.json)) {
+                        fingerprint.update(part.toByteArray().size.toString().toByteArray())
+                        fingerprint.update(':'.code.toByte())
+                        fingerprint.update(part.toByteArray())
+                    }
+                    when (resolution?.choice) {
+                        NativeConflictChoice.LOCAL -> resolvedRule(l, r)
+                        NativeConflictChoice.REMOTE -> resolvedRule(r, l)
+                        null -> l
+                    }
+                }
+            }
+            rule.copy(
+                enabled = choose(l.enabled, r.enabled, before?.enabled, l.updatedAt, r.updatedAt),
+                groupName = choose(l.groupName, r.groupName, before?.groupName, l.updatedAt, r.updatedAt),
+                sortOrder = choose(l.sortOrder, r.sortOrder, before?.sortOrder, l.updatedAt, r.updatedAt),
+                deleted = choose(l.deleted, r.deleted, before?.deleted, 0, 0),
+                updatedAt = maxOf(l.updatedAt, r.updatedAt),
+            )
+        }
+        if (conflicts.isNotEmpty()) {
+            val token = fingerprint.digest().joinToString("") { "%02x".format(it) }
+            if (resolution?.token != token) throw NativeBackupConflict(conflicts, token)
+        }
+        val leftBooks = local.books.associateBy { it.book.id }
+        val rightBooks = remote.books.associateBy { it.book.id }
+        val oldBooks = base?.books?.associateBy { it.book.id }.orEmpty()
+        val books = (leftBooks.keys + rightBooks.keys).sorted().map { id ->
+            val l = leftBooks[id] ?: return@map rightBooks.getValue(id)
+            val r = rightBooks[id] ?: return@map l
+            mergeBook(l, r, oldBooks[id])
+        }
+        return NativeBackup(sources = sources, books = books)
+    }
+
+    internal fun resolvedRule(chosen: BackupSource, other: BackupSource): BackupSource {
+        val a = nativeRule(chosen)
+        val b = nativeRule(other)
+        val revision = maxOf(revision(a), revision(b))
+        require(revision < Long.MAX_VALUE) { "来源修订号超过可合并范围" }
+        return chosen.copy(json = JsonObject(a + ("revision" to JsonPrimitive(revision + 1))).toString())
+    }
+
+    internal fun revision(rule: JsonObject): Long = (rule.getValue("revision") as JsonPrimitive).longOrNull!!
+
+    internal fun mergeBook(
+        l: NativeBackupBook, r: NativeBackupBook, base: NativeBackupBook?, replica: Boolean = false,
+    ): NativeBackupBook {
+        val a = l.book
+        val b = r.book
+        val before = base?.book
+        val leftStamp = if (replica) a.updatedAt else 0
+        val rightStamp = if (replica) b.updatedAt else 0
+        val deleted = choose(a.deleted, b.deleted, before?.deleted, leftStamp, rightStamp)
+        val removed = choose(a.removedFromShelf, b.removedFromShelf, before?.removedFromShelf, leftStamp, rightStamp)
+        val meta = when {
+            a.updatedAt > b.updatedAt -> a
+            a.updatedAt < b.updatedAt -> b
+            compareValuesBy(a, b, { it.title }, { it.author }, { it.groupName }, { it.hidden },
+                { it.intro.orEmpty() }, { it.coverUrl.orEmpty() }) >= 0 -> a
+            else -> b
+        }
+        val pos = if (compareValuesBy(l, r, { it.book.readAt }, { it.book.sourceId.orEmpty() },
+                { it.book.bookUrl.orEmpty() }, { it.book.readChapterIndex }, { it.book.readCharOffset },
+                { it.anchor?.chapterUrl.orEmpty() }, { it.anchor?.textHash.orEmpty() },
+                { it.book.tocUrl.orEmpty() }, { it.book.totalChapters }) >= 0) l else r
+        return NativeBackupBook(
+            meta.copy(
+                sourceId = pos.book.sourceId, bookUrl = pos.book.bookUrl, tocUrl = pos.book.tocUrl,
+                totalChapters = pos.book.totalChapters,
+                readAt = pos.book.readAt, readChapterIndex = pos.book.readChapterIndex, readCharOffset = pos.book.readCharOffset,
+                addedAt = listOf(a.addedAt, b.addedAt).filter { it > 0 }.minOrNull() ?: 0,
+                deleted = deleted, removedFromShelf = removed,
+            ),
+            pos.anchor,
+        )
+    }
+
+    private fun <T : Comparable<T>> choose(l: T, r: T, base: T?, lat: Long, rat: Long): T = when {
+        l == r -> l
+        l == base -> r
+        r == base -> l
+        lat > rat -> l
+        rat > lat -> r
+        l >= r -> l
+        else -> r
+    }
+}

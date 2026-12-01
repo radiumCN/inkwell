@@ -2,6 +2,7 @@ package com.radium.inkwell.ui.reader
 
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.InlineImage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -46,6 +47,29 @@ class ReaderSpeechTest {
         assertEquals(122, paused.copy(paragraphStart = paragraph.startWithin(123)).chapterOffset)
         assertEquals(120, paused.copy(paragraphStart = 0).chapterOffset)
         assertEquals(0, paragraph.startWithin(Int.MAX_VALUE))
+    }
+
+    @Test
+    fun `speech restores spaces between inline images without changing chapter offsets`() {
+        val image = ContentElement.Image("formula.png")
+        val chapter = speechChapter(0, "题", ChapterContent(listOf(
+            ContentElement.Paragraph("aboat😀sails", listOf(
+                InlineImage(1, image, spaceBefore = true),
+                InlineImage(1, image, spaceAfter = true),
+                InlineImage(7, image, spaceAfter = true),
+            )),
+            ContentElement.Paragraph("next"),
+        )))
+        val paragraph = chapter.paragraphs.first()
+
+        assertEquals("a boat😀 sails", paragraph.spokenText)
+        assertEquals(1, paragraph.toOriginalOffset(1))
+        assertEquals(1, paragraph.toOriginalOffset(2))
+        assertEquals("sails", paragraph.spokenText.substring(paragraph.toSpokenOffset(7)))
+        for (offset in 0..paragraph.text.length) {
+            assertEquals(offset, paragraph.toOriginalOffset(paragraph.toSpokenOffset(offset)))
+        }
+        assertEquals(1 + paragraph.text.length, chapter.paragraphs[1].offset)
     }
 
     @Test

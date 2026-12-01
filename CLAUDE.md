@@ -68,7 +68,7 @@ App 的 UI 库是 **[Miuix](https://github.com/compose-miuix-ui/miuix)**（Hyper
 
 「跟随壁纸」是一个预设 id（`AppThemes.DYNAMIC`），日/夜两槽都能选；颜色由 Miuix `ThemeController`（Monet 模式、不给 keyColor）读系统调色板生成。解析统一走 `rememberResolvedScheme`（MainActivity 设窗体底色、`InkwellTheme` 铺整树共用这一个结果），别在别处直接调 `AppThemes.resolve` 而漏掉壁纸配色。
 
-Miuix 是 **0.x 实验线**，升级前先读发行说明的破坏性变更，再核对 Compose 版本。当前 Miuix 0.9.5-beta04 基于 Compose 1.13 RC，Android 侧使用同一版本线的稳定 BOM。玻璃边缘高光由 `miuix-material` 的 `GlassEdgeStrokes` 与 `Modifier.edgeStroke` 提供。
+Miuix 是 **0.x 实验线**，升级前先读发行说明的破坏性变更，再核对 Compose 版本。当前 Miuix 0.9.5-rc03 基于 Compose 1.13 RC，Android 侧使用同一版本线的稳定 BOM。玻璃边缘高光由 `miuix-material` 的 `GlassEdgeStrokes` 与 `Modifier.edgeStroke` 提供。
 
 ### 圆角 → `AppShapes`（`ui/theme/AppTheme.kt`）
 
@@ -113,7 +113,7 @@ Miuix 没有主题级 Shapes，组件按 Dp 收圆角。刻度：`extraSmall`(4)
 | 多行文本输入 | `CompactTextArea`（同文件）：同一套底色，高度 `textAreaMinHeight`，圆角 `radiusLarge`。**不要**用胶囊圆角 —— 160dp 高的框会变成两头大圆 |
 | 带 label 的整页表单输入 | `AppFormField`（同文件，Miuix `TextField` 的浮动 label；报错时描边换 error 色、`supportingText` 在框外）。意见反馈这类无 label 的整页输入走 `CompactTextArea` / `CompactTextField` |
 | 滑块 | `AppSlider`（`AppSlider.kt`，Miuix `Slider` 胶囊粗轨）：给 `label`（读屏名字）；夹在两行字之间的传 `height = Dimens.sliderCompact`。`activeColor` 只给阅读器浮层（纸色背景）用 |
-| 调色滑块（拖到哪儿就是那个颜色） | `AppColorSlider`（`AppColorSlider.kt`）：渐变轨 + 白圈里填当前色的拇指，渐变两端画在拇指走得到的两头，拇指底下就是它代表的颜色；给 `label`。只给「挑颜色」用（阅读器的自定义纸张：一行一条，行头两个字的名字）。亮度、字号这种有多少之分的量仍用 `AppSlider` —— 别再把几条颜色参数做成填强调色的 `AppSlider` 叠在一起（被指出过：三条连成一块、分不清谁是谁） |
+| 阅读配色 | 「阅读设置 → 纸色 → 调整配色」打开 `PaperColorEditor`。背景色和文字颜色共用一个对话框，各自可用调色盘、快捷色或色号输入。亮度、字号仍用 `AppSlider`。 |
 | 单选横滚 chip 条 | `ChipRow`（内部固定横滚，`contentPadding` 给首尾边距；额外动作 chip 走 `trailing`，别再手搓 `Row` + chip）；单个独立 chip 用 `AppFilterChip`。条里的项要长按删除传 `longClickActions`。Miuix 没有 chip，这两个是自画的 HyperOS 胶囊（选中 `tertiaryContainer`）。选中项跟着滚动变、不是手点出来的（协议页的节 chip）传 `bringSelectedIntoView = true`，亮到条外面会自己横滚过来。和 `SegmentedChoice` 同处一张面板时（阅读设置）传 `solidSelection = true`，选中态与分段一样实心填强调色，别让一张面板里出现两种「选中」 |
 | 几档里选一档（固定 2~5 档） | `SegmentedChoice`（`SegmentedChoice.kt`）：灰槽里浮起一块，选中段实心填强调色（不是白块 —— 白块在白卡上分不清）。选项多或会变的（字体、方案、七档间隔）仍用 `ChipRow` |
 | 从一排色块 / 图标里挑一个（主题色板、应用图标的图形与纸色） | `SwatchChoice`（`SwatchChoice.kt`）：52dp 的块 + 下面一行名字，选中描主色圈 + 右下角一枚勾 + 名字换主色加粗，没选中的描细分隔线（浅色块放白卡上才看得出边）；`cornerRadius` 给了是 squircle（图标预览），不给是圆形色板。整块一个单选目标、带名字（名字的 Text 在可点区外）。描边叠在内容**上面**一层画 —— Miuix 的 `squircleBorder` 画在内容底下（onDrawBehind），块里铺一张不透明的图就被整个盖住 |
@@ -150,7 +150,7 @@ Miuix 没有主题级 Shapes，组件按 Dp 收圆角。刻度：`extraSmall`(4)
 
 弹层一律用 Miuix 的 **`Window*`** 系列（`WindowDialog` / `WindowBottomSheet` / `WindowDropdownPopup`），**不用 `Overlay*`**：Overlay 要挂在 Miuix `Scaffold` 的弹层宿主上，而我们是 Nav3 多个 entry 各一个 Scaffold、阅读器浮层又不在 Scaffold 里；Window 系列开独立窗口，放在哪都能弹。
 
-图标：一律先找 `MiuixIcons`（`miuix-icons`，HyperOS 线条图标：Back / More / Search / Delete / Add / Close / Settings / Share / Refresh / Edit / Copy / Hide / Replace / Tune / Clear / Recent / Sort / SelectAll / Import / Update / Info …；`MiuixIcons.Basic.*` 是 Check / ArrowRight / ArrowUpDown / SearchCleanup 这几个小件）。对应关系：发现 → `SearchDevice`（指南针形）、警告 / 错误 → `Report`、成功 → `Ok`、书 / 空书架 → `Notes`、云同步 → `UploadCloud`（未配置）/ `CloudFill`（已同步）。只有 Miuix 真没有的（目前只剩 RSS）才用 `material-icons-extended` 的 **`Icons.Outlined.*`** —— 线条版才和 Miuix 一个画风，别用 `Icons.Default`（实心）。新加图标前先翻一遍 0.9.x 的图标表（文档「图标」页，或 `miuix-icons` 包里 `icon/extended` 下的类名）。多选角标用 Miuix `Checkbox`，不用一对图标拼。
+优先使用 `miuix-icons-symbol` 中的 `MiuixIcons.Symbol.*` 图标。项目的固定字重向量统一走 `AppIcons`，向量在首次使用时生成并复用。发现用 `SearchDevice`、警告和错误用 `Report`、成功用 `Ok`、书和空书架用 `Notes`、云同步用 `UploadCloud` 与 `CloudFill`。Miuix 缺少的 RSS 图标使用 `material-icons-extended` 的 `Icons.Outlined.RssFeed`。多选角标用 Miuix `Checkbox`。
 
 出现「多个页面重复相似 UI」时，抽成组件而不是复制。
 
@@ -180,7 +180,7 @@ Miuix 没有主题级 Shapes，组件按 Dp 收圆角。刻度：`extraSmall`(4)
 - **保存进度用 `NonCancellable`**：`viewModelScope.launch(NonCancellable) { saveProgress() }`，别让页面销毁把最后一次进度写丢。
 - **文件缓存原子写**：写临时文件再 `renameTo`（`File.createTempFile` 前缀 ≥ 3 字符），避免进程被杀留半截文件被当有效缓存。IO 一律切 `Dispatchers.IO`。
 - **引擎公开入口自我确权**：`core` 的 `BookSourceEngine` 公开 suspend 入口内部 `withContext(Dispatchers.IO)`，调用方在不在主线程都安全。
-- **Room 迁移**：只加列 / 新增表，带默认值，保留用户数据；破坏性迁移只在**降级**时兜底（`fallbackToDestructiveMigrationOnDowngrade`）。别删迁移链。要删列别直接写 `ALTER TABLE … DROP COLUMN`：minSdk 33，Android 13 系统的 SQLite 是 3.32，没有它（3.35 起），用 `dropColumns`（`data/db/SqliteCompat.kt`，老 SQLite 上重建表），迁移 SQL 能在 `DropColumnsTest` 那样的真 SQLite 单测里跑。用的是 **Room 3**（`androidx.room3`，KMP 重构后继线）：迁移体是 `override suspend fun migrate(connection: SQLiteConnection)`，SQL 走 `connection.execSQL`——照 2.x 的 `SupportSQLiteDatabase` 写法抄会编不过。
+- **Room 迁移**：只加列 / 新增表，带默认值，保留用户数据；破坏性迁移只在**降级**时兜底（`fallbackToDestructiveMigrationOnDowngrade`）。别删迁移链。要删列别直接写 `ALTER TABLE … DROP COLUMN`：Android 12 和 13 的系统 SQLite 都没有它（3.35 起），用 `dropColumns`（`data/db/SqliteCompat.kt`，老 SQLite 上重建表），迁移 SQL 能在 `DropColumnsTest` 那样的真 SQLite 单测里跑。用的是 **Room 3**（`androidx.room3`，KMP 重构后继线）：迁移体是 `override suspend fun migrate(connection: SQLiteConnection)`，SQL 走 `connection.execSQL`——照 2.x 的 `SupportSQLiteDatabase` 写法抄会编不过。
 - **导航**：Jetpack **Navigation 3**（`NavBackStack` + `NavDisplay`）+ Material 3 Adaptive（`adaptive-navigation3` list-detail）+ **`lifecycle-viewmodel-navigation3`**。ViewModel **只**在 `entry { }` 内用 `org.koin.compose.viewmodel.koinViewModel` 创建（经 `rememberViewModelStoreNavEntryDecorator` 绑到 NavEntry；`koin-androidx-compose` 依赖已移除 —— 它的同名 `koinViewModel` 绑 Activity 的 store，退栈不清，别再加回来）。Screen 的 `viewModel:` 参数**不给默认值**，谁在 entry 里创建谁传。前进经 `InkwellNavigator.go`（栈顶同类替换）。**大 payload 不塞路由参数**（会随返回栈进 `onSaveInstanceState`，撑爆 Binder → `TransactionTooLargeException`）—— 用进程内 holder 按 key 暂存，路由只带短字段。阅读器始终全屏，不进双栏。
 
 ---
@@ -189,7 +189,7 @@ Miuix 没有主题级 Shapes，组件按 Dp 收圆角。刻度：`extraSmall`(4)
 
 - 4 种图形（书签 / 翻页 / 叠页 / 段落）× 5 种纸色（取阅读器的纸张）= 20 个自适应图标，背景 / 前景 / 单色三层**全是矢量**，由 `tools/gen_launcher_icons.py` 生成（`--preview` 另出一张同几何的 SVG 预览）。改图形改脚本再跑，别手改生成的 XML。
 - 桌面入口是一个组合一个 `activity-alias`（Android 运行时改不了 `android:icon`），对应表在 `util/AppIcon.kt`。**alias 名一旦发布就不能改、不能删**：它写在用户桌面的快捷方式里，删掉的话换过那一款的人升级后桌面图标凭空消失。0.5.2 之前那五款的名字（`.IconClassic` 等）接着分给五个新组合；`.IconClassic` 永远是默认。表和清单对不对得上由 `AppIconManifestTest` 钉着。
-- 切换走 `setComponentEnabledSettings` 一次批量提交（minSdk 33），别改回逐个启用 / 禁用 —— 二十个组件逐个改，桌面要跟着刷十几回，顺序错了还会有一瞬间一个入口都没有。
+- Android 13 起用 `setComponentEnabledSettings` 批量切换图标。Android 12 先启用新入口，再停用其余已启用的入口，避免启动器暂时找不到应用。
 - 应用里画图标一律 `AppIconImage`（`ui/settings/AppIconSheet.kt`，背景、前景两层叠起来只露中间 72）：Compose 读不了 adaptive-icon 的 XML，别再另备一套位图预览。
 
 ## 书源规则

@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inkwell · 阅读弹出层设计</title>
+<style>
+:root{--board:#F2F3F6;--ink:#191B21;--muted:#555D69;--line:#d8d7cd;--paper:#eeecdf;--text:#3c3a2e;--accent:#75482f;--panel:#ded8c7;--serif:"Songti SC","Noto Serif CJK SC",serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--board);color:var(--ink);font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+main{max-width:1360px;margin:auto;padding:34px 52px 38px}
+header{display:flex;justify-content:space-between;align-items:end;border-bottom:1px solid var(--line);padding-bottom:21px;margin-bottom:22px;gap:16px}
+.brand{margin:0 0 7px;font-size:12px;font-weight:650;letter-spacing:.1em;color:var(--accent)}
+h1{font:700 40px/1.15 var(--serif);letter-spacing:-.025em;margin:0}
+.paper-key{display:flex;justify-content:flex-end;align-items:center;gap:7px;margin:0 0 6px;color:var(--muted);font-size:12px}.paper-key::before{content:"";width:14px;height:14px;border-radius:50%;background:var(--paper);border:1px solid var(--line)}
+header .purpose{color:var(--muted);font-size:15px;margin:0 0 3px}
+.flow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:27px}
+figure{margin:0;min-width:0}
+.step{display:flex;align-items:center;gap:9px;margin:0 0 13px;font-size:17px;line-height:24px}
+.num{font:600 11px/23px system-ui;min-width:24px;text-align:center;border:1px solid #d6c7b6;border-radius:50%;color:var(--accent)}
+.phone{height:504px;border:5px solid #282c25;border-radius:29px;overflow:hidden;position:relative;background:var(--paper);color:var(--text);box-shadow:0 9px 16px #342a191a}
+.status{height:32px;position:absolute;inset:0 0 auto;z-index:3;display:flex;align-items:center;justify-content:space-between;padding:3px 15px 0;font-size:11px;font-weight:650}
+.signals{display:flex;align-items:center;gap:4px}
+.gesture{position:absolute;z-index:4;bottom:6px;left:50%;transform:translateX(-50%);width:64px;height:3px;border-radius:4px;background:currentColor;opacity:.62}
+.ico{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
+.small{width:13px;height:13px}
+.topbar{position:absolute;z-index:2;top:32px;left:0;right:0;height:40px;background:#e4dfce;display:flex;align-items:center;gap:10px;padding:0 14px;font-size:13px;font-weight:650}
+.topbar .more{margin-left:auto}
+.page{padding:93px 20px 0;font:15px/1.88 var(--serif)}
+.page .running{margin:0 0 12px;color:#626050;font:10px/1.4 system-ui,sans-serif;letter-spacing:.06em}
+.page h3{margin:0 0 11px;font-size:21px;line-height:1.35}
+.page p{margin:0 0 12px;text-indent:2em}
+.page .running{text-indent:0}
+.seek{display:flex;align-items:center;justify-content:space-between;padding:0 8px;gap:9px}
+.track{height:3px;flex:1;border-radius:8px;background:#bdb39c;position:relative}
+.track::before{content:"";display:block;width:39%;height:100%;background:var(--accent);border-radius:8px}
+.track::after{content:"";position:absolute;left:39%;top:50%;transform:translate(-50%,-50%);width:9px;height:9px;background:var(--accent);border-radius:50%}
+.pagecount{font-size:9px;color:#645b47;text-align:center;margin:5px 0 6px}
+.actions{display:grid;grid-template-columns:repeat(4,1fr);text-align:center}
+.action{display:grid;justify-items:center;align-content:center;gap:4px;min-height:43px;font-size:9px}
+.action.active{color:var(--accent);font-weight:700;background:#f1e6d7;border-radius:9px}
+.handle{width:29px;height:3px;background:#9f9480;border-radius:4px;margin:0 auto 10px}
+.transport{display:flex;align-items:center;justify-content:center;gap:20px;margin:11px 0 9px}
+.control{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:9px;white-space:nowrap}
+.disc{border-radius:50%;width:45px;height:45px;background:var(--accent);color:#fff;display:grid;place-items:center}
+.disc .ico{width:21px;height:21px}
+.mark{background:#e7d7bf;box-shadow:-3px 0 var(--accent);padding:5px 8px;text-indent:0!important;border-radius:2px}
+figcaption{margin:14px 0 0;color:var(--muted);font-size:13px;line-height:1.6}
+.notes{margin-top:24px;padding-top:15px;border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(3,1fr);gap:26px}
+.notes h2{grid-column:1/-1;margin:0 0 -15px;font-size:15px}
+.notes p{font-size:12px;color:var(--muted);line-height:1.7;margin:0}
+.notes strong{display:block;color:var(--ink);font-size:13px;margin-bottom:3px}
+@media(max-width:1090px){main{max-width:760px;padding:28px 30px}.flow{grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}.phone{max-width:310px}.notes{gap:18px}}
+@media(max-width:540px){main{max-width:380px;padding:26px 22px}header{display:block}.paper-key{display:flex;justify-content:flex-end;align-items:center;gap:7px;margin:0 0 6px;color:var(--muted);font-size:12px}.paper-key::before{content:"";width:14px;height:14px;border-radius:50%;background:var(--paper);border:1px solid var(--line)}
+header .purpose{margin-top:8px}.flow,.notes{grid-template-columns:1fr}.phone{max-width:none}.notes h2{margin-bottom:0}}
+
+main{padding-top:32px}
+header{align-items:center;padding-bottom:20px}
+.paper-key{display:flex;justify-content:flex-end;align-items:center;gap:7px;margin:0 0 6px;color:var(--muted);font-size:12px}.paper-key::before{content:"";width:14px;height:14px;border-radius:50%;background:var(--paper);border:1px solid var(--line)}
+header .purpose{max-width:370px;line-height:1.6}
+.flow{gap:23px}
+.phone{height:516px}
+.step{font-size:16px}
+figure:not(:last-child) .step::after{content:'→';margin-left:auto;font-weight:400;color:#827c6c}
+.rail{position:absolute;inset:auto 0 0;padding:13px 9px 18px;background:#e4dfce}
+.rail .actions{grid-template-columns:repeat(4,1fr)}
+.anchor{position:absolute;z-index:4;right:7px;top:37px;width:31px;height:30px;display:grid;place-items:center;border-radius:8px;background:#f2e6d4;color:var(--accent)}
+.dropdown{position:absolute;z-index:5;right:7px;top:68px;width:172px;padding:4px 8px;background:#f7f2e7;border:1px solid #ddd4c3;border-radius:12px;box-shadow:0 7px 16px #31251b28}
+.menurow{display:flex;align-items:center;gap:9px;min-height:39px;padding:3px 5px;font-size:11px;font-weight:650}
+.menurow+.menurow{border-top:1px solid #ded5c4}
+.menurow:first-child{color:var(--accent)}
+.menurow .ico{flex:none;width:16px;height:16px}
+.menurow .subline{display:block;margin-top:2px;color:#625a4c;font-size:9px;font-weight:400}
+.reading .page{padding-top:60px}
+.panel{position:absolute;inset:auto 0 0;z-index:2;height:228px;border-radius:19px 19px 0 0;padding:8px 13px 18px;background:#ded8c7;border-top:1px solid #c9bea9}
+.panel .handle{margin-bottom:2px}
+.panel-head{height:35px;display:grid;grid-template-columns:37px 1fr 37px;align-items:center;text-align:center;font-size:14px;font-weight:700}
+.panel-head .edge{display:grid;min-height:33px;place-items:center;color:var(--accent)}
+.panel-meta{margin:2px 0 0;text-align:center;color:#625a4c;font-size:10px}
+.panel-meta b{display:block;margin:0 0 3px;color:var(--text);font-size:13px}
+.panel .transport{margin:8px 0;gap:16px}
+.panel .control{min-width:43px;min-height:39px;justify-content:center}
+.panel .disc{width:49px;height:49px}
+.panel-footer{border-top:1px solid #c5bba6;display:flex;justify-content:space-between;align-items:center;min-height:39px;color:var(--accent);font-size:11px;font-weight:650}
+.panel-footer span{display:flex;align-items:center;gap:4px}
+.panel-footer .finish{color:#5c4e41}
+.settings-list{margin-top:3px;border-radius:10px;background:var(--paper);padding:0 9px}
+.settings-row{min-height:39px;display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:11px;font-weight:650}
+.settings-row+.settings-row{border-top:1px solid #d9d2c1}
+.settings-row span:last-child{display:flex;align-items:center;gap:1px;color:var(--accent);white-space:nowrap;font-weight:550}
+.setting-hint{margin:8px 4px 0;font-size:9px;line-height:1.5;color:#625a4c}
+.mini-player{position:absolute;inset:auto 9px 22px;min-height:53px;border:1px solid #c9bea9;background:#e3dac8;border-radius:11px;display:flex;align-items:center;gap:7px;padding:3px 7px 3px 9px;color:var(--accent);box-shadow:0 4px 8px #43321e17}
+.mini-player .mini-info{flex:1;font-size:10px;color:#655745;line-height:1.5}
+.mini-player .mini-info strong{display:block;color:var(--text);font-size:11px}
+.mini-player .disc{width:36px;height:36px;flex:none}
+.mini-player .disc .ico{width:17px;height:17px}
+.collapsed .page{padding-top:62px;padding-bottom:82px;max-height:100%;overflow:hidden}
+.collapsed .page p:last-child{display:none}
+.notes{gap:20px}
+.notes h2{margin-bottom:-9px}
+@media(max-width:540px){figure .step::after{display:none}.notes h2{margin:0}}
+
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div><p class="brand">Inkwell 墨水</p><h1>阅读弹出层设计</h1></div>
+  <div><p class="paper-key">象牙</p><p class="purpose">右上角「⋯」收纳阅读操作。朗读用底部面板控制，收起后保留一条播放器。</p></div>
+</header>
+<section class="flow" aria-label="阅读弹出层四个状态" id="flow"></section>
+<section class="notes" aria-label="弹出层布局与交互规则">
+  <h2>布局与交互规则</h2>
+  <p><strong>右上角菜单</strong>本地书和网络书都显示「⋯」。自动翻页开启后改为「停止自动翻页」。只有网络书显示「重新获取本章」。</p>
+  <p><strong>底部面板</strong>沿用阅读纸色，正文保持原亮度。朗读控制和播放设置同高切换。目录可随内容展开，阅读设置继续保留正文预览。</p>
+  <p><strong>返回与收起</strong>播放设置返回朗读控制；再次返回或下滑收起为播放器。点播放器标题展开，点暂停键暂停。结束朗读才关闭播放器并回到听到的段落。</p>
+</section>
+</main>
+<script>
+const icons = {
+  back:'<path d="m14 6-6 6 6 6"/>', next:'<path d="m10 6 6 6-6 6"/>',
+  book:'<path d="M4 5h16M4 12h16M4 19h16"/>',
+  source:'<path d="M4 8h15l-4-4m5 12H5l4 4"/>',
+  headphones:'<path d="M4 14v-2a8 8 0 0 1 16 0v2v3a2 2 0 0 1-2 2h-2v-6h4M4 13h4v6H6a2 2 0 0 1-2-2z"/>',
+  tune:'<path d="M4 7h16M4 17h16M9 4v6m6 4v6"/>',
+  more:'<path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="3"/>',
+  moon:'<path d="M20 15a8 8 0 0 1-11-11 8.5 8.5 0 1 0 11 11Z"/>',
+  pause:'<path d="M9 5v14m6-14v14" stroke-width="3"/>',
+  prevPart:'<path d="M6 5v14m12-14L9 12l9 7z"/>',
+  nextPart:'<path d="M18 5v14M6 5l9 7-9 7z"/>',
+  stop:'<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  cell:'<path d="M3 20h18V4z" fill="currentColor" stroke="none"/>',
+  wifi:'<path d="M3 8a14 14 0 0 1 18 0M6 12a9.5 9.5 0 0 1 12 0m-9 4a5 5 0 0 1 6 0m-3 4h.01" stroke-width="2"/>',
+  battery:'<rect x="3" y="6" width="16" height="12" rx="2"/><path d="M21 10v4M6 9h10v6H6z" fill="currentColor"/>',
+  lock:'<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 1 1 8 0v4"/>',
+  check:'<path d="m5 12 4 4L19 6"/>'
+};
+icons.play = '<path d="m9 5 11 7-11 7z" fill="currentColor" stroke="none"/>';
+icons.refresh = '<path d="M20 7v5h-5m4.5-.5a8 8 0 1 0-1 5.5"/>';
+icons.expand = '<path d="m6 15 6-6 6 6"/>';
+const icon = (name, small = false) => '<svg class="ico' + (small ? ' small' : '') + '" viewBox="0 0 24 24" aria-hidden="true">'+icons[name]+'</svg>';
+const status = (time = '') => '<div class="status">'+(time ? '<span>'+time+'</span>' : '')+'<div class="signals">'+icon('wifi',true)+icon('cell',true)+icon('battery',true)+'</div></div>';
+const gesture = '<div class="gesture"></div>';
+const topbar = '<div class="topbar">'+icon('back')+'潮汐来信<span class="more">'+icon('more')+'</span></div>';
+const paragraphs = [
+  '临近傍晚，潮水退到旧栈桥以外。林初沿着海堤往北走，手里攥着那封没写日期的信。',
+  '灯塔第一次亮起时，海雾刚越过屋顶。她停下来听了一会儿，听见潮水从石阶下面退走。',
+  '码头那头还有一盏灯。卖鱼的人收起空篮子，隔着街喊她早点回家。',
+  '她把信折好，沿着石阶往下走。离开小镇以前，她还有一件事要做。'
+];
+function page(active = false, end = false) {
+  const text = paragraphs.map((p, i) => '<p'+(active && i===1 ? ' class="mark"' : '')+'>'+p+'</p>').join('');
+  return '<article class="page">'+(end ? '<p class="running">潮汐来信</p>' : '')+'<h3>第十二章　雾里的灯</h3>'+text+'</article>';
+}
+
+const action = (name, text, selected = false) =>
+  '<div class="action' + (selected ? ' active' : '') + '">' + icon(name) + text + '</div>';
+
+const rail = '<div class="rail"><div class="seek">'+icon('back',true)+'<div class="track"></div>'+icon('next',true)+'</div><div class="pagecount">3 / 8 页</div><div class="actions">'+
+  action('book','目录')+action('source','换源')+action('headphones','朗读',true)+action('tune','设置')+'</div></div>';
+
+const dropdown = '<div class="anchor">'+icon('more')+'</div><div class="dropdown">'+
+  '<div class="menurow">'+icon('play')+'自动翻页</div>'+
+  '<div class="menurow">'+icon('refresh')+'<div>重新获取本章<span class="subline">仅网络书显示</span></div></div></div>';
+
+const panel = (header, content) =>
+  '<section class="panel"><div class="handle"></div>'+header+content+'</section>';
+
+const panelHeader = (title, left, right) =>
+  '<div class="panel-head">'+left+'<span>'+title+'</span>'+right+'</div>';
+
+const edge = (glyph, label) => glyph
+  ? '<span class="edge" role="img" aria-label="'+label+'">'+icon(glyph)+'</span>' : '<span></span>';
+
+const transport = '<div class="transport"><div class="control">'+icon('prevPart')+'上一段</div><div class="disc" role="img" aria-label="暂停朗读">'+icon('pause')+'</div><div class="control">'+icon('nextPart')+'下一段</div></div>';
+const playingPanel = panel(
+  panelHeader('朗读',edge(),edge('expand','收起朗读面板').replace('class="edge"','class="edge" style="transform:rotate(180deg)"')),
+  '<p class="panel-meta"><b>第十二章　雾里的灯</b>正在朗读 · 第 4 / 11 段</p>'+transport+
+  '<div class="panel-footer"><span>'+icon('tune',true)+'播放设置'+icon('next',true)+'</span><span class="finish">'+icon('stop',true)+'结束朗读</span></div>'
+);
+
+const settingsRow = (label, value) =>
+  '<div class="settings-row"><span>'+label+'</span><span>'+value+icon('next',true)+'</span></div>';
+
+const settingsPanel = panel(
+  panelHeader('播放设置',edge('back','返回朗读控制'),edge()),
+  '<div class="settings-list">'+settingsRow('播放倍速','1.0×')+settingsRow('朗读音色','离线中文')+
+  settingsRow('定时停止','关闭')+'</div><p class="setting-hint">调整时继续朗读。音色和倍速从下一段生效。</p>'
+);
+
+const mini = '<div class="mini-player">'+icon('headphones')+
+  '<div class="mini-info"><strong>正在朗读</strong>第十二章 · 第 4 段</div>'+icon('expand',true)+
+  '<div class="disc" role="img" aria-label="暂停朗读">'+icon('pause')+'</div></div>';
+
+const screens = [
+  ['右上角「更多」','原来的自动翻页入口移到这里。底栏留出一个位置给「朗读」。','',status('20:42')+topbar+page()+rail+dropdown+gesture],
+  ['展开朗读控制','打开就能暂停或跳段。倍速、音色和定时从底部的「播放设置」进入。','reading',status('20:42')+page(true)+playingPanel+gesture],
+  ['在面板内切换设置','点左上角返回控制页。面板高度保持一致，正文位置保持稳定。','reading',status('20:42')+page(true)+settingsPanel+gesture],
+  ['收起后留在正文','最小播放器保留暂停和展开入口。正文底部让出空间，避免末行被遮挡。','collapsed',status('20:42')+page(true,true)+mini+gesture]
+];
+document.getElementById('flow').innerHTML = screens.map(([title, description, css, content], index) =>
+  '<figure><h2 class="step"><span class="num">0'+(index+1)+'</span>'+title+'</h2><div class="phone '+css+'">'+content+
+  '</div><figcaption>'+description+'</figcaption></figure>'
+).join('');
+</script>
+</body>
+</html>

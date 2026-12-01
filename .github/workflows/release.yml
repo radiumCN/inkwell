@@ -95,15 +95,21 @@ jobs:
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease
+        run: ./gradlew :app:assembleRelease :translation-engine:assembleRelease
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk inkwell-${{ github.ref_name }}.apk
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk inkwell-${{ github.ref_name }}.apk
+          # 内容仍是 Android 签名 APK；独立后缀让旧客户端与中转服务器只选到主 APK。
+          cp translation-engine/build/outputs/apk/release/translation-engine-release.apk inkwell-translation-engine-${{ github.ref_name }}.apk.bin
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          files: inkwell-${{ github.ref_name }}.apk
+          files: |
+            inkwell-${{ github.ref_name }}.apk
+            inkwell-translation-engine-${{ github.ref_name }}.apk.bin
+          fail_on_unmatched_files: true
           # 正文只用 tag 注解本身。generate_release_notes 关掉：它会追加一段
           # 「What's Changed + **Full Changelog** 链接」，在应用内纯文本弹窗里就是一堆噪声。
           body: ${{ steps.tag_notes.outputs.body }}

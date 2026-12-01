@@ -1,0 +1,77 @@
+{
+  "source": {
+    "bookSourceUrl": "https://all-html.example.test/#fixture",
+    "bookSourceName": "完整正文与链接捕获",
+    "searchUrl": "/find?q={{key}}",
+    "ruleSearch": {
+      "bookList": "class.book",
+      "name": "class.bookLink@text",
+      "bookUrl": "class.bookLink@href",
+      "coverUrl": "class.cover@href##^/thumb/([a-z]+)\\.png$##/cover/$1.jpg"
+    },
+    "ruleBookInfo": {
+      "intro": "class.ann@title##^简介\\>",
+      "tocUrl": "class.toc@href##^/read/(\\d+)$##/toc/$1"
+    },
+    "ruleToc": {"chapterList": "class.chapter", "chapterName": "text", "chapterUrl": "href"},
+    "ruleContent": {
+      "content": "class.prose@all##删前\\s*<script[^>]*\\>[\\s\\S]*?</script>\\s*删后##保留",
+      "nextContentUrl": "class.next@href"
+    }
+  },
+  "expected": {
+    "format": "inkwell.book-source",
+    "schemaVersion": 1,
+    "id": "legado.11eb917614004da0172c3b8dc1308bc3bcef06fe60e9173e6a7fb4902964e74d",
+    "name": "完整正文与链接捕获",
+    "revision": 1,
+    "baseUrl": "https://all-html.example.test/",
+    "legacyUserAgent": true,
+    "search": {
+      "request": {"url": "/find", "query": {"q": "{{keyword}}"}},
+      "list": {"css": ".book"},
+      "fields": {
+        "title": {"css": ".bookLink"},
+        "url": {"css": ".bookLink", "attr": "href"},
+        "coverUrl": {
+          "css": ".cover", "attr": "href", "legacyAttr": true,
+          "replace": [{"pattern": "^/thumb/([a-z]+)\\.png$", "replacement": "/cover/$1.jpg"}]
+        }
+      }
+    },
+    "detail": {
+      "fields": {
+        "intro": {"css": ".ann", "attr": "title", "join": true, "replace": [{"pattern": "^简介\\>"}]},
+        "tocUrl": {
+          "css": ".toc", "attr": "href", "legacyAttr": true,
+          "replace": [{"pattern": "^/read/(\\d+)$", "replacement": "/toc/$1"}]
+        }
+      }
+    },
+    "toc": {
+      "list": {"css": ".chapter"},
+      "fields": {"title": {"css": ":scope"}, "url": {"css": ":scope", "attr": "href"}}
+    },
+    "content": {
+      "body": {
+        "css": ".prose", "read": "htmlAll",
+        "replace": [{"pattern": "删前\\s*<script[^>]*\\>[\\s\\S]*?</script>\\s*删后", "replacement": "保留"}]
+      },
+      "next": {"css": ".next", "attr": "href"}
+    }
+  },
+  "pages": {
+    "/find": "<div class='book'><a class='bookLink' href='/book'>样书甲</a><a class='cover' href='/thumb/fox.png'>封面</a></div><div class='book'><a class='bookLink' href='/book/2'>样书乙</a><a class='cover' href='  /thumb/cat.png  '>封面</a></div>",
+    "/book": "<span class='ann' title='简介&gt;甲'></span><span class='ann' title='简介&gt;甲'></span><span class='ann' title='简介&gt;乙'></span><a class='toc' href='/read/15'>章节目录</a>",
+    "/toc/15": "<a class='chapter' href='/blank'>第一章</a>",
+    "/blank": "<a class='next' href='/fragment'>下一页</a>",
+    "/fragment": "<p class='prose'>删前<script type='application/json'>{\"label\":\"广告\"}</script>删后</p><p class='prose'>丙。</p>"
+  },
+  "fallback": [
+    {"ruleContent": {}},
+    {"ruleContent": {"content": "class.prose@all##\\（"}},
+    {"ruleContent": {"content": "class.prose@html||@js:result"}},
+    {"ruleBookInfo": {"tocUrl": "class.toc@href##^/read/(\\d+)$##/toc/$2"}},
+    {"ruleBookInfo": {"tocUrl": "class.toc@href##^/read/(\\d+)$##/toc/$1,{'webView':true}"}}
+  ]
+}

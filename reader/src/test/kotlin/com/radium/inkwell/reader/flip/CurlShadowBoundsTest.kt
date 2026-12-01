@@ -2,6 +2,7 @@ package com.radium.inkwell.reader.flip
 
 import kotlin.math.hypot
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CurlShadowBoundsTest {
@@ -22,5 +23,13 @@ class CurlShadowBoundsTest {
     @Test
     fun `竖直卷曲时仍使用原来的阴影边界`() {
         assertEquals((height + diagonal).toInt(), curlShadowBottom(width, height, 500f, height, -180f, diagonal))
+    }
+
+    @Test
+    fun `斜卷越过左边缘时逐步解除触点修正`() {
+        val foldStartX = -200f
+        assertEquals(0f, curlCorrectedTouchX(width, 0f, foldStartX))
+        assertTrue(curlCorrectedTouchX(width, 0.5f, foldStartX) < 1f)
+        assertTrue(curlCorrectedTouchX(width, width / 4f, foldStartX) > width / 4f)
     }
 }

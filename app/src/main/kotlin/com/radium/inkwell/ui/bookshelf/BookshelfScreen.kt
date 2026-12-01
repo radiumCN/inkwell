@@ -7,6 +7,7 @@ import com.radium.inkwell.data.repo.isLocalOriginal
 import androidx.compose.ui.semantics.stateDescription
 import org.koin.compose.koinInject
 import com.radium.inkwell.update.UpdateNotifier
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.BadgeDot
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.groupPosition
@@ -31,7 +32,6 @@ import androidx.compose.ui.unit.Dp
 import com.radium.inkwell.ui.components.FloatingGlassBar
 import com.radium.inkwell.ui.theme.AppThemes
 import top.yukonga.miuix.kmp.basic.VerticalDivider
-import top.yukonga.miuix.kmp.icon.extended.Unlock
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -123,23 +123,12 @@ import top.yukonga.miuix.kmp.basic.Badge
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Add
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.Delete
-import top.yukonga.miuix.kmp.icon.extended.Hide
-import top.yukonga.miuix.kmp.icon.extended.Folder
-import top.yukonga.miuix.kmp.icon.extended.Search
-import top.yukonga.miuix.kmp.icon.extended.Settings
-import top.yukonga.miuix.kmp.icon.extended.Show
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.icon.extended.SearchDevice
-import top.yukonga.miuix.kmp.icon.extended.Notes
 import com.radium.inkwell.ui.components.sinkOnPress
 /**
  * 把封面在窗口里的位置换算成整屏的比例坐标，作为进书放大动画的原点 ——
@@ -577,13 +566,13 @@ fun BookshelfScreen(
                     actions = {
                         // 网格/列表改在「设置 → 外观 → 书架显示」—— 顶栏留给搜索/发现/导入，少一个占位
                         AppIconButton(onClick = onOpenSearch) {
-                            Icon(MiuixIcons.Search, contentDescription = "搜索")
+                            Icon(AppIcons.Search, contentDescription = "搜索")
                         }
                         // 发现入口可在设置里关掉 —— 不看发现页的人，那个图标只是碍事
                         if (exploreEnabled) {
                             AppIconButton(onClick = onOpenExplore) {
                                 // Miuix 图标里没有罗盘，用 Material 的线条版，与 Miuix 的线条图标一个笔触
-                                Icon(MiuixIcons.SearchDevice, contentDescription = "发现")
+                                Icon(AppIcons.SearchDevice, contentDescription = "发现")
                             }
                         }
                         // 订阅紧跟发现：搜索 · 发现 · 订阅是「去看东西」，导入、设置是「管东西」。
@@ -607,7 +596,7 @@ fun BookshelfScreen(
                                         size = Dimens.buttonSpinner,
                                     )
                                 } else {
-                                    Icon(MiuixIcons.Add, contentDescription = "导入本地书")
+                                    Icon(AppIcons.Add, contentDescription = "导入本地书")
                                 }
                             }
                             importMenu(ImportMenuAnchor.TOOLBAR)
@@ -630,7 +619,7 @@ fun BookshelfScreen(
                             // 描一圈卡片色，把点和齿轮的齿隔开。读屏念「设置，有新版本」：名字保持「设置」不变
                             // （Baseline Profile 生成器、启动基准都按 desc「设置」找这个按钮），「有新版本」走状态描述
                             Box {
-                                Icon(MiuixIcons.Settings, contentDescription = "设置")
+                                Icon(AppIcons.Settings, contentDescription = "设置")
                                 if (updateBadge.dot) {
                                     BadgeDot(
                                         Modifier
@@ -664,20 +653,20 @@ fun BookshelfScreen(
                 visible = selectionMode,
                 actions = buildList {
                     if (canCreateSeries) {
-                        add(BatchAction(MiuixIcons.Notes, "合订", onClick = { showSeriesEditor = true }))
+                        add(BatchAction(AppIcons.Notes, "合订", onClick = { showSeriesEditor = true }))
                     }
                     add(
-                        BatchAction(MiuixIcons.Folder, "分组", onClick = {
+                        BatchAction(AppIcons.Folder, "分组", onClick = {
                             groupInput = ""
                             showGroupAssign = true
                         }),
                     )
                     // 隐藏相关只在隐藏区露面 —— 平时这里出现「隐藏」等于把功能写在脸上
                     if (showHidden) {
-                        add(BatchAction(MiuixIcons.Hide, "隐藏", onClick = { viewModel.setHiddenSelected(true) }))
-                        add(BatchAction(MiuixIcons.Show, "取消隐藏", onClick = { viewModel.setHiddenSelected(false) }))
+                        add(BatchAction(AppIcons.Hide, "隐藏", onClick = { viewModel.setHiddenSelected(true) }))
+                        add(BatchAction(AppIcons.Show, "取消隐藏", onClick = { viewModel.setHiddenSelected(false) }))
                     }
-                    add(BatchAction(MiuixIcons.Delete, "移出书架", onClick = { confirmBatchDelete = true }))
+                    add(BatchAction(AppIcons.Delete, "移出书架", onClick = { confirmBatchDelete = true }))
                 },
                 onHeightChange = { batchBarHeight = it },
             )
@@ -701,7 +690,7 @@ fun BookshelfScreen(
             }
         } else if (!showShelf) {
             EmptyState(
-                icon = MiuixIcons.Notes,
+                icon = AppIcons.Notes,
                 title = "书架空空如也",
                 hint = "导入本地 txt / EPUB / MOBI，或用来源搜索书籍",
                 actionLabel = "导入本地书",
@@ -776,7 +765,7 @@ fun BookshelfScreen(
                     // 当前分组下没有可见的书（未分组也算一个分组）。筛选条留在上面，空态只占内容区。
                     // 隐藏区未展开时被藏起来的书也不算「有」，提示文案里同样一个字不提隐藏。
                     books.isEmpty() -> EmptyState(
-                        icon = MiuixIcons.Notes,
+                        icon = AppIcons.Notes,
                         title = "这个分组还没有书",
                         hint = "长按书封「设置分组」可以把书移进来，或在上方切换分组",
                         modifier = Modifier.padding(top = topInset, bottom = bottomInset),
@@ -1165,7 +1154,7 @@ private fun BookShelfListLeading(
     ) {
         BookCover(
             title = book.title,
-            coverModel = book.coverPath,
+            coverModel = book.displayCoverPath,
             // 多选时勾没勾只看行尾的勾选框（HyperOS 编辑模式），书封不再另描一圈强调色
             modifier = Modifier
                 .fillMaxSize()
@@ -1179,7 +1168,7 @@ private fun BookShelfListLeading(
         CoverProgressOverlay(book.readingProgress(), coverShape)
         if (book.hidden) {
             Icon(
-                MiuixIcons.Hide,
+                AppIcons.Hide,
                 contentDescription = "已隐藏",
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -1256,7 +1245,7 @@ private fun BookCard(
         ) {
             BookCover(
                 title = book.title,
-                coverModel = book.coverPath,
+                coverModel = book.displayCoverPath,
                 modifier = Modifier
                     .fillMaxSize()
                     .onPlaced { cover.coordinates = it },
@@ -1280,7 +1269,7 @@ private fun BookCard(
             // 「显示隐藏的书」开着时，得看得出哪些是隐藏的 —— 否则分不清，会重复隐藏
             if (book.hidden) {
                 Icon(
-                    MiuixIcons.Hide,
+                    AppIcons.Hide,
                     contentDescription = "已隐藏",
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -1375,7 +1364,7 @@ private fun HiddenCapsule(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                MiuixIcons.Unlock,
+                AppIcons.Unlock,
                 contentDescription = null,
                 tint = scheme.onSurface,
                 modifier = Modifier.size(Dimens.iconSm),
@@ -1428,7 +1417,7 @@ private fun HiddenCapsule(
                 )
             }
             AppIconButton(onClick = onCollapse) {
-                Icon(MiuixIcons.Close, contentDescription = "收起隐藏区")
+                Icon(AppIcons.Close, contentDescription = "收起隐藏区")
             }
         }
     }
