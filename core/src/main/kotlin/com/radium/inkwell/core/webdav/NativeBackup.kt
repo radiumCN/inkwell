@@ -109,7 +109,7 @@ object NativeBackupCodec {
                 }
                 NativeBookSourceV1.parse(definition)
             } catch (e: IllegalArgumentException) {
-                throw IllegalArgumentException("原生备份书源「${source.name}」无效：${e.message}", e)
+                throw IllegalArgumentException("原生备份中的来源「${source.name}」无效：${e.message}", e)
             }
         }
         require(payload.ruleHistory.all { (id, history) ->
@@ -138,7 +138,7 @@ enum class NativeConflictChoice { LOCAL, REMOTE }
 data class NativeResolution(val choice: NativeConflictChoice, val token: String)
 
 class NativeBackupConflict(val sourceNames: List<String>, val token: String) :
-    IOException("原生书源在两端都有修改：${sourceNames.joinToString("、")}。请选择保留本机或远端规则。")
+    IOException("原生来源在两端都有修改：${sourceNames.joinToString("、")}。请选择保留本机或远端规则。")
 
 object NativeBackupMerge {
     fun merge(
@@ -204,7 +204,7 @@ object NativeBackupMerge {
         val a = nativeRule(chosen)
         val b = nativeRule(other)
         val revision = maxOf(revision(a), revision(b))
-        require(revision < Long.MAX_VALUE) { "书源修订号超过可合并范围" }
+        require(revision < Long.MAX_VALUE) { "来源修订号超过可合并范围" }
         return chosen.copy(json = JsonObject(a + ("revision" to JsonPrimitive(revision + 1))).toString())
     }
 

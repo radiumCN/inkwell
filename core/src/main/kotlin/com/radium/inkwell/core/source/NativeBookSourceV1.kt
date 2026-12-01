@@ -22,10 +22,10 @@ class NativeBookSourceV1 internal constructor(internal val definition: JsonObjec
 
     internal companion object {
         fun parse(definition: JsonObject): NativeBookSourceV1 {
-            require(definition["format"] == JsonPrimitive(NATIVE_SOURCE_FORMAT)) { "不支持的书源格式: format" }
+            require(definition["format"] == JsonPrimitive(NATIVE_SOURCE_FORMAT)) { "不支持的来源格式: format" }
             val version = definition["schemaVersion"] as? JsonPrimitive
             require(version != null && !version.isString && version.content.toDoubleOrNull() == 1.0) {
-                "不支持的原生书源版本: schemaVersion"
+                "不支持的原生来源版本: schemaVersion"
             }
             val stages = listOf("search", "detail", "toc", "content").mapNotNull { definition[it] as? JsonObject }
             val categories = (definition["discover"] as? JsonObject)?.get("categories") as? JsonArray
@@ -63,8 +63,8 @@ internal data class NativeDefinition(
     val content: NativeContent,
 ) {
     fun validate() {
-        require(id.isNotBlank() && id == id.trim() && id.none { it.isISOControl() || it == '|' }) { "原生书源 ID 无效: id" }
-        require(name.isNotBlank()) { "书源名为空: name" }
+        require(id.isNotBlank() && id == id.trim() && id.none { it.isISOControl() || it == '|' }) { "原生来源 ID 无效: id" }
+        require(name.isNotBlank()) { "来源名称为空: name" }
         require(revision > 0) { "修订号须大于零: revision" }
         val base = baseUrl.toHttpUrlOrNull()
         require(base != null && baseUrl.endsWith('/') && base.query == null && base.fragment == null &&
@@ -77,7 +77,7 @@ internal data class NativeDefinition(
                     it.scheme == base.scheme && it.host == base.host && it.port == base.port &&
                         it.username.isEmpty() && it.password.isEmpty() && it.query == null && it.fragment == null
                 } == true)
-        }) { "书源请求头无效" }
+        }) { "来源请求头无效" }
         search?.let {
             it.request.validate("search.request")
             require(it.mode == "request" || it.mode == "catalog") { "搜索模式无效: search.mode" }

@@ -23,8 +23,6 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Back
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.foundation.clickable
@@ -128,7 +126,7 @@ fun AppIconButton(
  *
  * 二十来个页面从前一字不差地重复「IconButton + ArrowBack + contentDescription 返回」，
  * 抄漏一处就少一个读屏名字。收成一个组件后，无障碍名称和 RTL 镜像只有一个地方能写错。
- * 图标用 Miuix 的 [MiuixIcons.Back]（HyperOS 那条细线箭头），它不会自动镜像，RTL 下这里自己翻。
+ * 图标用 Miuix 的 [AppIcons.Back]（HyperOS 那条细线箭头），它不会自动镜像，RTL 下这里自己翻。
  * 在顶栏里是一枚玻璃圆（见 [AppIconButton]）；面板二级页标题行（`SheetPageHeader`）里的还是光秃秃的箭头
  */
 @Composable
@@ -136,7 +134,7 @@ fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     AppIconButton(onClick = onClick, modifier = modifier) {
         Icon(
-            MiuixIcons.Back,
+            AppIcons.Back,
             contentDescription = "返回",
             modifier = if (rtl) Modifier.graphicsLayer { scaleX = -1f } else Modifier,
         )

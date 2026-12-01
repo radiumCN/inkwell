@@ -18,3 +18,7 @@
 
 - 用 `YYYY-MM-功能名.png` 命名，保存在 `docs/design/`。以两倍像素密度导出。参考图为 `2720 × 2048`。
 - 按原尺寸检查小字、边距、截断和遮挡，再缩小预览，确认场景名称和主要区别仍可辨认。
+
+## 历史方案
+
+- 书架每行本数与自定义纸张调色的[设计稿](2026-11-shelf-columns-and-custom-paper.html)和[导出图](2026-11-shelf-columns-and-custom-paper.png)保留了早期方案。现行阅读配色由 [PaperColorEditor](../../app/src/main/kotlin/com/radium/inkwell/ui/reader/PaperColorEditor.kt) 和 [PaperPalette](../../app/src/main/kotlin/com/radium/inkwell/ui/reader/PaperPalette.kt) 实现。

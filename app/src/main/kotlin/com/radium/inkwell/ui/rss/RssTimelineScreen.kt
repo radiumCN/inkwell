@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.AppScaffold
@@ -49,8 +50,6 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Tune
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.time.LocalDate
 
@@ -79,7 +78,7 @@ fun RssTimelineScreen(
                 containerColor = pageColor,
                 actions = {
                     AppIconButton(onClick = onOpenSources) {
-                        Icon(MiuixIcons.Tune, contentDescription = "订阅源")
+                        Icon(AppIcons.Tune, contentDescription = "订阅源")
                     }
                 },
                 // 来源 chip、分类 chip 钉在栏底下：文章从它们下面滚过去，一起被毛玻璃盖住

@@ -93,7 +93,11 @@ data class BookEntity(
     /** 同步进度仍待本地定位。空串表示同步记录未附带章节 URL。 */
     val nativeChapterUrl: String? = null,
     val nativeTextHash: String? = null,
-)
+    /** 用户选择并保存的本机封面。和从原文件或来源自动获取的封面分开。 */
+    val customCoverPath: String? = null,
+) {
+    val displayCoverPath: String? get() = customCoverPath ?: coverPath
+}
 
 /** 阅读统计的轻量书目；不读取文件路径、封面、简介与阅读进度。 */
 data class StatsBook(val id: String, val title: String, val author: String, val hidden: Boolean)

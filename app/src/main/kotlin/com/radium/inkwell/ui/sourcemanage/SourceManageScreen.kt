@@ -41,6 +41,7 @@ import com.radium.inkwell.data.db.entity.BookSourceListItem
 import com.radium.inkwell.data.db.entity.CheckStatus
 import com.radium.inkwell.data.repo.BookSourceRepository
 import com.radium.inkwell.data.repo.BookSourceRepository.SearchKind
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppDropdownMenu
 import com.radium.inkwell.ui.components.AppIconButton
@@ -80,16 +81,6 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Add
-import top.yukonga.miuix.kmp.icon.extended.Blocklist
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.Delete
-import top.yukonga.miuix.kmp.icon.extended.Import
-import top.yukonga.miuix.kmp.icon.extended.Ok
-import top.yukonga.miuix.kmp.icon.extended.Search
-import top.yukonga.miuix.kmp.icon.extended.Sort
-import top.yukonga.miuix.kmp.icon.extended.Tasks
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -183,12 +174,12 @@ fun SourceManageScreen(
                 actions = {
                     if (sources.isNotEmpty() && checkProgress == null) {
                         AppIconButton(onClick = { showCheckOptions = true }) {
-                            Icon(MiuixIcons.Tasks, contentDescription = "校验来源")
+                            Icon(AppIcons.Tasks, contentDescription = "校验来源")
                         }
                     }
                     Box {
                         AppIconButton(onClick = { showSortPicker = true }) {
-                            Icon(MiuixIcons.Sort, contentDescription = "排序")
+                            Icon(AppIcons.Sort, contentDescription = "排序")
                         }
                         AppDropdownMenu(
                             expanded = showSortPicker,
@@ -207,7 +198,7 @@ fun SourceManageScreen(
                     }
                     Box {
                         AppIconButton(onClick = { showImportMenu = true }) {
-                            Icon(MiuixIcons.Add, contentDescription = "添加来源")
+                            Icon(AppIcons.Add, contentDescription = "添加来源")
                         }
                         AppDropdownMenu(
                             expanded = showImportMenu,
@@ -244,15 +235,15 @@ fun SourceManageScreen(
             BatchActionBar(
                 visible = selectionMode,
                 actions = listOf(
-                    BatchAction(MiuixIcons.Ok, "启用", onClick = { viewModel.setEnabledSelected(true) }),
-                    BatchAction(MiuixIcons.Blocklist, "禁用", onClick = { viewModel.setEnabledSelected(false) }),
+                    BatchAction(AppIcons.Ok, "启用", onClick = { viewModel.setEnabledSelected(true) }),
+                    BatchAction(AppIcons.Blocklist, "禁用", onClick = { viewModel.setEnabledSelected(false) }),
                     BatchAction(
-                        MiuixIcons.Tasks,
+                        AppIcons.Tasks,
                         "校验",
                         onClick = { showCheckOptions = true },
                         enabled = checkProgress == null,
                     ),
-                    BatchAction(MiuixIcons.Delete, "删除", onClick = { confirmBatchDelete = true }, destructive = true),
+                    BatchAction(AppIcons.Delete, "删除", onClick = { confirmBatchDelete = true }, destructive = true),
                 ),
                 more = listOf(
                     AppMenuItem("置顶", onClick = viewModel::moveToTop),
@@ -274,7 +265,7 @@ fun SourceManageScreen(
             LoadingState(Modifier.padding(padding), label = "正在导入来源…")
         } else if (sources.isEmpty()) {
             EmptyState(
-                icon = MiuixIcons.Import,
+                icon = AppIcons.Import,
                 title = "还没有来源",
                 hint = "支持导入 Inkwell 与 Legado（阅读）格式的来源；" +
                     "没有现成来源的网站，可以点右上角「＋」按书的网址新建",
@@ -294,7 +285,7 @@ fun SourceManageScreen(
             val narrowed = query.isNotBlank() || filter != SourceFilter.ALL || groupFilter != null
             if (visible.isEmpty() && narrowed) {
                 EmptyState(
-                    icon = MiuixIcons.Search,
+                    icon = AppIcons.Search,
                     title = "没有符合条件的来源",
                     hint = "换个关键词，或放宽筛选条件",
                     actionLabel = "清除筛选",
@@ -794,7 +785,7 @@ private fun CheckStatusLine(source: BookSourceListItem, state: RowCheck, searchl
         horizontalArrangement = Arrangement.spacedBy(Dimens.gapXS),
     ) {
         if (!ok) {
-            Icon(MiuixIcons.Close, contentDescription = null, Modifier.size(Dimens.iconSm), tint = color)
+            Icon(AppIcons.Close, contentDescription = null, Modifier.size(Dimens.iconSm), tint = color)
         }
         Text(
             if (ok) {

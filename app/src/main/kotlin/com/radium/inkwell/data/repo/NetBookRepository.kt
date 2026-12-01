@@ -161,6 +161,7 @@ class NetBookRepository(
                     title = title,
                     author = author,
                     coverPath = detail.coverUrl ?: fallback?.coverUrl,
+                    customCoverPath = existing?.customCoverPath?.takeUnless { existing.deleted },
                     intro = (detail.intro ?: fallback?.intro)?.htmlToPlainText(),
                     sourceId = sourceId,
                     bookUrl = bookUrl,

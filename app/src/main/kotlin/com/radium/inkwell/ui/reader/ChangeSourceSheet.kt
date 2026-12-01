@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.Dp
 import com.radium.inkwell.core.source.SearchResult
 import com.radium.inkwell.core.util.ChapterOrdinal
 import com.radium.inkwell.data.repo.TitleMatch
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppBottomSheet
 import com.radium.inkwell.ui.components.AppFilterChip
 import com.radium.inkwell.ui.components.AppIconButton
@@ -46,9 +47,6 @@ import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Refresh
-import top.yukonga.miuix.kmp.icon.extended.Search
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -86,7 +84,7 @@ fun ChangeSourceSheet(
         endAction = {
             // 会话内复用上次结果；书源有增删 / 站点恢复时用这个主动重搜。搜索中、换源中点了没意义，变灰
             AppIconButton(onClick = onRefresh, enabled = !searching && !changing) {
-                Icon(MiuixIcons.Refresh, contentDescription = "重新搜索")
+                Icon(AppIcons.Refresh, contentDescription = "重新搜索")
             }
         },
     ) {
@@ -319,7 +317,7 @@ private fun NoCandidates(
     when {
         // 作者对不上的放前面：结果其实有，只是被开关挡着 —— 「显示」一下比「重新搜索」近得多
         hidden > 0 -> EmptyState(
-            icon = MiuixIcons.Search,
+            icon = AppIcons.Search,
             title = "没有作者一致的来源",
             hint = "另有 $hidden 个来源找到了同名的书，但作者对不上。不少来源的作者字段是空的，或者带了前缀",
             actionLabel = "显示这 $hidden 个",
@@ -328,7 +326,7 @@ private fun NoCandidates(
         )
         // 中途关掉再开：半截且一个都没命中，别说成「都没有」
         total > 0 && done < total -> EmptyState(
-            icon = MiuixIcons.Search,
+            icon = AppIcons.Search,
             title = "上次没搜完",
             hint = "查了 $done / $total 个来源，还没找到这本书",
             actionLabel = "重新搜索",
@@ -336,13 +334,13 @@ private fun NoCandidates(
             modifier = modifier,
         )
         total == 0 -> EmptyState(
-            icon = MiuixIcons.Search,
+            icon = AppIcons.Search,
             title = "没有其他启用的来源",
             hint = "在来源管理里导入或启用来源后再来换",
             modifier = modifier,
         )
         else -> EmptyState(
-            icon = MiuixIcons.Search,
+            icon = AppIcons.Search,
             title = "没有找到这本书",
             hint = "其他 $total 个来源都没有找到这本书",
             actionLabel = "重新搜索",

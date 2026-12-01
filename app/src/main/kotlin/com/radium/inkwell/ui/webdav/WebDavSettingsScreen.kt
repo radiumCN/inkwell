@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.webdav
 
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.SectionHeader
@@ -79,11 +80,6 @@ import top.yukonga.miuix.kmp.basic.Icon
 import com.radium.inkwell.ui.components.AppScaffold
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.Check
-import top.yukonga.miuix.kmp.icon.extended.Copy
-import top.yukonga.miuix.kmp.icon.extended.Hide
-import top.yukonga.miuix.kmp.icon.extended.Show
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -159,10 +155,10 @@ fun WebDavSettingsScreen(onBack: () -> Unit, viewModel: WebDavViewModel) {
             } else {
                 CustomSection(state, viewModel)
             }
-            SectionHeader("原生书源")
+            SectionHeader("原生来源")
             SettingGroup {
                 SwitchRow(
-                    title = "同步原生书源、书架和进度",
+                    title = "同步原生来源、书架和进度",
                     checked = state.nativeSync,
                     onCheckedChange = viewModel::setNativeSync,
                     enabled = !state.busy,
@@ -601,7 +597,7 @@ private fun SecretField(
         trailingIcon = {
             AppIconButton(onClick = { visible = !visible }) {
                 Icon(
-                    if (visible) MiuixIcons.Hide else MiuixIcons.Show,
+                    if (visible) AppIcons.Hide else AppIcons.Show,
                     contentDescription = if (visible) "隐藏密码" else "显示密码",
                 )
             }
@@ -713,7 +709,7 @@ private fun CopyRow(
                     if (canReveal) {
                         // 点的是整块（上面的 clickable），图标只是个提示
                         Icon(
-                            if (revealed) MiuixIcons.Hide else MiuixIcons.Show,
+                            if (revealed) AppIcons.Hide else AppIcons.Show,
                             contentDescription = null,
                             tint = scheme.onSurfaceVariantSummary,
                             modifier = Modifier.size(Dimens.iconSm),
@@ -724,7 +720,7 @@ private fun CopyRow(
         }
         AppIconButton(onClick = { onCopy(value) }, enabled = value.isNotBlank()) {
             Icon(
-                if (copied) MiuixIcons.Basic.Check else MiuixIcons.Copy,
+                if (copied) AppIcons.Ok else AppIcons.Copy,
                 contentDescription = if (copied) "已复制$label" else "复制$label",
                 tint = if (copied) scheme.primary else scheme.onSurface,
             )

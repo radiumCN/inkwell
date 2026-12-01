@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import com.radium.inkwell.reader.api.ReaderTheme
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppSurface
 import com.radium.inkwell.ui.components.AppTextButton
@@ -34,8 +35,6 @@ import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppThemes
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.Check
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -100,17 +99,18 @@ private fun PaperColorDialog(
         textColor == null -> PaperColorTarget.Text
         else -> null
     }
-    val lowContrast = ratio < ReaderTheme.MIN_SMALL_TEXT_CONTRAST
+    val contrast = paperTextContrast(ratio)
+    val canApply = invalidTarget == null && contrast != PaperTextContrast.Unreadable
     val choices = if (target == PaperColorTarget.Background) backgroundColorChoices else textColorChoices
 
     AppAlertDialog(
         onDismissRequest = onDismiss,
         title = "阅读配色",
         confirmText = "应用",
-        confirmEnabled = backgroundColor != null && textColor != null,
+        confirmEnabled = canApply,
         closeOnConfirm = true,
         onConfirm = {
-            if (backgroundColor != null && textColor != null) onApply(backgroundColor, textColor)
+            if (canApply) onApply(background, text)
         },
     ) {
         SegmentedChoice(
@@ -164,10 +164,11 @@ private fun PaperColorDialog(
                 Text(
                     when {
                         invalidTarget != null -> "${invalidTarget.label}需 6 位色号"
-                        lowContrast -> "文字对比度较低"
+                        contrast == PaperTextContrast.Unreadable -> "文字对比度须达 4.5:1"
+                        contrast == PaperTextContrast.Low -> "文字对比度较低"
                         else -> "对比度 %.1f:1".format(ratio)
                     },
-                    color = if (invalidTarget != null || lowContrast) AppThemes.readableOn(MiuixTheme.colorScheme.error, Color(background))
+                    color = if (invalidTarget != null || contrast != PaperTextContrast.Good) AppThemes.readableOn(MiuixTheme.colorScheme.error, Color(background))
                         else Color(text),
                     style = MiuixTheme.textStyles.footnote1,
                     maxLines = 1,
@@ -209,7 +210,7 @@ private fun PaperQuickColors(choices: List<List<Pair<String, Long>>>, color: Lon
                             contentAlignment = Alignment.Center,
                         ) {
                             if (selected) Icon(
-                                MiuixIcons.Basic.Check, null,
+                                AppIcons.Ok, null,
                                 Modifier.size(Dimens.iconSm),
                                 tint = AppThemes.readableOn(Color.Black, fill),
                             )
@@ -220,6 +221,14 @@ private fun PaperQuickColors(choices: List<List<Pair<String, Long>>>, color: Lon
             }
         }
     }
+}
+
+internal enum class PaperTextContrast { Unreadable, Low, Good }
+
+internal fun paperTextContrast(ratio: Double): PaperTextContrast = when {
+    ratio < ReaderTheme.MIN_SMALL_TEXT_CONTRAST -> PaperTextContrast.Unreadable
+    ratio < 7.0 -> PaperTextContrast.Low
+    else -> PaperTextContrast.Good
 }
 
 internal fun parsePaperColor(input: String): Long? {

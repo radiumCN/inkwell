@@ -8,19 +8,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
@@ -29,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -43,6 +37,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.data.prefs.AppPrefs
+import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppSlider
 import com.radium.inkwell.ui.components.AppSurface
 import com.radium.inkwell.ui.components.AppTopBar
@@ -52,10 +47,12 @@ import com.radium.inkwell.ui.components.SectionHeader
 import com.radium.inkwell.ui.components.SegmentedChoice
 import com.radium.inkwell.ui.components.SettingBlock
 import com.radium.inkwell.ui.components.SettingGroup
+import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.rememberAppTopBarScroll
 import com.radium.inkwell.ui.components.settingsCardColor
 import com.radium.inkwell.ui.components.settingsPageColor
+import com.radium.inkwell.ui.components.supportsGlassEffects
 import com.radium.inkwell.ui.components.topBarScroll
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppThemes
@@ -87,19 +84,29 @@ fun ThemeSettingsScreen(onBack: () -> Unit) {
 
     val pageColor = settingsPageColor()
     val topBarScroll = rememberAppTopBarScroll()
-    // 实色顶栏和滚动内容按顺序放置，首帧测量前就完成组合。
-    Column(Modifier.fillMaxSize().background(pageColor).topBarScroll(topBarScroll)) {
-        AppTopBar("主题外观", topBarScroll, onBack = onBack, containerColor = pageColor)
+    var blurBars by remember { mutableStateOf(false) }
+    if (supportsGlassEffects()) {
+        LaunchedEffect(Unit) {
+            // 先画出实色顶栏和内容，下一帧再开始录制玻璃取样图层。
+            repeat(2) { withFrameNanos { } }
+            blurBars = true
+        }
+    }
+    AppScaffold(
+        modifier = Modifier.topBarScroll(topBarScroll),
+        topBar = { AppTopBar("主题外观", topBarScroll, onBack = onBack, containerColor = pageColor) },
+        containerColor = pageColor,
+        blurBars = blurBars,
+    ) { padding ->
         Column(
             Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .fillMaxSize()
+                .padding(padding.horizontalOnly())
                 .pageScroll()
                 .verticalScroll(rememberScrollState(), overscrollEffect = null)
                 .padding(
-                    top = Dimens.gapS,
-                    bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + Dimens.gapXXL,
+                    top = padding.calculateTopPadding() + Dimens.gapS,
+                    bottom = padding.calculateBottomPadding() + Dimens.gapXXL,
                 ),
         ) {
             SectionHeader("模式")

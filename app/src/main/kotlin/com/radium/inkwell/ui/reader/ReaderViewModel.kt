@@ -644,7 +644,7 @@ class ReaderViewModel(
                 settings = initialSettingsForBook(),
                 bookTitle = b.title,
                 bookAuthor = b.author,
-                coverPath = b.coverPath,
+                coverPath = b.displayCoverPath,
                 inShelf = b.inShelf && !b.deleted,
             )
             var chapters = chapterDao.getByBook(bookId)
@@ -716,7 +716,7 @@ class ReaderViewModel(
                     position = ReadPosition(position.chapterIndex.coerceIn(0, src.chapterCount - 1), 0)
                     progressHeld = true
                 }
-                if (progressHeld) messageBus.emit("原生书源正文或目录已变化，已保留同步位置")
+                if (progressHeld) messageBus.emit("原生来源的正文或目录已变化，已保留同步位置")
             }
             if (position.chapterIndex !in 0 until src.chapterCount) {
                 position = ReadPosition(position.chapterIndex.coerceIn(0, src.chapterCount - 1), 0)
@@ -728,7 +728,7 @@ class ReaderViewModel(
                 settings = initialSettingsForBook(),
                 bookTitle = b.title,
                 bookAuthor = b.author,
-                coverPath = b.coverPath,
+                coverPath = b.displayCoverPath,
                 chapterCount = src.chapterCount,
                 chapterIndex = position.chapterIndex,
                 toc = (src as? LocalReaderBookSource)?.toc?.takeIf { it.isNotEmpty() }

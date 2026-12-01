@@ -3,12 +3,17 @@ package com.radium.inkwell.ui.detail
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.radium.inkwell.core.source.BookSourceEngine
 import com.radium.inkwell.data.db.dao.ChapterDao
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.db.entity.ChapterEntity
 import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.data.repo.BookSourceRepository
+import com.radium.inkwell.data.repo.AutoSourceSwitcher
+import com.radium.inkwell.data.repo.CoverCandidate
+import com.radium.inkwell.data.repo.TitleMatch
+import com.radium.inkwell.data.repo.searchBookCovers
 import com.radium.inkwell.data.repo.NetBookRepository
 import com.radium.inkwell.data.repo.OfflineDownload
 import com.radium.inkwell.data.repo.OfflineDownloader
@@ -16,6 +21,7 @@ import com.radium.inkwell.data.repo.OfflineRange
 import com.radium.inkwell.data.repo.LocalSeriesVolume
 import com.radium.inkwell.ui.components.MessageBus
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +34,7 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.launch
 
@@ -46,6 +53,21 @@ data class BookDetailUiState(
     val missingLocalFile: Boolean = false,
 )
 
+internal data class CoverEditorState(
+    val query: String,
+    val results: List<CoverCandidate> = emptyList(),
+    val selected: CoverCandidate? = null,
+    val searching: Boolean = false,
+    val searched: Boolean = false,
+    val sourcesDone: Int = 0,
+    val sourceCount: Int = 0,
+    val saving: Boolean = false,
+    val saved: Boolean = false,
+    val error: String? = null,
+) {
+    val busy: Boolean get() = saving || saved
+}
+
 /**
  * 书籍详情。
  *
@@ -60,6 +82,7 @@ class BookDetailViewModel(
     private val sourceRepo: BookSourceRepository,
     private val chapterDao: ChapterDao,
     private val downloader: OfflineDownloader,
+    private val engine: BookSourceEngine,
 ) : ViewModel() {
 
     private val refreshing = MutableStateFlow(false)
@@ -95,6 +118,87 @@ class BookDetailViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookDetailUiState())
 
     val messages = MessageBus()
+
+    private val _coverEditor = MutableStateFlow<CoverEditorState?>(null)
+    internal val coverEditor = _coverEditor.asStateFlow()
+    private var coverSearch: Job? = null
+    private var coverSearchGeneration = 0
+
+    fun openCoverEditor() {
+        val book = state.value.book?.takeUnless { it.deleted } ?: return
+        if (_coverEditor.value == null) _coverEditor.value = CoverEditorState(query = book.title)
+    }
+
+    fun closeCoverEditor() {
+        val editor = _coverEditor.value ?: return
+        if (editor.saving) return
+        stopCoverSearch()
+        _coverEditor.value = null
+        if (editor.saved) messages.emit("封面已保存")
+    }
+
+    fun setCoverQuery(query: String) = _coverEditor.update {
+        if (it == null || it.searching || it.busy) it else CoverEditorState(query)
+    }
+
+    fun searchCovers() {
+        val book = state.value.book ?: return
+        val editor = _coverEditor.value ?: return
+        val keyword = editor.query.trim()
+        if (keyword.isEmpty() || editor.searching || editor.busy) return
+        val author = book.author.takeIf { TitleMatch.normalize(book.title) == TitleMatch.normalize(keyword) }.orEmpty()
+        val generation = ++coverSearchGeneration
+        _coverEditor.value = CoverEditorState(query = keyword, searching = true, searched = true)
+        coverSearch = viewModelScope.launch {
+            try {
+                val sources = AutoSourceSwitcher.rank(sourceRepo.getEnabledForSwitch(), book.sourceId)
+                _coverEditor.update { it?.copy(sourceCount = sources.size) }
+                searchBookCovers(engine, sources, keyword, author) { candidates ->
+                    _coverEditor.update { current ->
+                        current?.copy(
+                            results = if (candidates.isEmpty()) current.results else (current.results + candidates).distinctBy { it.url },
+                            sourcesDone = current.sourcesDone + 1,
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _coverEditor.update { it?.copy(error = "暂时无法搜索封面，请重试") }
+            } finally {
+                if (generation == coverSearchGeneration) _coverEditor.update { it?.copy(searching = false) }
+            }
+        }
+    }
+
+    fun stopCoverSearch() {
+        coverSearchGeneration++
+        coverSearch?.cancel()
+        coverSearch = null
+        _coverEditor.update { it?.copy(searching = false) }
+    }
+
+    internal fun selectCover(candidate: CoverCandidate) = _coverEditor.update {
+        if (it == null || it.busy) it else it.copy(selected = candidate, error = null)
+    }
+
+    fun saveCover() {
+        val editor = _coverEditor.value ?: return
+        val candidate = editor.selected ?: return
+        if (editor.busy) return
+        stopCoverSearch()
+        _coverEditor.update { it?.copy(saving = true, error = null) }
+        viewModelScope.launch {
+            try {
+                bookRepo.saveSourceCover(bookId, candidate.url)
+                _coverEditor.update { it?.copy(saving = false, saved = true) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _coverEditor.update { it?.copy(saving = false, error = "无法保存这张封面，请重试或选择其他封面") }
+            }
+        }
+    }
 
     /** 当前缓存任务或上次留下的可续跑范围。 */
     val download: StateFlow<OfflineDownload?> = downloader.downloads

@@ -474,7 +474,7 @@ class WebDavViewModel(
                 }
                 repo.importNativeBackup(bytes, resolution)
                 pendingNativeImport = null
-                messages.emit("原生书源、书架和阅读进度已合并")
+                messages.emit("原生来源、书架和阅读进度已合并")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NativeBackupConflict) {

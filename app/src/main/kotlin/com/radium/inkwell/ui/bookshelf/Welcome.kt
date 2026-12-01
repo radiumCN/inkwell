@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.SettingGroup
@@ -26,8 +27,6 @@ import com.radium.inkwell.ui.components.pageScroll
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.icon.extended.Notes
-import top.yukonga.miuix.kmp.icon.MiuixIcons
 
 /**
  * 第一次打开、书架还是空的时候，代替「书架空空如也」出现的欢迎页。
@@ -67,7 +66,7 @@ internal fun WelcomeState(
             verticalArrangement = Arrangement.spacedBy(Dimens.gapS),
         ) {
             Icon(
-                MiuixIcons.Notes,
+                AppIcons.Notes,
                 contentDescription = null,
                 modifier = Modifier.size(Dimens.iconXL),
                 tint = MiuixTheme.colorScheme.primary,

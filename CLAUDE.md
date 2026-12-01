@@ -68,7 +68,7 @@ App 的 UI 库是 **[Miuix](https://github.com/compose-miuix-ui/miuix)**（Hyper
 
 「跟随壁纸」是一个预设 id（`AppThemes.DYNAMIC`），日/夜两槽都能选；颜色由 Miuix `ThemeController`（Monet 模式、不给 keyColor）读系统调色板生成。解析统一走 `rememberResolvedScheme`（MainActivity 设窗体底色、`InkwellTheme` 铺整树共用这一个结果），别在别处直接调 `AppThemes.resolve` 而漏掉壁纸配色。
 
-Miuix 是 **0.x 实验线**，升级前先读发行说明的破坏性变更，再核对 Compose 版本。当前 Miuix 0.9.5-rc02 基于 Compose 1.13 RC，Android 侧使用同一版本线的稳定 BOM。玻璃边缘高光由 `miuix-material` 的 `GlassEdgeStrokes` 与 `Modifier.edgeStroke` 提供。
+Miuix 是 **0.x 实验线**，升级前先读发行说明的破坏性变更，再核对 Compose 版本。当前 Miuix 0.9.5-rc03 基于 Compose 1.13 RC，Android 侧使用同一版本线的稳定 BOM。玻璃边缘高光由 `miuix-material` 的 `GlassEdgeStrokes` 与 `Modifier.edgeStroke` 提供。
 
 ### 圆角 → `AppShapes`（`ui/theme/AppTheme.kt`）
 
@@ -150,7 +150,7 @@ Miuix 没有主题级 Shapes，组件按 Dp 收圆角。刻度：`extraSmall`(4)
 
 弹层一律用 Miuix 的 **`Window*`** 系列（`WindowDialog` / `WindowBottomSheet` / `WindowDropdownPopup`），**不用 `Overlay*`**：Overlay 要挂在 Miuix `Scaffold` 的弹层宿主上，而我们是 Nav3 多个 entry 各一个 Scaffold、阅读器浮层又不在 Scaffold 里；Window 系列开独立窗口，放在哪都能弹。
 
-图标：一律先找 `MiuixIcons`（`miuix-icons`，HyperOS 线条图标：Back / More / Search / Delete / Add / Close / Settings / Share / Refresh / Edit / Copy / Hide / Replace / Tune / Clear / Recent / Sort / SelectAll / Import / Update / Info …；`MiuixIcons.Basic.*` 是 Check / ArrowRight / ArrowUpDown / SearchCleanup 这几个小件）。对应关系：发现 → `SearchDevice`（指南针形）、警告 / 错误 → `Report`、成功 → `Ok`、书 / 空书架 → `Notes`、云同步 → `UploadCloud`（未配置）/ `CloudFill`（已同步）。只有 Miuix 真没有的（目前只剩 RSS）才用 `material-icons-extended` 的 **`Icons.Outlined.*`** —— 线条版才和 Miuix 一个画风，别用 `Icons.Default`（实心）。新加图标前先翻一遍 0.9.x 的图标表（文档「图标」页，或 `miuix-icons` 包里 `icon/extended` 下的类名）。多选角标用 Miuix `Checkbox`，不用一对图标拼。
+优先使用 `miuix-icons-symbol` 中的 `MiuixIcons.Symbol.*` 图标。项目的固定字重向量统一走 `AppIcons`，向量在首次使用时生成并复用。发现用 `SearchDevice`、警告和错误用 `Report`、成功用 `Ok`、书和空书架用 `Notes`、云同步用 `UploadCloud` 与 `CloudFill`。Miuix 缺少的 RSS 图标使用 `material-icons-extended` 的 `Icons.Outlined.RssFeed`。多选角标用 Miuix `Checkbox`。
 
 出现「多个页面重复相似 UI」时，抽成组件而不是复制。
 

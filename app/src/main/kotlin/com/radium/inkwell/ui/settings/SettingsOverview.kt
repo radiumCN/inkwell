@@ -14,11 +14,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowRight
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import com.radium.inkwell.data.prefs.WebDavConfig
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.PrimaryButton
 import com.radium.inkwell.ui.components.formatRelativeTime
@@ -31,9 +30,6 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.squircle.squircleSurface
-import top.yukonga.miuix.kmp.icon.extended.UploadCloud
-import top.yukonga.miuix.kmp.icon.extended.Report
-import top.yukonga.miuix.kmp.icon.extended.CloudFill
 
 /**
  * 设置主页顶上的概览：今天读了多久、同步得怎么样，外加一个「立即同步」。
@@ -101,9 +97,9 @@ internal fun SettingsOverviewCard(
         ) {
             Icon(
                 when {
-                    !configured -> MiuixIcons.UploadCloud
-                    failed -> MiuixIcons.Report
-                    else -> MiuixIcons.CloudFill
+                    !configured -> AppIcons.UploadCloud
+                    failed -> AppIcons.Report
+                    else -> AppIcons.CloudFill
                 },
                 contentDescription = null,
                 tint = content,
@@ -146,7 +142,7 @@ internal fun SettingsOverviewCard(
 private fun OverviewChevron(tint: Color) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Icon(
-        MiuixIcons.Basic.ArrowRight,
+        AppIcons.ArrowRight,
         contentDescription = null,
         tint = tint,
         modifier = Modifier.graphicsLayer { scaleX = if (rtl) -1f else 1f },

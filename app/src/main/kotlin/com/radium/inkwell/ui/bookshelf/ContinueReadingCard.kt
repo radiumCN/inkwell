@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.BookCover
 import com.radium.inkwell.ui.components.CoverGlassCard
 import com.radium.inkwell.ui.components.Dimens
@@ -51,8 +52,6 @@ import com.radium.inkwell.ui.components.compactWhitespace
 import com.radium.inkwell.ui.components.formatRelativeTime
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Hide
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import androidx.compose.foundation.LocalIndication
@@ -95,15 +94,15 @@ internal fun ContinueReadingCard(
         ?.let { "最新：$it" }
     // 按下时整张玻璃卡朝按住的那个角倾一下（见 tiltOnPress）：反馈挂在卡片外层，点击在里面那行，共用这一个源
     val press = remember { MutableInteractionSource() }
-    var artwork by remember(book.id, book.coverPath) { mutableStateOf<Painter?>(null) }
-    val coverStarted = remember(book.id, book.coverPath) { SystemClock.elapsedRealtime() }
+    var artwork by remember(book.id, book.displayCoverPath) { mutableStateOf<Painter?>(null) }
+    val coverStarted = remember(book.id, book.displayCoverPath) { SystemClock.elapsedRealtime() }
     CoverGlassCard(
         coverTitle = book.title,
-        coverModel = book.coverPath,
+        coverModel = book.displayCoverPath,
         modifier = modifier.fillMaxWidth().tiltOnPress(press),
         tiltHighlight = true,
         coverBackdrop = {
-            key(book.id, book.coverPath) {
+            key(book.id, book.displayCoverPath) {
                 val alpha by animateFloatAsState(
                     if (artwork == null) 0f else 1f,
                     AppTheme.motionScheme.defaultEffectsSpec(), label = "shelfCoverBackdrop",
@@ -133,7 +132,7 @@ internal fun ContinueReadingCard(
             Box(Modifier.size(Dimens.coverDetailWidth, Dimens.coverDetailHeight)) {
                 BookCover(
                     title = book.title,
-                    coverModel = book.coverPath,
+                    coverModel = book.displayCoverPath,
                     modifier = Modifier
                         .matchParentSize()
                         .onPlaced { cover.coordinates = it },
@@ -153,7 +152,7 @@ internal fun ContinueReadingCard(
                 // 与网格书卡同一套标记：隐藏区展开时看得出它是藏着的，追更后看得出有几章新的
                 if (book.hidden) {
                     Icon(
-                        MiuixIcons.Hide,
+                        AppIcons.Hide,
                         contentDescription = "已隐藏",
                         modifier = Modifier
                             .align(Alignment.TopStart)

@@ -308,7 +308,7 @@ class BookSourceRepository(
     suspend fun addCreated(rule: BookSourceRule): BookSourceRule {
         if (rule.nativeRevision != null) {
             val report = upsertRules(listOf(rule))
-            check(report.added == 1) { "原生书源保存失败" }
+            check(report.added == 1) { "原生来源保存失败" }
             return rule
         }
         val site = rule.bookSourceUrl.substringBefore('#')

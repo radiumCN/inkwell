@@ -143,7 +143,7 @@ class WebDavRepository(
                         throw e
                     }
                     if (config != null || !syncNative(target, resolution, recreateMissing)) legacy
-                    else "$legacy · 原生书源已同步"
+                    else "$legacy · 原生来源已同步"
                 }
             }
             outcome = if (message == UP_TO_DATE) "up_to_date" else "ok"
@@ -333,6 +333,7 @@ class WebDavRepository(
             source.id.takeIf { sources[it]?.let { old -> old.json != source.json } == true }
         }
         val invalidate = linkedSetOf<String>()
+        val deletedCovers = mutableListOf<String>()
         val applied = db.withWriteTransaction {
             val now = buildNativeBackup(null, includeAnchors = false)
             if (now.sources != before.sources || now.books.map { it.book } != before.books.map { it.book }) {
@@ -367,12 +368,14 @@ class WebDavRepository(
                     existing.readAt == book.readAt && existing.readChapterIndex == book.readChapterIndex &&
                     existing.readCharOffset == book.readCharOffset
                 if (existing != null && !sameBinding) invalidate += book.id
+                if (book.deleted) existing?.customCoverPath?.let(deletedCovers::add)
                 // The directory address is derived locally for an existing binding. A later sync must not
                 // restore an obsolete remote address while refresh is pending or after it has succeeded.
                 val tocUrl = if (sameBinding) existing.tocUrl else book.tocUrl
                 val updated = (existing ?: BookEntity(id = book.id, type = BookType.NET, title = book.title,
                     addedAt = book.addedAt, updatedAt = book.updatedAt)).copy(
                     title = book.title, author = book.author, intro = book.intro, coverPath = book.coverUrl,
+                    customCoverPath = existing?.customCoverPath.takeUnless { book.deleted },
                     sourceId = book.sourceId, bookUrl = book.bookUrl, tocUrl = tocUrl,
                     totalChapters = book.totalChapters, readChapterIndex = book.readChapterIndex,
                     readCharOffset = book.readCharOffset, readAt = book.readAt, addedAt = book.addedAt,
@@ -390,7 +393,10 @@ class WebDavRepository(
             invalidate.forEach { chapterDao.deleteByBook(it) }
             true
         }
-        if (applied) invalidate.forEach { cache.clear(it) }
+        if (applied) {
+            invalidate.forEach { cache.clear(it) }
+            deletedCovers.forEach { bookRepo.deleteCustomCover(it) }
+        }
         return applied
     }
 
@@ -443,7 +449,7 @@ class WebDavRepository(
                         JsonPrimitive("inkwell.book-source")
                 }.getOrNull() == true
         } && remote.books.none { it.sourceId?.startsWith(NATIVE_SOURCE_ID_PREFIX) == true }) {
-            "旧备份包含原生书源"
+            "旧备份包含原生来源"
         }
     }
 
@@ -718,6 +724,7 @@ internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
         // 只补空，不覆盖：本地书这一列是有效的本机文件路径，
         // 而远端对本地书永远给 null —— 拿 null 盖上去等于把封面弄丢。
         coverPath = existing.coverPath ?: remoteCover(b),
+        customCoverPath = existing.customCoverPath.takeUnless { meta.deleted },
         localFileHash = existing.localFileHash ?: b.localFileHash?.takeIf { existing.type != BookType.NET },
         totalChapters = when {
             sameSource -> maxOf(existing.totalChapters, b.totalChapters)

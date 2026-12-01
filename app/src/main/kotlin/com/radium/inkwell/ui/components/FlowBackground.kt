@@ -1,11 +1,7 @@
 package com.radium.inkwell.ui.components
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
@@ -18,18 +14,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.luminance
+import com.radium.inkwell.ui.theme.AppTheme
 
 /** 关于页用普通径向渐变绘制柔光，避免首次打开时编译专用背景着色器。 */
 @Composable
 internal fun FlowBackground(baseColor: Color, modifier: Modifier = Modifier) {
-    val motion = if (animationsEnabled()) {
+    val spec = AppTheme.motionScheme.flowBackgroundSpec
+    val motion = if (spec != null) {
         rememberInfiniteTransition(label = "aboutBackground").animateFloat(
             initialValue = -1f,
             targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 7_500, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
+            animationSpec = spec,
             label = "aboutGlowOffset",
         )
     } else {

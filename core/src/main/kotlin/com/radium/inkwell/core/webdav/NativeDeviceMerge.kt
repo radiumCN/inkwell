@@ -34,7 +34,7 @@ internal fun mergeNativeDevices(
         }
         val active = candidates.distinctBy { it.hash }.filter { it.hash !in ancestors }
             .sortedWith(compareByDescending<NativeRuleHead> { it.revision }.thenBy { it.hash })
-        require(active.isNotEmpty()) { "原生书源规则历史无效" }
+        require(active.isNotEmpty()) { "原生来源规则历史无效" }
         val head = active.first()
         val chosen = if (active.size == 1) head.source else {
             val personal = current ?: head

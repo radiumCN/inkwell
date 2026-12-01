@@ -1,8 +1,14 @@
 package com.radium.inkwell.data.repo
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.room3.withWriteTransaction
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.toBitmap
 import com.radium.inkwell.core.model.BookHandle
 import com.radium.inkwell.core.model.BookParserRegistry
 import com.radium.inkwell.core.util.htmlToPlainText
@@ -59,6 +65,38 @@ class BookRepository(
 
     /** 单本书的实时流。详情页追更后封面/章数/简介会变，订阅它 UI 才跟得上。 */
     fun observeBook(id: String): Flow<BookEntity?> = bookDao.observeById(id)
+
+    suspend fun saveSourceCover(bookId: String, coverUrl: String) = withContext(Dispatchers.IO) {
+        val url = coverHttpUrl(coverUrl) ?: error("封面地址无效")
+        val request = ImageRequest.Builder(context)
+            .data(url)
+            .size(1024)
+            .allowHardware(false)
+            .build()
+        val image = (SingletonImageLoader.get(context).execute(request) as? SuccessResult)?.image
+            ?: error("无法读取这张封面，请选择其他封面")
+        val file = File.createTempFile("custom-cover-", ".png", coversDir())
+        var saved = false
+        try {
+            file.outputStream().buffered().use {
+                check(image.toBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)) { "无法保存封面图片" }
+            }
+            localImportMutex.withLock {
+                withContext(NonCancellable) {
+                    val previous = db.withWriteTransaction {
+                        val fresh = bookDao.getById(bookId)?.takeUnless { it.deleted } ?: error("书籍已删除")
+                        bookDao.update(fresh.copy(customCoverPath = file.absolutePath))
+                        fresh.customCoverPath
+                    }
+                    saved = true
+                    deleteCustomCover(previous)
+                }
+            }
+        } finally {
+            if (!saved) file.delete()
+        }
+        Unit
+    }
 
     /**
      * 书架上与该「书名+作者」匹配的书 id。网络书按 (sourceId,bookUrl) 存，但同一本书跨书源
@@ -421,7 +459,7 @@ class BookRepository(
         if (clearFiles) {
             ids.distinct().forEach { id ->
                 val book = bookDao.getById(id)?.takeIf { it.removedFromShelf && !it.inShelf } ?: return@forEach
-                if (book.type == BookType.NET) cache.clear(id) else deleteLocalFiles(book)
+                if (book.type == BookType.NET) cache.clear(id) else deleteLocalFiles(book, keepCustomCover = true)
                 db.withWriteTransaction {
                     chapterDao.markAllUncached(id)
                     if (book.type != BookType.NET) {
@@ -482,7 +520,7 @@ class BookRepository(
         if (plan.isEmpty()) return@withContext 0
         // 先确认留下的那份还在：它若已经被删了，这一组一本都别动，否则整组就没了
         val live = plan.filter { (keepId, _) -> bookDao.getById(keepId)?.let { !it.deleted && it.inShelf } == true }
-        live.forEach { (_, remove) -> remove.forEach(::deleteLocalFiles) }
+        live.forEach { (_, remove) -> remove.forEach { deleteLocalFiles(it) } }
         val now = System.currentTimeMillis()
         var removed = 0
         db.withWriteTransaction {
@@ -532,7 +570,7 @@ class BookRepository(
      * 路径经 [deleteOwnedFile] 限定在对应的私有目录内：同步来的书行里，路径与 id
      * 都出自备份文件，不能拿来直接删（见那里的说明）。只做文件 IO，调用方负责在 IO 线程、事务之外调。
      */
-    fun deleteLocalFiles(book: BookEntity) {
+    fun deleteLocalFiles(book: BookEntity, keepCustomCover: Boolean = false) {
         // 解析缓存（txt 的解码正文 + 章节表）按书文件路径记，先于书文件本身清掉
         if (book.type == BookType.LOCAL_SERIES) {
             seriesFiles.delete(book.localPath)
@@ -541,8 +579,11 @@ class BookRepository(
             deleteOwnedFile(book.localPath, booksDir())
         }
         deleteOwnedFile(book.coverPath, coversDir())
+        if (!keepCustomCover) deleteCustomCover(book.customCoverPath)
         cache.clear(book.id)
     }
+
+    internal fun deleteCustomCover(path: String?) = deleteOwnedFile(path, coversDir())
 
     suspend fun setGroup(id: String, group: String) {
         bookDao.setGroup(id, group, System.currentTimeMillis())

@@ -482,7 +482,7 @@ private fun nativeUrl(base: HttpUrl, value: String): String? {
 }
 
 private fun requireNativeUrl(base: String, value: String): String =
-    nativeUrl(base, value) ?: throw SourceException("原生书源网址不受支持")
+    nativeUrl(base, value) ?: throw SourceException("原生来源网址不受支持")
 
 private fun encodeForm(value: String, charset: Charset): String {
     if (!charset.newEncoder().canEncode(value)) throw SourceException("参数无法用 ${charset.name()} 编码")

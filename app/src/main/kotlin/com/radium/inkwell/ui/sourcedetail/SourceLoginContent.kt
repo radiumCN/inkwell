@@ -35,6 +35,7 @@ import com.radium.inkwell.data.source.GuardedWebViewClient
 import com.radium.inkwell.data.source.WEB_RENDERER_ERROR
 import com.radium.inkwell.core.source.sourceOrigin
 import com.radium.inkwell.data.source.sourceLoginHttpUrl
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppSnackbarHost
 import com.radium.inkwell.ui.components.AppDropdownMenu
@@ -56,9 +57,6 @@ import org.json.JSONTokener
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.Check
-import top.yukonga.miuix.kmp.icon.extended.More
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -162,11 +160,11 @@ internal fun SourceLoginBrowser(
                             }
                         }
                     }) {
-                        Icon(MiuixIcons.Basic.Check, contentDescription = "完成")
+                        Icon(AppIcons.Ok, contentDescription = "完成")
                     }
                     Box {
                         AppIconButton(onClick = { menuOpen = true }) {
-                            Icon(MiuixIcons.More, contentDescription = "网页选项")
+                            Icon(AppIcons.More, contentDescription = "网页选项")
                         }
                         AppDropdownMenu(
                             expanded = menuOpen,

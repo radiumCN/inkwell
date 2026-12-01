@@ -19,7 +19,7 @@ import kotlin.test.assertTrue
 
 /** v1 夹具取自 be399b89 的三个实体，再核对 Room 导出的最新结构。 */
 class MigrationChainTest {
-    private val currentVersion = 25
+    private val currentVersion = 26
     private fun SQLiteConnection.seedV1() {
         execSQL("""CREATE TABLE book (
             id TEXT NOT NULL PRIMARY KEY, type INTEGER NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL,
@@ -64,7 +64,7 @@ class MigrationChainTest {
                 }
             }
             db.prepare("SELECT localPath, readChapterIndex, readCharOffset, readAt, inShelf, removedFromShelf, " +
-                "localFileHash, nativeChapterUrl, nativeTextHash FROM book WHERE id = 'local'").use {
+                "localFileHash, nativeChapterUrl, nativeTextHash, customCoverPath FROM book WHERE id = 'local'").use {
                 assertTrue(it.step())
                 assertEquals("/books/kept.txt", it.getText(0))
                 assertEquals(42L, it.getLong(1))
@@ -75,6 +75,7 @@ class MigrationChainTest {
                 assertTrue(it.isNull(6))
                 assertTrue(it.isNull(7))
                 assertTrue(it.isNull(8))
+                assertTrue(it.isNull(9))
             }
             db.prepare("SELECT title, start, end, isCached FROM chapter WHERE bookId = 'local' AND `index` = 42").use {
                 assertTrue(it.step())

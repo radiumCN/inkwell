@@ -4,6 +4,7 @@ import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.blockTouchesBelow
 import com.radium.inkwell.ui.components.sheetBottomInset
 import com.radium.inkwell.util.UsageLog
@@ -143,12 +144,6 @@ import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.Check
-import top.yukonga.miuix.kmp.icon.extended.Back
-import top.yukonga.miuix.kmp.icon.extended.ListView
-import top.yukonga.miuix.kmp.icon.extended.Replace
-import top.yukonga.miuix.kmp.icon.extended.Tune
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.squircle.squircleBorder
@@ -162,9 +157,6 @@ import com.radium.inkwell.ui.components.sinkOnPress
 import com.radium.inkwell.data.prefs.BookTocRule
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
-import top.yukonga.miuix.kmp.icon.extended.More
-import top.yukonga.miuix.kmp.icon.extended.Search
-import top.yukonga.miuix.kmp.icon.extended.VolumeUp
 
 @Composable
 internal fun ReaderMenu(
@@ -298,7 +290,7 @@ internal fun ReaderMenu(
                         // 与全应用的 BackButton 同一个箭头（Miuix 细线 Back），只是读屏名字不同；它不自动镜像，RTL 下自己翻
                         AppIconButton(onClick = onExit) {
                             Icon(
-                                MiuixIcons.Back,
+                                AppIcons.Back,
                                 contentDescription = "退出阅读",
                                 modifier = if (rtl) Modifier.graphicsLayer { scaleX = -1f } else Modifier,
                             )
@@ -336,11 +328,11 @@ internal fun ReaderMenu(
                             onClick = onShowTextSearch,
                             enabled = pageUi.page != null && !overlay.changingSource && !overlay.autoChanging,
                         ) {
-                            Icon(MiuixIcons.Search, contentDescription = "查找正文")
+                            Icon(AppIcons.Search, contentDescription = "查找正文")
                         }
                         Box {
                             AppIconButton(onClick = { showMore = true }) {
-                                Icon(MiuixIcons.More, contentDescription = "更多阅读操作")
+                                Icon(AppIcons.More, contentDescription = "更多阅读操作")
                             }
                             AppDropdownMenu(
                                 expanded = showMore,
@@ -620,27 +612,27 @@ private fun MenuActions(
 ) {
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         BarAction(
-            icon = MiuixIcons.ListView,
+            icon = AppIcons.ListView,
             label = "目录",
             onClick = { UsageLog.event("ui.click", "action" to "reader.toc"); onShowToc() },
             modifier = Modifier.weight(1f),
         )
         BarAction(
-            icon = MiuixIcons.Replace,
+            icon = AppIcons.Replace,
             label = "换源",
             onClick = { UsageLog.event("ui.click", "action" to "reader.source"); onSearchSources() },
             enabled = session.isNetBook,
             modifier = Modifier.weight(1f),
         )
         BarAction(
-            icon = MiuixIcons.VolumeUp,
+            icon = AppIcons.VolumeUp,
             label = "朗读",
             onClick = { UsageLog.event("ui.click", "action" to "reader.read_aloud"); onReadAloud() },
             enabled = readAloudEnabled,
             modifier = Modifier.weight(1f),
         )
         BarAction(
-            icon = MiuixIcons.Tune,
+            icon = AppIcons.Tune,
             label = "设置",
             onClick = { UsageLog.event("ui.click", "action" to "reader.settings"); onShowSettings() },
             modifier = Modifier.weight(1f),
@@ -1864,7 +1856,7 @@ private fun ThemeSwatch(theme: ReaderTheme, selected: Boolean, onClick: () -> Un
             // 光看纸色选不出好不好读
             if (selected) {
                 Icon(
-                    MiuixIcons.Basic.Check,
+                    AppIcons.Ok,
                     contentDescription = null,
                     Modifier.size(Dimens.iconSm),
                     tint = Color(theme.textColor),

@@ -2,6 +2,7 @@ package com.radium.inkwell.ui.stats
 
 import android.app.DatePickerDialog
 import android.content.Context
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
 import androidx.compose.foundation.layout.PaddingValues
@@ -71,8 +72,6 @@ import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
-import top.yukonga.miuix.kmp.icon.extended.Notes
-import top.yukonga.miuix.kmp.icon.MiuixIcons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -127,7 +126,7 @@ fun ReadingStatsScreen(
         when {
             ui == null -> LoadingState(Modifier.padding(padding))
             ui.summary.isEmpty -> EmptyState(
-                icon = MiuixIcons.Notes,
+                icon = AppIcons.Notes,
                 title = "还没有阅读记录",
                 hint = "翻开一本书读几页，时长就会记在这里；配了 WebDAV 的话，各台设备的时长会合在一起",
                 modifier = Modifier.padding(padding),
@@ -270,7 +269,7 @@ private fun pickReadingDate(
 private fun TodayCard(s: ReadingSummary, latestRead: LatestRead?, modifier: Modifier) {
     CoverGlassCard(
         coverTitle = latestRead?.book?.title,
-        coverModel = latestRead?.book?.coverPath,
+        coverModel = latestRead?.book?.displayCoverPath,
         modifier = modifier.fillMaxWidth(),
         pending = latestRead == null,
     ) {

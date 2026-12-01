@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppSurface
 import com.radium.inkwell.ui.components.DeterminateProgressBar
 import com.radium.inkwell.ui.components.Dimens
@@ -46,8 +47,6 @@ import top.yukonga.miuix.kmp.blur.ProgressiveBlur
 import top.yukonga.miuix.kmp.blur.progressiveTextureBlur
 import com.radium.inkwell.ui.components.recordGlassBackdrop
 import com.radium.inkwell.ui.components.rememberGlassBackdrop
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowRight
 import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -92,7 +91,7 @@ internal fun UpdateHero(currentVersion: String, info: UpdateInfo, modifier: Modi
             Text("v$currentVersion", style = MiuixTheme.textStyles.body2, color = scheme.onSurfaceVariantSummary)
             val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             Icon(
-                MiuixIcons.Basic.ArrowRight,
+                AppIcons.ArrowRight,
                 contentDescription = null,
                 tint = scheme.onSurfaceVariantSummary,
                 modifier = Modifier

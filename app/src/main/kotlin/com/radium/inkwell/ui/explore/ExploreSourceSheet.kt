@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextOverflow
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppBottomSheet
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.CardViewport
@@ -31,8 +32,6 @@ import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.sheetBottomInset
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.Check
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -188,7 +187,7 @@ private fun SourceRow(
         trailingContent = if (selected) {
             {
                 Icon(
-                    MiuixIcons.Basic.Check,
+                    AppIcons.Ok,
                     contentDescription = null,
                     modifier = Modifier.size(Dimens.iconSm),
                 )

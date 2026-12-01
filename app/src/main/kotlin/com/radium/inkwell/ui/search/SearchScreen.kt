@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.AppLoadingIndicator
@@ -69,11 +70,6 @@ import com.radium.inkwell.ui.theme.AppTheme
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Close
-import top.yukonga.miuix.kmp.icon.extended.Recent
-import top.yukonga.miuix.kmp.icon.extended.Sort
-import top.yukonga.miuix.kmp.icon.extended.Search
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -152,7 +148,7 @@ fun SearchScreen(
                 containerColor = pageColor,
                 actions = {
                     AppIconButton(onClick = { viewModel.search() }) {
-                        Icon(MiuixIcons.Search, contentDescription = "搜索")
+                        Icon(AppIcons.Search, contentDescription = "搜索")
                     }
                 },
                 // 进度条、暂停条、数量/排序条都钉在顶栏里：结果列表从它们下面滚过去、一起被毛玻璃盖住，
@@ -236,7 +232,7 @@ fun SearchScreen(
                     // 搜完了一本没有。从前这里落回进页时那句「按已启用的规则搜索」，
                     // 看起来像什么都没发生 —— 用户分不清是没搜、还是搜了没有。
                     EmptyState(
-                        icon = MiuixIcons.Search,
+                        icon = AppIcons.Search,
                         title = "没有找到相关的书",
                         hint = "试试更短的书名或作者名",
                         modifier = Modifier.padding(padding),
@@ -244,7 +240,7 @@ fun SearchScreen(
                 } else if (state.historyLoaded) {
                     // 历史还没读到时什么都不画：读到后要么是历史列表、要么才是这块空态，别先闪一下它
                     EmptyState(
-                        icon = MiuixIcons.Search,
+                        icon = AppIcons.Search,
                         title = "按已启用的来源搜索",
                         hint = "输入书名或作者；还没导入来源时搜不到结果",
                         modifier = Modifier.padding(padding),
@@ -379,12 +375,12 @@ private fun SearchHistoryList(
                 // 行尾 48dp 的 × 比一行字高：它撑开行高，上下只留 8dp（照默认的 16dp 会胖成 80dp）
                 contentPadding = ContentListDefaults.MediaPadding,
                 leadingContent = {
-                    Icon(MiuixIcons.Recent, contentDescription = null, Modifier.size(Dimens.iconSm))
+                    Icon(AppIcons.Recent, contentDescription = null, Modifier.size(Dimens.iconSm))
                 },
                 trailingContent = {
                     AppIconButton(onClick = { onRemove(keyword) }) {
                         Icon(
-                            MiuixIcons.Close,
+                            AppIcons.Close,
                             contentDescription = "删除「$keyword」",
                             Modifier.size(Dimens.iconSm),
                         )
@@ -435,7 +431,7 @@ private fun SearchSortBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    MiuixIcons.Sort,
+                    AppIcons.Sort,
                     contentDescription = null,
                     Modifier.size(Dimens.iconSm),
                     tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,

@@ -1,12 +1,11 @@
 package com.radium.inkwell.ui.reader
 
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.blockTouchesBelow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.ui.graphics.Color
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import androidx.compose.runtime.Composable
@@ -25,10 +24,6 @@ import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.IconLabelButton
 import top.yukonga.miuix.kmp.basic.FloatingToolbar
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Clear
-import top.yukonga.miuix.kmp.icon.extended.Copy
-import top.yukonga.miuix.kmp.icon.extended.Replace
 import androidx.compose.ui.graphics.luminance
 import com.radium.inkwell.ui.components.smallGlassStroke
 
@@ -91,7 +86,7 @@ internal fun SelectionToolbar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconLabelButton(
-                MiuixIcons.Copy,
+                AppIcons.Copy,
                 "复制",
                 onCopy,
                 // 保持在现有按钮焦点上，读屏可浏览选区并从操作菜单调整两端。
@@ -105,11 +100,11 @@ internal fun SelectionToolbar(
                     )
                 },
             )
-            IconLabelButton(Icons.Outlined.Translate, "翻译", onTranslate)
+            IconLabelButton(AppIcons.Translate, "翻译", onTranslate)
             // 最常用的动作：把这句话从本书里删掉
             if (canPurify) {
-                IconLabelButton(MiuixIcons.Clear, "删除", onPurify)
-                IconLabelButton(MiuixIcons.Replace, "替换", { replacing = true })
+                IconLabelButton(AppIcons.Clear, "删除", onPurify)
+                IconLabelButton(AppIcons.Replace, "替换", { replacing = true })
             }
         }
     }

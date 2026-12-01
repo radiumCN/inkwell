@@ -35,8 +35,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.ceil
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.Check
 import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -97,7 +95,7 @@ fun SwatchChoice(
             )
             if (selected) {
                 Icon(
-                    MiuixIcons.Basic.Check,
+                    AppIcons.Ok,
                     contentDescription = null,
                     Modifier
                         .align(Alignment.BottomEnd)
@@ -125,7 +123,7 @@ internal fun ColorSwatchChoice(
     val scheme = MiuixTheme.colorScheme
     val outline = if (selected) scheme.primary else scheme.dividerLine
     val strokeWidth = if (selected) Dimens.strokeThick else Dimens.strokeThin
-    val check = if (selected) rememberVectorPainter(MiuixIcons.Basic.Check) else null
+    val check = if (selected) rememberVectorPainter(AppIcons.Ok) else null
     val press = remember { MutableInteractionSource() }
     SwatchLabel(
         label = label,

@@ -2,25 +2,13 @@ package com.radium.inkwell.ui.settings
 
 import com.radium.inkwell.ui.bookshelf.rememberVisibleDuplicateCount
 import com.radium.inkwell.ui.bookshelf.StandaloneDuplicateBooksSheet
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.SwitchRow
-import top.yukonga.miuix.kmp.icon.extended.Refresh
-import top.yukonga.miuix.kmp.icon.extended.Copy
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.RssFeed
-import androidx.compose.material.icons.outlined.Translate
 import com.radium.inkwell.ui.components.SpinnerSettingRow
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Background
-import top.yukonga.miuix.kmp.icon.extended.Delete
-import top.yukonga.miuix.kmp.icon.extended.Info
-import top.yukonga.miuix.kmp.icon.extended.Link
-import top.yukonga.miuix.kmp.icon.extended.Merge
-import top.yukonga.miuix.kmp.icon.extended.Notes
-import top.yukonga.miuix.kmp.icon.extended.Timer
-import top.yukonga.miuix.kmp.icon.extended.Update
-import top.yukonga.miuix.kmp.icon.extended.UploadCloud
 import com.radium.inkwell.data.repo.WebDavRepository
 import com.radium.inkwell.data.repo.describeSyncError
 import com.radium.inkwell.util.LocalNetworkPermissionMissing
@@ -186,19 +174,19 @@ fun SettingsScreen(
                     SettingGroup {
                         SettingRow(
                             title = "来源与净化",
-                            icon = MiuixIcons.Notes,
+                            icon = AppIcons.Notes,
                             onClick = onOpenReading,
                             position = SettingGroupPosition.First,
                         )
                         SettingRow(
                             title = "外观",
-                            icon = MiuixIcons.Background,
+                            icon = AppIcons.Background,
                             onClick = onOpenAppearance,
                             position = SettingGroupPosition.Middle,
                         )
                         SettingRow(
                             title = "翻译模型",
-                            icon = Icons.Outlined.Translate,
+                            icon = AppIcons.Translate,
                             onClick = onOpenTranslationModels,
                             position = SettingGroupPosition.Middle,
                         )
@@ -223,13 +211,13 @@ fun SettingsScreen(
                         // 同步状态与「立即同步」在顶上的概览卡里，这一行只是进 WebDAV 页的入口
                         SettingRow(
                             title = "WebDAV 备份同步",
-                            icon = MiuixIcons.UploadCloud,
+                            icon = AppIcons.UploadCloud,
                             onClick = onOpenWebDav,
                             position = SettingGroupPosition.First,
                         )
                         SpinnerSettingRow(
                             title = "自动清理已读缓存",
-                            icon = MiuixIcons.Timer,
+                            icon = AppIcons.Timer,
                             options = PRUNE_OPTIONS,
                             selectedId = pruneDays.toString(),
                             onSelect = { opt ->
@@ -241,7 +229,7 @@ fun SettingsScreen(
                         )
                         SettingRow(
                             title = "清除正文缓存",
-                            icon = MiuixIcons.Delete,
+                            icon = AppIcons.Delete,
                             value = when {
                                 clearingCache -> "正在清除…"
                                 cacheBytes < 0 -> "正在统计…"
@@ -256,7 +244,7 @@ fun SettingsScreen(
                         // 设置页一个字不提隐藏：只数、只整理没隐藏的书（见 rememberVisibleDuplicateCount）
                         SettingRow(
                             title = "整理重复的书",
-                            icon = MiuixIcons.Copy,
+                            icon = AppIcons.Copy,
                             value = when (duplicateCount) {
                                 null -> null
                                 0 -> "没有重复"
@@ -277,7 +265,7 @@ fun SettingsScreen(
                         // 点一下直接弹那一版，不再转一圈重查（见 UpdateCheckState）
                         SettingRow(
                             title = "检查更新",
-                            icon = MiuixIcons.Update,
+                            icon = AppIcons.Update,
                             value = when {
                                 updateCheck.checking -> "正在检查…"
                                 updateCheck.available != null -> "${updateCheck.available} 可更新"
@@ -289,7 +277,7 @@ fun SettingsScreen(
                         )
                         SwitchRow(
                             title = "启动时检查更新",
-                            icon = MiuixIcons.Refresh,
+                            icon = AppIcons.Refresh,
                             checked = autoCheckUpdate,
                             onCheckedChange = { on -> scope.launch { appPrefs.setAutoCheckUpdate(on) } },
                             position = SettingGroupPosition.Middle,
@@ -298,13 +286,13 @@ fun SettingsScreen(
                         UpdateSourceRow(
                             current = updateCheck.source,
                             onPick = { picked -> scope.launch { appPrefs.setUpdateSource(picked) } },
-                            icon = MiuixIcons.Link,
+                            icon = AppIcons.Link,
                             position = SettingGroupPosition.Middle,
                         )
                         UpdateChannelRow(
                             current = updateCheck.channel,
                             onPick = { picked -> scope.launch { appPrefs.setUpdateChannel(picked) } },
-                            icon = MiuixIcons.Merge,
+                            icon = AppIcons.Merge,
                             position = SettingGroupPosition.Last,
                         )
                     }
@@ -315,7 +303,7 @@ fun SettingsScreen(
                 SettingGroup {
                     SettingRow(
                         title = "关于",
-                        icon = MiuixIcons.Info,
+                        icon = AppIcons.Info,
                         onClick = onOpenAbout,
                         position = SettingGroupPosition.Alone,
                     )

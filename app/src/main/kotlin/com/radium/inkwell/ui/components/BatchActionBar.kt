@@ -31,8 +31,6 @@ import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.material.edgeStroke
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.More
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -111,7 +109,7 @@ fun BatchActionBar(
                 var open by remember { mutableStateOf(false) }
                 // 菜单和「更多」放进同一个 Box，从按钮上弹出来（见 AppDropdownMenu）
                 Box {
-                    IconLabelButton(icon = MiuixIcons.More, label = "更多", onClick = { open = true })
+                    IconLabelButton(icon = AppIcons.More, label = "更多", onClick = { open = true })
                     AppDropdownMenu(
                         expanded = open,
                         onDismissRequest = { open = false },

@@ -1,6 +1,7 @@
 package com.radium.inkwell.ui.sourcedetail
 
 import androidx.activity.compose.BackHandler
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
@@ -49,8 +50,6 @@ import com.radium.inkwell.ui.components.settingsPageColor
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.icon.extended.Report
-import top.yukonga.miuix.kmp.icon.MiuixIcons
 
 @Composable
 fun SourceDetailScreen(
@@ -115,7 +114,7 @@ fun SourceDetailScreen(
         }
         if (state.missing) {
             EmptyState(
-                icon = MiuixIcons.Report,
+                icon = AppIcons.Report,
                 title = "来源不存在",
                 hint = "它可能已被删除",
                 actionLabel = "返回",

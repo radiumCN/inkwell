@@ -6,6 +6,7 @@ import com.radium.inkwell.data.db.entity.BookType
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -14,6 +15,17 @@ import kotlin.test.assertTrue
  * 算错一次的代价：别的设备加上架的书在这台永远看不见，或换源后进度与目录错位、落后好几章。
  */
 class SyncedBookTest {
+
+    @Test
+    fun `同步更新保留本机自选封面 删除书籍时清除引用`() {
+        val custom = "/covers/selected.png"
+        val existing = local().copy(coverPath = "https://s/cover.jpg", customCoverPath = custom)
+        val changed = applySyncedBook(existing, remote(updatedAt = 200)).entity
+        assertEquals(custom, changed.displayCoverPath)
+        assertEquals(existing.coverPath, changed.coverPath)
+        val deleted = applySyncedBook(changed, remote(updatedAt = 300, deleted = true)).entity
+        assertNull(deleted.customCoverPath)
+    }
 
     @Test
     fun `移出书架同步保留文件与阅读记录且不当成远端删除`() {
