@@ -20,31 +20,15 @@ class BackupSync(
     ): Result {
         repeat(3) {
             val snapshot = client.getSnapshot(path)
-            val remote = snapshot?.let {
-                try {
-                    BackupCodec.decode(it.bytes).also(validateRemote)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: OutOfMemoryError) {
-                    throw IOException("远端备份太大，本机内存不足以解析，本次同步已跳过", e)
-                } catch (e: Exception) {
-                    // 不拿本地库覆盖唯一远端副本。损坏与未来版本都保留，方便恢复或升级后重试。
-                    throw IOException("远端备份无法读取，已保留原文件，请检查备份或升级应用后重试", e)
-                }
-            }
+            val remote = snapshot?.let { decode(it.bytes) }
             val current = local()
             val merged = remote?.let { BackupMerger.merge(current, it) }
-            val payload = if (merged == null) current else current.copy(
-                books = merged.books, sources = merged.sources,
-                replaceRules = merged.replaceRules, rssSources = merged.rssSources,
-                readerSettings = merged.mergedReaderSettings, appSettings = merged.mergedAppSettings,
-                readingStats = merged.readingStats,
-            )
+            val payload = if (merged == null) current else current.withMerge(merged)
             if (merged != null) apply(merged)
             if (remote != null && sameContent(payload, remote)) {
                 return Result(snapshot.etag?.let { "etag:$it" })
             }
-            // 无强版本标识时仍可拉取，但拒绝有丢数据风险的覆盖上传，不能默默降级成盲写。
+            // 只有同一次下载提供了可靠的版本标识，才允许覆盖远端文件。
             if (snapshot != null && snapshot.etag == null) {
                 throw IOException("服务器未提供可靠的备份版本标识，已读取远端更新，但未覆盖上传；请检查 WebDAV 服务的 ETag 支持")
             }
@@ -69,6 +53,51 @@ class BackupSync(
         }
         throw IOException("其他设备正在更新备份，本次同步未完成，请稍后重试")
     }
+
+    suspend fun runDevices(
+        path: String,
+        device: String,
+        local: suspend () -> BackupPayload,
+        apply: suspend (BackupMerger.MergeResult) -> Unit,
+    ): Result {
+        val devices = DeviceBackups(client, device, DeviceBackups.Kind.LEGACY)
+        var remote = client.getSnapshot(path, DeviceBackups.Kind.LEGACY.limit)?.let { decode(it.bytes) }
+        val own = mutableListOf<Pair<String, BackupPayload>>()
+        devices.prepare()
+        devices.readEach { file ->
+            val incoming = decode(file.bytes)
+            if (file.own) own += file.name to incoming
+            val previous = remote
+            remote = if (previous == null) incoming else previous.withMerge(BackupMerger.merge(previous, incoming))
+        }
+        val current = local()
+        val merged = remote?.let { BackupMerger.merge(current, it) }
+        val payload = if (merged == null) current else current.withMerge(merged)
+        if (merged != null) apply(merged)
+        if (own.none { sameContent(payload, it.second) }) {
+            val published = devices.publish(BackupCodec.encode(payload))
+            devices.prune(own.map { it.first }, published)
+        }
+        return Result(null)
+    }
+
+    private fun decode(bytes: ByteArray): BackupPayload = try {
+        BackupCodec.decode(bytes).also(validateRemote)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: OutOfMemoryError) {
+        throw IOException("远端备份太大，本机内存不足以解析，本次同步已跳过", e)
+    } catch (e: Exception) {
+        // 损坏与未来版本都保留，方便恢复或升级后重试。
+        throw IOException("远端备份无法读取，已保留原文件，请检查备份或升级应用后重试", e)
+    }
+
+    private fun BackupPayload.withMerge(merged: BackupMerger.MergeResult) = copy(
+        books = merged.books, sources = merged.sources,
+        replaceRules = merged.replaceRules, rssSources = merged.rssSources,
+        readerSettings = merged.mergedReaderSettings, appSettings = merged.mergedAppSettings,
+        readingStats = merged.readingStats,
+    )
 
     private fun sameContent(a: BackupPayload, b: BackupPayload): Boolean =
         a.version == b.version &&

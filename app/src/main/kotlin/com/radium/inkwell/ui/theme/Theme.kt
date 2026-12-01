@@ -37,7 +37,7 @@ fun rememberResolvedScheme(config: ThemeConfig, systemDark: Boolean): Pair<Color
 }
 
 @Composable
-private fun rememberWallpaperColors(dark: Boolean): Colors {
+internal fun rememberWallpaperColors(dark: Boolean): Colors {
     val controller = remember(dark) {
         ThemeController(if (dark) ColorSchemeMode.MonetDark else ColorSchemeMode.MonetLight)
     }

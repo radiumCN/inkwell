@@ -48,7 +48,13 @@ Android 与 Web 都以来源 ID 和书籍 URL 生成网络书 ID。新导入且�
 
 两端使用同一流程。按 WebDAV 地址、账号和同步文件分别记状态，读取并校验远端后抓取本地快照。用事务合并远端数据，保留快照后发生的本地编辑为待同步。更新用强 ETag 和 `If-Match`，首次创建用 `If-None-Match: *`。已登记过的远端文件突然返回 `404` 时暂停写入，提供恢复入口。收到 `412` 时重读远端和本地再合并，有限重试后保留待同步状态。写入响应丢失时读回确认。只有内容已经一致或远端明确确认写入，才更新原生同步的成功标记。 [Android 现有条件同步](../core/src/main/kotlin/com/radium/inkwell/core/webdav/BackupSync.kt#L10) · [HTTP 条件请求规范](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1)
 
-官方 WebDAV 优先联调。Android 使用已有官方同步入口，Web 在同步设置填入同一 DAV 账户、目录及有效应用码，并显示原生与旧备份各自的状态。用两个独立客户端验证代理后的 `GET/HEAD/PUT`、强 ETag、并发首次创建、过期条件返回 `412`，并检查中断上传、超限和配额 `507` 后原文件仍完整。阶段 0 对齐代理、Web 和 Android 的压缩及解压上限，实测低内存设备。第三方服务针对实际 DAV 地址用临时文件探测条件写能力，通过后才开放双向原生同步。缺少强 ETag 或前置条件不可靠时，原生同步展示只读或暂停状态。 [Android 官方 WebDAV 配置](../app/src/main/kotlin/com/radium/inkwell/data/repo/OfficialWebDavRepository.kt#L21) · [官方 WebDAV PUT 入口](https://github.com/radiumCN/WebDAV/blob/82f2b49dadef5074bfcb93ef92370acf67b12a20/server/internal/httpx/dav.go#L86) · [暂存和提交](https://github.com/radiumCN/WebDAV/blob/82f2b49dadef5074bfcb93ef92370acf67b12a20/server/internal/storage/atomic_upload.go)
+官方 WebDAV 优先联调。Android 使用已有官方同步入口，Web 在同步设置填入同一 DAV 账户、目录及有效应用码，并显示原生与旧备份各自的状态。用两个独立客户端验证代理后的 `GET/HEAD/PUT`、强 ETag、并发首次创建、过期条件返回 `412`，并检查中断上传、超限和配额 `507` 后原文件仍完整。阶段 0 对齐代理、Web 和 Android 的压缩及解压上限，实测低内存设备。 [Android 官方 WebDAV 配置](../app/src/main/kotlin/com/radium/inkwell/data/repo/OfficialWebDavRepository.kt#L21) · [官方 WebDAV PUT 入口](https://github.com/radiumCN/WebDAV/blob/82f2b49dadef5074bfcb93ef92370acf67b12a20/server/internal/httpx/dav.go#L86) · [暂存和提交](https://github.com/radiumCN/WebDAV/blob/82f2b49dadef5074bfcb93ef92370acf67b12a20/server/internal/storage/atomic_upload.go)
+
+### 自备 WebDAV 的设备备份
+
+新版 Android 和 Web 用 `PROPFIND Depth: 1` 列出 `inkwell/devices-v1/`，读取原有的两个共享备份以及该目录里的完整设备快照。文件名为 `<backup 或 native>-<设备摘要>-<内容摘要>-<随机标识>.json.gz`。两个摘要是小写十六进制 SHA-256，随机标识为 32 位小写十六进制。Android 用 `android:<设备 ID>`，Web 用 `web:<用户 ID>` 作为设备摘要的输入。内容摘要覆盖 gzip 原始字节。客户端只合并摘要吻合的文件，写入新文件并读回验证后，才尝试清理本次已经合并的同设备旧文件。自备盘双向同步需要所有参与客户端升级。
+
+设备快照沿用对应的 gzip 载荷。原生载荷可带 `ruleHistory`，按书源 ID 存储已合并的祖先规则摘要。规则摘要基于解析后的 JSON 树，对象键按 UTF-16 排序。对象和数组分别用花括号和方括号包围，其中键、字符串和其他字面值分别用 `k`、`s`、`p` 加 UTF-8 字节长度、冒号和原值表示。保留独立修订分叉并让用户裁决，已被新规则合并的祖先可从离线设备快照里识别。
 
 ## 实施顺序和验收
 

@@ -52,12 +52,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -68,12 +65,6 @@ import com.radium.inkwell.ui.components.ToolbarTitle
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.util.AppIconManager
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.blur.BlendColorEntry
-import top.yukonga.miuix.kmp.blur.BlurBlendMode
-import top.yukonga.miuix.kmp.blur.BlurDefaults
-import com.radium.inkwell.ui.components.recordGlassBackdrop
-import com.radium.inkwell.ui.components.rememberGlassBackdrop
-import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -90,10 +81,10 @@ private const val DEV_TAPS_HINT_FROM = 3
 private const val DEV_TAP_WINDOW_MS = 1500L
 
 /**
- * 关于页。顶上是 HyperOS「关于手机」那样的头部（[AboutHero]）：流动的彩色底、当前桌面图标、玻璃字的应用名、版本。
+ * 关于页。头部展示流动的彩色底、当前桌面图标、应用名和版本。
  *
  * 顶栏因此用窄栏 [AppToolbar] 而不是大标题栏：头部本身就是这一页的「标题」，再压一行 32sp 的「关于」是重复。
- * 停在顶部时栏是透明的（只糊不叠色，彩色底从栏下面透上来）、也不显示标题；头部往上滚到栏底下的过程中，
+ * 停在顶部时栏是透明的，彩色底从栏下面透上来；头部往上滚到栏底下的过程中，
  * 栏渐渐叠上页面底色、标题淡出来 —— Miuix 示例关于页的做法。
  */
 @Composable
@@ -157,6 +148,7 @@ fun AboutSettingsScreen(
     }
     AppScaffold(
         containerColor = pageColor,
+        blurBars = false,
         topBar = {
             AppToolbar(
                 modifier = Modifier.onSizeChanged { barHeight = it.height },
@@ -268,10 +260,6 @@ private class NotesLoad(val notes: BundledReleaseNotes?)
 /**
  * 关于页头部：HyperOS 流动彩色底（[FlowBackground]）上放当前桌面图标、应用名、版本，底边化进页面底色。
  *
- * 应用名是**玻璃字**（Miuix 文档「前景模糊」：textureBlur + DstIn，字形当遮罩，透出糊开、再混过色的背景），
- * 混色是 Miuix 示例关于页 Logo 的那组（浅色压暗、深色提亮，字从彩色底上浮出来）。它是 32sp 的粗体大字，
- * 只是品牌名 —— 读屏照样念得到（Text 的语义不受绘制方式影响）。
- *
  * 图标取 [AppIconManager.current]（桌面上摆着的那款），裁成平滑圆角。
  */
 @Composable
@@ -285,21 +273,10 @@ private fun AboutHero(
 ) {
     val context = LocalContext.current
     val icon = remember(context) { AppIconManager.current(context) }
-    val dark = pageColor.luminance() < 0.5f
-    // 只录彩色底（不含上面的图标和字）：字要糊的是背景本身
-    val backdrop = rememberGlassBackdrop()
-    val logoGlass = if (backdrop == null) Modifier else Modifier.textureBlur(
-        backdrop = backdrop,
-        shape = RectangleShape,
-        blurRadius = LOGO_BLUR_RADIUS,
-        colors = BlurDefaults.blurColors(blendColors = if (dark) LogoBlendDark else LogoBlendLight),
-        contentBlendMode = BlendMode.DstIn,
-    )
     Box(modifier.fillMaxWidth()) {
         FlowBackground(
             baseColor = pageColor,
             modifier = Modifier.matchParentSize(),
-            bgModifier = Modifier.recordGlassBackdrop(backdrop),
         )
         // 下半截化进页面底色：下面的分组卡坐在页面底上，不是坐在彩色底上
         Box(
@@ -324,7 +301,7 @@ private fun AboutHero(
                 style = MiuixTheme.textStyles.title1,
                 fontWeight = FontWeight.Bold,
                 color = MiuixTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(top = Dimens.gapM).then(logoGlass),
+                modifier = Modifier.padding(top = Dimens.gapM),
             )
             // 连点进开发者模式的地方。不给按压反馈：这是个彩蛋，点一下就闪一块灰反倒像坏了；
             // 可点区撑到触控下限，读屏照样念得到、点得到
@@ -349,18 +326,3 @@ private fun AboutHero(
         }
     }
 }
-
-/** 用库允许的最大半径，把细字形透进来的背景化成整片颜色。 */
-private val LOGO_BLUR_RADIUS = BlurDefaults.MaxBlurRadius
-
-// Miuix 示例关于页 Logo 的混色（example/shared/src/commonMain/kotlin/AboutPage.kt，Apache-2.0）
-private val LogoBlendLight = listOf(
-    BlendColorEntry(Color(0xCC4A4A4A), BlurBlendMode.ColorBurn),
-    BlendColorEntry(Color(0xFF4F4F4F), BlurBlendMode.LinearLight),
-    BlendColorEntry(Color(0xFF1AF200), BlurBlendMode.Lab),
-)
-private val LogoBlendDark = listOf(
-    BlendColorEntry(Color(0xE6A1A1A1), BlurBlendMode.ColorDodge),
-    BlendColorEntry(Color(0x4DE6E6E6), BlurBlendMode.LinearLight),
-    BlendColorEntry(Color(0xFF1AF500), BlurBlendMode.Lab),
-)

@@ -262,7 +262,7 @@ private fun pickReadingDate(
 }
 
 /**
- * 今天这一张：唯一一块带颜色的面，跟书架上的「继续阅读」、设置页概览卡同一种 —— 最近在读那本书的封面毛玻璃
+ * 今天这一张：跟书架上的「继续阅读」一样，用最近在读那本书的封面毛玻璃
  * （[CoverGlassCard]；[latestRead] 不含隐藏的书，理由同 `ReadingStatsViewModel.topBooks`；null = 还在查）。
  * 页面上最先该看到的数字只有这一个。文字统一一种颜色（玻璃给的 LocalContentColor），层级靠字号拉开。
  */

@@ -54,6 +54,30 @@ class NativeBackupTest {
         assertEquals(base, NativeBackupMerge.merge(deleted, base, deleted))
     }
 
+    @Test fun deviceRulesResolveAgainstOlderCopiesAndOtherBranches() {
+        val base = NativeBackupCodec.decode(fixture)
+        val original = base.sources.single()
+        fun edit(revision: Int, name: String): NativeBackup {
+            val rule = nativeRule(original)
+            val changed = JsonObject(rule + mapOf("revision" to JsonPrimitive(revision), "name" to JsonPrimitive(name)))
+            return base.copy(sources = listOf(original.copy(json = changed.toString(), updatedAt = revision.toLong())))
+        }
+        val a = mergeNativeDevices(edit(2, "安卓"), listOf(base), base, null)
+        val b = mergeNativeDevices(edit(3, "网页"), listOf(base), base, null)
+        assertEquals(a, mergeNativeDevices(NativeBackup(), listOf(base, a), null, null))
+        assertEquals(
+            listOf("626b486c8ff8eb42cd03b9007a00aa695d18ba145f0f24b391e60790c8021500"),
+            a.ruleHistory.getValue(original.id),
+        )
+        val conflict = assertFailsWith<NativeBackupConflict> { mergeNativeDevices(a, listOf(base, b), a, null) }
+        val resolved = mergeNativeDevices(a, listOf(base, b), a, NativeResolution(NativeConflictChoice.REMOTE, conflict.token))
+        val rule = nativeRule(resolved.sources.single())
+        assertEquals("4", rule.getValue("revision").jsonPrimitive.content)
+        assertEquals("网页", rule.getValue("name").jsonPrimitive.content)
+        val decoded = NativeBackupCodec.decode(NativeBackupCodec.encode(resolved))
+        assertEquals(resolved, mergeNativeDevices(NativeBackup(), listOf(a, b, base, decoded), null, null))
+    }
+
     @Test fun invalidNativeRulesStopSyncBeforeLocalApplyOrRemoteWrite() = runBlocking {
         val valid = NativeBackupCodec.decode(fixture)
         val source = valid.sources.single()

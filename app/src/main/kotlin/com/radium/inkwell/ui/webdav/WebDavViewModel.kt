@@ -10,6 +10,7 @@ import com.radium.inkwell.data.prefs.WebDavProvider
 import com.radium.inkwell.data.repo.BookFileBackupItem
 import com.radium.inkwell.data.repo.LocalBookBackupRepository
 import com.radium.inkwell.core.webdav.WebDavClient
+import com.radium.inkwell.core.webdav.WebDavCertificatePin
 import com.radium.inkwell.core.webdav.WebDavQuota
 import com.radium.inkwell.core.webdav.NativeBackupConflict
 import com.radium.inkwell.core.webdav.NativeBackupMissing
@@ -58,6 +59,9 @@ data class WebDavUiState(
     val url: String = "",
     val davUsername: String = "",
     val davPassword: String = "",
+    val allowSelfSignedCertificate: Boolean = false,
+    val trustedCertificate: WebDavCertificatePin? = null,
+    val certificateCandidate: WebDavCertificatePin? = null,
     val configured: Boolean = false,
     val testing: Boolean = false,
     val syncing: Boolean = false,
@@ -127,6 +131,8 @@ class WebDavViewModel(
                 url = OfficialWebDav.resolveDavUrl(c.url).takeIf { c.url.isNotBlank() }.orEmpty(),
                 davUsername = c.username,
                 davPassword = c.password,
+                allowSelfSignedCertificate = c.trustedCertificate != null,
+                trustedCertificate = c.trustedCertificate,
                 configured = c.isConfigured,
                 lastSyncAt = c.lastSyncAt,
                 lastSyncError = c.lastSyncError,
@@ -150,12 +156,12 @@ class WebDavViewModel(
 
     fun setProvider(provider: WebDavProvider) {
         val s = _state.value
-        if (s.provider == provider) return
+        if (s.provider == provider || s.testing) return
         if (s.officialConnected && provider == WebDavProvider.CUSTOM) {
             _state.update { it.copy(confirmSwitchToCustom = true) }
             return
         }
-        _state.update { it.copy(provider = provider) }
+        _state.update { it.copy(provider = provider, certificateCandidate = null) }
     }
 
     fun confirmSwitchToCustom() {
@@ -184,9 +190,18 @@ class WebDavViewModel(
 
     fun setEmail(v: String) = _state.update { it.copy(email = v) }
     fun setCode(v: String) = _state.update { it.copy(code = v) }
-    fun setUrl(v: String) = _state.update { it.copy(url = v) }
-    fun setDavUsername(v: String) = _state.update { it.copy(davUsername = v) }
-    fun setDavPassword(v: String) = _state.update { it.copy(davPassword = v) }
+    fun setUrl(v: String) = _state.update {
+        if (it.testing) it else it.copy(url = v, certificateCandidate = null)
+    }
+    fun setDavUsername(v: String) = _state.update {
+        if (it.testing) it else it.copy(davUsername = v, certificateCandidate = null)
+    }
+    fun setDavPassword(v: String) = _state.update {
+        if (it.testing) it else it.copy(davPassword = v, certificateCandidate = null)
+    }
+    fun setAllowSelfSignedCertificate(enabled: Boolean) = _state.update {
+        if (it.busy) it else it.copy(allowSelfSignedCertificate = enabled, certificateCandidate = null)
+    }
 
     fun setAutoSync(on: Boolean) {
         _state.update { it.copy(autoSync = on) }
@@ -231,6 +246,9 @@ class WebDavViewModel(
                         url = OfficialWebDav.resolveDavUrl(c.url),
                         davUsername = c.username,
                         davPassword = c.password,
+                        allowSelfSignedCertificate = false,
+                        trustedCertificate = null,
+                        certificateCandidate = null,
                         configured = true,
                         code = "",
                         quotaAppPasswordInvalid = false,
@@ -294,6 +312,9 @@ class WebDavViewModel(
                     url = "",
                     davUsername = "",
                     davPassword = "",
+                    allowSelfSignedCertificate = false,
+                    trustedCertificate = null,
+                    certificateCandidate = null,
                     lastSyncAt = 0,
                 )
             }
@@ -304,29 +325,62 @@ class WebDavViewModel(
     fun testAndSave() {
         UsageLog.event("ui.click", "action" to "webdav.test_save")
         val s = _state.value
-        if (s.busy) return
+        if (s.certificateCandidate != null) return
+        testAndSave(s)
+    }
+
+    fun dismissCertificate() = _state.update { it.copy(certificateCandidate = null) }
+
+    fun confirmCertificate() {
+        val s = _state.value
+        val candidate = s.certificateCandidate ?: return
+        if (s.allowSelfSignedCertificate && candidate.matches(s.url)) testAndSave(s, candidate)
+    }
+
+    private fun testAndSave(draft: WebDavUiState, confirmed: WebDavCertificatePin? = null) {
+        val current = _state.value
+        if (current.busy || current.provider != WebDavProvider.CUSTOM ||
+            current.url != draft.url || current.davUsername != draft.davUsername ||
+            current.davPassword != draft.davPassword ||
+            current.allowSelfSignedCertificate != draft.allowSelfSignedCertificate
+        ) return
+        _state.update { it.copy(testing = true, certificateCandidate = null) }
         viewModelScope.launch {
-            _state.update { it.copy(testing = true) }
-            if (localNetwork.isBlocked(s.url)) {
-                askLocalNetwork(then = ::testAndSave)
-                return@launch
-            }
-            val result = repo.testConnection(s.url, s.davUsername, s.davPassword)
-            if (result.isSuccess) {
-                prefs.save(s.url, s.davUsername, s.davPassword)
+            try {
+                val url = draft.url.trim()
+                if (localNetwork.isBlocked(url)) {
+                    askLocalNetwork { testAndSave(draft, confirmed) }
+                    return@launch
+                }
+                val certificate = if (draft.allowSelfSignedCertificate && url.startsWith("https://", ignoreCase = true)) {
+                    confirmed ?: repo.inspectCertificate(url)
+                } else {
+                    null
+                }
+                if (certificate != null && certificate != draft.trustedCertificate && confirmed == null) {
+                    _state.update { it.copy(certificateCandidate = certificate) }
+                    return@launch
+                }
+                val username = draft.davUsername.trim()
+                repo.testConnection(url, username, draft.davPassword, certificate).getOrThrow()
+                prefs.save(url, username, draft.davPassword, certificate)
                 _state.update {
                     it.copy(
-                        testing = false,
                         configured = true,
                         provider = WebDavProvider.CUSTOM,
                         officialConnected = false,
                         officialEmail = "",
+                        allowSelfSignedCertificate = certificate != null,
+                        trustedCertificate = certificate,
                     )
                 }
                 messages.emit("连接成功，已保存")
-            } else {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit("连接失败：" + describeSyncError(e))
+            } finally {
                 _state.update { it.copy(testing = false) }
-                messages.emit("连接失败：" + result.exceptionOrNull()?.let(::describeSyncError).orEmpty())
             }
         }
     }

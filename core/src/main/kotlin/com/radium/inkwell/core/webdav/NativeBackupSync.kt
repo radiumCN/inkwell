@@ -2,12 +2,49 @@ package com.radium.inkwell.core.webdav
 
 import kotlinx.coroutines.CancellationException
 import java.io.IOException
-import java.util.UUID
 
 class NativeBackupMissing : IOException("远端原生备份已找不到，可以用本机与上次同步的数据重建。")
 
 /** The private probe verifies actual precondition handling through proxies and third-party DAV servers. */
 class NativeBackupSync(private val client: WebDavClient) {
+    suspend fun runDevices(
+        device: String,
+        initialBase: NativeBackup?,
+        resolution: NativeResolution?,
+        recreateMissing: Boolean = false,
+        local: suspend () -> NativeBackup,
+        apply: suspend (NativeBackup, NativeBackup) -> Boolean,
+        saveBase: suspend (NativeBackup) -> Unit,
+    ): Boolean {
+        val devices = DeviceBackups(client, device, DeviceBackups.Kind.NATIVE)
+        val remote = mutableListOf<NativeBackup>()
+        val own = mutableListOf<Pair<String, NativeBackup>>()
+        client.getSnapshot(NATIVE_BACKUP_PATH, NATIVE_BACKUP_MAX_BYTES)?.let { remote += NativeBackupCodec.decode(it.bytes) }
+        devices.prepare()
+        devices.readEach { file ->
+            val incoming = NativeBackupCodec.decode(file.bytes)
+            remote += incoming
+            if (file.own) own += file.name to incoming
+        }
+        if (remote.isEmpty() && initialBase != null) {
+            if (!recreateMissing) throw NativeBackupMissing()
+            remote += initialBase
+        }
+        repeat(3) {
+            val current = local()
+            if (remote.isEmpty() && current.sources.isEmpty() && current.books.isEmpty()) return false
+            val merged = mergeNativeDevices(current, remote, initialBase, resolution)
+            if (!apply(current, merged.copy(ruleHistory = emptyMap()))) return@repeat
+            if (own.none { it.second == merged }) {
+                val published = devices.publish(NativeBackupCodec.encode(merged))
+                devices.prune(own.map { it.first }, published)
+            }
+            saveBase(merged)
+            return true
+        }
+        throw IOException("本机正在编辑原生数据，请稍后再试")
+    }
+
     suspend fun run(
         initialBase: NativeBackup?,
         verified: Boolean,
@@ -34,10 +71,10 @@ class NativeBackupSync(private val client: WebDavClient) {
             }
             if (remote == merged) return true
             if (snapshot != null && snapshot.etag == null) {
-                throw IOException("服务器未提供强 ETag，已保留远端原生文件")
+                throw IOException("服务器未提供可靠的备份版本标识，已保留远端原生文件")
             }
             if (!conditionsVerified) {
-                verifyConditions()
+                client.verifyBackupConditions(NATIVE_BACKUP_PATH)
                 conditionsVerified = true
             }
             val encoded = NativeBackupCodec.encode(merged)
@@ -60,39 +97,5 @@ class NativeBackupSync(private val client: WebDavClient) {
             return true
         }
         throw IOException("本机或其他设备正在编辑原生数据，请稍后再试")
-    }
-
-    private suspend fun verifyConditions() {
-        val probe = "inkwell/.native-probe-${UUID.randomUUID()}.bin"
-        val value = byteArrayOf(11)
-        val rejected = byteArrayOf(22)
-        try {
-            client.putConditional(probe, value, null)
-            expect412 { client.putConditional(probe, rejected, null) }
-            val snapshot = client.getSnapshot(probe, 16)
-            if (snapshot?.etag == null) throw IOException("WebDAV 没有提供强 ETag，原生同步仅可读取")
-            expect412 { client.putConditional(probe, rejected, "\"not-${UUID.randomUUID()}\"") }
-            if (client.getSnapshot(probe, 16)?.bytes?.contentEquals(value) != true) {
-                throw IOException("WebDAV 忽略了条件写入，已停止上传原生备份")
-            }
-        } finally {
-            try {
-                client.deleteProbe(probe)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: IOException) {
-                // A probe name cannot overlap a snapshot. A cleanup failure must not mask the upload error.
-            }
-        }
-    }
-
-    private suspend fun expect412(operation: suspend () -> Unit) {
-        try {
-            operation()
-        } catch (e: WebDavClient.WebDavException) {
-            if (e.code == 412) return
-            throw e
-        }
-        throw IOException("WebDAV 未拒绝冲突写入，已停止上传原生备份")
     }
 }

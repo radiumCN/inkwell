@@ -73,6 +73,10 @@ interface BookDao {
         UPDATE book SET
             readAt = CASE WHEN readChapterIndex != :chapterIndex OR readCharOffset != :charOffset
                 THEN :readAt ELSE readAt END,
+            nativeChapterUrl = CASE WHEN readChapterIndex != :chapterIndex OR readCharOffset != :charOffset
+                THEN NULL ELSE nativeChapterUrl END,
+            nativeTextHash = CASE WHEN readChapterIndex != :chapterIndex OR readCharOffset != :charOffset
+                THEN NULL ELSE nativeTextHash END,
             readChapterIndex = :chapterIndex,
             readCharOffset = :charOffset
         WHERE id = :id

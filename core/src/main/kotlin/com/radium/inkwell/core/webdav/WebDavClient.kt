@@ -20,10 +20,11 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 import kotlin.coroutines.resumeWithException
 
 /**
- * 极简 WebDAV 客户端：只覆盖备份所需的几个动词（MKCOL/PUT/GET/HEAD/PROPFIND）。
+ * 覆盖备份和同步所需的 WebDAV 操作。
  * 不引第三方 sardine——年久失修且依赖重。
  */
 class WebDavClient(
@@ -31,6 +32,7 @@ class WebDavClient(
     private val username: String,
     private val password: String,
     http: OkHttpClient = OkHttpClient(),
+    certificate: WebDavCertificatePin? = null,
 ) {
     /**
      * 备份体积可观（整个书架 + 全部书源的 JSON），慢网上传要时间，所以**不设 callTimeout**；
@@ -41,6 +43,7 @@ class WebDavClient(
         .connectTimeout(java.time.Duration.ofSeconds(15))
         .readTimeout(java.time.Duration.ofSeconds(30))
         .writeTimeout(java.time.Duration.ofSeconds(30))
+        .apply { certificate?.let { useWebDavCertificate(baseUrl, it) } }
         .build()
 
     private val base = baseUrl.trimEnd('/')
@@ -124,7 +127,7 @@ class WebDavClient(
     data class Snapshot(val bytes: ByteArray, val etag: String?)
 
     suspend fun getSnapshot(path: String, limit: Int? = null): Snapshot? {
-        execute(request(path).get().build()).use { response ->
+        execute(request(path).header("Accept-Encoding", "identity").get().build()).use { response ->
             return when {
                 response.code == 404 || response.code == 409 -> null
                 response.isSuccessful -> withContext(Dispatchers.IO) {
@@ -135,7 +138,7 @@ class WebDavClient(
                         }
                         source.readByteArray()
                     }
-                    Snapshot(bytes, response.strongEtag())
+                    Snapshot(bytes, response.conditionalEtag())
                 }
                 else -> throw WebDavException(response.code, "GET 失败: ${response.code}")
             }
@@ -143,26 +146,59 @@ class WebDavClient(
     }
 
     /**
-     * 创建用 If-None-Match:*，更新用 GET 返回的强 ETag；412 交给上层重读并合并。
-     * 返回值只认这次 PUT 自己的响应头。随后 HEAD 可能看到别的设备的上传，不能记作已同步。
+     * 条件更新使用同一次 GET 取得的 ETag，412 交给上层重读并合并。
+     * 版本标记只认写入响应自身的 ETag，随后 HEAD 可能已经看到别的设备的上传。
      */
     suspend fun putConditional(path: String, bytes: ByteArray, etag: String?): String? {
         val builder = request(path).put(bytes.toRequestBody("application/gzip".toMediaType()))
         if (etag == null) builder.header("If-None-Match", "*") else builder.header("If-Match", etag)
         execute(builder.build()).use { response ->
             if (!response.isSuccessful) throw WebDavException(response.code, "PUT 失败: ${response.code}")
-            return response.strongEtag()
+            return response.conditionalEtag()
         }
     }
 
-    suspend fun deleteProbe(path: String) {
-        execute(request(path).delete().build()).use {
-            if (!it.isSuccessful && it.code != 404) throw WebDavException(it.code, "清理检测文件失败: ${it.code}")
+    /** 在独立临时文件上实测创建和过期版本冲突，避免修改用户的备份。 */
+    internal suspend fun verifyBackupConditions(path: String) {
+        val probe = "$path.probe-${UUID.randomUUID()}"
+        val initial = byteArrayOf(11)
+        val updated = byteArrayOf(22)
+        try {
+            putConditional(probe, initial, null)
+            expectConflict { putConditional(probe, updated, null) }
+            val snapshot = getSnapshot(probe, 16)
+            if (snapshot?.etag == null) throw IOException("服务器未提供可靠的备份版本标识，已停止上传")
+            if (!snapshot.bytes.contentEquals(initial)) throw IOException("WebDAV 未保留检测文件，已停止上传")
+            putConditional(probe, updated, snapshot.etag)
+            expectConflict { putConditional(probe, initial, snapshot.etag) }
+            if (getSnapshot(probe, 16)?.bytes?.contentEquals(updated) != true) {
+                throw IOException("WebDAV 忽略了条件写入，已停止上传")
+            }
+        } finally {
+            deleteTemporary(probe)
         }
     }
 
-    private fun Response.strongEtag(): String? = header("ETag")
-        ?.trim()?.takeIf { it.startsWith('"') && it.endsWith('"') && it.length >= 2 }
+    private suspend fun expectConflict(operation: suspend () -> Unit) {
+        try {
+            operation()
+        } catch (e: WebDavException) {
+            if (e.code == 412) return
+            throw e
+        }
+        throw IOException("WebDAV 未拒绝冲突写入，已停止上传")
+    }
+
+    private suspend fun deleteTemporary(path: String) {
+        try {
+            execute(request(path).delete().build()).close()
+        } catch (_: IOException) {
+            // 临时文件名独立，清理失败不影响用户备份，也不掩盖原错误。
+        }
+    }
+
+    private fun Response.conditionalEtag(): String? =
+        headers("ETag").singleOrNull()?.trim()?.takeIf(STRONG_ETAG::matches)
 
     /**
      * 取文件；不存在返回 null。
@@ -191,7 +227,7 @@ class WebDavClient(
         val resp = execute(request(path).head().build())
         resp.use {
             if (!it.isSuccessful) return null
-            it.header("ETag")?.takeIf { tag -> tag.isNotBlank() }?.let { tag -> return "etag:$tag" }
+            it.conditionalEtag()?.let { tag -> return "etag:$tag" }
             val modified = it.header("Last-Modified")?.takeIf { m -> m.isNotBlank() } ?: return null
             return "mtime:$modified:${it.header("Content-Length").orEmpty()}"
         }
@@ -214,6 +250,35 @@ class WebDavClient(
             return parseHrefs(xml, path)
         }
     }
+
+    internal suspend fun deviceBackupNames(path: String): List<String> {
+        val collection = request(path).build().url.newBuilder().addPathSegment("").build()
+        val body = """<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"""
+            .toRequestBody("application/xml".toMediaType())
+        val query = request(path).url(collection).method("PROPFIND", body).header("Depth", "1").build()
+        return execute(query).use { response ->
+            if (response.code != 207) throw WebDavException(response.code, "PROPFIND 失败: ${response.code}")
+            withContext(Dispatchers.IO) {
+                if (response.body.source().request(2L * 1024 * 1024 + 1)) throw IOException("设备备份目录过大")
+                val root = davXmlRoot(response.body.string())
+                if (root.namespaceURI != "DAV:" || root.localName != "multistatus") {
+                    throw IOException("设备备份目录响应无效")
+                }
+                val actual = response.request.url
+                val parent = actual.pathSegments.dropLast(if (actual.encodedPath.endsWith('/')) 1 else 0)
+                root.davChildren("response").mapNotNull { entry ->
+                    val href = entry.davChildren("href").singleOrNull()?.textContent?.trim() ?: return@mapNotNull null
+                    val child = actual.resolve(href) ?: return@mapNotNull null
+                    if (child.scheme != actual.scheme || child.host != actual.host || child.port != actual.port ||
+                        child.pathSegments.dropLast(1) != parent
+                    ) return@mapNotNull null
+                    child.pathSegments.last()
+                }.distinct().sorted()
+            }
+        }
+    }
+
+    internal suspend fun deleteDeviceBackup(path: String) = deleteTemporary(path)
 
     /** 读取账号根目录的 RFC 4331 配额。服务器未提供两项属性时返回 null。 */
     suspend fun quota(): WebDavQuota? = withContext(Dispatchers.IO) {
@@ -253,21 +318,7 @@ class WebDavClient(
             .header("Authorization", Credentials.basic(username, password, Charsets.UTF_8))
     }
 
-    private suspend fun execute(request: Request): Response =
-        suspendCancellableCoroutine { cont ->
-            val call = http.newCall(request)
-            cont.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    cont.resumeWithException(e)
-                }
-
-                override fun onResponse(call: Call, response: Response) {
-                    // 响应到达与取消撞车时把它关掉，别让连接泄漏在池外
-                    cont.resume(response) { _, _, _ -> response.close() }
-                }
-            })
-        }
+    private suspend fun execute(request: Request): Response = http.awaitWebDavResponse(request)
 
     /** 从 multistatus 里抽 href 的最后一段名；集合自身条目（以请求路径结尾）被剔除 */
     private fun parseHrefs(xml: String, selfPath: String): List<String> {
@@ -281,6 +332,23 @@ class WebDavClient(
     }
 
     private companion object {
+        val STRONG_ETAG = Regex("\"[!#-~\\x80-\\xff]*\"")
         val HREF_REGEX = Regex("<(?:[a-zA-Z0-9]+:)?href[^>]*>([^<]+)</(?:[a-zA-Z0-9]+:)?href>", RegexOption.IGNORE_CASE)
     }
 }
+
+internal suspend fun OkHttpClient.awaitWebDavResponse(request: Request): Response =
+    suspendCancellableCoroutine { cont ->
+        val call = newCall(request)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                // 响应到达与取消撞车时把它关掉，别让连接泄漏在池外
+                cont.resume(response) { _, _, _ -> response.close() }
+            }
+        })
+    }

@@ -22,6 +22,7 @@ import com.radium.inkwell.core.util.toHex
 import com.radium.inkwell.core.webdav.NATIVE_BACKUP_MAX_BYTES
 import com.radium.inkwell.core.webdav.NativeBackup
 import com.radium.inkwell.core.webdav.NativeBackupCodec
+import com.radium.inkwell.core.webdav.WebDavCertificatePin
 
 private val Context.webDavDataStore by preferencesDataStore(
     name = "webdav",
@@ -53,6 +54,7 @@ data class WebDavConfig(
     val officialEmail: String = "",
     val officialAccessToken: String = "",
     val officialRefreshToken: String = "",
+    val trustedCertificate: WebDavCertificatePin? = null,
 ) {
     val isConfigured: Boolean get() = url.isNotBlank() && username.isNotBlank()
     val isOfficialConnected: Boolean get() = provider == WebDavProvider.OFFICIAL && isConfigured
@@ -79,11 +81,17 @@ class WebDavPrefs(
         val OFFICIAL_REFRESH = stringPreferencesKey("official_refresh")
         val SYNC_LOCAL_STAMP = longPreferencesKey("sync_local_stamp")
         val REMOTE_VERSION = stringPreferencesKey("remote_version")
+        val CERTIFICATE_ORIGIN = stringPreferencesKey("certificate_origin")
+        val CERTIFICATE_SHA256 = stringPreferencesKey("certificate_sha256")
     }
 
     val config: Flow<WebDavConfig> = context.webDavDataStore.data.map { p ->
+        val url = p[Keys.URL] ?: ""
+        val provider = if (p[Keys.PROVIDER] == "official") WebDavProvider.OFFICIAL else WebDavProvider.CUSTOM
+        val origin = p[Keys.CERTIFICATE_ORIGIN]
+        val sha256 = p[Keys.CERTIFICATE_SHA256]
         WebDavConfig(
-            url = p[Keys.URL] ?: "",
+            url = url,
             username = p[Keys.USERNAME] ?: "",
             // 这里只解不写。迁移放在 migrateSecrets()，别在 Flow 的 map 里做副作用 ——
             // 那会在每个订阅者上各触发一次写库，还可能把自己的写又喂回自己
@@ -93,10 +101,15 @@ class WebDavPrefs(
             lastSyncErrorAt = p[Keys.LAST_SYNC_ERROR_AT] ?: 0,
             autoSync = p[Keys.AUTO_SYNC] ?: true,
             nativeSync = p[Keys.NATIVE_SYNC] ?: true,
-            provider = if (p[Keys.PROVIDER] == "official") WebDavProvider.OFFICIAL else WebDavProvider.CUSTOM,
+            provider = provider,
             officialEmail = p[Keys.OFFICIAL_EMAIL] ?: "",
             officialAccessToken = cipher.read(p[Keys.OFFICIAL_ACCESS] ?: "").value,
             officialRefreshToken = cipher.read(p[Keys.OFFICIAL_REFRESH] ?: "").value,
+            trustedCertificate = if (provider == WebDavProvider.CUSTOM && origin != null && sha256 != null) {
+                WebDavCertificatePin(origin, sha256).takeIf { it.matches(url) }
+            } else {
+                null
+            },
         )
     }
         // 解密走 Keystore（跨进程）：WebDAV 设置页在 viewModelScope（主线程）上收这条流，别让它在主线程上解
@@ -128,7 +141,8 @@ class WebDavPrefs(
         context.webDavDataStore.edit { it[Keys.AUTO_SYNC] = on }
     }
 
-    suspend fun save(url: String, username: String, password: String) {
+    suspend fun save(url: String, username: String, password: String, certificate: WebDavCertificatePin? = null) {
+        require(certificate == null || certificate.matches(url)) { "证书与 WebDAV 地址不匹配" }
         // 口令加密后落盘；空口令原样存空串，别把空串也包成信封（读回来还得解一次，没意义）
         val stored = if (password.isEmpty()) "" else cipher.encrypt(password)
         context.webDavDataStore.edit { p ->
@@ -136,6 +150,13 @@ class WebDavPrefs(
             p[Keys.USERNAME] = username.trim()
             p[Keys.PASSWORD] = stored
             p[Keys.PROVIDER] = "custom"
+            if (certificate == null) {
+                p.remove(Keys.CERTIFICATE_ORIGIN)
+                p.remove(Keys.CERTIFICATE_SHA256)
+            } else {
+                p[Keys.CERTIFICATE_ORIGIN] = certificate.origin
+                p[Keys.CERTIFICATE_SHA256] = certificate.sha256
+            }
             p.remove(Keys.OFFICIAL_EMAIL)
             p.remove(Keys.OFFICIAL_ACCESS)
             p.remove(Keys.OFFICIAL_REFRESH)
@@ -156,6 +177,8 @@ class WebDavPrefs(
             p[Keys.USERNAME] = username.trim()
             p[Keys.PASSWORD] = storedPass
             p[Keys.PROVIDER] = "official"
+            p.remove(Keys.CERTIFICATE_ORIGIN)
+            p.remove(Keys.CERTIFICATE_SHA256)
             p[Keys.OFFICIAL_EMAIL] = email.trim()
             p[Keys.OFFICIAL_ACCESS] = if (accessToken.isEmpty()) "" else cipher.encrypt(accessToken)
             p[Keys.OFFICIAL_REFRESH] = if (refreshToken.isEmpty()) "" else cipher.encrypt(refreshToken)
@@ -193,6 +216,8 @@ class WebDavPrefs(
             p[Keys.USERNAME] = ""
             p[Keys.PASSWORD] = ""
             p[Keys.PROVIDER] = "custom"
+            p.remove(Keys.CERTIFICATE_ORIGIN)
+            p.remove(Keys.CERTIFICATE_SHA256)
             p.remove(Keys.OFFICIAL_EMAIL)
             p.remove(Keys.OFFICIAL_ACCESS)
             p.remove(Keys.OFFICIAL_REFRESH)

@@ -16,11 +16,15 @@ import com.radium.inkwell.core.webdav.NativeBackup
 import com.radium.inkwell.core.webdav.NativeBackupBook
 import com.radium.inkwell.core.webdav.NativeBackupCodec
 import com.radium.inkwell.core.webdav.NativeBackupConflict
+import com.radium.inkwell.core.webdav.NativeBackupSync
 import com.radium.inkwell.core.webdav.NativeConflictChoice
+import com.radium.inkwell.core.webdav.NativeReadingAnchor
 import com.radium.inkwell.core.webdav.NativeResolution
+import com.radium.inkwell.core.webdav.NATIVE_BACKUP_PATH
+import com.radium.inkwell.core.webdav.WebDavClient
+import com.radium.inkwell.core.webdav.nativeTextHash
 import com.radium.inkwell.data.db.InkwellDb
 import com.radium.inkwell.data.db.entity.BookType
-import com.radium.inkwell.data.db.entity.ChapterEntity
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.prefs.ReaderPrefs
 import com.radium.inkwell.data.prefs.WebDavPrefs
@@ -34,8 +38,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -67,7 +74,7 @@ class NativeBackupRestoreTest {
                     LocalNetworkAccess(context), books, OkHttpClient(), ReadingStatsRepository(db, db.readingStatDao(), prefs))
                 val engine = BookSourceEngine(SourceHttpClient(allowPrivateNetwork = true))
                 val health = SourceReadHealth(db.sourceReadHealthDao(), scope)
-                val netBooks = NetBookRepository(db, bookDao, chapterDao, engine, cache, health)
+                val netBooks = NetBookRepository(db, bookDao, chapterDao, engine, cache, health, dav::nativeAnchor)
                 val sourceId = "inkwell-v1:tests.restore"
                 val oldUrl = server.url("/old").toString()
                 val newUrl = server.url("/new").toString()
@@ -81,7 +88,8 @@ class NativeBackupRestoreTest {
                 """.trimIndent()
                 val source = BackupSource(sourceId, "同步样例", json = rule(1, "#old"))
                 val book = BackupBook("shelf-book", BookType.NET, "样书", sourceId = sourceId,
-                    bookUrl = server.url("/book").toString(), tocUrl = oldUrl, totalChapters = 1)
+                    bookUrl = server.url("/book").toString(), tocUrl = oldUrl, totalChapters = 1,
+                    coverUrl = server.url("/cover").toString())
                 fun snapshot(source: BackupSource, readAt: Long, offset: Int) = NativeBackup(
                     sources = listOf(source),
                     books = listOf(NativeBackupBook(book.copy(readAt = readAt, readCharOffset = offset))),
@@ -89,9 +97,54 @@ class NativeBackupRestoreTest {
                 suspend fun restore(snapshot: NativeBackup, resolution: NativeResolution? = null) =
                     dav.importNativeBackup(NativeBackupCodec.encode(snapshot), resolution)
 
-                restore(snapshot(source, 100L, 4))
-                chapterDao.upsertAll(listOf(ChapterEntity(book.id, 0, "旧目录中的章节", url = chapterUrl)))
-                cache.write(book.id, chapterUrl, ChapterContent(listOf(ContentElement.Paragraph("旧正文"))))
+                val body = ChapterContent(listOf(ContentElement.Paragraph("旧正文")))
+                val anchor = NativeReadingAnchor(chapterUrl, nativeTextHash("旧目录中的章节", body.elements))
+                val remoteProgress = NativeBackupBook(book.copy(readChapterIndex = 8, readCharOffset = 4, readAt = 100L), anchor)
+                MockWebServer().use { davServer ->
+                    val bytes = NativeBackupCodec.encode(NativeBackup(sources = listOf(source), books = listOf(remoteProgress)))
+                    davServer.dispatcher = object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse = when (request.method) {
+                            "MKCOL" -> MockResponse().setResponseCode(201)
+                            "PROPFIND" -> MockResponse().setResponseCode(207).setBody("<multistatus/>")
+                            "GET" -> if (request.path == "/$NATIVE_BACKUP_PATH") MockResponse().setBody(Buffer().write(bytes))
+                                else MockResponse().setResponseCode(404)
+                            "PUT" -> MockResponse().setResponseCode(507)
+                            else -> MockResponse().setResponseCode(405)
+                        }
+                    }
+                    val sync = NativeBackupSync(WebDavClient(davServer.url("/").toString(), "user", "password"))
+                    val failure = runCatching {
+                        sync.runDevices("android:test", initialBase = null, resolution = null,
+                            local = { NativeBackup() }, apply = dav::applyNativeBackup,
+                            saveBase = { error("上传失败后不能提交同步基线") })
+                    }.exceptionOrNull() as WebDavClient.WebDavException
+                    assertEquals(507, failure.code)
+                }
+                val synced = checkNotNull(bookDao.getById(book.id))
+                assertEquals(anchor.chapterUrl, synced.nativeChapterUrl)
+                assertEquals(anchor.textHash, synced.nativeTextHash)
+                assertEquals(anchor, dav.nativeAnchor(synced))
+                server.enqueue(MockResponse().setBody("<li><a href='/chapter'>旧目录中的章节</a></li>"))
+                netBooks.refreshToc(synced, BookSourceRule.fromJson(source.json)).getOrThrow()
+                assertEquals("/old", server.takeRequest(1, TimeUnit.SECONDS)?.path)
+                val afterRefresh = checkNotNull(bookDao.getById(book.id))
+                assertEquals(8, afterRefresh.readChapterIndex)
+                assertEquals(4, afterRefresh.readCharOffset)
+                assertEquals(anchor, dav.nativeAnchor(afterRefresh))
+                assertEquals(chapterUrl, chapterDao.get(book.id, 0)?.url)
+                val exportedProgress = NativeBackupCodec.decode(dav.exportNativeBackup()).books.single()
+                assertEquals(anchor, exportedProgress.anchor)
+                assertEquals(4, exportedProgress.book.readCharOffset)
+
+                restore(NativeBackup(sources = listOf(source), books = listOf(remoteProgress)))
+                val legacy = afterRefresh.copy(nativeChapterUrl = null, nativeTextHash = null)
+                bookDao.update(legacy)
+                server.enqueue(MockResponse().setBody("<li><a href='/chapter'>旧目录中的章节</a></li>"))
+                netBooks.refreshToc(legacy, BookSourceRule.fromJson(source.json)).getOrThrow()
+                assertEquals("/old", server.takeRequest(1, TimeUnit.SECONDS)?.path)
+                assertEquals(4, bookDao.getById(book.id)?.readCharOffset)
+                assertEquals(chapterUrl, bookDao.getById(book.id)?.nativeChapterUrl)
+                cache.write(book.id, chapterUrl, body)
 
                 val remote = snapshot(source.copy(json = rule(2, "#new")), 200L, 8)
                 val conflict = runCatching { restore(remote) }.exceptionOrNull() as NativeBackupConflict
@@ -118,6 +171,10 @@ class NativeBackupRestoreTest {
                 assertEquals(10, recovered.readCharOffset)
                 assertEquals(book.sourceId, recovered.sourceId)
                 assertEquals(chapterUrl, chapterDao.get(book.id, 0)?.url)
+                bookDao.updateProgress(book.id, 0, 2, 500L)
+                val readLocally = checkNotNull(bookDao.getById(book.id))
+                assertNull(readLocally.nativeChapterUrl)
+                assertNull(readLocally.nativeTextHash)
             }
         } finally {
             scope.cancel()

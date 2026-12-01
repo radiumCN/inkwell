@@ -39,19 +39,11 @@ object OfficialWebDav {
      * 服务端 / 本地可能仍吐旧主机。空串回落到 [DAV]；旧根改写成新根；其余原样（补尾斜杠）。
      */
     fun resolveDavUrl(fromServer: String): String {
-        val raw = fromServer.trim()
-        val withSlash = when {
-            raw.isEmpty() -> DAV
-            raw.endsWith("/") -> raw
-            else -> "$raw/"
-        }
-        return if (isLegacyDav(withSlash)) DAV else withSlash
+        val raw = fromServer.trim().trimEnd('/')
+        return if (raw.isEmpty() || isLegacyDav(raw)) DAV else "$raw/"
     }
 
     fun isLegacyDav(url: String): Boolean {
-        val trimmed = url.trim()
-        if (trimmed.isEmpty()) return false
-        val withSlash = if (trimmed.endsWith("/")) trimmed else "$trimmed/"
-        return withSlash == LEGACY_DAV
+        return url.trim().trimEnd('/') == LEGACY_DAV.trimEnd('/')
     }
 }

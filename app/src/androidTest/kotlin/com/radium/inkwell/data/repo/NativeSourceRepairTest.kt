@@ -63,9 +63,9 @@ class NativeSourceRepairTest {
         val sourceId = "inkwell-v1:tests.repair"
         val bookUrl = server.url("/book").toString()
         val chapterUrl = server.url("/chapter").toString()
-        fun rule(toc: String, body: String) = """
-            {"format":"inkwell.book-source","schemaVersion":1,"id":"tests.repair","revision":1,
-            "name":"修复验收","baseUrl":"${server.url("/")}",
+        fun rule(toc: String, body: String, revision: Int = 1, name: String = "修复验收") = """
+            {"format":"inkwell.book-source","schemaVersion":1,"id":"tests.repair","revision":$revision,
+            "name":"$name","baseUrl":"${server.url("/")}",
             "detail":{"fields":{"tocUrl":{"css":"$toc","attr":"href"}}},
             "toc":{"list":{"css":"li"},"fields":{"title":{"css":"a"},"url":{"css":"a","attr":"href"}}},
             "content":{"body":{"css":"$body","read":"html"}}}
@@ -125,6 +125,26 @@ class NativeSourceRepairTest {
             assertEquals(123L, refreshed.readAt)
             assertTrue(refreshed.inShelf)
             assertEquals(chapterUrl, db.chapterDao().get(bookId, 1)?.url)
+            assertNull(cache.read(bookId, chapterUrl))
+
+            val newCache = ChapterContent(listOf(ContentElement.Paragraph("新目录的缓存正文")))
+            cache.write(bookId, chapterUrl, newCache)
+            // 模拟另一个从同一旧书行开始的请求在新目录和缓存落地后才返回。
+            assertEquals(0, books.refreshToc(stale, updated).getOrThrow())
+            assertEquals(newCache, cache.read(bookId, chapterUrl))
+
+            val renamed = rule("#new", "main", revision = 3, name = "新名称")
+            assertEquals(1, sources.confirmImport(sources.previewImport(renamed), null).updated)
+            assertEquals(refreshed.tocUrl, db.bookDao().getById(bookId)?.tocUrl)
+
+            val imported = rule("#old", "main", revision = 4, name = "新名称")
+            assertEquals(1, sources.confirmImport(sources.previewImport(imported), null).updated)
+            val pending = checkNotNull(db.bookDao().getById(bookId))
+            assertNull(pending.tocUrl)
+            assertEquals(newCache, cache.read(bookId, chapterUrl))
+            val importedRule = checkNotNull(sources.getRule(sourceId))
+            books.refreshToc(pending, importedRule).getOrThrow()
+            assertEquals(server.url("/old").toString(), db.bookDao().getById(bookId)?.tocUrl)
             assertNull(cache.read(bookId, chapterUrl))
         } finally {
             model.viewModelScope.cancel()

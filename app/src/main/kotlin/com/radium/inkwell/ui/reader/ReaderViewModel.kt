@@ -648,13 +648,8 @@ class ReaderViewModel(
                 inShelf = b.inShelf && !b.deleted,
             )
             var chapters = chapterDao.getByBook(bookId)
-            val syncedAnchor = try {
-                webDavRepo.nativeAnchor(b)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
+            val syncedOffset = b.readCharOffset
+            val syncedAnchor = webDavRepo.nativeAnchor(b)
             var currentSourceName = ""
             val src = if (b.type == BookType.NET) {
                 val rule = b.sourceId?.let { sourceRepo.getRule(it) }
@@ -664,10 +659,12 @@ class ReaderViewModel(
                 // 章节数为 0，ensurePaginated 静默返回 null，页面永远转圈。先拉一次目录落库。
                 // 进度章号超出本地目录也补抓：另一台设备追更后读到了新章，同步来的是新进度，
                 // 本机目录却还是旧的。这一支抓不到不致命（下面会夹取到末章），所以不 throw。
-                if (chapters.isEmpty() || b.readChapterIndex >= chapters.size ||
-                    rule.nativeRevision != null && b.tocUrl == null ||
-                    !syncedAnchor?.chapterUrl.isNullOrBlank() && chapters.none { it.url == syncedAnchor.chapterUrl }) {
-                    val refreshed = netBookRepo.refreshToc(b, rule)
+                val anchorUrl = syncedAnchor?.chapterUrl.orEmpty()
+                val progressChapterMissing = if (anchorUrl.isEmpty()) b.readChapterIndex >= chapters.size
+                    else chapters.none { it.url == anchorUrl }
+                if (chapters.isEmpty() || progressChapterMissing ||
+                    rule.nativeRevision != null && b.tocUrl == null) {
+                    val refreshed = netBookRepo.refreshToc(b, rule, syncedAnchor)
                     if (chapters.isEmpty()) refreshed.getOrThrow()
                     if (refreshed.isSuccess) {
                         chapters = chapterDao.getByBook(bookId)
@@ -705,7 +702,7 @@ class ReaderViewModel(
             if (syncedAnchor != null && src is NetReaderBookSource) {
                 val index = chapters.indexOfFirst { it.url == syncedAnchor.chapterUrl }
                 if (index >= 0) {
-                    val sameText = syncedAnchor.textHash != null && (b.readCharOffset == 0 || try {
+                    val sameText = syncedAnchor.textHash != null && (syncedOffset == 0 || try {
                         val body = loadPurified(src.loadChapter(index), index, reportTimeout = false)
                         nativeTextHash(chapters[index].title, body.elements) == syncedAnchor.textHash
                     } catch (e: CancellationException) {
@@ -713,8 +710,8 @@ class ReaderViewModel(
                     } catch (_: Exception) {
                         false
                     })
-                    position = ReadPosition(index, if (sameText) b.readCharOffset else 0)
-                    progressHeld = !sameText && b.readCharOffset != 0
+                    position = ReadPosition(index, if (sameText) syncedOffset else 0)
+                    progressHeld = !sameText && syncedOffset != 0
                 } else {
                     position = ReadPosition(position.chapterIndex.coerceIn(0, src.chapterCount - 1), 0)
                     progressHeld = true

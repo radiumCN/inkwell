@@ -214,6 +214,17 @@ fun WebDavSettingsScreen(onBack: () -> Unit, viewModel: WebDavViewModel) {
             onConfirm = viewModel::regenerateAppPassword,
         )
     }
+    state.certificateCandidate?.let { certificate ->
+        val fingerprint = certificate.sha256.chunked(2).joinToString(":").uppercase()
+        AppAlertDialog(
+            onDismissRequest = viewModel::dismissCertificate,
+            title = if (state.trustedCertificate?.matches(state.url) == true) "核对新服务器证书" else "核对服务器证书",
+            text = "${certificate.origin}\n\n" +
+                "请与服务器上查看到的 SHA-256 指纹核对。一致后继续测试并保存。\n\n$fingerprint",
+            confirmText = "指纹一致，继续",
+            onConfirm = viewModel::confirmCertificate,
+        )
+    }
     if (state.askLocalNetwork) {
         // 系统授权框只写「查找、连接附近设备」，和 WebDAV 看不出关系 —— 不先讲一句，多数人会点拒绝
         AppAlertDialog(
@@ -403,6 +414,7 @@ private fun OfficialLoginFields(state: WebDavUiState, viewModel: WebDavViewModel
 
 @Composable
 private fun CustomSection(state: WebDavUiState, viewModel: WebDavViewModel) {
+    val https = state.url.trim().startsWith("https://", ignoreCase = true)
     SectionHeader("服务器")
     SettingGroup {
         SettingBlock {
@@ -414,9 +426,10 @@ private fun CustomSection(state: WebDavUiState, viewModel: WebDavViewModel) {
                 label = "服务器地址",
                 placeholder = "https://dav.jianguoyun.com/dav/",
                 singleLine = true,
+                enabled = !state.testing,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
-            if (state.url.isNotBlank() && !state.url.trim().startsWith("https://", ignoreCase = true)) {
+            if (state.url.isNotBlank() && !https) {
                 Text(
                     "该地址不是 HTTPS，账号与密码将以明文在网络上传输。公网请务必改用 https://",
                     style = MiuixTheme.textStyles.footnote1,
@@ -428,11 +441,13 @@ private fun CustomSection(state: WebDavUiState, viewModel: WebDavViewModel) {
                 onValueChange = viewModel::setDavUsername,
                 label = "账号",
                 singleLine = true,
+                enabled = !state.testing,
             )
             SecretField(
                 value = state.davPassword,
                 onValueChange = viewModel::setDavPassword,
                 label = "密码 / 应用密码",
+                enabled = !state.testing,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(Dimens.gapM)) {
                 SecondaryButton(
@@ -454,11 +469,21 @@ private fun CustomSection(state: WebDavUiState, viewModel: WebDavViewModel) {
     }
     SyncStatus(state)
     SettingGroup {
+        if (https) {
+            SwitchRow(
+                title = "信任自签名证书",
+                subtitle = "点「测试并保存」后核对服务器证书指纹。",
+                checked = state.allowSelfSignedCertificate,
+                onCheckedChange = viewModel::setAllowSelfSignedCertificate,
+                enabled = !state.busy,
+                position = SettingGroupPosition.First,
+            )
+        }
         SwitchRow(
             title = "自动同步",
             checked = state.autoSync,
             onCheckedChange = viewModel::setAutoSync,
-            position = SettingGroupPosition.Alone,
+            position = if (https) SettingGroupPosition.Last else SettingGroupPosition.Alone,
         )
     }
     BookFilesEntry(state, viewModel)
@@ -563,6 +588,7 @@ private fun SecretField(
     value: String,
     onValueChange: (String) -> Unit,
     label: String,
+    enabled: Boolean,
 ) {
     var visible by remember { mutableStateOf(false) }
     AppFormField(
@@ -570,6 +596,7 @@ private fun SecretField(
         onValueChange = onValueChange,
         label = label,
         singleLine = true,
+        enabled = enabled,
         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
         trailingIcon = {
             AppIconButton(onClick = { visible = !visible }) {

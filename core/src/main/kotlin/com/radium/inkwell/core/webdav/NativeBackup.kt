@@ -7,6 +7,8 @@ import com.radium.inkwell.core.source.NativeBookSourceV1
 import com.radium.inkwell.core.util.toHex
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Required
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -24,11 +26,14 @@ private const val DECODED_LIMIT = 64 * 1024 * 1024
 private const val FORMAT = "inkwell.native-backup"
 
 @Serializable
+@OptIn(ExperimentalSerializationApi::class)
 data class NativeBackup(
     @Required val format: String = FORMAT,
     @Required val version: Int = 1,
     @Required val sources: List<BackupSource> = emptyList(),
     @Required val books: List<NativeBackupBook> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val ruleHistory: Map<String, List<String>> = emptyMap(),
 )
 
 @Serializable
@@ -107,6 +112,9 @@ object NativeBackupCodec {
                 throw IllegalArgumentException("原生备份书源「${source.name}」无效：${e.message}", e)
             }
         }
+        require(payload.ruleHistory.all { (id, history) ->
+            id in ids && history.all(NATIVE_RULE_DIGEST::matches)
+        }) { "原生备份规则历史无效" }
         ids.clear()
         for ((book, anchor) in payload.books) {
             require(ids.add(book.id) && book.id.isNotBlank() && book.type == 3 &&
@@ -115,11 +123,13 @@ object NativeBackupCodec {
                 (anchor == null || anchor.chapterUrl.isNotBlank())) { "原生备份书籍无效" }
         }
     }
+
+    private val NATIVE_RULE_DIGEST = Regex("[a-f0-9]{64}")
 }
 
 private fun NativeBackup.sorted() = copy(sources = sources.sortedBy { it.id }, books = books.sortedBy { it.book.id })
 
-private fun nativeRule(source: BackupSource): JsonObject =
+internal fun nativeRule(source: BackupSource): JsonObject =
     NativeBackupCodec.json.parseToJsonElement(source.json) as? JsonObject
         ?: throw IllegalArgumentException("规则须为 JSON 对象")
 
@@ -190,7 +200,7 @@ object NativeBackupMerge {
         return NativeBackup(sources = sources, books = books)
     }
 
-    private fun resolvedRule(chosen: BackupSource, other: BackupSource): BackupSource {
+    internal fun resolvedRule(chosen: BackupSource, other: BackupSource): BackupSource {
         val a = nativeRule(chosen)
         val b = nativeRule(other)
         val revision = maxOf(revision(a), revision(b))
@@ -198,14 +208,18 @@ object NativeBackupMerge {
         return chosen.copy(json = JsonObject(a + ("revision" to JsonPrimitive(revision + 1))).toString())
     }
 
-    private fun revision(rule: JsonObject): Long = (rule.getValue("revision") as JsonPrimitive).longOrNull!!
+    internal fun revision(rule: JsonObject): Long = (rule.getValue("revision") as JsonPrimitive).longOrNull!!
 
-    private fun mergeBook(l: NativeBackupBook, r: NativeBackupBook, base: NativeBackupBook?): NativeBackupBook {
+    internal fun mergeBook(
+        l: NativeBackupBook, r: NativeBackupBook, base: NativeBackupBook?, replica: Boolean = false,
+    ): NativeBackupBook {
         val a = l.book
         val b = r.book
         val before = base?.book
-        val deleted = choose(a.deleted, b.deleted, before?.deleted, 0, 0)
-        val removed = choose(a.removedFromShelf, b.removedFromShelf, before?.removedFromShelf, 0, 0)
+        val leftStamp = if (replica) a.updatedAt else 0
+        val rightStamp = if (replica) b.updatedAt else 0
+        val deleted = choose(a.deleted, b.deleted, before?.deleted, leftStamp, rightStamp)
+        val removed = choose(a.removedFromShelf, b.removedFromShelf, before?.removedFromShelf, leftStamp, rightStamp)
         val meta = when {
             a.updatedAt > b.updatedAt -> a
             a.updatedAt < b.updatedAt -> b

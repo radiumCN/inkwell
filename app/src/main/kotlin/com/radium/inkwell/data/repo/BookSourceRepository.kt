@@ -47,6 +47,7 @@ class BookSourceRepository(
 
         /** 同站已有书源时，新建的那个 id 后面加这个（见 [addCreated]） */
         private const val CREATED_SUFFIX = "#自建"
+        private val NATIVE_READING_FIELDS = listOf("baseUrl", "headers", "userAgent", "legacyUserAgent", "detail", "toc", "content")
     }
 
     /** 列表用投影，不含规则 JSON —— 见 [BookSourceListItem] */
@@ -221,6 +222,7 @@ class BookSourceRepository(
         val now = System.currentTimeMillis()
 
         val toWrite = ArrayList<BookSourceEntity>(rules.size)
+        val invalidateToc = mutableSetOf<String>()
         val ignored = skipped.toMutableList()
         val failed = ArrayList<String>()
         var added = 0
@@ -245,6 +247,12 @@ class BookSourceRepository(
                         }
                     }
                 }
+                val readingChanged = if (existing != null && incomingRevision != null && previousRevision != null &&
+                    incomingRevision > previousRevision) {
+                    val before = json.parseToJsonElement(existing.json) as JsonObject
+                    val after = json.parseToJsonElement(ruleJson) as JsonObject
+                    NATIVE_READING_FIELDS.any { before[it] != after[it] }
+                } else false
                 // 规则没变才留着旧的校验结论；规则一变，上一版的"可用"就不能给新规则背书了
                 val keepCheck = existing?.takeIf { it.json == ruleJson }
                 toWrite += BookSourceEntity(
@@ -273,12 +281,18 @@ class BookSourceRepository(
                     searchAt = keepCheck?.searchAt ?: 0,
                     searchRetryAt = keepCheck?.searchRetryAt ?: 0,
                 )
+                if (readingChanged) invalidateToc += rule.id
                 if (live == null) added++ else updated++
             } catch (e: Exception) {
                 failed += "${rule.name}: ${e.message?.take(60)}"
             }
         }
-        if (toWrite.isNotEmpty()) dao.upsertAll(toWrite)
+        if (toWrite.isNotEmpty()) {
+            dao.upsertAll(toWrite)
+            db?.bookDao()?.let { books ->
+                invalidateToc.forEach { books.invalidateTocForSource(it) }
+            }
+        }
         return ImportReport(added, updated, ignored, failed, toWrite.count { it.id in converted })
     }
 
@@ -527,8 +541,6 @@ class BookSourceRepository(
             val revision = requireNotNull(original.nativeRevision)
             require(verified.id == original.id && verified.nativeRevision == revision + 1)
             val before = nativeDefinition(original)
-            val after = nativeDefinition(verified)
-            val readingFields = listOf("baseUrl", "headers", "userAgent", "legacyUserAgent", "detail", "toc", "content")
             val write: suspend () -> Unit = {
                 val current = dao.getById(original.id)
                 check(current != null && !current.deleted && json.parseToJsonElement(current.json) == before) {
@@ -536,9 +548,6 @@ class BookSourceRepository(
                 }
                 val report = upsertRules(listOf(verified))
                 check(report.updated == 1) { "保存修订失败" }
-                if (readingFields.any { before[it] != after[it] }) {
-                    db?.bookDao()?.invalidateTocForSource(original.id)
-                }
             }
             db?.withWriteTransaction { write() } ?: write()
         }

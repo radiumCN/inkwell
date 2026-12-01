@@ -11,6 +11,8 @@ import com.radium.inkwell.core.webdav.mergeBackupRssSource
 import com.radium.inkwell.core.webdav.BackupSource
 import com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX
 import com.radium.inkwell.core.webdav.WebDavClient
+import com.radium.inkwell.core.webdav.WebDavCertificatePin
+import com.radium.inkwell.core.webdav.inspectWebDavCertificate
 import com.radium.inkwell.core.webdav.WebDavQuota
 import com.radium.inkwell.core.webdav.NativeBackup
 import com.radium.inkwell.core.webdav.NativeBackupBook
@@ -35,6 +37,7 @@ import com.radium.inkwell.data.net.OfficialWebDav
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.prefs.ReaderPrefs
 import com.radium.inkwell.data.prefs.WebDavConfig
+import com.radium.inkwell.data.prefs.WebDavProvider
 import com.radium.inkwell.data.prefs.WebDavPrefs
 import com.radium.inkwell.data.prefs.exportForBackup
 import com.radium.inkwell.data.prefs.importFromBackup
@@ -88,8 +91,14 @@ class WebDavRepository(
      */
     private val syncMutex = Mutex()
 
-    suspend fun testConnection(url: String, username: String, password: String): Result<Unit> =
-        WebDavClient(url, username, password, http).check()
+    suspend fun inspectCertificate(url: String): WebDavCertificatePin = inspectWebDavCertificate(url, http)
+
+    suspend fun testConnection(
+        url: String,
+        username: String,
+        password: String,
+        certificate: WebDavCertificatePin? = null,
+    ): Result<Unit> = WebDavClient(url, username, password, http, certificate).check()
 
     /**
      * 双向同步：GET 远端 → 字段级 LWW 合并 → 写回本地 → PUT 合并结果。
@@ -163,6 +172,7 @@ class WebDavRepository(
     private suspend fun syncLocked(auto: Boolean, config: WebDavConfig): String {
         val url = if (OfficialWebDav.isLegacyDav(config.url)) OfficialWebDav.DAV else config.url
         val client = clientFor(config, url)
+        val official = OfficialWebDav.resolveDavUrl(url) == OfficialWebDav.DAV
         // 版本标记连同是哪个地址、哪个账号一起记：换了账号，旧标记不能被当成「远端没变」
         val account = url + "\u0000" + config.username + "\u0000"
 
@@ -170,7 +180,7 @@ class WebDavRepository(
         // 合并、再整份上传 —— 几千个书源的备份就是每切一次后台几 MB 的上下行。
         // 本地：「最新修改时间」与上次拍快照时记下的**相等**（见 [localChangeAt]）；
         // 远端：版本标记（ETag / Last-Modified）与上次同步后记下的一致。任何一样拿不准都当动过，照常完整同步。
-        if (auto) {
+        if (auto && official) {
             val mark = prefs.syncMark()
             if (mark.remote != null && localChangeAt() == mark.localStamp) {
                 val remoteNow = remoteVersion(client)?.let { account + it }
@@ -188,15 +198,15 @@ class WebDavRepository(
 
         var localStamp = 0L
         var applied = 0
-        val result = BackupSync(client, ::validateLegacyBackup).run(
-            BACKUP,
-            local = {
-                // 每次冲突重试都重新拍快照；先记修改标记，期间落库的新修改留给下次同步。
-                localStamp = localChangeAt()
-                buildLocalPayload()
-            },
-            apply = { merged -> applied += applyToLocal(merged) },
-        )
+        val local: suspend () -> BackupPayload = {
+            // 每次冲突重试都重新拍快照；先记修改标记，期间落库的新修改留给下次同步。
+            localStamp = localChangeAt()
+            buildLocalPayload()
+        }
+        val apply: suspend (BackupMerger.MergeResult) -> Unit = { merged -> applied += applyToLocal(merged) }
+        val sync = BackupSync(client, ::validateLegacyBackup)
+        val result = if (official) sync.run(BACKUP, local, apply)
+        else sync.runDevices(BACKUP, "android:" + prefs.deviceId(), local, apply)
         prefs.markSynced(System.currentTimeMillis())
         prefs.saveSyncMark(localStamp, result.remoteVersion?.let { account + it })
         return if (applied > 0) "同步完成，合并了 $applied 项远端更新" else "同步完成"
@@ -219,7 +229,19 @@ class WebDavRepository(
         val account = davAccount(config)
         val base = prefs.readNativeBase(account)
         client.mkcol(DIR)
-        return NativeBackupSync(client).run(
+        val sync = NativeBackupSync(client)
+        if (url != OfficialWebDav.DAV) {
+            return sync.runDevices(
+                device = "android:" + prefs.deviceId(),
+                initialBase = base?.snapshot,
+                resolution = resolution,
+                recreateMissing = recreateMissing,
+                local = { buildNativeBackup(localAnchorBase()) },
+                apply = ::applyNativeBackup,
+                saveBase = { prefs.saveNativeBase(account, it, false) },
+            )
+        }
+        return sync.run(
             initialBase = base?.snapshot,
             verified = base?.verified == true,
             resolution = resolution,
@@ -245,12 +267,19 @@ class WebDavRepository(
     }
 
     internal suspend fun nativeAnchor(book: BookEntity): NativeReadingAnchor? = withContext(Dispatchers.IO) {
-        if (book.sourceId?.startsWith(NATIVE_SOURCE_ID_PREFIX) != true) return@withContext null
-        val synced = localAnchorBase()?.books?.firstOrNull {
-            it.book.id == book.id && it.book.readAt == book.readAt && it.book.sourceId == book.sourceId &&
-                it.book.bookUrl == book.bookUrl && it.book.readCharOffset == book.readCharOffset
+        if (book.readAt <= 0 || book.sourceId?.startsWith(NATIVE_SOURCE_ID_PREFIX) != true) return@withContext null
+        book.nativeChapterUrl?.let { return@withContext NativeReadingAnchor(it, book.nativeTextHash) }
+        val synced = try {
+            localAnchorBase()?.books?.firstOrNull {
+                it.book.id == book.id && it.book.readAt == book.readAt && it.book.sourceId == book.sourceId &&
+                    it.book.bookUrl == book.bookUrl && it.book.readCharOffset == book.readCharOffset
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
         }
-        if (synced == null || book.readAt <= 0) null else synced.anchor ?: NativeReadingAnchor("")
+        if (synced == null) null else synced.anchor ?: NativeReadingAnchor("")
     }
 
     private suspend fun localAnchorBase(): NativeBackup? {
@@ -279,6 +308,8 @@ class WebDavRepository(
             val chapter = chapterDao.get(book.id, book.readChapterIndex)
             val anchor = when {
                 book.readAt <= 0 -> null
+                entry.nativeChapterUrl != null -> entry.nativeChapterUrl.takeIf { it.isNotEmpty() }
+                    ?.let { NativeReadingAnchor(it, entry.nativeTextHash) }
                 old != null -> old.anchor
                 else -> chapter?.url?.let {
                     val hash = if (replaceRules.purifyForBook(book.id).isEmpty()) {
@@ -293,11 +324,11 @@ class WebDavRepository(
         return NativeBackup(sources = sources, books = books)
     }
 
-    private suspend fun applyNativeBackup(before: NativeBackup, merged: NativeBackup): Boolean {
+    internal suspend fun applyNativeBackup(before: NativeBackup, merged: NativeBackup): Boolean {
         if (before == merged) return true
         val sources = before.sources.associateBy { it.id }
         val books = before.books.associateBy { it.book.id }
-        val changedBooks = merged.books.filter { books[it.book.id]?.book != it.book }
+        val changedBooks = merged.books.filter { books[it.book.id] != it }
         val changedRules = merged.sources.mapNotNullTo(hashSetOf()) { source ->
             source.id.takeIf { sources[it]?.let { old -> old.json != source.json } == true }
         }
@@ -331,6 +362,10 @@ class WebDavRepository(
                     "原生备份与旧书架有重复的书籍 ID"
                 }
                 val sameBinding = existing != null && existing.sourceId == book.sourceId && existing.bookUrl == book.bookUrl
+                val beforeRecord = books[book.id]
+                val keepAnchor = sameBinding && beforeRecord?.anchor == record.anchor &&
+                    existing.readAt == book.readAt && existing.readChapterIndex == book.readChapterIndex &&
+                    existing.readCharOffset == book.readCharOffset
                 if (existing != null && !sameBinding) invalidate += book.id
                 // The directory address is derived locally for an existing binding. A later sync must not
                 // restore an obsolete remote address while refresh is pending or after it has succeeded.
@@ -341,6 +376,10 @@ class WebDavRepository(
                     sourceId = book.sourceId, bookUrl = book.bookUrl, tocUrl = tocUrl,
                     totalChapters = book.totalChapters, readChapterIndex = book.readChapterIndex,
                     readCharOffset = book.readCharOffset, readAt = book.readAt, addedAt = book.addedAt,
+                    nativeChapterUrl = if (keepAnchor) existing.nativeChapterUrl
+                        else record.anchor?.chapterUrl.orEmpty().takeIf { book.readAt > 0 },
+                    nativeTextHash = if (keepAnchor) existing.nativeTextHash
+                        else record.anchor?.textHash?.takeIf { book.readAt > 0 },
                     updatedAt = book.updatedAt, groupName = book.groupName, hidden = book.hidden,
                     deleted = book.deleted, removedFromShelf = book.removedFromShelf,
                     inShelf = !book.deleted && !book.removedFromShelf,
@@ -368,7 +407,8 @@ class WebDavRepository(
     private suspend fun clientFor(config: WebDavConfig, url: String): WebDavClient {
         check(config.isConfigured) { "尚未配置 WebDAV" }
         if (localNetwork.isBlocked(url)) throw LocalNetworkPermissionMissing()
-        return WebDavClient(url, config.username, config.password, http)
+        val certificate = config.trustedCertificate.takeIf { config.provider == WebDavProvider.CUSTOM }
+        return WebDavClient(url, config.username, config.password, http, certificate)
     }
 
     /**
@@ -689,6 +729,8 @@ internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
         readChapterIndex = if (takePosition) b.readChapterIndex else existing.readChapterIndex,
         readCharOffset = if (takePosition) b.readCharOffset else existing.readCharOffset,
         readAt = if (takePosition) b.readAt else existing.readAt,
+        nativeChapterUrl = existing.nativeChapterUrl.takeUnless { takePosition },
+        nativeTextHash = existing.nativeTextHash.takeUnless { takePosition },
     )
     return SyncedBook(entity, sourceChanged, deletedRemotely)
 }
