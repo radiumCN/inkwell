@@ -1,5 +1,6 @@
 package com.radium.inkwell.data.db.entity
 
+import androidx.room3.ColumnInfo
 import androidx.room3.Entity
 import androidx.room3.PrimaryKey
 
@@ -36,4 +37,6 @@ data class ReplaceRuleEntity(
     val updatedAt: Long = 0,
     /** 软删除墓碑，语义见 [BookEntity.deleted] */
     val deleted: Boolean = false,
+    /** 按简体显示文本定位原文中的替换范围。 */
+    @ColumnInfo(defaultValue = "0") val matchSimplified: Boolean = false,
 )

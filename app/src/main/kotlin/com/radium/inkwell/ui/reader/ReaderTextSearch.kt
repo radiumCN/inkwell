@@ -88,17 +88,24 @@ internal fun readerTextMatches(
     title: String,
     query: String,
     limit: Int,
+    simplifiedQuery: String = query,
 ): List<ReaderTextMatch> {
     if (query.isEmpty() || limit <= 0) return emptyList()
     val matches = ArrayList<ReaderTextMatch>()
+    val includeSimplified = simplifiedQuery.isNotEmpty() && !simplifiedQuery.equals(query, ignoreCase = true)
     var offset = title.length
     content.elements.forEachIndexed { index, element ->
         val paragraph = element.asParagraph()
         val text = paragraph.textOrNull
         if (text != null) {
-            var start = text.indexOf(query, ignoreCase = true)
-            while (start >= 0) {
-                val end = start + query.length
+            var literalStart = text.indexOf(query, ignoreCase = true)
+            var simplifiedStart = if (includeSimplified) {
+                text.indexOf(simplifiedQuery, ignoreCase = true)
+            } else -1
+            while (literalStart >= 0 || simplifiedStart >= 0) {
+                val literalFirst = simplifiedStart < 0 || literalStart in 0..simplifiedStart
+                val start = if (literalFirst) literalStart else simplifiedStart
+                val end = start + if (literalFirst) query.length else simplifiedQuery.length
                 val left = (start - 24).coerceAtLeast(0)
                 val right = (end + 40).coerceAtMost(text.length)
                 val excerpt = (if (left > 0) "…" else "") + text.substring(left, right) +
@@ -111,7 +118,10 @@ internal fun readerTextMatches(
                     start - left + if (left > 0) 1 else 0,
                 )
                 if (matches.size == limit) return matches
-                start = text.indexOf(query, end, ignoreCase = true)
+                if (literalFirst) literalStart = text.indexOf(query, end, ignoreCase = true)
+                if (!literalFirst || (simplifiedStart == start && simplifiedQuery.length == end - start)) {
+                    simplifiedStart = text.indexOf(simplifiedQuery, end, ignoreCase = true)
+                }
             }
         }
         offset += paragraph.charLength

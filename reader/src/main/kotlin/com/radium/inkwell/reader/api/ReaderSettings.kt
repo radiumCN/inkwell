@@ -84,6 +84,8 @@ data class ReaderSettings(
     val lightweightEffects: Boolean = false,
     /** 各内置预设调过的配色。 */
     val paperPresets: Map<String, ReaderTheme> = emptyMap(),
+    /** 本书在阅读器里的繁体转简体开关。 */
+    val simplifyChinese: Boolean = false,
 ) {
     fun paperPreset(preset: ReaderTheme): ReaderTheme = paperPresets[preset.id] ?: preset
 

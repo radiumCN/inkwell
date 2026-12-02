@@ -21,6 +21,9 @@ class Purifier private constructor(
     private val literalFallback: Boolean = false,
 ) {
 
+    /** 用转换后的整段文字查找范围，再把命中的边界换回原文。 */
+    data class TextProjection(val text: String, val toOriginal: (Int) -> Int)
+
     val isEmpty: Boolean get() = compiled.isEmpty()
 
     /** 逐段落应用；替换后整段变空则丢弃该段 */
@@ -31,12 +34,13 @@ class Purifier private constructor(
         return guarded { apply(elements, it) }
     }
 
-    fun apply(text: String): String = guarded { apply(text, it) }
+    fun apply(text: String, projectSimplified: ((String) -> TextProjection)? = null): String =
+        guarded(projectSimplified) { apply(text, it) }
 
-    fun apply(content: ChapterContent): ChapterContent {
+    fun apply(content: ChapterContent, projectSimplified: ((String) -> TextProjection)? = null): ChapterContent {
         if (compiled.isEmpty()) return content
-        if (content.anchors.isEmpty()) return content.copy(elements = apply(content.elements))
-        return guarded { run ->
+        return guarded(projectSimplified) { run ->
+            if (content.anchors.isEmpty()) return@guarded content.copy(elements = apply(content.elements, run))
             val elements = content.elements
             val indices = IntArray(elements.size + 1)
             val cleaned = if (compiled.any { it.multiline }) applyCrossParagraph(elements, run, indices) else buildList {
@@ -57,10 +61,10 @@ class Purifier private constructor(
      *
      * 本进程内超时过的规则还在列表里，就不再跑 —— 再跑一次只会再钉死一条停不下来的线程。
      */
-    private fun <T> guarded(block: (Run) -> T): T {
-        if (compiled.none { it.isRegex }) return block(Run(Budget()))
+    private fun <T> guarded(projectSimplified: ((String) -> TextProjection)? = null, block: (Run) -> T): T {
+        if (compiled.none { it.isRegex }) return block(Run(Budget(), projectSimplified))
         if (compiled.any { it.isRegex && RegexWatchdog.isPoisoned(it.pattern) }) throw PurifyTimeoutException()
-        val run = Run(Budget())
+        val run = Run(Budget(), projectSimplified)
         return try {
             RegexWatchdog.run(current = { run.pattern }) { block(run) }
         } catch (_: RegexBudgetExceeded) {
@@ -69,7 +73,7 @@ class Purifier private constructor(
     }
 
     /** 一次净化的现场：共享的时间预算，以及此刻正在跑哪条规则（超时时据此拉黑元凶） */
-    private class Run(val budget: Budget) {
+    private class Run(val budget: Budget, val projectSimplified: ((String) -> TextProjection)?) {
         @Volatile var pattern: String? = null
     }
 
@@ -153,7 +157,7 @@ class Purifier private constructor(
         run.pattern = p.pattern
         // apply 期兜底：替换串里的 `$`（Illegal group reference）、灾难性回溯的 StackOverflowError
         // 都会在这里炸。runCatching 捕获 Throwable，宽松模式保原文、严格模式抛 SourceException。
-        runCatching { p.apply(acc, run.budget, offsets) }.getOrElse { e ->
+        runCatching { p.apply(acc, run, offsets) }.getOrElse { e ->
             // 超时是**整章级别的降级信号**，不能被"跳过这条坏规则"的宽松逻辑吞掉：吞了的话
             // 后面每条规则都会立刻再超时一次，最后静默返回原文 —— 用户只会看到"我的净化规则
             // 怎么不生效了"，永远查不到原因。与本项目「catch 前先 rethrow 取消」同一个道理。
@@ -169,6 +173,7 @@ class Purifier private constructor(
 
     private class Compiled(rule: PurifyRule) {
         private val regex: Regex? = if (rule.isRegex) Regex(rule.pattern) else null
+        private val matchSimplified = rule.matchSimplified
         private val literal: String = rule.pattern
         private val replacement: String = rule.replacement
         val pattern: String = rule.pattern
@@ -177,9 +182,18 @@ class Purifier private constructor(
         val multiline: Boolean = rule.isRegex &&
             (rule.pattern.contains("\\n") || rule.pattern.contains('\n') || rule.pattern.contains("(?s)"))
         // 字面替换不回溯，不必包 —— 只有正则才需要那层取字符的关卡
-        fun apply(text: String, budget: Budget, offsets: IntArray?): String {
+        fun apply(text: String, run: Run, offsets: IntArray?): String {
+            if (matchSimplified) {
+                val projected = run.projectSimplified?.invoke(text) ?: return text
+                if (projected.text != text) {
+                    val matcher = if (regex == null) Pattern.compile(literal, Pattern.LITERAL).matcher(projected.text)
+                    else regex.toPattern().matcher(GuardedText(projected.text, run.budget))
+                    val template = if (regex == null) Matcher.quoteReplacement(replacement) else replacement
+                    return replaceTrackingOffsets(matcher, template, text, offsets, projected)
+                }
+            }
             if (regex == null) return applyLiteral(text, offsets)
-            val input = GuardedText(text, budget)
+            val input = GuardedText(text, run.budget)
             return if (offsets == null) regex.replace(input, replacement)
             else replaceTrackingOffsets(regex.toPattern().matcher(input), replacement, text, offsets)
         }
@@ -281,32 +295,58 @@ class Purifier private constructor(
 class PurifyTimeoutException : RuntimeException("净化规则执行超时")
 
 /** 和替换共用同一次匹配，按实际展开的组引用长度移动后续段首。 */
-private fun replaceTrackingOffsets(matcher: Matcher, replacement: String, text: String, offsets: IntArray): String {
+private fun replaceTrackingOffsets(
+    matcher: Matcher,
+    replacement: String,
+    text: String,
+    offsets: IntArray?,
+    projected: Purifier.TextProjection? = null,
+): String {
     if (!matcher.find()) return text
     val result = StringBuffer()
-    val mapped = IntArray(offsets.size)
+    val mapped = offsets?.let { IntArray(it.size) }
+    val expansion = projected?.let { StringBuffer() }
+    var originalEnd = 0
+    var displayEnd = 0
     var boundary = 0
     var delta = 0
     do {
-        val start = matcher.start()
-        val end = matcher.end()
-        while (boundary < offsets.size && offsets[boundary] < start) {
+        val matchStart = matcher.start()
+        val matchEnd = matcher.end()
+        val start = projected?.toOriginal?.invoke(matchStart) ?: matchStart
+        val end = projected?.toOriginal?.invoke(matchEnd) ?: matchEnd
+        if (start == end && matchStart != matchEnd) continue
+        if (offsets != null && mapped != null) {
+            while (boundary < offsets.size && offsets[boundary] < start) {
+                mapped[boundary] = offsets[boundary] + delta
+                boundary++
+            }
+            while (boundary < offsets.size && (offsets[boundary] < end || offsets[boundary] == start)) {
+                mapped[boundary++] = start + delta
+            }
+        }
+        if (expansion == null) {
+            matcher.appendReplacement(result, replacement)
+        } else {
+            // 展开正则组引用，拼回匹配区间之外的原文。
+            matcher.appendReplacement(expansion, replacement)
+            result.append(text, originalEnd, start)
+            result.append(expansion, matchStart - displayEnd, expansion.length)
+            expansion.setLength(0)
+            originalEnd = end
+            displayEnd = matchEnd
+        }
+        delta = result.length - end
+    } while (matcher.find())
+    if (expansion == null) matcher.appendTail(result) else result.append(text, originalEnd, text.length)
+    if (offsets != null && mapped != null) {
+        while (boundary < offsets.size) {
             mapped[boundary] = offsets[boundary] + delta
             boundary++
         }
-        while (boundary < offsets.size && (offsets[boundary] < end || offsets[boundary] == start)) {
-            mapped[boundary++] = start + delta
-        }
-        matcher.appendReplacement(result, replacement)
-        delta = result.length - end
-    } while (matcher.find())
-    matcher.appendTail(result)
-    while (boundary < offsets.size) {
-        mapped[boundary] = offsets[boundary] + delta
-        boundary++
+        // 非法组引用会中途失败，整条规则成功后才提交段首位置。
+        mapped.copyInto(offsets)
     }
-    // 非法组引用会中途失败，整条规则成功后才提交段首位置。
-    mapped.copyInto(offsets)
     return result.toString()
 }
 

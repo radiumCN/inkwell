@@ -8,6 +8,7 @@ import com.radium.inkwell.core.model.charLength
 import com.radium.inkwell.core.model.inlineImageSpaceOffsets
 import com.radium.inkwell.core.model.textOrNull
 import com.radium.inkwell.core.model.withInlineImageSpaces
+import com.radium.inkwell.reader.paginate.ChapterTextOffsets
 import java.security.MessageDigest
 import java.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,7 +43,12 @@ internal data class SpeechParagraph(
     }
 }
 
-internal data class SpeechChapter(val index: Int, val title: String, val paragraphs: List<SpeechParagraph>) {
+internal data class SpeechChapter(
+    val index: Int,
+    val title: String,
+    val paragraphs: List<SpeechParagraph>,
+    val textOffsets: ChapterTextOffsets = ChapterTextOffsets.Identity,
+) {
     fun paragraphIndexAt(offset: Int): Int {
         val next = paragraphs.indexOfFirst { it.offset + it.text.length > offset }
         return if (next < 0) paragraphs.lastIndex else next
@@ -54,7 +60,12 @@ internal fun speechChunkEnd(text: String, start: Int, limit: Int): Int {
     return if (end < text.length && text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) end - 1 else end
 }
 
-internal fun speechChapter(index: Int, title: String, content: ChapterContent): SpeechChapter {
+internal fun speechChapter(
+    index: Int,
+    title: String,
+    content: ChapterContent,
+    textOffsets: ChapterTextOffsets = ChapterTextOffsets.Identity,
+): SpeechChapter {
     // 和 Paginator 一样，标题占章内偏移，正文元素从 1 开始。
     var offset = title.length
     val paragraphs = buildList {
@@ -67,7 +78,7 @@ internal fun speechChapter(index: Int, title: String, content: ChapterContent): 
             offset += element.charLength
         }
     }
-    return SpeechChapter(index, title, paragraphs)
+    return SpeechChapter(index, title, paragraphs, textOffsets)
 }
 
 internal enum class SpeechStatus { IDLE, LOADING, PLAYING, PAUSED, NO_VOICE, ERROR, COMPLETE }

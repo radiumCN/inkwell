@@ -37,6 +37,7 @@ import com.radium.inkwell.data.repo.OfflineDownloader
 import com.radium.inkwell.data.repo.SourceReadHealth
 import com.radium.inkwell.data.repo.AutoSourceSwitcher
 import com.radium.inkwell.data.repo.TitleMatch
+import com.radium.inkwell.data.source.IcuChineseConverter
 import com.radium.inkwell.reader.api.FlipAnimation
 import com.radium.inkwell.reader.api.FlipDirection
 import com.radium.inkwell.reader.api.ReadPosition
@@ -330,6 +331,7 @@ class ReaderViewModel(
     private val readHealth: SourceReadHealth,
     private val offlineDownloader: OfflineDownloader,
     private val webDavRepo: com.radium.inkwell.data.repo.WebDavRepository,
+    private val chineseConverter: IcuChineseConverter,
 ) : ViewModel() {
 
     // 用已预热的真实设置播种首帧，避免进书先闪一帧浅色默认主题再切深色
@@ -476,12 +478,25 @@ class ReaderViewModel(
                 BookTocRule.ORIGINAL
             }
             loadSession()
-            combine(readerPrefs.settings, readerPrefs.bookLayout(bookId)) { shared, layout ->
-                settingsForBook(readerPrefs.applyBookLayout(shared, layout))
+            combine(
+                readerPrefs.settings,
+                readerPrefs.bookLayout(bookId),
+                readerPrefs.bookSimplifiedChinese(bookId),
+            ) { shared, layout, simplify ->
+                settingsForBook(readerPrefs.applyBookLayout(shared, layout).copy(simplifyChinese = simplify))
             }.collect { s ->
                 val previousSettings = _state.value.settings
                 val previous = previousSettings.theme.id
+                val conversionChanged = previousSettings.simplifyChinese != s.simplifyChinese
+                if (conversionChanged) stopSpeech(returnToText = false)
                 _state.value = _state.value.copy(settings = s)
+                if (conversionChanged) {
+                    invalidateTextSearch()
+                    neighborJob?.cancel()
+                    decodeJob?.cancel()
+                    pendingDecodes.clear()
+                    navigate(invalidate = true) { pendingTarget ?: position }
+                }
                 if (s.flipAnimation != previousSettings.flipAnimation) refreshNeighbors()
                 if (previous != s.theme.id) {
                     trace("settings.paper_applied", "from_theme" to previous, "theme" to s.theme.id)
@@ -617,6 +632,7 @@ class ReaderViewModel(
             measured = measured,
             complete = complete,
             elementOffsets = elementOffsets,
+            textOffsets = textOffsets,
         )
 
     private suspend fun loadSession() {
@@ -960,8 +976,9 @@ class ReaderViewModel(
     private fun followSpeech(anchor: ReadPosition) {
         val state = _state.value
         val currentPage = state.page?.spec
+        val displayedOffset = paginated[anchor.chapterIndex]?.textOffsets?.toDisplay(anchor.charOffset)
         if (state.chapterIndex == anchor.chapterIndex && currentPage != null &&
-            anchor.charOffset in currentPage.startCharOffset until currentPage.endCharOffset
+            displayedOffset != null && displayedOffset in currentPage.startCharOffset until currentPage.endCharOffset
         ) return
         if (navJob?.isActive == true && navTarget == anchor) return
         navigate { anchor }
@@ -1001,13 +1018,14 @@ class ReaderViewModel(
     private suspend fun loadSpeechChapter(index: Int): SpeechChapter {
         val src = checkNotNull(source)
         val generation = tocGeneration
+        val simplify = _state.value.settings.simplifyChinese
         val title = src.chapterTitle(index).orEmpty()
         val raw = withTimeoutOrNull(CONTENT_TIMEOUT_MS) { src.loadChapter(index) }
             ?: throw ContentTimeoutException()
         val purified = loadPurified(raw, index)
         check(source === src && generation == tocGeneration)
-        val content = purified.copy(elements = RepeatedTitle.strip(purified.elements, title, book?.title.orEmpty()))
-        return withContext(Dispatchers.Default) { speechChapter(index, title, content) }
+        val text = chapterText(title, prepareChapter(purified, title), simplify)
+        return withContext(Dispatchers.Default) { speechChapter(index, text.title, text.content, text.offsets) }
     }
 
     fun gotoChapter(index: Int, charOffset: Int = 0) = gotoChapter(index, charOffset, retainScrollPage = false)
@@ -1067,8 +1085,19 @@ class ReaderViewModel(
         if (book != null && book?.type != BookType.NET) settings.copy(showImages = settings.localShowImages) else settings
 
     private suspend fun initialSettingsForBook(): ReaderSettings = settingsForBook(
-        readerPrefs.applyBookLayout(readerPrefs.settings.value, readerPrefs.bookLayout(bookId).first()),
+        readerPrefs.applyBookLayout(readerPrefs.settings.value, readerPrefs.bookLayout(bookId).first())
+            .copy(simplifyChinese = readerPrefs.bookSimplifiedChinese(bookId).first()),
     )
+
+    internal fun setBookSimplifiedChinese(enabled: Boolean) {
+        viewModelScope.launch {
+            try {
+                readerPrefs.setBookSimplifiedChinese(bookId, enabled)
+            } catch (_: java.io.IOException) {
+                messageBus.emit("繁简设置保存失败，请重试")
+            }
+        }
+    }
 
     private suspend fun persistSettings(settings: ReaderSettings) {
         readerPrefs.update(settings, localBook = book != null && book?.type != BookType.NET, bookId = bookId)
@@ -1413,7 +1442,10 @@ class ReaderViewModel(
                     invalidateTextSearch()
                     if (position.chapterIndex == chapterIndex && pendingTarget == null) {
                         val latestOffset = position.charOffset
-                        showPage(chapterIndex, result.chapter.pageIndexFor(latestOffset), keepOffset = latestOffset)
+                        showPage(
+                            chapterIndex, result.chapter.pageIndexFor(result.textOffsets.toDisplay(latestOffset)),
+                            keepOffset = latestOffset,
+                        )
                     }
                     messageBus.emit("本章已更新，已尽量保留阅读位置")
                 }
@@ -1485,6 +1517,7 @@ class ReaderViewModel(
         textSearchJob?.cancel()
         val indices = if (wholeBook) 0 until src.chapterCount else _state.value.chapterIndex.let { it..it }
         val net = src as? NetReaderBookSource
+        val simplify = _state.value.settings.simplifyChinese
         textSearchJob = viewModelScope.launch {
             val matches = ArrayList<ReaderTextMatch>()
             val missing = ArrayList<String>()
@@ -1496,6 +1529,7 @@ class ReaderViewModel(
                 matches = matches.toList(), active = active, limited = limited,
             )
             _textSearch.value = snapshot(active = true)
+            val displayQuery = if (simplify) withContext(Dispatchers.Default) { chineseConverter.toSimplified(query) } else query
             for (index in indices) {
                 ensureActive()
                 val title = src.chapterTitle(index).orEmpty()
@@ -1512,7 +1546,12 @@ class ReaderViewModel(
                     } else {
                         withContext(Dispatchers.Default) {
                             val content = prepareChapter(loadPurified(raw, index, reportTimeout = false), title)
-                            readerTextMatches(content, index, title, query, MAX_READER_TEXT_MATCHES + 1 - matches.size)
+                            val text = chapterText(title, content, simplify)
+                            readerTextMatches(
+                                text.content, index, text.title, query,
+                                limit = MAX_READER_TEXT_MATCHES + 1 - matches.size,
+                                simplifiedQuery = displayQuery,
+                            )
                         }
                     }
                 } catch (e: CancellationException) {
@@ -1622,7 +1661,7 @@ class ReaderViewModel(
                     delay(5_000)
                     if (_textMatch.value === highlight) _textMatch.value = null
                 }
-                destination
+                destination.copy(charOffset = result.textOffsets.toOriginal(destination.charOffset))
             } else {
                 invalidateTextSearch()
                 messageBus.emit("正文已变化，请重新查找")
@@ -1641,9 +1680,10 @@ class ReaderViewModel(
     fun purifySelection(selected: String, replacement: String = "") {
         val text = selected.trim()
         if (text.isEmpty()) return
+        val simplify = _state.value.settings.simplifyChinese
         stopSpeech(returnToText = false)
         viewModelScope.launch {
-            replaceRules.createFromSelection(bookId, text, replacement)
+            replaceRules.createFromSelection(bookId, text, replacement, matchSimplified = simplify)
             _state.value = _state.value.copy(error = null)
             messageBus.emit(
                 if (replacement.isEmpty()) "已删除「${text.take(12)}」" else "已替换「${text.take(12)}」",
@@ -2242,6 +2282,7 @@ class ReaderViewModel(
         val src = source
         val startSpec = spec
         val startGen = tocGeneration
+        val simplify = _state.value.settings.simplifyChinese
         val shortened = shortenChapterTitle(src)
         val result = ensurePaginated(
             target.chapterIndex,
@@ -2258,7 +2299,8 @@ class ReaderViewModel(
             // 排着队，拿到锁就会按 [pendingTarget] 重来 —— 这里报错只会闪一下假的「读不出来」。
             // 加载期间目录换过（后台追更）也一样：旧序号的结果被丢掉，syncSessionToc 已按新序号重新发起。
             if (src != null && source === src && facade != null && spec != null &&
-                spec == startSpec && tocGeneration == startGen && shortened == shortenChapterTitle(src) && _state.value.error == null
+                spec == startSpec && tocGeneration == startGen && shortened == shortenChapterTitle(src) &&
+                simplify == _state.value.settings.simplifyChinese && _state.value.error == null
             ) {
                 Log.w(TAG, "第 ${target.chapterIndex} 章取不到分页结果，且排版环境已就绪")
                 _state.value = _state.value.copy(
@@ -2270,15 +2312,15 @@ class ReaderViewModel(
             return
         }
         val anchorOffset = tocAnchor?.let(result.chapter.anchorOffsets::get)
-        val offset = anchorOffset ?: target.charOffset
+        val offset = anchorOffset?.let(result.textOffsets::toOriginal) ?: target.charOffset
         val pageIdx = when {
             tocAnchor != null -> result.chapter.pageIndexForAnchor(tocAnchor) ?: 0
             offset == Int.MAX_VALUE -> result.chapter.pages.lastIndex
-            else -> result.chapter.pageIndexFor(offset)
+            else -> result.chapter.pageIndexFor(result.textOffsets.toDisplay(offset))
         }
         if (tocAnchor != null) {
             if (anchorOffset == null) messageBus.emit("无法定位此目录条目，已跳到本章开头")
-            if (speech.state.value.active) speech.seek(target.chapterIndex, offset)
+            if (speech.state.value.active) speech.seek(target.chapterIndex, result.textOffsets.toDisplay(offset))
         }
         showPage(target.chapterIndex, pageIdx, keepOffset = offset, tocAnchor = tocAnchor?.takeIf { anchorOffset != null })
         preloadNeighbors(target.chapterIndex)
@@ -2315,7 +2357,8 @@ class ReaderViewModel(
         return withContext(Dispatchers.Default) {
             try {
                 val purifier = Purifier.lenient(rules)
-                purifier.apply(raw).also { if (reportTimeout) purifySkipped.remove(chapterIndex) }
+                purifier.apply(raw) { projectSimplifiedText(it, chineseConverter::toSimplified) }
+                    .also { if (reportTimeout) purifySkipped.remove(chapterIndex) }
             } catch (_: PurifyTimeoutException) {
                 if (reportTimeout) purifySkipped.add(chapterIndex)
                 raw
@@ -2330,6 +2373,13 @@ class ReaderViewModel(
             elements,
             content.anchors.mapValues { (_, index) -> (index - removed).coerceAtLeast(0) },
         )
+    }
+
+    private suspend fun chapterText(title: String, content: ChapterContent, simplify: Boolean): ReaderChineseText {
+        if (!simplify) return ReaderChineseText(title, content)
+        return withContext(Dispatchers.Default) {
+            simplifyReaderChapter(title, content, chineseConverter::toSimplified) { ensureActive() }
+        }
     }
 
     /** 这一章是按未净化显示的（净化超时）：显示出来时提示一次 */
@@ -2421,8 +2471,8 @@ class ReaderViewModel(
         }
         val page = renderable(result, pageIndex) ?: return
         val offset = keepOffset
-            ?.takeIf { it != Int.MAX_VALUE && it >= page.spec.startCharOffset && it < page.spec.endCharOffset }
-            ?: page.spec.startCharOffset
+            ?.takeIf { result.textOffsets.toDisplay(it) in page.spec.startCharOffset until page.spec.endCharOffset }
+            ?: result.textOffsets.toOriginal(page.spec.startCharOffset)
         if (_state.value.chapterIndex != chapterIndex || _state.value.pageInChapter != pageIndex || _state.value.page?.spec !== page.spec) {
             trace("page.shown", "chapter" to chapterIndex, "page" to pageIndex, "pages" to result.chapter.pages.size, "offset" to offset)
         }
@@ -2518,6 +2568,7 @@ class ReaderViewModel(
         val spec = spec ?: return null
         val gen = tocGeneration
         val shortenTitle = shortenChapterTitle(src)
+        val simplify = _state.value.settings.simplifyChinese
         // 发起这次加载的协程（跳章时就是 navJob）。部分结果的 showPage 是另投递到主线程的，
         // 不随它取消 —— 这一跳已经被下一次取代的话，别再把人拽回被放弃的那一章
         val caller = currentCoroutineContext()[Job]
@@ -2535,7 +2586,7 @@ class ReaderViewModel(
         trace("chapter.load.start", "chapter" to chapterIndex, "user_facing" to userFacing, "load_id" to loadId)
         return try {
             val title = src.chapterTitle(chapterIndex) ?: ""
-            val displayTitle = if (shortenTitle) VolumeChapterTitle.parse(title)?.chapter ?: title else title
+            val shortTitle = if (shortenTitle) VolumeChapterTitle.parse(title)?.chapter ?: title else title
             // 正文开头和章节名重复的那一两行不排：排版自己会在章首排一个大标题（见 RepeatedTitle）。
             // 放在净化之后：开头的广告行先被删掉，下面那行标题才会露到第一行来。
             // 进度按章内字符偏移记，去掉一行标题旧进度往后挪十来个字，仍落在同一页，不另做迁移
@@ -2554,7 +2605,13 @@ class ReaderViewModel(
             ) {
                 throw ImageOnlyChapterException()
             }
-            val content = prepareChapter(purified, title)
+            val text = chapterText(title, prepareChapter(purified, title), simplify)
+            val content = text.content
+            val shortTitleStart = title.indexOf(shortTitle).coerceAtLeast(0)
+            val displayTitle = if (shortTitle == title) text.title else text.title.substring(
+                text.offsets.toDisplay(shortTitleStart), text.offsets.toDisplay(shortTitleStart + shortTitle.length),
+            )
+            val displayTarget = text.offsets.toDisplay(notifyAfterChar)
             // 本地包可以同步取得尺寸；网络插图先留框，交给可见页的解码队列。
             if (spec.showImages && src !is NetReaderBookSource) {
                 measureChapterStage({ imageMeasureMs = it }) { readerImages.measure(src, content) }
@@ -2562,29 +2619,29 @@ class ReaderViewModel(
             val reservedImage = if (spec.showImages && src is NetReaderBookSource) {
                 ImageInfo.Reserved(content.elements.all { it is ContentElement.Image })
             } else null
-            // 这次排版作废了没有：视口 / 字号换了、换了源、目录换过。和下面写回前的三道检查是同一组条件
+            // 视口、来源、目录或文字设置变化时，作废旧分页和中间结果。
             fun stale() = spec != this@ReaderViewModel.spec || src !== source || gen != tocGeneration ||
-                shortenTitle != shortenChapterTitle(src)
+                shortenTitle != shortenChapterTitle(src) || simplify != _state.value.settings.simplifyChinese
             val waitStarted = TimeSource.Monotonic.markNow()
             val result = try {
                 measureMutex.withLock {
                     paginateWaitMs = waitStarted.elapsedNow().inWholeMilliseconds
+                    // 排队期间排版条件变化时，给新任务让出测量锁。
+                    if (stale()) return null
                     if (replacement == null) paginated[chapterIndex]?.let {
                         if (it.complete) {
                             loadOutcome = "cached"
                             return it
                         }
                     }
-                    // 排队等锁期间条件已经变了：别再按旧参数整章排一遍、占着锁让新字号干等。
-                    // 连点几下 A+ 时，每一档排在锁上的邻章预载都会走到这里
-                    if (stale()) return null
                     measureChapterStage({ paginateMs = it }) {
                         withContext(Dispatchers.Default) {
                             val job = coroutineContext[Job]
                             Paginator(facade).paginate(
-                                chapterIndex, title, content, spec,
+                                chapterIndex, text.title, content, spec,
                                 displayTitle = displayTitle,
-                                notifyAfterChar = notifyAfterChar,
+                                textOffsets = text.offsets,
+                                notifyAfterChar = displayTarget,
                                 images = { reservedImage ?: readerImages.info(it.resourceId) },
                                 // 半截结果不会进缓存：取消会在 withContext 收尾时抛出，stale 由下面的检查丢掉
                                 isAbandoned = { job?.isActive == false || stale() },
@@ -2597,7 +2654,7 @@ class ReaderViewModel(
                                         val pageIdx = if (notifyAfterChar == Int.MAX_VALUE) {
                                             partial.chapter.pages.lastIndex
                                         } else {
-                                            partial.chapter.pageIndexFor(notifyAfterChar)
+                                            partial.chapter.pageIndexFor(displayTarget)
                                         }
                                         // 这个回调跑在 Default 上：showPage 读改写 _state / position / 预取 Job，
                                         // 直接在这里调就是和主线程上的写入赛跑。投递回主线程 —— 它排在本次
@@ -2615,20 +2672,10 @@ class ReaderViewModel(
             } finally {
                 if (paginateWaitMs == null) paginateWaitMs = waitStarted.elapsedNow().inWholeMilliseconds
             }
-            // 排版中途被 isAbandoned 叫停的半截结果：不能当缓存。下面三道检查拦不住它 ——
+            // 排版中途被 isAbandoned 叫停的半截结果：不能当缓存。
             // 连点 A+、A- 回到原字号时，作废的条件到这里又不成立了，半截结果会被当成整章写进去
             // （页脚「1/3」而不是「1/25」，按偏移定位也会落到错的页）
-            if (!result.complete) return null
-            // 排版期间 onLayoutReady 换了 spec（改字号、旋转）：这份结果是按**旧**视口排的，
-            // 写回去就会被开头那句 `if (it.complete) return it` 当成有效缓存复用 —— 页面按旧宽度
-            // 裁字或留大片空白，直到再换一次设置才好。丢掉，让调用方按新 spec 重排。
-            // 邻章预取几乎必踩：网络书拉下一章要一两秒，用户这时点 A+ 是很自然的事。
-            if (spec != this.spec) return null
-            // 同理：拉正文期间换了源（loadSession 已清过分页缓存），这份是**旧源**的正文。
-            // 写回去，下一章翻过去看到的还是旧源的内容 —— 而换源多半就是嫌它的正文不对。
-            if (src !== source) return null
-            // 同理：拉正文期间目录换过、序号整体错了位，chapterIndex 已经指向另一章
-            if (gen != tocGeneration || shortenTitle != shortenChapterTitle(src)) return null
+            if (!result.complete || stale()) return null
             paginated[chapterIndex] = result
             // 目录跳章时 position 还停在旧章：若只按旧章号裁窗口，刚分好页的目标章会被
             // 当场剔除，随后 showPage 取不到分页结果直接 return，页面永远停在转圈。

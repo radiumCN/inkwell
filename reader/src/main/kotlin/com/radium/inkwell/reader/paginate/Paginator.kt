@@ -33,6 +33,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
          */
         val complete: Boolean = true,
         val elementOffsets: IntArray = intArrayOf(),
+        val textOffsets: ChapterTextOffsets = ChapterTextOffsets.Identity,
     )
 
     /**
@@ -55,6 +56,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
         onPartial: ((Result) -> Unit)? = null,
         isAbandoned: () -> Boolean = { false },
         displayTitle: String = title,
+        textOffsets: ChapterTextOffsets = ChapterTextOffsets.Identity,
         images: (ContentElement.Image) -> ImageInfo? = { null },
     ): Result {
         val elements = buildList {
@@ -93,6 +95,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
             if (complete) measured else HashMap(measured),
             complete,
             if (complete) elementOffsets else intArrayOf(),
+            textOffsets,
         )
 
         fun sealPage(endOfChapter: Boolean) {

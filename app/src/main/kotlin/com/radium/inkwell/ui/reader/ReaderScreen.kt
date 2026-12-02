@@ -207,7 +207,7 @@ fun ReaderScreen(
     }
     val speechChapter = speechState.chapter?.index
     val speechParagraph = speechState.paragraph
-    val speechOffset = speechState.chapterOffset
+    val speechOffset = speechState.chapterOffset?.let { speechState.chapter?.textOffsets?.toOriginal(it) }
     LaunchedEffect(speechChapter, speechOffset, speechState.status) {
         if (speechChapter != null && speechOffset != null && speechState.status != SpeechStatus.LOADING) {
             viewModel.followSpeech(speechChapter, speechOffset)
@@ -358,7 +358,8 @@ fun ReaderScreen(
         scrollSelectionTarget = null
     }
     LaunchedEffect(
-        pageUi.page?.spec, spec, session.settings.flipAnimation, session.textSelectionEnabled, overlay.menuVisible,
+        pageUi.page?.spec, spec, session.settings.flipAnimation, session.settings.simplifyChinese,
+        session.textSelectionEnabled, overlay.menuVisible,
     ) {
         clearSelection()
     }
@@ -1147,6 +1148,7 @@ fun ReaderScreen(
             onSelectPaper = viewModel::selectPaper,
             onPaperColorChange = viewModel::updatePaperColor,
             onSetTextSelection = { viewModel.setTextSelectionEnabled(it) },
+            onSetSimplifiedChinese = viewModel::setBookSimplifiedChinese,
             typography = rememberTypographyActions(viewModel),
             onSearchSources = { viewModel.searchOtherSources() },
             onRefreshChapter = { viewModel.refreshCurrentChapter() },

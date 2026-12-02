@@ -560,7 +560,7 @@ internal class ReaderSpeechService : Service() {
         val state = current.state.value
         val chapter = state.chapter ?: return
         val offset = state.chapterOffset ?: return
-        current.onPosition(chapter.index, offset)
+        current.onPosition(chapter.index, chapter.textOffsets.toOriginal(offset))
     }
 
     private fun nextChapter(chapter: SpeechChapter, autoplay: Boolean, reachedEnd: Boolean) {

@@ -505,9 +505,10 @@ class WebDavRepository(
             },
             replaceRules = replaceRules.getAll().filterNot { it.bookId in nativeBookIds }.map { r ->
                 BackupReplaceRule(
-                    id = r.id, name = r.name, pattern = r.pattern, replacement = r.replacement,
+                    id = r.id, name = r.name, pattern = if (r.matchSimplified) "" else r.pattern, replacement = r.replacement,
                     isRegex = r.isRegex, scope = r.scope, bookId = r.bookId, enabled = r.enabled,
                     sortOrder = r.sortOrder, updatedAt = r.updatedAt, deleted = r.deleted,
+                    simplifiedPattern = r.pattern.takeIf { r.matchSimplified },
                 )
             },
             rssSources = rssDao.getAll().map { it.toBackupRssSource() },
@@ -746,9 +747,10 @@ internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
 internal fun applySyncedRule(existing: ReplaceRuleEntity?, r: BackupReplaceRule): ReplaceRuleEntity? {
     if (existing != null && existing.updatedAt >= r.updatedAt) return null
     return ReplaceRuleEntity(
-        id = r.id, name = r.name, pattern = r.pattern, replacement = r.replacement,
+        id = r.id, name = r.name, pattern = r.simplifiedPattern ?: r.pattern, replacement = r.replacement,
         isRegex = r.isRegex, scope = r.scope, bookId = r.bookId, enabled = r.enabled,
         sortOrder = r.sortOrder, updatedAt = r.updatedAt, deleted = r.deleted,
+        matchSimplified = r.simplifiedPattern != null,
     )
 }
 

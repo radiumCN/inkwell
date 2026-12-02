@@ -179,6 +179,7 @@ internal fun ReaderMenu(
     onSelectPaper: (String) -> Unit,
     onPaperColorChange: (ReaderTheme) -> Unit,
     onSetTextSelection: (Boolean) -> Unit,
+    onSetSimplifiedChinese: (Boolean) -> Unit,
     typography: TypographyActions,
     onSearchSources: () -> Unit,
     onRefreshChapter: () -> Unit,
@@ -490,6 +491,7 @@ internal fun ReaderMenu(
                         onPaperColorChange = onPaperColorChange,
                         textSelectionEnabled = currentSession.textSelectionEnabled,
                         onTextSelectionChange = onSetTextSelection,
+                        onSimplifiedChineseChange = onSetSimplifiedChinese,
                         typography = typography,
                         autoFlipping = overlay.autoFlipping,
                         canToggleAutoFlip = canToggleAutoFlip,
@@ -737,6 +739,7 @@ private fun TypographyPanel(
     onPaperColorChange: (ReaderTheme) -> Unit,
     textSelectionEnabled: Boolean,
     onTextSelectionChange: (Boolean) -> Unit,
+    onSimplifiedChineseChange: (Boolean) -> Unit,
     typography: TypographyActions,
     autoFlipping: Boolean,
     canToggleAutoFlip: Boolean,
@@ -827,7 +830,7 @@ private fun TypographyPanel(
                         SettingsPage.Flip -> FlipTab(settings, onUpdate, autoFlipping, canToggleAutoFlip, onToggleAutoFlip)
                         SettingsPage.More -> MoreTab(
                             settings, isNetBook, onUpdate, typography.onAdjust,
-                            textSelectionEnabled, onTextSelectionChange,
+                            textSelectionEnabled, onTextSelectionChange, onSimplifiedChineseChange,
                         )
                     }
                 }
@@ -1639,7 +1642,17 @@ private fun MoreTab(
     onAdjust: (ReaderSettings.() -> ReaderSettings) -> Unit,
     textSelectionEnabled: Boolean,
     onTextSelectionChange: (Boolean) -> Unit,
+    onSimplifiedChineseChange: (Boolean) -> Unit,
 ) {
+    ReaderGroup("文字") {
+        SwitchRow(
+            title = "繁体转简体",
+            subtitle = "将本书正文和章标题显示为简体中文",
+            checked = settings.simplifyChinese,
+            onCheckedChange = onSimplifiedChineseChange,
+            position = SettingGroupPosition.Alone,
+        )
+    }
     ReaderGroup("性能") {
         SwitchRow(
             title = "轻量显示",

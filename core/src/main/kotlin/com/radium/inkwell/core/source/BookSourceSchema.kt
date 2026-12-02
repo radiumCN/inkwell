@@ -360,6 +360,7 @@ data class PurifyRule(
     val pattern: String,
     val replacement: String = "",
     val isRegex: Boolean = true,
+    val matchSimplified: Boolean = false,
 )
 
 /** 发现页一项：显示名 + 地址（可含 {{page}}） */
