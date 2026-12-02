@@ -52,6 +52,7 @@ import com.radium.inkwell.ui.components.SettingGroupPosition
 import com.radium.inkwell.ui.components.SettingRow
 import com.radium.inkwell.ui.components.settingsPageColor
 import com.radium.inkwell.ui.components.rememberAppTopBarScroll
+import com.radium.inkwell.ui.components.rememberDeferredBarBlur
 import com.radium.inkwell.ui.components.topBarScroll
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -144,7 +145,7 @@ fun SettingsScreen(
     AppScaffold(
         modifier = Modifier.topBarScroll(topBarScroll),
         containerColor = pageColor,
-        blurBars = false,
+        blurBars = rememberDeferredBarBlur(),
         topBar = { AppTopBar("设置", topBarScroll, onBack = onBack, containerColor = pageColor) },
         snackbarHost = { AppSnackbarHost(snackbar) },
     ) { padding ->

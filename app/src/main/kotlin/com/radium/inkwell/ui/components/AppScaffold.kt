@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -35,6 +37,16 @@ internal val LocalBarBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null 
 
 @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.TIRAMISU)
 internal fun supportsGlassEffects(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
+@Composable
+internal fun rememberDeferredBarBlur(): Boolean {
+    if (!supportsGlassEffects()) return false
+    return produceState(false) {
+        // 先绘制顶栏和内容，再开始录制毛玻璃取样图层。
+        repeat(2) { withFrameNanos { } }
+        value = true
+    }.value
+}
 
 @Composable
 internal fun rememberGlassBackdrop(backgroundColor: Color = Color.Unspecified): LayerBackdrop? =
