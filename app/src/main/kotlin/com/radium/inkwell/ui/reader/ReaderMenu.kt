@@ -426,6 +426,7 @@ internal fun ReaderMenu(
         ReaderTocSheet(
             rule = rule,
             toc = tocItems,
+            simplifyChinese = session.settings.simplifyChinese,
             current = pageUi.chapterIndex,
             position = pageUi.tocPosition,
             showCacheState = session.isNetBook,

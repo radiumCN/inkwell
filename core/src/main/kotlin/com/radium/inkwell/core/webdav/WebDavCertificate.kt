@@ -1,5 +1,6 @@
 package com.radium.inkwell.core.webdav
 
+import com.radium.inkwell.core.util.awaitResponse
 import com.radium.inkwell.core.util.toHex
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -36,7 +37,7 @@ suspend fun inspectWebDavCertificate(url: String, http: OkHttpClient): WebDavCer
         .useWebDavTrust(trust)
         .build()
     try {
-        probe.awaitWebDavResponse(Request.Builder().url(endpoint).head().build()).use {
+        probe.newCall(Request.Builder().url(endpoint).head().build()).awaitResponse().use {
             throw IOException("未能读取服务器证书")
         }
     } catch (e: SSLHandshakeException) {

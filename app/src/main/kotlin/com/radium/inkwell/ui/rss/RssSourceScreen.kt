@@ -54,6 +54,7 @@ import com.radium.inkwell.ui.components.InlineTag
 import com.radium.inkwell.ui.components.ListSearchHeader
 import com.radium.inkwell.ui.components.LoadingState
 import com.radium.inkwell.ui.components.SettingFootnote
+import com.radium.inkwell.ui.components.SourceGroupDialog
 import com.radium.inkwell.ui.components.ToolbarTitle
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.highlightMatches
@@ -91,7 +92,6 @@ fun RssSourceScreen(
     var importText by remember { mutableStateOf("") }
     var confirmBatchDelete by remember { mutableStateOf(false) }
     var showGroupAssign by remember { mutableStateOf(false) }
-    var groupInput by remember { mutableStateOf("") }
     // 多选态底部操作条占掉的高度（BatchActionBar 量好报上来），垫到列表末尾
     var batchBarHeight by remember { mutableStateOf(0.dp) }
     val selectionMode = selected.isNotEmpty()
@@ -196,10 +196,7 @@ fun RssSourceScreen(
                     BatchAction(AppIcons.Delete, "删除", onClick = { confirmBatchDelete = true }, destructive = true),
                 ),
                 more = listOf(
-                    AppMenuItem("设置分组", onClick = {
-                        groupInput = ""
-                        showGroupAssign = true
-                    }),
+                    AppMenuItem("设置分组", onClick = { showGroupAssign = true }),
                 ),
                 onHeightChange = { batchBarHeight = it },
             )
@@ -311,27 +308,9 @@ fun RssSourceScreen(
     }
 
     if (showGroupAssign) {
-        // 关掉时顺手清空：下次再开别还躺着上次的组名（同来源管理）
-        fun dismissGroupAssign() {
-            showGroupAssign = false
-            groupInput = ""
-        }
-        AppAlertDialog(
-            onDismissRequest = { dismissGroupAssign() },
-            title = "设置分组",
-            confirmText = "确定",
-            onConfirm = {
-                val name = groupInput
-                dismissGroupAssign()
-                viewModel.setGroupSelected(name)
-            },
-            content = {
-                CompactTextField(
-                    value = groupInput,
-                    onValueChange = { groupInput = it },
-                    placeholder = "分组名，留空则移出",
-                )
-            },
+        SourceGroupDialog(
+            onDismiss = { showGroupAssign = false },
+            onAssign = viewModel::setGroupSelected,
         )
     }
 

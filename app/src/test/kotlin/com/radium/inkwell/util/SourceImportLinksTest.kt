@@ -10,6 +10,20 @@ class SourceImportLinksTest {
     private val origin = "https://source.skylark.run"
     private val file = "/sources/27e68a05-5034-4777-a132-8e55ac256de1.json"
 
+    @Test fun deferredLinksSurviveRecreationAndAreHandledInOrder() {
+        val links = PendingSourceLinks()
+        listOf("A", "B", "A", "C").forEach(links::add)
+        val restored = PendingSourceLinks().apply { links.snapshot().forEach(::add) }
+        restored.handled("B")
+        assertEquals("A", restored.first)
+        restored.handled("A")
+        restored.handled("A")
+        assertEquals(listOf("B", "C"), restored.snapshot())
+        restored.handled("B")
+        restored.handled("C")
+        assertNull(restored.first)
+    }
+
     @Test fun officialSourceFilesCanAutomaticallyOpenPreview() {
         assertTrue(isTrustedSourceImport(origin + file, origin))
         assertFalse(isTrustedSourceImport(origin + file, ""))

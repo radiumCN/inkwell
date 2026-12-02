@@ -1,10 +1,26 @@
 package com.radium.inkwell.util
 
 import android.net.Uri
+import androidx.compose.runtime.mutableStateListOf
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private val sharedSourcePath = Regex("""/sources/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json""")
+
+internal class PendingSourceLinks {
+    private val urls = mutableStateListOf<String>()
+    val first get() = urls.firstOrNull()
+
+    fun add(url: String) {
+        if (url !in urls) urls.add(url)
+    }
+
+    fun handled(url: String) {
+        if (first == url) urls.removeAt(0)
+    }
+
+    fun snapshot() = ArrayList(urls)
+}
 
 internal fun parseSourceImportUrl(raw: String): HttpUrl? {
     val url = raw.trim()

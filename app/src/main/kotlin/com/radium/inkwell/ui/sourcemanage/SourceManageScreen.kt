@@ -76,6 +76,7 @@ import com.radium.inkwell.ui.components.InlineTag
 import com.radium.inkwell.ui.components.ListSearchHeader
 import com.radium.inkwell.ui.components.LoadingState
 import com.radium.inkwell.ui.components.PickerOption
+import com.radium.inkwell.ui.components.SourceGroupDialog
 import com.radium.inkwell.ui.components.SpinnerSettingRow
 import com.radium.inkwell.ui.components.ToolbarTitle
 import com.radium.inkwell.ui.components.groupedCardItem
@@ -123,7 +124,6 @@ fun SourceManageScreen(
     var showCheckOptions by remember { mutableStateOf(false) }
     var showSortPicker by remember { mutableStateOf(false) }
     var showGroupAssign by remember { mutableStateOf(false) }
-    var groupInput by remember { mutableStateOf("") }
 
     // 导出：写到缓存目录后交给系统分享（存网盘、发给别人都行）
     CollectExportShares(viewModel.exportFile, chooserTitle = "导出来源")
@@ -143,7 +143,7 @@ fun SourceManageScreen(
     val sourceShareOrigin = stringResource(R.string.source_share_origin)
     LaunchedEffect(scannedSourceUrl, sharedSourceUrl, importing, importPreview, showUrlImport, sourceShareOrigin) {
         val url = scannedSourceUrl ?: sharedSourceUrl ?: return@LaunchedEffect
-        if (importing || importPreview != null || showUrlImport) return@LaunchedEffect
+        if (viewModel.importing.value || viewModel.importPreview.value != null || showUrlImport) return@LaunchedEffect
         if (isTrustedSourceImport(url, sourceShareOrigin)) {
             viewModel.importFromUrl(url)
         } else {
@@ -293,10 +293,7 @@ fun SourceManageScreen(
                 more = listOf(
                     AppMenuItem("置顶", onClick = viewModel::moveToTop),
                     AppMenuItem("置底", onClick = viewModel::moveToBottom),
-                    AppMenuItem("设置分组", onClick = {
-                        groupInput = ""
-                        showGroupAssign = true
-                    }),
+                    AppMenuItem("设置分组", onClick = { showGroupAssign = true }),
                     AppMenuItem("导出选中", onClick = viewModel::exportSelected),
                 ),
                 onHeightChange = { batchBarHeight = it },
@@ -434,26 +431,9 @@ fun SourceManageScreen(
     }
 
     if (showGroupAssign) {
-        fun dismissGroupAssign() {
-            showGroupAssign = false
-            groupInput = ""
-        }
-        AppAlertDialog(
-            onDismissRequest = { dismissGroupAssign() },
-            title = "设置分组",
-            confirmText = "确定",
-            onConfirm = {
-                val name = groupInput
-                dismissGroupAssign()
-                viewModel.setGroup(name)
-            },
-            content = {
-                CompactTextField(
-                    value = groupInput,
-                    onValueChange = { groupInput = it },
-                    placeholder = "分组名，留空则移出",
-                )
-            },
+        SourceGroupDialog(
+            onDismiss = { showGroupAssign = false },
+            onAssign = viewModel::setGroup,
         )
     }
 

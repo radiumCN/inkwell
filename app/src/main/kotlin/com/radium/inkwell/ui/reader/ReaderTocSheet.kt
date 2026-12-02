@@ -26,7 +26,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -72,8 +74,12 @@ import com.radium.inkwell.ui.components.highlightMatches
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.settingsCardColor
 import com.radium.inkwell.ui.components.sheetBottomInset
+import com.radium.inkwell.data.source.IcuChineseConverter
 import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -84,6 +90,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun ReaderTocSheet(
     rule: BookTocRule,
     toc: List<TocItem>,
+    simplifyChinese: Boolean,
     current: Int,
     position: TocReadingPosition?,
     showCacheState: Boolean,
@@ -102,15 +109,35 @@ internal fun ReaderTocSheet(
 
     val hasHierarchy = remember(toc) { toc.any { it.depth > 0 } }
     val parseVolumes = !hasHierarchy && (editing || rule != BookTocRule.ORIGINAL)
-    val titles = remember(toc, parseVolumes) { if (parseVolumes) toc.map(TocItem::title) else emptyList() }
-    val volumes = remember(titles) { tocVolumes(titles) }
+    val rawTitles = remember(toc, parseVolumes, simplifyChinese) {
+        if (parseVolumes || simplifyChinese) toc.map(TocItem::title) else emptyList()
+    }
+    val converter = koinInject<IcuChineseConverter>()
+    // 缓存标记变化不会重新转整本目录。仅替换展示文字，跳章仍使用原目录项。
+    val simplifiedTitles = if (simplifyChinese) key(rawTitles) {
+        produceState<List<String>?>(null) {
+            value = withContext(Dispatchers.Default) {
+                rawTitles.map { title ->
+                    ensureActive()
+                    converter.toSimplified(title)
+                }
+            }
+        }.value
+    } else null
+    val titles = simplifiedTitles ?: rawTitles
+    val volumes = remember(titles, parseVolumes) { if (parseVolumes) tocVolumes(titles) else emptyList() }
     val hasVolumes = remember(volumes) { volumes.any { it != null } }
     val currentKey = remember(toc, current, position) { currentTocKey(toc, current, position) }
 
     // SheetPages 会卸下被盖住的一级页，搜索和滚动状态留在面板上。
     var query by remember { mutableStateOf("") }
-    val q = query.trim()
-    val shown = remember(toc, volumes, rule, reversed, q) { displayToc(toc, volumes, rule, reversed, q) }
+    val q = remember(query, simplifiedTitles != null) {
+        val term = query.trim()
+        if (simplifiedTitles != null && term.isNotEmpty()) converter.toSimplified(term) else term
+    }
+    val shown = remember(toc, volumes, rule, reversed, q, simplifiedTitles) {
+        displayToc(toc, volumes, rule, reversed, q, simplifiedTitles)
+    }
     val currentPos = remember(shown, currentKey) { shown.indexOfFirst { it.item.key == currentKey } }
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = (currentPos - TOC_ROWS_ABOVE_CURRENT).coerceAtLeast(0),
@@ -143,7 +170,9 @@ internal fun ReaderTocSheet(
             linearSlide = true,
         ) { rulesPage ->
             if (rulesPage) {
-                val preview = remember(toc, volumes, draft, currentKey) { previewToc(toc, volumes, draft, currentKey) }
+                val preview = remember(toc, volumes, draft, currentKey, simplifiedTitles) {
+                    previewToc(toc, volumes, draft, currentKey, simplifiedTitles)
+                }
                 TocRuleEditor(
                     draft = draft,
                     canOrganize = !hasHierarchy,
@@ -219,6 +248,7 @@ internal fun ReaderTocSheet(
                         shown = shown,
                         listState = listState,
                         query = query,
+                        matchQuery = q,
                         onQueryChange = { query = it },
                         current = current,
                         currentKey = currentKey,
@@ -348,6 +378,7 @@ private fun TocList(
     shown: List<TocDisplayRow>,
     listState: LazyListState,
     query: String,
+    matchQuery: String,
     onQueryChange: (String) -> Unit,
     current: Int,
     currentKey: Int?,
@@ -355,7 +386,6 @@ private fun TocList(
     showCacheState: Boolean,
     onSelect: (TocItem) -> Unit,
 ) {
-    val q = query.trim()
     val cachedCount = remember(toc) { toc.count { it.cached } }
     val animate = animationsEnabled()
     val scope = rememberCoroutineScope()
@@ -372,8 +402,8 @@ private fun TocList(
             modifier = Modifier.padding(horizontal = cardMargin(), vertical = Dimens.gapXS),
         )
         TocSummary(
-            text = if (q.isEmpty()) "共 ${toc.size} 项" else "找到 ${shown.size} 项",
-            cachedCount = if (showCacheState && q.isEmpty()) cachedCount else null,
+            text = if (matchQuery.isEmpty()) "共 ${toc.size} 项" else "找到 ${shown.size} 项",
+            cachedCount = if (showCacheState && matchQuery.isEmpty()) cachedCount else null,
         )
         if (shown.isEmpty()) {
             Box(
@@ -383,7 +413,7 @@ private fun TocList(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    if (q.isEmpty()) "还没有章节" else "没有匹配的章节",
+                    if (matchQuery.isEmpty()) "还没有章节" else "没有匹配的章节",
                     style = MiuixTheme.textStyles.body1,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
@@ -417,12 +447,12 @@ private fun TocList(
                             val read = item.index < current
                             // 卷标题附在首章的同一个列表项里，定位和快滚仍使用真实章节的位置。
                             Column(Modifier.groupedCardItem(i, shown.size)) {
-                                row.volumeHeading?.let { TocVolumeHeading(it, q) }
+                                row.volumeHeading?.let { TocVolumeHeading(it, matchQuery) }
                                 ChapterListItem(
                                     title = row.title,
                                     selected = item.key == currentKey,
                                     read = read,
-                                    highlight = q,
+                                    highlight = matchQuery,
                                     onClick = { onSelect(item) },
                                     modifier = Modifier.padding(start = Dimens.gapM * item.depth.coerceIn(0, 4)),
                                     trailingContent = if (showCacheState && item.cached) {
@@ -453,7 +483,7 @@ private fun TocList(
                     contentPadding = listPadding,
                     modifier = Modifier.matchParentSize(),
                 )
-                if (q.isEmpty() && currentPos >= 0) {
+                if (matchQuery.isEmpty() && currentPos >= 0) {
                     CurrentChapterPill(
                         listState = listState,
                         currentPos = currentPos,

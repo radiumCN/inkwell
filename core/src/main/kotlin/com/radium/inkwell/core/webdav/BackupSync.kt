@@ -17,12 +17,56 @@ class BackupSync(
         path: String,
         local: suspend () -> BackupPayload,
         apply: suspend (BackupMerger.MergeResult) -> Unit,
+    ): Result = syncFile(path, local, apply) { current, remote -> restoreSimplifiedRules(path, current, remote) }
+
+    private suspend fun restoreSimplifiedRules(
+        path: String,
+        current: BackupPayload,
+        remote: BackupPayload?,
+    ): BackupPayload? {
+        val localRules = current.replaceRules
+        val remoteRules = remote?.replaceRules.orEmpty()
+        if (localRules.none { it.pattern.isEmpty() } && remoteRules.none { it.pattern.isEmpty() }) {
+            return remote
+        }
+
+        // 旧设备改写主备份时只保留空 pattern。单独保存已知的简体匹配词，启停和删除仍由主备份决定。
+        fun rulesOnly(rules: List<BackupReplaceRule>) = BackupPayload(
+            deviceId = current.deviceId, exportedAt = current.exportedAt, replaceRules = rules,
+        )
+        val known = BackupMerger.merge(
+            rulesOnly(localRules.filter { it.simplifiedPattern != null }),
+            rulesOnly(remoteRules.filter { it.simplifiedPattern != null }),
+        ).replaceRules
+        val termsFile = path.removeSuffix(".json.gz") + "-simplified-rules-v1.json.gz"
+        var saved = known
+        syncFile(termsFile, { rulesOnly(known) }, { saved = it.replaceRules })
+        val byId = saved.associateBy { it.id }
+        if (byId.isEmpty()) return remote
+
+        fun restore(rule: BackupReplaceRule): BackupReplaceRule {
+            if (rule.pattern.isNotEmpty() || rule.simplifiedPattern != null) return rule
+            return byId[rule.id]?.simplifiedPattern?.let { rule.copy(simplifiedPattern = it) } ?: rule
+        }
+        // 本机也可能刚从旧版升级，仅有占位记录。作为远端候选交给正常合并，保留本机变更检测。
+        val restoredLocal = localRules.mapNotNull { rule -> restore(rule).takeIf { it !== rule } }
+        val restoredRemote = remoteRules.map(::restore)
+        if (restoredLocal.isEmpty() && restoredRemote == remoteRules) return remote
+        val recovered = BackupMerger.merge(rulesOnly(restoredLocal), rulesOnly(restoredRemote)).replaceRules
+        return remote?.copy(replaceRules = recovered) ?: rulesOnly(recovered)
+    }
+
+    private suspend fun syncFile(
+        path: String,
+        local: suspend () -> BackupPayload,
+        apply: suspend (BackupMerger.MergeResult) -> Unit,
+        prepareRemote: suspend (BackupPayload, BackupPayload?) -> BackupPayload? = { _, remote -> remote },
     ): Result {
         repeat(3) {
             val snapshot = client.getSnapshot(path)
             val remote = snapshot?.let { decode(it.bytes) }
             val current = local()
-            val merged = remote?.let { BackupMerger.merge(current, it) }
+            val merged = prepareRemote(current, remote)?.let { BackupMerger.merge(current, it) }
             val payload = if (merged == null) current else current.withMerge(merged)
             if (merged != null) apply(merged)
             if (remote != null && sameContent(payload, remote)) {

@@ -58,4 +58,19 @@ class TocDisplayTest {
     }
 
     private fun tocOf(vararg titles: String) = titles.mapIndexed { index, title -> TocItem(index, title) }
+
+    @Test fun `simplified titles drive search and preview while navigation retains the original entry`() {
+        val chapter = TocItem(4, "第一卷 風雲 第三章 燈臺", cached = true, anchor = "燈臺", depth = 1, key = 16)
+        val toc = listOf(chapter)
+        val titles = listOf("第一卷 风云 第三章 灯台")
+        val plain = displayToc(toc, emptyList(), BookTocRule.ORIGINAL, query = "灯台", titles = titles).single()
+        assertEquals(titles.single(), plain.title)
+        assertSame(chapter, plain.item)
+        assertEquals(chapter.title, displayToc(toc, emptyList(), BookTocRule.ORIGINAL).single().title)
+        val volumes = tocVolumes(titles)
+        val grouped = displayToc(toc, volumes, BookTocRule.GROUP_VOLUMES, query = "风云", titles = titles)
+        assertEquals("第一卷 风云", grouped.single().volumeHeading)
+        assertEquals("第三章 灯台", grouped.single().title)
+        assertEquals(grouped, previewToc(toc, volumes, BookTocRule.GROUP_VOLUMES, chapter.key, titles))
+    }
 }
