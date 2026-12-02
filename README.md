@@ -4,9 +4,9 @@
 
 [安卓 APK 官方下载](https://book.skylark.run/android) · [TXT 和 EPUB 离线朗读教程](https://book.skylark.run/guide/read-aloud)
 
-![platform](https://img.shields.io/badge/Android-13%2B%20(minSdk%2033)-3DDC84?logo=android&logoColor=white)
+![platform](https://img.shields.io/badge/Android-12%2B%20(minSdk%2031)-3DDC84?logo=android&logoColor=white)
 [![web](https://img.shields.io/badge/Web-book.skylark.run-111111)](https://book.skylark.run)
-![kotlin](https://img.shields.io/badge/Kotlin-2.3-7F52FF?logo=kotlin&logoColor=white)
+![kotlin](https://img.shields.io/badge/Kotlin-2.5.0-7F52FF?logo=kotlin&logoColor=white)
 ![compose](https://img.shields.io/badge/Jetpack%20Compose-UI-4285F4)
 ![license](https://img.shields.io/badge/License-MIT-blue)
 [![release](https://img.shields.io/github/v/release/radiumCN/inkwell?display_name=tag)](https://github.com/radiumCN/inkwell/releases)
@@ -57,12 +57,12 @@ Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号�
 | `:reader` | 阅读排版引擎：Canvas 自绘 + `TextMeasurer` 分页；测量层抽象为接口，分页算法纯 Kotlin 可测 |
 | `:app` | Compose UI、Room、DataStore、导航、DI（Koin）、同步 |
 
-技术栈：Kotlin 2.3 · Jetpack Compose · Room · Koin · OkHttp · Jsoup · Rhino · kotlinx.serialization。
+技术栈：Kotlin 2.5.0 · Jetpack Compose · Room · Koin · OkHttp · Jsoup · Rhino · kotlinx.serialization。
 
 ## 🔨 构建
 
 ```bash
-# 需要 JDK 21 与 Android SDK (platform 36+, build-tools 与 compileSdk 对齐)
+# 需要 JDK 21 和 Android SDK Platform 37.2（platforms;android-37.2）
 ./gradlew assembleDebug   # 产出 app/build/outputs/apk/debug/app-debug.apk
 ./gradlew test            # 全部 JVM 单元测试
 ```

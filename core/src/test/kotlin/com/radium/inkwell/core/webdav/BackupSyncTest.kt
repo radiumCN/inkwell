@@ -144,6 +144,20 @@ class BackupSyncTest {
         assertEquals(1, server.requestCount)
     }
 
+    @Test fun `first sync after upgrade restores the missing term without replacing the remote backup`() = runBlocking {
+        val rule = BackupReplaceRule(id = "r", name = "净化", pattern = "", simplifiedPattern = "广告", updatedAt = 100)
+        val remote = payload("a").copy(replaceRules = listOf(rule))
+        var local = remote.copy(replaceRules = listOf(rule.copy(simplifiedPattern = null)))
+        server.enqueue(response(remote))
+        server.enqueue(MockResponse().setResponseCode(204)) // 旧合并逻辑会在 GET 后多发一次 PUT。
+        BackupSync(client()).run(path, { local }) { merged ->
+            local = local.copy(replaceRules = merged.changedReplaceRules)
+        }
+        assertEquals(listOf(rule), local.replaceRules)
+        assertEquals(1, server.requestCount)
+        assertEquals("GET", server.takeRequest().method)
+    }
+
     @Test fun `corrupt and future backups remain untouched`() = runBlocking {
         server.enqueue(MockResponse().setBody("truncated gzip"))
         server.enqueue(response(payload("future").copy(version = 99)))

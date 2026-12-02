@@ -33,6 +33,7 @@ import com.radium.inkwell.ui.components.AppAlertDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import com.radium.inkwell.util.UsageLog
 import androidx.compose.ui.Alignment
@@ -116,9 +117,22 @@ fun InkwellNavDisplay(
 ) {
     val backStack = rememberNavBackStack(BookshelfRoute)
     val nav = remember(backStack) { InkwellNavigator(backStack) }
-    LaunchedEffect(externalSourceUrl) {
-        if (externalSourceUrl != null && backStack.lastOrNull() != SourceManageRoute) {
-            nav.goOrPop(SourceManageRoute)
+    if (externalSourceUrl != null) key(externalSourceUrl) {
+        var waitingForEditor by remember { mutableStateOf(false) }
+        var acknowledged by rememberSaveable { mutableStateOf(false) }
+        LaunchedEffect(backStack.lastOrNull()) {
+            waitingForEditor = !nav.openSharedSourceWhenReady()
+        }
+        if (waitingForEditor && !acknowledged) {
+            AppAlertDialog(
+                title = "收到来源链接",
+                text = "退出当前页面后，将继续预览这份来源。",
+                confirmText = "稍后导入",
+                dismissText = "忽略链接",
+                closeOnConfirm = true,
+                onConfirm = { acknowledged = true },
+                onDismissRequest = { onExternalSourceHandled(externalSourceUrl) },
+            )
         }
     }
     LaunchedEffect(openReadingStats) {

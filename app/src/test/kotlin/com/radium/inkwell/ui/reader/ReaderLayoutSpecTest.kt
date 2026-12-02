@@ -7,6 +7,11 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import com.radium.inkwell.reader.api.BatteryDisplayStyle
 import com.radium.inkwell.reader.api.ReaderSettings
+import com.radium.inkwell.reader.paginate.ChapterTextOffsets
+import com.radium.inkwell.reader.paginate.PageItem
+import com.radium.inkwell.reader.paginate.PageSpec
+import com.radium.inkwell.reader.paginate.PaginatedChapter
+import com.radium.inkwell.reader.paginate.Paginator
 import com.radium.inkwell.reader.paginate.RaisedReaderHeader
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -38,6 +43,23 @@ class ReaderLayoutSpecTest {
         assertEquals(12, currentTocKey(entries, 0, TocReadingPosition(9, anchors, null)))
         assertEquals(12, currentTocKey(entries, 0, TocReadingPosition(6, anchors, "b")))
         assertEquals(13, currentTocKey(entries, 1, null))
+    }
+
+    @Test fun tocUsesDisplayedOffsetsOnBothSidesOfAnEpubAnchor() {
+        val entries = listOf(TocItem(0, "甲", anchor = "a", key = 10), TocItem(0, "乙", anchor = "b", key = 11))
+        val items = listOf(1, 2).map { PageItem.TextSlice(it, 0, 0, 0f, 16f, false) }
+        val page = PageSpec(0, 0, items, 3, 12)
+        val chapter = PaginatedChapter(0, "章", listOf(page), 12, anchorElements = mapOf("a" to 0, "b" to 1))
+        // 第二段从显示偏移 8 开始；前文缩短或变长一个 UTF-16 单元时，原文边界分别为 9 和 7。
+        for ((change, boundary) in listOf(
+            ChapterTextOffsets.Change(3, 5, 3, 4) to 9,
+            ChapterTextOffsets.Change(3, 4, 3, 5) to 7,
+        )) {
+            val result = Paginator.Result(chapter, emptyMap(), elementOffsets = intArrayOf(0, 3, 8),
+                textOffsets = ChapterTextOffsets(listOf(change)))
+            assertEquals(10, currentTocKey(entries, 0, result.tocReadingPosition(page, boundary - 1, null)))
+            assertEquals(11, currentTocKey(entries, 0, result.tocReadingPosition(page, boundary, null)))
+        }
     }
 
     private val density = Density(density = 3f, fontScale = 1f)

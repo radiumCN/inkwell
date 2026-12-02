@@ -277,15 +277,13 @@ object BackupMerger {
         val localRules = local.replaceRules.associateBy { it.id }
         val remoteRules = remote.replaceRules.associateBy { it.id }
         val mergedRules = (localRules.keys + remoteRules.keys).map { id ->
-            val l = localRules[id]
-            val r = remoteRules[id]
-            when {
-                l == null -> r!!
-                r == null || r.updatedAt <= l.updatedAt -> l
-                // 旧客户端仍可启停或删除这条规则。沿用新客户端已知的简体匹配词。
-                r.pattern.isEmpty() && r.simplifiedPattern == null -> r.copy(simplifiedPattern = l.simplifiedPattern)
-                else -> r
-            }
+            val l = localRules[id] ?: return@map remoteRules.getValue(id)
+            val r = remoteRules[id] ?: return@map l
+            val (winner, other) = if (r.updatedAt > l.updatedAt) r to l else l to r
+            // 任一端都可能只保存了旧版占位记录。启停、删除等字段仍以胜出记录为准。
+            if (winner.pattern.isEmpty() && winner.simplifiedPattern == null && other.simplifiedPattern != null) {
+                winner.copy(simplifiedPattern = other.simplifiedPattern)
+            } else winner
         }
         val changedRules = mergedRules.filter { it != localRules[it.id] }
 

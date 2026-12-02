@@ -1,0 +1,351 @@
+{
+  "source": {
+    "baseUrl": "https://ai-books.example.test/",
+    "content": {
+      "body": {
+        "css": "article.prose",
+        "read": "html"
+      },
+      "next": {
+        "attr": "href",
+        "css": "a[href]:matches(^\\s*下一页\\s*$)"
+      },
+      "purify": [
+        {
+          "pattern": "\\A请收藏本站，方便下次阅读。\\z",
+          "replacement": ""
+        }
+      ],
+      "remove": [
+        ".chapter-ad"
+      ]
+    },
+    "detail": {
+      "fields": {
+        "tocUrl": {
+          "attr": "href",
+          "css": "#chapters"
+        }
+      }
+    },
+    "discover": {
+      "categories": [
+        {
+          "request": {
+            "url": "https://ai-books.example.test/fantasy"
+          },
+          "title": "玄幻"
+        },
+        {
+          "request": {
+            "url": "https://ai-books.example.test/mystery"
+          },
+          "title": "悬疑"
+        }
+      ],
+      "fields": {
+        "title": {
+          "css": "strong"
+        },
+        "url": {
+          "attr": "href",
+          "css": ":scope"
+        }
+      },
+      "list": {
+        "css": "a.featured"
+      }
+    },
+    "format": "inkwell.book-source",
+    "id": "local.6c2544363880637d5fec4a495bbcc0a6",
+    "name": "AI V1 测试书屋",
+    "revision": 1,
+    "schemaVersion": 1,
+    "search": {
+      "fields": {
+        "title": {
+          "css": ":scope"
+        },
+        "url": {
+          "attr": "href",
+          "css": ":scope"
+        }
+      },
+      "list": {
+        "css": "a.result"
+      },
+      "request": {
+        "query": {
+          "q": "{{keyword}}"
+        },
+        "url": "https://ai-books.example.test/search"
+      }
+    },
+    "toc": {
+      "fields": {
+        "title": {
+          "css": ":scope"
+        },
+        "url": {
+          "attr": "href",
+          "css": ":scope"
+        }
+      },
+      "list": {
+        "css": "ol > li > a"
+      },
+      "next": {
+        "attr": "href",
+        "css": "nav a.forward"
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "ai-search",
+      "operation": "search",
+      "input": {
+        "keyword": "样本小说"
+      },
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "url": "https://ai-books.example.test/search?q=%E6%A0%B7%E6%9C%AC%E5%B0%8F%E8%AF%B4"
+          },
+          "response": {
+            "headers": {
+              "Content-Type": "text/html; charset=utf-8"
+            },
+            "body": "<main><a class=\"result\" href=\"/book\">样本小说</a></main>"
+          }
+        }
+      ],
+      "expected": {
+        "books": [
+          {
+            "title": "样本小说",
+            "url": "https://ai-books.example.test/book"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ai-discover-fantasy",
+      "operation": "discover",
+      "input": {
+        "index": "0"
+      },
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "url": "https://ai-books.example.test/fantasy"
+          },
+          "response": {
+            "headers": {
+              "Content-Type": "text/html; charset=utf-8"
+            },
+            "body": "<main><a class=\"featured\" href=\"/book\"><strong>样本小说</strong><span class=\"author\">样本作者</span></a></main>"
+          }
+        }
+      ],
+      "expected": {
+        "books": [
+          {
+            "title": "样本小说",
+            "url": "https://ai-books.example.test/book"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ai-discover-mystery",
+      "operation": "discover",
+      "input": {
+        "index": "1"
+      },
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "url": "https://ai-books.example.test/mystery"
+          },
+          "response": {
+            "headers": {
+              "Content-Type": "text/html; charset=utf-8"
+            },
+            "body": "<main><a class=\"featured\" href=\"/book2\"><strong>另一本书</strong><span class=\"author\">另一作者</span></a></main>"
+          }
+        }
+      ],
+      "expected": {
+        "books": [
+          {
+            "title": "另一本书",
+            "url": "https://ai-books.example.test/book2"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ai-directory",
+      "operation": "toc",
+      "input": {
+        "bookUrl": "https://ai-books.example.test/book"
+      },
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "url": "https://ai-books.example.test/book"
+          },
+          "response": {
+            "headers": {
+              "Content-Type": "text/html; charset=utf-8"
+            },
+            "body": "<h1>样本小说</h1><a id=\"chapters\" href=\"/toc\">完整目录</a>"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "url": "https://ai-books.example.test/toc"
+          },
+          "response": {
+            "headers": {
+              "Content-Type": "text/html; charset=utf-8"
+            },
+            "body": "<ol><li><a href=\"/chapter/1\">第一章</a></li><li><a href=\"/chapter/2\">第二章</a></li></ol>\n\t\t\t<nav><a class=\"forward\" href=\"/toc?page=2\">更多</a></nav>"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "url": "https://ai-books.example.test/toc?page=2"
+          },
+          "response": {
+            "headers": {
+              "Content-Type": "text/html; charset=utf-8"
+            },
+            "body": "<ol><li><a href=\"/chapter/2\">第二章</a></li><li><a href=\"/chapter/3\">第三章</a></li></ol>\n\t\t\t<nav><a class=\"back\" href=\"/toc\">上一页</a><a class=\"forward\" href=\"/toc?page=3\">更多</a></nav>"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "url": "https://ai-books.example.test/toc?page=3"
+          },
+          "response": {
+            "headers": {
+              "Content-Type": "text/html; charset=utf-8"
+            },
+            "body": "<ol><li><a href=\"/chapter/4\">第四章</a></li></ol>\n\t\t\t<nav><a class=\"back\" href=\"/toc?page=2\">上一页</a></nav>"
+          }
+        }
+      ],
+      "expected": {
+        "chapters": [
+          {
+            "title": "第一章",
+            "url": "https://ai-books.example.test/chapter/1"
+          },
+          {
+            "title": "第二章",
+            "url": "https://ai-books.example.test/chapter/2"
+          },
+          {
+            "title": "第三章",
+            "url": "https://ai-books.example.test/chapter/3"
+          },
+          {
+            "title": "第四章",
+            "url": "https://ai-books.example.test/chapter/4"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ai-content-first",
+      "operation": "content",
+      "input": {
+        "chapterUrl": "https://ai-books.example.test/chapter/1",
+        "chapterTitle": "第一章"
+      },
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "url": "https://ai-books.example.test/chapter/1"
+          },
+          "response": {
+            "headers": {
+              "Content-Type": "text/html; charset=utf-8"
+            },
+            "body": "<h1>第一章 (1 of 2)</h1><article class=\"prose\">\n\t\t\t<p>这一段故事必须完整保留在第一章的开头。</p><div class=\"chapter-ad\">推广文字</div>\n\t\t\t<p class=\"author-note\">作者附注也属于正文。</p><p>请收藏本站，方便下次阅读。</p></article>\n\t\t\t<nav><a class=\"turn\" href=\"/chapter/1?page=2\">下一页</a></nav>"
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "url": "https://ai-books.example.test/chapter/1?page=2"
+          },
+          "response": {
+            "headers": {
+              "Content-Type": "text/html; charset=utf-8"
+            },
+            "body": "<h1>第一章 (2 of 2)</h1><article class=\"prose\">\n\t\t\t<p>这是第一章的结尾。</p><div class=\"chapter-ad\">推广文字第二页</div><p>请收藏本站，方便下次阅读。</p></article>\n\t\t\t<nav><a class=\"next-chapter\" href=\"/chapter/2\">下一章</a></nav>"
+          }
+        }
+      ],
+      "expected": {
+        "textHash": "dda0ced73b80f0e26d7c0a6f93f9e5ef1a609cdbf78dfa50a2ba2c851c0dda51",
+        "paragraphs": [
+          {
+            "text": "这一段故事必须完整保留在第一章的开头。",
+            "images": []
+          },
+          {
+            "text": "作者附注也属于正文。",
+            "images": []
+          },
+          {
+            "text": "这是第一章的结尾。",
+            "images": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "ai-content-last",
+      "operation": "content",
+      "input": {
+        "chapterUrl": "https://ai-books.example.test/chapter/4",
+        "chapterTitle": "第四章"
+      },
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "url": "https://ai-books.example.test/chapter/4"
+          },
+          "response": {
+            "headers": {
+              "Content-Type": "text/html; charset=utf-8"
+            },
+            "body": "<h1>第四章</h1><article class=\"prose\"><p>第四章在目录的最后一页。</p></article>"
+          }
+        }
+      ],
+      "expected": {
+        "textHash": "981b76783bbbbb79fa17f36dda3adfadf0e8c40ba7c74f53c73ec16238794414",
+        "paragraphs": [
+          {
+            "text": "第四章在目录的最后一页。",
+            "images": []
+          }
+        ]
+      }
+    }
+  ]
+}

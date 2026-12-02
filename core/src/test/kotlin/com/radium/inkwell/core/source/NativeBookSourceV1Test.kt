@@ -36,6 +36,8 @@ class NativeBookSourceV1Test {
 
     @Test fun catalog() = replay("catalog", "https://catalog.example.test")
 
+    @Test fun aiGenerated() = replay("ai-generated", "https://ai-books.example.test")
+
     @Test fun samePageDetailAndTocSharesOneResponse() = runBlocking {
         val source = BookSourceRule.fromJson(fixture("html").getValue("source").toString())
         var requests = 0
@@ -390,11 +392,15 @@ class NativeBookSourceV1Test {
                 val engine = BookSourceEngine(SourceHttpClient(allowPrivateNetwork = true))
                 val input = example.getValue("input").jsonObject
                 val expected = example.getValue("expected").jsonObject
-                when (example.text("operation")) {
-                    "search" -> {
+                when (val operation = example.text("operation")) {
+                    "search", "discover" -> {
                         val found = linkedMapOf<String, SearchResult>()
                         for (page in 1..exchanges.size) {
-                            val result = engine.search(rule, input.text("keyword"), page)
+                            val result = if (operation == "discover") {
+                                engine.explore(rule, input.getValue("index").jsonPrimitive.int, page)
+                            } else {
+                                engine.search(rule, input.text("keyword"), page)
+                            }
                             val new = result.items.count { found.putIfAbsent(it.bookUrl, it) == null }
                             if (!result.hasMore || new == 0) break
                         }

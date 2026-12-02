@@ -41,6 +41,17 @@ class InkwellNavigator(private val backStack: NavBackStack<NavKey>) {
         if (!backStack.popIfBelow(key)) go(key) else UsageLog.event("navigation.pop_to", "to" to key.diagnosticName())
     }
 
+    /** 外部链接等待当前设置编辑页自行返回，保留草稿及原有的返回确认。 */
+    internal fun openSharedSourceWhenReady(): Boolean {
+        val top = backStack.lastOrNull()
+        if (top == SourceManageRoute) return true
+        if (backStack.getOrNull(backStack.lastIndex - 1) == SourceManageRoute) return false
+        // go 会替换同级或更深的设置页。外部 Intent 不能代用户离开当前页。
+        if ((top?.settingsDetailDepth() ?: 0) >= checkNotNull(SourceManageRoute.settingsDetailDepth())) return false
+        go(SourceManageRoute)
+        return true
+    }
+
     fun openBook(bookId: String, origin: TransformOrigin) {
         // 阅读页已在栈顶时整个忽略：入场动画那 200ms 里四周还露着书架，能点中第二本。
         // 放行的话会改写 origin 却不换书 —— 看着 A 进来、返回却缩向 B。

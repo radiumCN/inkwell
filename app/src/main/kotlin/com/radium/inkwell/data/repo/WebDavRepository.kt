@@ -745,12 +745,20 @@ internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
 
 /** 写事务内重读后的规则裁决；null 表示最新本地行胜出、不必写库。 */
 internal fun applySyncedRule(existing: ReplaceRuleEntity?, r: BackupReplaceRule): ReplaceRuleEntity? {
-    if (existing != null && existing.updatedAt >= r.updatedAt) return null
+    val simplified = r.simplifiedPattern
+    if (existing != null && existing.updatedAt >= r.updatedAt) {
+        if (existing.updatedAt == r.updatedAt && existing.pattern.isEmpty() &&
+            !existing.matchSimplified && !simplified.isNullOrEmpty()
+        ) {
+            return existing.copy(pattern = simplified, matchSimplified = true)
+        }
+        return null
+    }
     return ReplaceRuleEntity(
-        id = r.id, name = r.name, pattern = r.simplifiedPattern ?: r.pattern, replacement = r.replacement,
+        id = r.id, name = r.name, pattern = simplified ?: r.pattern, replacement = r.replacement,
         isRegex = r.isRegex, scope = r.scope, bookId = r.bookId, enabled = r.enabled,
         sortOrder = r.sortOrder, updatedAt = r.updatedAt, deleted = r.deleted,
-        matchSimplified = r.simplifiedPattern != null,
+        matchSimplified = simplified != null,
     )
 }
 

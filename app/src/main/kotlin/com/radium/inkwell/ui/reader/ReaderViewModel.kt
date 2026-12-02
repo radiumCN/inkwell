@@ -117,6 +117,19 @@ data class TocReadingPosition(
     val jumpedAnchor: String?,
 )
 
+internal fun Paginator.Result.tocReadingPosition(page: PageSpec, originalOffset: Int, tocAnchor: String?): TocReadingPosition? {
+    if (chapter.anchorElements.isEmpty()) return null
+    val displayOffset = textOffsets.toDisplay(originalOffset).coerceAtLeast(page.startCharOffset)
+    val element = page.items.asSequence().map {
+        when (it) {
+            is PageItem.TextSlice -> it.elementIndex
+            is PageItem.ImageBox -> it.elementIndex
+        }
+    }.takeWhile { elementOffsets[it] <= displayOffset }.maxByOrNull { elementOffsets[it] }
+    // 分页在正文前插入虚拟章标题，EPUB 锚点用的是原正文下标。
+    return TocReadingPosition((element ?: 0) - 1, chapter.anchorElements, tocAnchor)
+}
+
 internal fun currentTocKey(toc: List<TocItem>, chapterIndex: Int, position: TocReadingPosition?): Int? {
     val entries = toc.asSequence().filter { it.index == chapterIndex }
     if (position != null) {
@@ -2487,18 +2500,7 @@ class ReaderViewModel(
             pageCount = result.chapter.pages.size,
             page = page,
             pageLayout = layout,
-            tocPosition = if (result.chapter.anchorElements.isEmpty()) null else {
-                val visibleElements = page.spec.items.asSequence().map {
-                    when (it) {
-                        is PageItem.TextSlice -> it.elementIndex
-                        is PageItem.ImageBox -> it.elementIndex
-                    }
-                }
-                val element = visibleElements.takeWhile { result.elementOffsets[it] <= offset }
-                    .maxByOrNull { result.elementOffsets[it] }
-                // 分页在正文前插入虚拟章标题，EPUB 锚点用的是原正文下标。
-                TocReadingPosition((element ?: 0) - 1, result.chapter.anchorElements, tocAnchor)
-            },
+            tocPosition = result.tocReadingPosition(page.spec, offset, tocAnchor),
             prevPage = prev,
             nextPage = next,
             afterNextPage = afterNext,
