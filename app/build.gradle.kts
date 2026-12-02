@@ -90,10 +90,22 @@ kotlin {
 // 这个 extra 拉起我们 —— 正式包里放着它，就是谁都能往用户书架上塞一本书，再经 WebDAV 扩散到所有设备。
 // 不能按 debuggable 判：baselineprofile 插件生成的 nonMinifiedRelease / benchmarkRelease 都不可调试，
 // 按它关掉，profile 就生成不出来了。默认值 false 在 res/values/profile_seed.xml。
+val sourceShareOrigin = providers.environmentVariable("INKWELL_SOURCE_ORIGIN")
+    .orElse("").map { it.trim().trimEnd('/') }
+
 androidComponents {
     // AGP 9 起 resValues 默认关闭，关着时下面的 put 只换来一句警告、什么都不生成
     finalizeDsl { android -> android.buildFeatures.resValues = true }
     onVariants { variant ->
+        variant.resValues.put(
+            variant.makeResValueKey("string", "source_share_origin"),
+            sourceShareOrigin.map { origin ->
+                require(origin.isEmpty() || Regex("""https://[a-z0-9.-]+(?::[0-9]+)?""").matches(origin)) {
+                    "INKWELL_SOURCE_ORIGIN 必须是 HTTPS origin"
+                }
+                com.android.build.api.variant.ResValue(origin, "允许直接预览书源的分享站 origin")
+            },
+        )
         if (variant.buildType == "nonMinifiedRelease" || variant.buildType == "benchmarkRelease") {
             variant.resValues.put(
                 variant.makeResValueKey("bool", "profile_seed_enabled"),
@@ -172,6 +184,8 @@ dependencies {
     implementation(libs.koin.compose.viewmodel)
 
     implementation(libs.okhttp)
+    implementation(libs.zxing.embedded)
+    implementation(libs.zxing.core)
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
 

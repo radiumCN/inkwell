@@ -80,6 +80,24 @@
             android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
 
+        <activity
+            android:name="com.journeyapps.barcodescanner.CaptureActivity"
+            android:exported="false"
+            android:screenOrientation="fullSensor"
+            tools:replace="android:screenOrientation" />
+
+        <activity-alias
+            android:name=".ImportBookSource"
+            android:targetActivity=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="inkwell" android:host="import" android:path="/book-source" />
+            </intent-filter>
+        </activity-alias>
+
         <activity-alias
             android:name=".OpenBook"
             android:targetActivity=".MainActivity"

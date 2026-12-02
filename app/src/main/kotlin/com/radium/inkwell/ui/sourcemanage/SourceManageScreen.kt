@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.sourcemanage
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,13 +20,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -37,6 +41,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import com.radium.inkwell.R
 import com.radium.inkwell.data.db.entity.BookSourceListItem
 import com.radium.inkwell.data.db.entity.CheckStatus
 import com.radium.inkwell.data.repo.BookSourceRepository
@@ -76,6 +83,9 @@ import com.radium.inkwell.ui.components.highlightMatches
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.settingsPageColor
+import com.radium.inkwell.util.isTrustedSourceImport
+import com.radium.inkwell.util.parseSourceImportUrl
+import com.radium.inkwell.util.sourceUrlFromDeepLink
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
@@ -90,6 +100,8 @@ fun SourceManageScreen(
     /** 新建书源（按网址识别），见 SourceWizardScreen */
     onCreate: () -> Unit,
     viewModel: SourceManageViewModel,
+    sharedSourceUrl: String? = null,
+    onSharedSourceHandled: (String) -> Unit = {},
 ) {
     val sources by viewModel.sources.collectAsStateWithLifecycle()
     val sourcesLoaded by viewModel.sourcesLoaded.collectAsStateWithLifecycle()
@@ -124,9 +136,33 @@ fun SourceManageScreen(
     CollectMessages(viewModel.messages, snackbar)
     // 多选态底部操作条占掉的高度（BatchActionBar 量好报上来），垫到列表末尾
     var batchBarHeight by remember { mutableStateOf(0.dp) }
-    var showUrlImport by remember { mutableStateOf(false) }
+    var showUrlImport by rememberSaveable { mutableStateOf(false) }
     var showImportMenu by remember { mutableStateOf(false) }
-    var importUrl by remember { mutableStateOf("") }
+    var importUrl by rememberSaveable { mutableStateOf("") }
+    var scannedSourceUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    val sourceShareOrigin = stringResource(R.string.source_share_origin)
+    LaunchedEffect(scannedSourceUrl, sharedSourceUrl, importing, importPreview, showUrlImport, sourceShareOrigin) {
+        val url = scannedSourceUrl ?: sharedSourceUrl ?: return@LaunchedEffect
+        if (importing || importPreview != null || showUrlImport) return@LaunchedEffect
+        if (isTrustedSourceImport(url, sourceShareOrigin)) {
+            viewModel.importFromUrl(url)
+        } else {
+            importUrl = url
+            showUrlImport = true
+        }
+        if (scannedSourceUrl != null) scannedSourceUrl = null else onSharedSourceHandled(url)
+    }
+
+    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val content = result.contents?.trim() ?: return@rememberLauncherForActivityResult
+        val url = if (content.startsWith("inkwell://")) {
+            sourceUrlFromDeepLink(Uri.parse(content))
+        } else {
+            parseSourceImportUrl(content)?.toString()
+        }
+        if (url == null) viewModel.messages.emit("这个二维码没有有效的来源链接")
+        else scannedSourceUrl = url
+    }
 
     val fileImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -214,7 +250,16 @@ fun SourceManageScreen(
                                     showImportMenu = false
                                     showUrlImport = true
                                 }),
-                                // 和两种导入分开说清：导入要的是现成的书源文件，这个只要一本书的网址
+                                AppMenuItem("扫码导入", onClick = {
+                                    showImportMenu = false
+                                    scanLauncher.launch(ScanOptions().apply {
+                                        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                        setPrompt("将来源二维码放入框内")
+                                        setBeepEnabled(false)
+                                        setOrientationLocked(false)
+                                    })
+                                }, enabled = !importing),
+                                // 导入需要现成的来源文件，新建只需一本书的网址
                                 AppMenuItem("按书的网址新建", onClick = {
                                     showImportMenu = false
                                     onCreate()

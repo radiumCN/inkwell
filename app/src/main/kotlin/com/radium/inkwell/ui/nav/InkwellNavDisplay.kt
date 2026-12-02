@@ -109,11 +109,18 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 fun InkwellNavDisplay(
     externalBook: Intent? = null,
     onExternalBookHandled: (Intent) -> Unit = {},
+    externalSourceUrl: String? = null,
+    onExternalSourceHandled: (String) -> Unit = {},
     openReadingStats: Boolean = false,
     onReadingStatsOpened: () -> Unit = {},
 ) {
     val backStack = rememberNavBackStack(BookshelfRoute)
     val nav = remember(backStack) { InkwellNavigator(backStack) }
+    LaunchedEffect(externalSourceUrl) {
+        if (externalSourceUrl != null && backStack.lastOrNull() != SourceManageRoute) {
+            nav.goOrPop(SourceManageRoute)
+        }
+    }
     LaunchedEffect(openReadingStats) {
         if (openReadingStats) {
             if (backStack.lastOrNull() != ReadingStatsRoute) nav.go(ReadingStatsRoute)
@@ -338,6 +345,8 @@ fun InkwellNavDisplay(
                     onOpen = { nav.go(SourceDetailRoute(it)) },
                     onCreate = { nav.go(SourceWizardRoute) },
                     viewModel = vm,
+                    sharedSourceUrl = externalSourceUrl.takeIf { backStack.lastOrNull() == SourceManageRoute },
+                    onSharedSourceHandled = onExternalSourceHandled,
                 )
             }
             entry<SourceWizardRoute>(
