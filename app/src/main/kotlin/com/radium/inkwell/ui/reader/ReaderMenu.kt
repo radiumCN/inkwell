@@ -1294,14 +1294,13 @@ private fun TypesetTab(
     var schemesExpanded by rememberSaveable { mutableStateOf(false) }
     val currentScheme = typography.schemes.firstOrNull { it.matches(settings) }
     ReaderGroup {
-        ReaderRow("排版范围", slots = 2) {
-            SegmentedChoice(
-                compact = true,
-                options = listOf("通用", "仅本书"),
-                selectedIndex = if (typography.bookLayoutEnabled) 1 else 0,
-                onSelect = { typography.onSetBookLayoutEnabled(it == 1) },
-            )
-        }
+        SpinnerSettingRow(
+            title = "排版范围",
+            options = listOf(PickerOption("global", "通用"), PickerOption("book", "仅本书")),
+            selectedId = if (typography.bookLayoutEnabled) "book" else "global",
+            onSelect = { option -> typography.onSetBookLayoutEnabled(option.id == "book") },
+            position = SettingGroupPosition.Alone,
+        )
     }
     ReaderGroup {
         SettingRow(
@@ -1449,13 +1448,13 @@ private fun FlipTab(
 ) {
     val scrollMode = settings.flipAnimation == FlipAnimation.SCROLL
     var zonesExpanded by rememberSaveable { mutableStateOf(false) }
-    ReaderGroup("翻页方式") {
-        SegmentedChoice(
-            options = FlipAnimation.entries.map { it.label },
-            selectedIndex = FlipAnimation.entries.indexOf(settings.flipAnimation),
-            onSelect = { onUpdate(settings.copy(flipAnimation = FlipAnimation.entries[it])) },
-            modifier = Modifier.padding(horizontal = Dimens.gapM),
-            compact = true,
+    ReaderGroup {
+        SpinnerSettingRow(
+            title = "翻页方式",
+            options = FlipAnimation.entries.map { PickerOption(it.name, it.label) },
+            selectedId = settings.flipAnimation.name,
+            onSelect = { option -> onUpdate(settings.copy(flipAnimation = FlipAnimation.valueOf(option.id))) },
+            position = SettingGroupPosition.Alone,
         )
     }
 
@@ -1679,14 +1678,13 @@ private fun MoreTab(
             onCheckedChange = { onUpdate(settings.copy(showHeader = it)) },
             position = SettingGroupPosition.Middle,
         )
-        ReaderRow("页眉位置", slots = 4) {
-            SegmentedChoice(
-                compact = true,
-                options = listOf("正文上方", "状态栏区域"),
-                selectedIndex = if (settings.raiseHeader) 1 else 0,
-                onSelect = { index -> onAdjust { copy(raiseHeader = index == 1) } },
-            )
-        }
+        SpinnerSettingRow(
+            title = "页眉位置",
+            options = listOf(PickerOption("aboveText", "正文上方"), PickerOption("statusBar", "状态栏区域")),
+            selectedId = if (settings.raiseHeader) "statusBar" else "aboveText",
+            onSelect = { option -> onAdjust { copy(raiseHeader = option.id == "statusBar") } },
+            position = SettingGroupPosition.Middle,
+        )
         if (settings.raiseHeader && settings.showStatusBar) {
             ReaderBlock {
                 Text(
@@ -1792,17 +1790,13 @@ private fun MoreTab(
             onCheckedChange = { onUpdate(settings.copy(showImages = it)) },
             position = SettingGroupPosition.First,
         )
-        ReaderBlock {
-            Text("预加载章节", style = MiuixTheme.textStyles.body2)
-        }
-        ReaderBlock {
-            SegmentedChoice(
-                compact = true,
-                options = PRELOAD_OPTIONS.map { if (it == 0) "关闭" else "$it 章" },
-                selectedIndex = PRELOAD_OPTIONS.indexOf(settings.preloadChapters),
-                onSelect = { onUpdate(settings.copy(preloadChapters = PRELOAD_OPTIONS[it])) },
-            )
-        }
+        SpinnerSettingRow(
+            title = "预加载章节",
+            options = PRELOAD_OPTIONS.map { PickerOption(it.toString(), if (it == 0) "关闭" else "$it 章") },
+            selectedId = settings.preloadChapters.toString(),
+            onSelect = { option -> onUpdate(settings.copy(preloadChapters = option.id.toInt())) },
+            position = SettingGroupPosition.Last,
+        )
     }
 }
 

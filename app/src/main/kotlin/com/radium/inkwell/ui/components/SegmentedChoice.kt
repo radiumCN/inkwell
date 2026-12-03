@@ -34,7 +34,7 @@ import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 几档里选一档的分段控件：行距「紧凑 / 标准 / 宽松」、翻页方式这类选项**固定且不多**（2~5 档）的单选。
+ * 几档里选一档的分段控件：行距「紧凑 / 标准 / 宽松」这类选项**固定且不多**（2~5 档）的单选。
  *
  * 常规样式用槽和实色选中块。阅读与外观设置用紧凑样式，只给选中的文字加淡强调底。
  *
