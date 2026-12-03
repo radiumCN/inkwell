@@ -1,5 +1,9 @@
 package com.radium.inkwell.ui.components
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -168,13 +172,27 @@ fun SettingGroup(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Card(
+    SettingCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = cardMargin())
             .padding(vertical = Dimens.gapS),
+        content = content,
+    )
+}
+
+/** 首末行贴着卡片的上下边缘，文字与控件的内边距由各行提供。 */
+@Composable
+internal fun SettingCard(
+    modifier: Modifier = Modifier.fillMaxWidth(),
+    color: Color = settingsCardColor(),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Card(
+        modifier = modifier,
         cornerRadius = AppShapes.radiusLarge,
-        colors = CardDefaults.defaultColors(color = settingsCardColor()),
+        insideMargin = PaddingValues(0.dp),
+        colors = CardDefaults.defaultColors(color = color),
         content = content,
     )
 }
@@ -258,9 +276,9 @@ fun SettingRow(
  * 行尾是当前值和 ⇅ —— HyperOS 设置页「从几项里选一个」都是这个样子，别再弹底部面板 + 单选圈。
  * 选中即收起，[onSelect] 在点选时回调。
  *
- * 行就是 Miuix `WindowSpinnerPreference` 的那一行（BasicComponent + 当前值 + ⇅，弹层开着时这一行保持按下的灰），
+ * 行采用 Miuix `WindowSpinnerPreference` 的布局（BasicComponent + 当前值 + ⇅），按下、聚焦或展开时行尾变成强调色。
  * 照它拼出来而不是直接用它，只为换掉弹层：它的弹层写死是一块实色卡片，这里换成 [GlassDropdownPopup] 的毛玻璃，
- * 与 [AppDropdownMenu] 同一个。
+ * 与 [AppDropdownMenu] 同一个。阅读设置传 `enablePopupBackdrop = false`，让正文在菜单展开时保持清晰。
  *
  * 不是设置行、而是某个按钮触发的单选（排序方式、切换书源），用 [AppDropdownMenu] + [AppMenuItem.selected]。
  */
@@ -274,19 +292,35 @@ fun SpinnerSettingRow(
     subtitle: String? = null,
     icon: ImageVector? = null,
     enabled: Boolean = true,
+    enablePopupBackdrop: Boolean = true,
     optionIcon: (@Composable (PickerOption, Modifier) -> Unit)? = null,
 ) {
     val currentOnSelect by rememberUpdatedState(onSelect)
-    // 同 Miuix：开没开跨重建保留（转屏后弹层还在），按下的灰等弹层退场播完才收
+    // 转屏重建后保留展开状态，行尾也继续显示强调色。
     var expanded by rememberSaveable { mutableStateOf(false) }
-    var holdDown by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
     val haptic = LocalHapticFeedback.current
     val actualEnabled = enabled && options.isNotEmpty()
     val scheme = MiuixTheme.colorScheme
-    val actionColor = if (actualEnabled) scheme.onSurfaceVariantActions else scheme.disabledOnSecondaryVariant
+    val actionColor = when {
+        !actualEnabled -> scheme.disabledOnSecondaryVariant
+        pressed || focused || expanded -> scheme.primary
+        else -> scheme.onSurfaceVariantActions
+    }
     val current = options.firstOrNull { it.id == selectedId }
+    val chrome = if (position != null) Modifier else Modifier.standaloneRowCard()
     BasicComponent(
-        modifier = if (position != null) Modifier else Modifier.standaloneRowCard(),
+        modifier = chrome.clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = actualEnabled,
+            role = Role.DropdownList,
+        ) {
+            expanded = !expanded
+            if (expanded) haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+        },
         title = title,
         summary = subtitle?.takeIf { it.isNotBlank() },
         startAction = icon?.let { { SettingIcon(it) } },
@@ -319,21 +353,10 @@ fun SpinnerSettingRow(
                         )
                     },
                     onDismissRequest = { expanded = false },
-                    onDismissFinished = { holdDown = false },
+                    enableWindowBackdrop = enablePopupBackdrop,
                 )
             }
         },
-        onClick = {
-            if (actualEnabled) {
-                expanded = !expanded
-                if (expanded) {
-                    holdDown = true
-                    haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-                }
-            }
-        },
-        role = Role.DropdownList,
-        holdDownState = holdDown,
         enabled = actualEnabled,
     )
 }

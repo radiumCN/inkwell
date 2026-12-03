@@ -115,6 +115,7 @@ import com.radium.inkwell.ui.components.IconLabelButton
 import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.SectionHeader
+import com.radium.inkwell.ui.components.SettingCard
 import com.radium.inkwell.ui.components.SettingGroupPosition
 import com.radium.inkwell.ui.components.SettingRow
 import com.radium.inkwell.ui.components.PrimaryButton
@@ -139,8 +140,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import com.radium.inkwell.ui.components.AppTextTabs
 import com.radium.inkwell.ui.components.SegmentedChoice
 import com.radium.inkwell.ui.theme.AppShapes
-import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
@@ -844,8 +843,7 @@ private fun TypographyPanel(
 
 /**
  * 设置面板里的一张分组卡：标题在卡外，用次要文字色（不跟选中态抢强调色）；内容在卡里（底色见 [readerCardColor]）。
- * 卡内的行自己带左右内缩（[ReaderRow] / [ReaderBlock] / 分组 [SwitchRow] 都是 listHorizontal），
- * 卡本身只给上下一点留白。
+ * 卡内的行自己带内边距（[ReaderRow] / [ReaderBlock] / 分组 [SwitchRow]），首末行的按压反馈贴合 [SettingCard] 的边缘。
  *
  * @param trailing 标题行尾的文字按钮（字体的「导入」、排版方案的「存为方案」）。动作放这儿，卡里只剩选项：
  *   从前「导入字体」是 chip 条末尾的一个 chip，和「默认」「衬线」长得一模一样，看着像一款叫「导入字体」的字。
@@ -883,15 +881,7 @@ internal fun ReaderGroup(
                 trailing?.invoke(this)
             }
         }
-        // Miuix 的卡片（squircle 圆角，和面板、按钮、分段同一种弯法）。从前是 clip(RoundedCornerShape)，
-        // 普通圆弧夹在一堆 squircle 中间，几种圆角放一起就显得不统一
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            cornerRadius = AppShapes.radiusLarge,
-            insideMargin = PaddingValues(vertical = Dimens.gapXS),
-            colors = CardDefaults.defaultColors(color = color),
-            content = content,
-        )
+        SettingCard(color = color, content = content)
     }
 }
 
@@ -1300,6 +1290,7 @@ private fun TypesetTab(
             selectedId = if (typography.bookLayoutEnabled) "book" else "global",
             onSelect = { option -> typography.onSetBookLayoutEnabled(option.id == "book") },
             position = SettingGroupPosition.Alone,
+            enablePopupBackdrop = false,
         )
     }
     ReaderGroup {
@@ -1455,6 +1446,7 @@ private fun FlipTab(
             selectedId = settings.flipAnimation.name,
             onSelect = { option -> onUpdate(settings.copy(flipAnimation = FlipAnimation.valueOf(option.id))) },
             position = SettingGroupPosition.Alone,
+            enablePopupBackdrop = false,
         )
     }
 
@@ -1684,6 +1676,7 @@ private fun MoreTab(
             selectedId = if (settings.raiseHeader) "statusBar" else "aboveText",
             onSelect = { option -> onAdjust { copy(raiseHeader = option.id == "statusBar") } },
             position = SettingGroupPosition.Middle,
+            enablePopupBackdrop = false,
         )
         if (settings.raiseHeader && settings.showStatusBar) {
             ReaderBlock {
@@ -1717,6 +1710,7 @@ private fun MoreTab(
                     selectedId = settings.batteryDisplayStyle.name,
                     onSelect = { onUpdate(settings.copy(batteryDisplayStyle = BatteryDisplayStyle.valueOf(it.id))) },
                     position = SettingGroupPosition.Middle,
+                    enablePopupBackdrop = false,
                     optionIcon = { option, modifier ->
                         val scheme = MiuixTheme.colorScheme
                         Box(
@@ -1796,6 +1790,7 @@ private fun MoreTab(
             selectedId = settings.preloadChapters.toString(),
             onSelect = { option -> onUpdate(settings.copy(preloadChapters = option.id.toInt())) },
             position = SettingGroupPosition.Last,
+            enablePopupBackdrop = false,
         )
     }
 }
