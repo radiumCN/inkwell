@@ -459,7 +459,7 @@ private fun TocList(
                                     read = read,
                                     highlight = highlightIn(row.title),
                                     onClick = { onSelect(item) },
-                                    modifier = Modifier.padding(start = Dimens.gapM * item.depth.coerceIn(0, 4)),
+                                    titleIndent = Dimens.gapM * item.depth.coerceIn(0, 4),
                                     trailingContent = if (showCacheState && item.cached) {
                                         {
                                             Box(

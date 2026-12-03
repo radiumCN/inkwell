@@ -801,7 +801,10 @@ private fun TypographyPanel(
                         .pageScroll()
                         .verticalScroll(scroll, overscrollEffect = null)
                         .padding(horizontal = cardMargin())
-                        .padding(top = if (current.title != null) Dimens.gapM else 0.dp, bottom = Dimens.gapM),
+                        .padding(
+                            top = if (current == SettingsPage.Main) 0.dp else Dimens.gapM,
+                            bottom = if (current == SettingsPage.Main) Dimens.gapS else Dimens.gapM,
+                        ),
                     verticalArrangement = Arrangement.spacedBy(if (current == SettingsPage.Main) Dimens.gapM else Dimens.gapL),
                 ) {
                     when (current) {
@@ -885,6 +888,29 @@ internal fun ReaderGroup(
     }
 }
 
+/** 纸色、字体共用的卡内标题。行尾动作保留 48dp 触控高度，文字与两边的内容内缩对齐。 */
+@Composable
+internal fun ReaderCardSectionHeader(
+    title: String,
+    actions: @Composable RowScope.() -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = Dimens.touchTarget)
+            .padding(start = Dimens.listHorizontal, end = Dimens.listHorizontal - Dimens.gapM),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            style = MiuixTheme.textStyles.body2,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            modifier = Modifier.weight(1f).semantics { heading() },
+        )
+        actions()
+    }
+}
+
 /**
  * 卡里一行：标签在左、控件在右；放不下就退成标签在上、控件在下。
  *
@@ -896,12 +922,13 @@ internal fun ReaderGroup(
 private fun ReaderRow(
     label: String,
     slots: Int,
+    verticalPadding: Dp = Dimens.gapS,
     content: @Composable () -> Unit,
 ) {
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = Dimens.listHorizontal, vertical = Dimens.gapS),
+            .padding(horizontal = Dimens.listHorizontal, vertical = verticalPadding),
     ) {
         val fontScale = LocalDensity.current.fontScale
         val labelWidth = Dimens.settingLabelWidth * fontScale
@@ -939,9 +966,10 @@ private fun SegmentRow(
     options: List<Pair<String, Float>>,
     value: Float,
     tolerance: Float,
+    verticalPadding: Dp = Dimens.gapS,
     onSelect: (Float) -> Unit,
 ) {
-    ReaderRow(label, slots = options.size) {
+    ReaderRow(label, slots = options.size, verticalPadding = verticalPadding) {
         SegmentedChoice(
             compact = true,
             options = options.map { it.first },
@@ -998,7 +1026,7 @@ private fun MainPage(
             )
         }
         Box(Modifier.alpha(shown)) {
-            SegmentRow("行距", LINE_SPACING_OPTIONS, settings.lineSpacingMult, 0.001f) {
+            SegmentRow("行距", LINE_SPACING_OPTIONS, settings.lineSpacingMult, 0.001f, verticalPadding = Dimens.gapXS) {
                 typography.onAdjust { copy(lineSpacingMult = it) }
             }
         }
@@ -1007,19 +1035,10 @@ private fun MainPage(
     // 纸张和字体同一张卡：都是「点一下就换、当场看效果」的，不用两个小标题各占一行
     Box(Modifier.alpha(shown)) {
         ReaderGroup {
-            Column(Modifier.padding(top = Dimens.gapXS)) {
+            Column(Modifier.padding(bottom = Dimens.gapS)) {
                 val theme = settings.theme
                 val basePreset = theme.basePaperPreset
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = Dimens.listHorizontal),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "纸色",
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        modifier = Modifier.weight(1f),
-                    )
+                ReaderCardSectionHeader("纸色") {
                     if (basePreset != null && theme != basePreset) {
                         AppTextButton("恢复默认", onClick = { onPaperColorChange(basePreset) })
                     }
@@ -1030,8 +1049,10 @@ private fun MainPage(
                         )
                     }
                 }
-                ThemeSwatches(settings, onSelectPaper, horizontalPadding = Dimens.listHorizontal)
-                HorizontalDivider(Modifier.padding(horizontal = Dimens.listHorizontal, vertical = Dimens.gapXS))
+                ThemeSwatches(settings, onSelectPaper)
+                HorizontalDivider(
+                    Modifier.padding(start = Dimens.listHorizontal, end = Dimens.listHorizontal, top = Dimens.gapM),
+                )
                 FontSection(
                     settings = settings,
                     actions = typography,
@@ -1808,14 +1829,14 @@ private fun MoreTab(
 private fun ThemeSwatches(
     settings: ReaderSettings,
     onSelect: (String) -> Unit,
-    /** 左右内缩放在滚动内容里：色板随内容滚到分组卡的边缘，而不是在内缩线上被截断 */
-    horizontalPadding: Dp = 0.dp,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
+            // 色板前的留白和字体胶囊的触控余量对齐。左右内缩随内容滚动。
+            .padding(top = Dimens.gapS)
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = horizontalPadding)
+            .padding(horizontal = Dimens.listHorizontal)
             .selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(Dimens.gapM),
     ) {

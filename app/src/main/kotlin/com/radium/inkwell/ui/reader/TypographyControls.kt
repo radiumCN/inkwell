@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -210,17 +209,11 @@ internal fun FontSection(
     // 解析一次就够：导入字体的解析要碰一下文件（见 FileFontRegistry），别每次重组都去
     val families = remember(ids, actions.fontRegistry) { ids.map { actions.fontRegistry.resolve(it) } }
 
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = Dimens.touchTarget).padding(horizontal = Dimens.listHorizontal),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text("字体", style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+    ReaderCardSectionHeader("字体") {
         if (actions.fontImportStage == null) {
             AppTextButton(
                 "导入字体",
                 onClick = { picker.launch(arrayOf("*/*")) },
-                contentPadding = PaddingValues(horizontal = Dimens.gapXS),
             )
         }
     }
