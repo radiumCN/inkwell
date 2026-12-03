@@ -8,6 +8,11 @@ import androidx.compose.ui.semantics.stateDescription
 import org.koin.compose.koinInject
 import com.radium.inkwell.update.UpdateNotifier
 import com.radium.inkwell.ui.components.AppIcons
+import com.radium.inkwell.ui.polls.ReaderPollHost
+import com.radium.inkwell.ui.polls.ReaderPollViewModel
+import org.koin.compose.viewmodel.koinViewModel
+import androidx.compose.ui.layout.onSizeChanged
+import com.radium.inkwell.ui.polls.ReaderPollToolbarButton
 import com.radium.inkwell.ui.components.BadgeDot
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.groupPosition
@@ -424,6 +429,11 @@ fun BookshelfScreen(
     val showWelcome = allBooks.isEmpty() && onboarded != true
     // 有书可摆：Room 第一帧到了、不是欢迎页也不是空态。隐藏区胶囊与分组筛选条只在这时出现
     val showShelf = shelfReady && !showWelcome && allBooks.isNotEmpty() && !allHidden
+    val polls: ReaderPollViewModel = koinViewModel()
+    val invite by polls.invitation.collectAsStateWithLifecycle()
+    val pollSurface = shelfReady && !showWelcome && !selectionMode && !readerOpen
+    ReaderPollHost(polls, pollSurface, snackbar)
+    var toolbarWidth by remember { mutableStateOf(0) }
 
     /**
      * 钉在顶栏下面、不随书滚走的分组筛选条。放进顶栏的 bottomContent（多选栏也放，挑书时照样能切分组），
@@ -538,6 +548,7 @@ fun BookshelfScreen(
                 )
             } else {
                 AppToolbar(
+                    modifier = Modifier.onSizeChanged { toolbarWidth = it.width },
                     containerColor = pageColor,
                     title = {
                         // 长按标题 = 隐藏书籍的入口。它本身不可见、不可猜 ——
@@ -565,6 +576,12 @@ fun BookshelfScreen(
                     },
                     actions = {
                         // 网格/列表改在「设置 → 外观 → 书架显示」—— 顶栏留给搜索/发现/导入，少一个占位
+                        if (pollSurface && invite.poll != null) {
+                            ReaderPollToolbarButton(
+                                polls, invite, toolbarWidth, exploreEnabled, rssEntryVisible,
+                                progressText = if (refreshProgress.running) "更新中 ${refreshProgress.done}/${refreshProgress.total}" else null,
+                            )
+                        }
                         AppIconButton(onClick = onOpenSearch) {
                             Icon(AppIcons.Search, contentDescription = "搜索")
                         }

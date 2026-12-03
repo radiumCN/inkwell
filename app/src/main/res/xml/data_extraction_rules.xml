@@ -27,6 +27,7 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="file" path="datastore/reader_poll.preferences_pb" />
         <exclude domain="file" path="datastore/webdav.preferences_pb" />
         <exclude domain="file" path="cache/" />
         <exclude domain="file" path="covers/" />
@@ -34,6 +35,7 @@
         <exclude domain="file" path="books/" />
     </cloud-backup>
     <device-transfer>
+        <exclude domain="file" path="datastore/reader_poll.preferences_pb" />
         <exclude domain="file" path="datastore/webdav.preferences_pb" />
         <exclude domain="file" path="logs/" />
     </device-transfer>

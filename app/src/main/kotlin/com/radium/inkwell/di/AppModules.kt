@@ -137,6 +137,8 @@ val appModule = module {
     single { com.radium.inkwell.data.repo.TranslationEngineInstaller(androidContext(), get()) }
     single { com.radium.inkwell.update.ServerUpdateChecker(get()) }
     single { com.radium.inkwell.data.repo.FeedbackRepository(get()) }
+    single { com.radium.inkwell.data.repo.ReaderPollRepository(androidContext(), get()) }
+    viewModel { com.radium.inkwell.ui.polls.ReaderPollViewModel(get()) }
     single {
         com.radium.inkwell.update.UpdateInstaller(
             get(),

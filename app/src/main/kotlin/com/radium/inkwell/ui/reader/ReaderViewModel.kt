@@ -2588,7 +2588,6 @@ class ReaderViewModel(
         trace("chapter.load.start", "chapter" to chapterIndex, "user_facing" to userFacing, "load_id" to loadId)
         return try {
             val title = src.chapterTitle(chapterIndex) ?: ""
-            val shortTitle = if (shortenTitle) VolumeChapterTitle.parse(title)?.chapter ?: title else title
             // 正文开头和章节名重复的那一两行不排：排版自己会在章首排一个大标题（见 RepeatedTitle）。
             // 放在净化之后：开头的广告行先被删掉，下面那行标题才会露到第一行来。
             // 进度按章内字符偏移记，去掉一行标题旧进度往后挪十来个字，仍落在同一页，不另做迁移
@@ -2609,10 +2608,8 @@ class ReaderViewModel(
             }
             val text = chapterText(title, prepareChapter(purified, title), simplify)
             val content = text.content
-            val shortTitleStart = title.indexOf(shortTitle).coerceAtLeast(0)
-            val displayTitle = if (shortTitle == title) text.title else text.title.substring(
-                text.offsets.toDisplay(shortTitleStart), text.offsets.toDisplay(shortTitleStart + shortTitle.length),
-            )
+            // 与目录一样解析当前展示文字。分页仍接收完整标题和偏移映射。
+            val displayTitle = if (shortenTitle) VolumeChapterTitle.parse(text.title)?.chapter ?: text.title else text.title
             val displayTarget = text.offsets.toDisplay(notifyAfterChar)
             // 本地包可以同步取得尺寸；网络插图先留框，交给可见页的解码队列。
             if (spec.showImages && src !is NetReaderBookSource) {

@@ -131,25 +131,25 @@ internal fun ReaderTocSheet(
 
     // SheetPages 会卸下被盖住的一级页，搜索和滚动状态留在面板上。
     var query by remember { mutableStateOf("") }
-    val q = remember(query, simplifiedTitles != null) {
-        val term = query.trim()
-        if (simplifiedTitles != null && term.isNotEmpty()) converter.toSimplified(term) else term
+    val matchQuery = query.trim()
+    val simplifiedQuery = remember(matchQuery, simplifiedTitles != null) {
+        if (simplifiedTitles != null && matchQuery.isNotEmpty()) converter.toSimplified(matchQuery) else matchQuery
     }
-    val shown = remember(toc, volumes, rule, reversed, q, simplifiedTitles) {
-        displayToc(toc, volumes, rule, reversed, q, simplifiedTitles)
+    val shown = remember(toc, volumes, rule, reversed, matchQuery, simplifiedTitles, simplifiedQuery) {
+        displayToc(toc, volumes, rule, reversed, matchQuery, simplifiedTitles, simplifiedQuery)
     }
     val currentPos = remember(shown, currentKey) { shown.indexOfFirst { it.item.key == currentKey } }
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = (currentPos - TOC_ROWS_ABOVE_CURRENT).coerceAtLeast(0),
     )
-    var lastOrder by remember { mutableStateOf(reversed to q) }
-    LaunchedEffect(reversed, q) {
-        val order = reversed to q
+    var lastOrder by remember { mutableStateOf(reversed to matchQuery) }
+    LaunchedEffect(reversed, matchQuery) {
+        val order = reversed to matchQuery
         if (order == lastOrder) return@LaunchedEffect
         val reordered = order.first != lastOrder.first
         lastOrder = order
         listState.requestScrollToItem(
-            if (!reordered && q.isEmpty()) (currentPos - TOC_ROWS_ABOVE_CURRENT).coerceAtLeast(0) else 0,
+            if (!reordered && matchQuery.isEmpty()) (currentPos - TOC_ROWS_ABOVE_CURRENT).coerceAtLeast(0) else 0,
         )
     }
 
@@ -248,7 +248,8 @@ internal fun ReaderTocSheet(
                         shown = shown,
                         listState = listState,
                         query = query,
-                        matchQuery = q,
+                        matchQuery = matchQuery,
+                        simplifiedQuery = simplifiedQuery,
                         onQueryChange = { query = it },
                         current = current,
                         currentKey = currentKey,
@@ -379,6 +380,7 @@ private fun TocList(
     listState: LazyListState,
     query: String,
     matchQuery: String,
+    simplifiedQuery: String,
     onQueryChange: (String) -> Unit,
     current: Int,
     currentKey: Int?,
@@ -389,6 +391,9 @@ private fun TocList(
     val cachedCount = remember(toc) { toc.count { it.cached } }
     val animate = animationsEnabled()
     val scope = rememberCoroutineScope()
+
+    fun highlightIn(title: String): String =
+        if (title.contains(matchQuery, ignoreCase = true)) matchQuery else simplifiedQuery
 
     Column {
         // SearchField 默认的底是 surfaceContainerHigh（「页面上的搜索栏」那一档）；浅色纸上浮层恰好也是这一档，
@@ -447,12 +452,12 @@ private fun TocList(
                             val read = item.index < current
                             // 卷标题附在首章的同一个列表项里，定位和快滚仍使用真实章节的位置。
                             Column(Modifier.groupedCardItem(i, shown.size)) {
-                                row.volumeHeading?.let { TocVolumeHeading(it, matchQuery) }
+                                row.volumeHeading?.let { TocVolumeHeading(it, highlightIn(it)) }
                                 ChapterListItem(
                                     title = row.title,
                                     selected = item.key == currentKey,
                                     read = read,
-                                    highlight = matchQuery,
+                                    highlight = highlightIn(row.title),
                                     onClick = { onSelect(item) },
                                     modifier = Modifier.padding(start = Dimens.gapM * item.depth.coerceIn(0, 4)),
                                     trailingContent = if (showCacheState && item.cached) {

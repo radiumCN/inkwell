@@ -12,6 +12,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Close1
 import top.yukonga.miuix.kmp.icon.symbol.CloudFill
 import top.yukonga.miuix.kmp.icon.symbol.Copy
 import top.yukonga.miuix.kmp.icon.symbol.Delete
+import top.yukonga.miuix.kmp.icon.symbol.DigitalStatistics
 import top.yukonga.miuix.kmp.icon.symbol.ExpandLess
 import top.yukonga.miuix.kmp.icon.symbol.ExpandMore1
 import top.yukonga.miuix.kmp.icon.symbol.Folder
@@ -79,6 +80,7 @@ internal object AppIcons {
     val Ok by lazy { MiuixIcons.Symbol.Ok.toImageVector() }
     val Pause by lazy { MiuixIcons.Symbol.Pause.toImageVector() }
     val Play by lazy { MiuixIcons.Symbol.Play.toImageVector() }
+    val Poll by lazy { MiuixIcons.Symbol.DigitalStatistics.toImageVector() }
     val Recent by lazy { MiuixIcons.Symbol.Recent.toImageVector() }
     val Refresh by lazy { MiuixIcons.Symbol.Refresh.toImageVector() }
     val Replace by lazy { MiuixIcons.Symbol.Replace.toImageVector() }

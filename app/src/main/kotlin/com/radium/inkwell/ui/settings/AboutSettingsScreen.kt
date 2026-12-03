@@ -1,6 +1,11 @@
 package com.radium.inkwell.ui.settings
 
 import com.radium.inkwell.ui.components.horizontalOnly
+import com.radium.inkwell.ui.components.SwitchRow
+import com.radium.inkwell.ui.polls.ReaderPollViewModel
+import com.radium.inkwell.ui.polls.ReaderPollHost
+import org.koin.compose.viewmodel.koinViewModel
+import com.radium.inkwell.ui.polls.recordPollExposure
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.SectionHeader
 import android.os.SystemClock
@@ -104,6 +109,9 @@ fun AboutSettingsScreen(
     val links = rememberExternalLinkOpener { messages.emit(NO_BROWSER_MESSAGE) }
     val snackbar = remember { SnackbarHostState() }
     CollectMessages(messages, snackbar)
+    val polls: ReaderPollViewModel = koinViewModel()
+    val invite by polls.invitation.collectAsStateWithLifecycle()
+    ReaderPollHost(polls, true, snackbar)
     var versionTaps by remember { mutableIntStateOf(0) }
     var lastTapAt by remember { mutableLongStateOf(0L) }
     val currentVersion = remember {
@@ -196,6 +204,17 @@ fun AboutSettingsScreen(
                         onClick = onOpenDeveloper,
                         position = SettingGroupPosition.Last,
                     )
+                }
+            }
+            SectionHeader("读者投票")
+            SettingGroup {
+                val current = invite.poll
+                SwitchRow("接收读者投票邀请", checked = invite.enabled, onCheckedChange = polls::enable,
+                    position = if (current == null) SettingGroupPosition.Alone else SettingGroupPosition.First)
+                if (current != null) {
+                    Box(Modifier.recordPollExposure(polls, current.id)) {
+                        SettingRow("参与本期读者投票", onClick = { polls.open(current.id) }, position = SettingGroupPosition.Last)
+                    }
                 }
             }
             SectionHeader("应用信息")

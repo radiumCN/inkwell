@@ -27,6 +27,7 @@ internal fun displayToc(
     reversed: Boolean = false,
     query: String = "",
     titles: List<String>? = null,
+    simplifiedQuery: String = query,
 ): List<TocDisplayRow> = buildList {
     val indices = if (reversed) toc.indices.reversed() else toc.indices
     var previousVolume: Int? = null
@@ -35,7 +36,9 @@ internal fun displayToc(
         val fullTitle = titles?.get(index) ?: item.title
         val volume = if (rule == BookTocRule.ORIGINAL) null else volumes.getOrNull(index)
         val title = volume?.title?.chapter ?: fullTitle
-        if (query.isNotEmpty() && !fullTitle.contains(query, ignoreCase = true) && !title.contains(query, ignoreCase = true)) continue
+        if (query.isNotEmpty() && !fullTitle.contains(query, ignoreCase = true) &&
+            (simplifiedQuery.isEmpty() || !fullTitle.contains(simplifiedQuery, ignoreCase = true))
+        ) continue
 
         val heading = volume?.title?.volume.takeIf {
             rule == BookTocRule.GROUP_VOLUMES && volume?.firstChapter != previousVolume

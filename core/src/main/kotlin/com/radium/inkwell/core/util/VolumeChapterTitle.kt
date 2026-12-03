@@ -6,7 +6,7 @@ import com.radium.inkwell.core.source.detect.ChapterTitles
 data class VolumeChapterTitle(val volume: String, val chapter: String) {
     companion object {
         private val volumeOrdinal = Regex("^\\s*第\\s*([${ChapterTitles.CN_DIGITS}]+)\\s*卷")
-        private val chapterOrdinal = Regex("第\\s*([${ChapterTitles.CN_DIGITS}]+)\\s*[章节回话]")
+        private val chapterOrdinal = Regex("第\\s*([${ChapterTitles.CN_DIGITS}]+)\\s*[章节節回话話]")
 
         fun parse(title: String): VolumeChapterTitle? {
             val volume = volumeOrdinal.find(title) ?: return null
