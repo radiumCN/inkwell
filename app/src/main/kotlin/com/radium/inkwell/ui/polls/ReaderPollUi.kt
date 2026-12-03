@@ -46,7 +46,7 @@ internal fun Modifier.recordPollExposure(vm: ReaderPollViewModel, id: Long): Mod
 @Composable
 internal fun ReaderPollToolbarButton(
     vm: ReaderPollViewModel, invite: PollInvitation, toolbarWidth: Int,
-    explore: Boolean, rss: Boolean, progressText: String?,
+    rss: Boolean, progressText: String?,
 ) {
     val id = invite.poll?.id ?: return
     val measure = rememberTextMeasurer()
@@ -55,7 +55,7 @@ internal fun ReaderPollToolbarButton(
     val insets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
     val title = measure.measure("书架", MiuixTheme.textStyles.title3).size.width
     val progress = progressText?.let { measure.measure(it, MiuixTheme.textStyles.footnote2).size.width } ?: 0
-    val slots = 4 + (if (explore) 1 else 0) + (if (rss) 1 else 0)
+    val slots = 4 + (if (rss) 1 else 0)
     val buttonsAndPadding = with(density) {
         (Dimens.touchTarget * slots + Dimens.gapXS + TopAppBarDefaults.NavigationIconPadding +
             TopAppBarDefaults.ActionIconPadding).roundToPx()

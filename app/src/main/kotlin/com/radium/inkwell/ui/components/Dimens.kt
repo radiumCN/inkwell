@@ -124,6 +124,9 @@ object Dimens {
      * Miuix `IconButton` 默认只有 40dp，[AppIconButton] 把它抬到这个数。
      */
     val touchTarget = 48.dp
+    val textTabMinWidth = 56.dp
+    val tabIndicatorHeight = 2.dp
+    val compactChoiceHeight = 28.dp
     /** 主题色板 / 图标预览的色块（52dp；图标预览按 squircle 裁，见 AppIconSheet） */
     val swatch = 52.dp
     /** 阅读配色弹窗中可拖动取色的色板高度。 */

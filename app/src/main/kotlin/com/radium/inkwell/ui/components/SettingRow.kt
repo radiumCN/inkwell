@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -448,6 +449,7 @@ fun SwitchRow(
     position: SettingGroupPosition? = null,
     /** 行首图标，同 [SettingRow] 的 icon：只给设置主页那一列入口里夹着的开关用（「启动时检查更新」） */
     icon: ImageVector? = null,
+    compact: Boolean = false,
 ) {
     val chrome = if (position != null) Modifier else Modifier.standaloneRowCard()
     BasicComponent(
@@ -455,7 +457,15 @@ fun SwitchRow(
         title = title,
         summary = subtitle?.takeIf { it.isNotBlank() },
         startAction = icon?.let { { SettingIcon(it) } },
-        endActions = { Switch(checked = checked, enabled = enabled, onCheckedChange = null) },
+        endActions = {
+            // Miuix 的 49 × 28dp 缩成 42 × 24dp，点击仍由整行接手。
+            Switch(
+                checked = checked,
+                enabled = enabled,
+                onCheckedChange = null,
+                modifier = if (compact) Modifier.scale(6f / 7f) else Modifier,
+            )
+        },
         onClick = { onCheckedChange(!checked) },
         role = Role.Switch,
         enabled = enabled,

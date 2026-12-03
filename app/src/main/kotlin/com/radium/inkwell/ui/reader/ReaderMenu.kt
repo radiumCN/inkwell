@@ -52,7 +52,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -137,6 +136,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import com.radium.inkwell.ui.components.AppTextTabs
 import com.radium.inkwell.ui.components.SegmentedChoice
 import com.radium.inkwell.ui.theme.AppShapes
 import top.yukonga.miuix.kmp.basic.Card
@@ -516,20 +516,12 @@ private fun ChapterTextAction(
     color: Color,
     onClick: () -> Unit,
 ) {
-    Text(
+    AppTextButton(
         text = label,
-        style = MiuixTheme.textStyles.body2,
-        fontWeight = FontWeight.Medium,
-        color = if (enabled) color else color.copy(alpha = 0.38f),
-        modifier = Modifier
-            .heightIn(min = Dimens.touchTarget)
-            .clickable(
-                enabled = enabled,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .padding(horizontal = Dimens.gapXS)
-            .wrapContentHeight(align = Alignment.CenterVertically),
+        onClick = onClick,
+        enabled = enabled,
+        contentPadding = PaddingValues(horizontal = Dimens.gapXS),
+        contentColor = color,
     )
 }
 
@@ -718,7 +710,7 @@ private val TITLE_TOP_OPTIONS = listOf(
  *   只剩手上那一条浮在原位，整屏正文都是预览；松手回来。HyperOS 控制中心拖亮度就是这样。
  *
  * 层次靠三档色阶拉开（见 ReaderThemeScope）：面板本身与纸面差一档（[readerOverlayColor]），
- * 设置项收进分组卡（[ReaderGroup]，[readerCardColor]），卡里的分段按钮未选中再差一档、选中的实心填强调色。
+ * 设置项收进分组卡（[ReaderGroup]，[readerCardColor]），紧凑选项的选中项用随纸色的淡强调底。
  *
  * **只占半屏、不压暗正文**：调排版要看得见效果。从前面板固定 560dp 高、底下还压着一层黑，
  * 改行距字距时正文被盖住大半，纸色和亮度隔着蒙层更是没法判断。现在上面露出来的正文就是实时预览。
@@ -961,6 +953,7 @@ private fun SegmentRow(
 ) {
     ReaderRow(label, slots = options.size) {
         SegmentedChoice(
+            compact = true,
             options = options.map { it.first },
             selectedIndex = options.indexOfFirst { kotlin.math.abs(it.second - value) < tolerance },
             onSelect = { onSelect(options[it].second) },
@@ -1124,7 +1117,6 @@ private fun BrightnessRow(
                 onCommit()
             },
             label = "系统",
-            solidSelection = true,
         )
     }
 }
@@ -1238,8 +1230,7 @@ private fun FontSizeEnd(
 }
 
 /**
- * 进二级页的三个入口：一排三块，各写着页名和 ›。和设置页「点了进下一层」的行同一个意思（行尾 ›），
- * 只是并排成一行 —— 一级页要一屏放下，三行入口太占地方。
+ * 页签固定在面板底部，切换时只推进上方内容。
  */
 @Composable
 private fun SettingsTabs(
@@ -1250,13 +1241,16 @@ private fun SettingsTabs(
     modifier: Modifier = Modifier,
 ) {
     val pages = SettingsPage.entries
-    SegmentedChoice(
-        options = pages.map { it.title ?: "常用" },
-        selectedIndex = page.ordinal,
-        onSelect = { onOpen(pages[it]) },
-        modifier = modifier.alpha(shown),
-        enabled = enabled,
-    )
+    Column(modifier.alpha(shown).fillMaxWidth()) {
+        HorizontalDivider()
+        AppTextTabs(
+            labels = pages.map { it.title ?: "常用" },
+            selectedIndex = page.ordinal,
+            onSelect = { onOpen(pages[it]) },
+            fillWidth = true,
+            enabled = enabled,
+        )
+    }
 }
 
 /**
@@ -1302,6 +1296,7 @@ private fun TypesetTab(
     ReaderGroup {
         ReaderRow("排版范围", slots = 2) {
             SegmentedChoice(
+                compact = true,
                 options = listOf("通用", "仅本书"),
                 selectedIndex = if (typography.bookLayoutEnabled) 1 else 0,
                 onSelect = { typography.onSetBookLayoutEnabled(it == 1) },
@@ -1332,6 +1327,7 @@ private fun TypesetTab(
         }
         ReaderRow("正文字重", slots = weights.size) {
             SegmentedChoice(
+                compact = true,
                 options = if (fileFont) listOf("常规", "偏粗") else listOf("偏细", "常规", "偏粗"),
                 selectedIndex = weights.indexOf(settings.bodyFontWeight).takeIf { it >= 0 }
                     ?: weights.indexOf(ReaderSettings.FONT_WEIGHT_NORMAL),
@@ -1354,6 +1350,7 @@ private fun TypesetTab(
             onAdjust { copy(firstLineIndentEm = it) }
         }
         SwitchRow(
+            compact = true,
             title = "两端对齐",
             subtitle = "正文按两侧边距对齐，段落末行自然留白",
             checked = settings.justify,
@@ -1453,18 +1450,19 @@ private fun FlipTab(
     val scrollMode = settings.flipAnimation == FlipAnimation.SCROLL
     var zonesExpanded by rememberSaveable { mutableStateOf(false) }
     ReaderGroup("翻页方式") {
-        ReaderBlock {
-            SegmentedChoice(
-                options = FlipAnimation.entries.map { it.label },
-                selectedIndex = FlipAnimation.entries.indexOf(settings.flipAnimation),
-                onSelect = { onUpdate(settings.copy(flipAnimation = FlipAnimation.entries[it])) },
-            )
-        }
+        SegmentedChoice(
+            options = FlipAnimation.entries.map { it.label },
+            selectedIndex = FlipAnimation.entries.indexOf(settings.flipAnimation),
+            onSelect = { onUpdate(settings.copy(flipAnimation = FlipAnimation.entries[it])) },
+            modifier = Modifier.padding(horizontal = Dimens.gapM),
+            compact = true,
+        )
     }
 
     ReaderGroup("操作方式") {
         if (scrollMode) {
             SwitchRow(
+                compact = true,
                 title = "点击翻页",
                 subtitle = "打开后按下面的点击区域翻页；默认关，点击只唤出菜单",
                 checked = settings.scrollClickToFlip,
@@ -1482,12 +1480,14 @@ private fun FlipTab(
                 ReaderBlock { TapZoneEditor(settings.tapZones) { onUpdate(settings.copy(tapZones = it)) } }
             }
             SwitchRow(
+                compact = true,
                 title = "音量键翻页",
                 checked = settings.volumeKeyFlip,
                 onCheckedChange = { onUpdate(settings.copy(volumeKeyFlip = it)) },
                 position = SettingGroupPosition.Middle,
             )
             SwitchRow(
+                compact = true,
                 title = "翻页震动",
                 subtitle = "翻过一页时轻震一下。连续翻页会一直震，默认关",
                 checked = settings.flipHaptic,
@@ -1514,7 +1514,6 @@ private fun FlipTab(
                     selectedIndex = AUTO_FLIP_OPTIONS.indexOf(settings.autoFlipSeconds),
                     onSelect = { onUpdate(settings.copy(autoFlipSeconds = AUTO_FLIP_OPTIONS[it])) },
                     contentPadding = PaddingValues(horizontal = Dimens.listHorizontal),
-                    solidSelection = true,
                 )
             }
             ReaderBlock {
@@ -1546,7 +1545,6 @@ private fun TapZoneEditor(zones: TapZones, onChange: (TapZones) -> Unit) {
             options = presets.map { it.label } + if (presetIndex < 0) listOf("自定义") else emptyList(),
             selectedIndex = if (presetIndex < 0) presets.size else presetIndex,
             onSelect = { i -> presets.getOrNull(i)?.let { onChange(it.zones) } },
-            solidSelection = true,
         )
         Column(
             Modifier
@@ -1647,6 +1645,7 @@ private fun MoreTab(
 ) {
     ReaderGroup("文字") {
         SwitchRow(
+            compact = true,
             title = "繁体转简体",
             subtitle = "将本书正文和章标题显示为简体中文",
             checked = settings.simplifyChinese,
@@ -1656,6 +1655,7 @@ private fun MoreTab(
     }
     ReaderGroup("性能") {
         SwitchRow(
+            compact = true,
             title = "轻量显示",
             subtitle = "关闭阅读控件实时模糊，仿真翻页临时使用覆盖效果",
             checked = settings.lightweightEffects,
@@ -1665,12 +1665,14 @@ private fun MoreTab(
     }
     ReaderGroup("显示") {
         SwitchRow(
+            compact = true,
             title = "阅读时显示系统状态栏",
             checked = settings.showStatusBar,
             onCheckedChange = { onUpdate(settings.copy(showStatusBar = it)) },
             position = SettingGroupPosition.First,
         )
         SwitchRow(
+            compact = true,
             title = "显示页眉",
             subtitle = "显示当前章节名",
             checked = settings.showHeader,
@@ -1679,6 +1681,7 @@ private fun MoreTab(
         )
         ReaderRow("页眉位置", slots = 4) {
             SegmentedChoice(
+                compact = true,
                 options = listOf("正文上方", "状态栏区域"),
                 selectedIndex = if (settings.raiseHeader) 1 else 0,
                 onSelect = { index -> onAdjust { copy(raiseHeader = index == 1) } },
@@ -1694,6 +1697,7 @@ private fun MoreTab(
             }
         }
         SwitchRow(
+            compact = true,
             title = "显示页脚",
             subtitle = if (settings.showFooter) "正文下方的页码、进度和时间" else "已隐藏，正文向下多排一行左右",
             checked = settings.showFooter,
@@ -1702,6 +1706,7 @@ private fun MoreTab(
         )
         if (settings.showFooter) {
             SwitchRow(
+                compact = true,
                 title = "页脚显示电量",
                 checked = settings.showBattery,
                 onCheckedChange = { onUpdate(settings.copy(showBattery = it)) },
@@ -1732,6 +1737,7 @@ private fun MoreTab(
             }
         }
         SwitchRow(
+            compact = true,
             title = "阅读时保持屏幕常亮",
             checked = settings.keepScreenOn,
             onCheckedChange = { onUpdate(settings.copy(keepScreenOn = it)) },
@@ -1741,6 +1747,7 @@ private fun MoreTab(
 
     ReaderGroup("操作手势") {
         SwitchRow(
+            compact = true,
             title = "长按选字",
             subtitle = if (textSelectionEnabled) {
                 "长按正文后可拖动两端手柄，精确选择要复制或替换的文字"
@@ -1752,6 +1759,7 @@ private fun MoreTab(
             position = SettingGroupPosition.First,
         )
         SwitchRow(
+            compact = true,
             title = "双指缩放调字号",
             subtitle = "不用开菜单，在正文上双指张开、捏合",
             checked = settings.pinchFontSize,
@@ -1759,6 +1767,7 @@ private fun MoreTab(
             position = SettingGroupPosition.Middle,
         )
         SwitchRow(
+            compact = true,
             title = "右边缘上下滑调亮度",
             subtitle = "沿屏幕右边缘竖着滑，往上亮、往下暗。滚动翻页时不可用",
             checked = settings.edgeBrightness,
@@ -1770,6 +1779,7 @@ private fun MoreTab(
     // 本地书和在线书分别保存图片设置。
     ReaderGroup("内容加载") {
         SwitchRow(
+            compact = true,
             title = "正文显示图片",
             subtitle = if (isNetBook) {
                 if (settings.showImages) "在线书图片需要下载，会使用流量。长按图片可以看大图"
@@ -1787,6 +1797,7 @@ private fun MoreTab(
         }
         ReaderBlock {
             SegmentedChoice(
+                compact = true,
                 options = PRELOAD_OPTIONS.map { if (it == 0) "关闭" else "$it 章" },
                 selectedIndex = PRELOAD_OPTIONS.indexOf(settings.preloadChapters),
                 onSelect = { onUpdate(settings.copy(preloadChapters = PRELOAD_OPTIONS[it])) },

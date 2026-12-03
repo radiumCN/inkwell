@@ -79,6 +79,13 @@ internal fun MutableList<NavKey>.closeBookDetail(bookIds: Set<String>) {
     if (top is BookDetailRoute && top.bookId in bookIds) removeLastOrNull()
 }
 
+/** 旧任务栈里的发现页（可能还压着书籍预览）统一回到搜索页的发现页签。 */
+internal fun MutableList<NavKey>.migrateExploreRoute() {
+    for (index in indices) {
+        if (this[index] == ExploreRoute) this[index] = SearchRoute(initiallyExplore = true)
+    }
+}
+
 /**
  * 栈顶下面紧挨着的就是 [key]：弹掉栈顶、回到它，返回 true；不是就什么都不动，返回 false。
  *

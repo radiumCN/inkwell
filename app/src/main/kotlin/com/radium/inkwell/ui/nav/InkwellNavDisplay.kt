@@ -55,7 +55,6 @@ import com.radium.inkwell.ui.components.Motion
 import com.radium.inkwell.ui.components.animationsEnabled
 import com.radium.inkwell.ui.detail.BookDetailScreen
 import com.radium.inkwell.ui.detail.BookDetailViewModel
-import com.radium.inkwell.ui.explore.ExploreScreen
 import androidx.navigationevent.NavigationEventTransitionState
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import com.radium.inkwell.ui.explore.ExploreViewModel
@@ -116,7 +115,10 @@ fun InkwellNavDisplay(
     onReadingStatsOpened: () -> Unit = {},
 ) {
     val backStack = rememberNavBackStack(BookshelfRoute)
-    val nav = remember(backStack) { InkwellNavigator(backStack) }
+    val nav = remember(backStack) {
+        backStack.migrateExploreRoute()
+        InkwellNavigator(backStack)
+    }
     if (externalSourceUrl != null) key(externalSourceUrl) {
         var waitingForEditor by remember { mutableStateOf(false) }
         var acknowledged by rememberSaveable { mutableStateOf(false) }
@@ -284,7 +286,6 @@ fun InkwellNavDisplay(
                     onOpenBook = { id, origin -> nav.openBook(id, origin) },
                     onOpenDetail = { nav.go(BookDetailRoute(it)) },
                     onOpenSearch = { nav.go(SearchRoute()) },
-                    onOpenExplore = { nav.go(ExploreRoute) },
                     onOpenRss = { nav.go(RssTimelineRoute()) },
                     onOpenSettings = { nav.go(SettingsRoute) },
                     onOpenWebDav = { nav.go(WebDavSettingsRoute) },
@@ -322,21 +323,14 @@ fun InkwellNavDisplay(
             entry<ReaderTranslationModelsRoute> {
                 TranslationModelsScreen(onBack = { nav.back() })
             }
-            entry<SearchRoute> {
-                val vm = koinViewModel<SearchViewModel>()
+            entry<SearchRoute> { route ->
                 SearchScreen(
                     onBack = { nav.back() },
                     onOpenPreview = { nav.go(BookPreviewRoute.of(it)) },
-                    viewModel = vm,
-                )
-            }
-            entry<ExploreRoute> {
-                val vm = koinViewModel<ExploreViewModel>()
-                ExploreScreen(
-                    onBack = { nav.back() },
                     onOpenSourceManage = { nav.go(SourceManageRoute) },
-                    onOpenPreview = { nav.go(BookPreviewRoute.of(it)) },
-                    viewModel = vm,
+                    viewModel = koinViewModel<SearchViewModel>(),
+                    exploreViewModel = koinViewModel<ExploreViewModel>(),
+                    initiallyExplore = route.initiallyExplore,
                 )
             }
             entry<BookPreviewRoute> { route ->

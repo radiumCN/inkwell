@@ -64,10 +64,11 @@ data class ReaderRoute(val bookId: String) : NavKey
 data object ReaderTranslationModelsRoute : NavKey
 
 @Serializable
-data class SearchRoute(val initialQuery: String? = null) : NavKey
+data class SearchRoute(val initialQuery: String? = null, val initiallyExplore: Boolean = false) : NavKey
 
+/** 旧版独立发现页的返回栈键，恢复时迁移到搜索页。 */
 @Serializable
-data object ExploreRoute : NavKey
+internal data object ExploreRoute : NavKey
 
 /** 订阅源管理（添加、开关、删除）。订阅页右上角、「设置 → 订阅源」进来 */
 @Serializable

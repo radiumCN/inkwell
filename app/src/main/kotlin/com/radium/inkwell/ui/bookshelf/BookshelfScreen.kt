@@ -169,7 +169,6 @@ fun BookshelfScreen(
     onOpenBook: (String, TransformOrigin) -> Unit,
     onOpenDetail: (String) -> Unit,
     onOpenSearch: () -> Unit,
-    onOpenExplore: () -> Unit,
     /** 顶栏的「订阅」：进订阅源列表（同「设置 → 订阅源」） */
     onOpenRss: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -263,7 +262,6 @@ fun BookshelfScreen(
     var showWatchedFolders by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     CollectMessages(viewModel.messages, snackbar)
-    val exploreEnabled by viewModel.exploreEnabled.collectAsStateWithLifecycle()
     val rssEntryVisible by viewModel.rssEntryVisible.collectAsStateWithLifecycle()
     val showHidden by viewModel.showHidden.collectAsStateWithLifecycle()
     val requireAuth by viewModel.hiddenRequireAuth.collectAsStateWithLifecycle()
@@ -312,7 +310,7 @@ fun BookshelfScreen(
 
     /**
      * 换了分组就回到顶上。从前停在「全部」的第 20 排切到只有 10 本的分组，人会被夹在列表末尾，
-     * 或停在锚定的那本书附近（发现页切分类同理，见 ExploreScreen）。
+     * 或停在锚定的那本书附近。
      *
      * 等新分组的列表到了再滚（最多等一会儿）：先滚的话列表随后按旧的锚点 key 又跳到别处。
      * 「旧列表」得在**点下 chip 的那一刻**记（[groupSwitchFrom]）：到了 effect 里再取，新分组和新列表
@@ -575,24 +573,15 @@ fun BookshelfScreen(
                         }
                     },
                     actions = {
-                        // 网格/列表改在「设置 → 外观 → 书架显示」—— 顶栏留给搜索/发现/导入，少一个占位
                         if (pollSurface && invite.poll != null) {
                             ReaderPollToolbarButton(
-                                polls, invite, toolbarWidth, exploreEnabled, rssEntryVisible,
+                                polls, invite, toolbarWidth, rssEntryVisible,
                                 progressText = if (refreshProgress.running) "更新中 ${refreshProgress.done}/${refreshProgress.total}" else null,
                             )
                         }
                         AppIconButton(onClick = onOpenSearch) {
                             Icon(AppIcons.Search, contentDescription = "搜索")
                         }
-                        // 发现入口可在设置里关掉 —— 不看发现页的人，那个图标只是碍事
-                        if (exploreEnabled) {
-                            AppIconButton(onClick = onOpenExplore) {
-                                // Miuix 图标里没有罗盘，用 Material 的线条版，与 Miuix 的线条图标一个笔触
-                                Icon(AppIcons.SearchDevice, contentDescription = "发现")
-                            }
-                        }
-                        // 订阅紧跟发现：搜索 · 发现 · 订阅是「去看东西」，导入、设置是「管东西」。
                         // 只在有开着的订阅源时出现（见 BookshelfViewModel.rssEntryVisible），设置里也能关。
                         // Miuix 图标里没有 RSS，用 Material 的线条版（和设置页「订阅源」那一行同一个）
                         if (rssEntryVisible) {

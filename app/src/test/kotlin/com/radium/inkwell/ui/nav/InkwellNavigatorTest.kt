@@ -289,8 +289,16 @@ class InkwellNavigatorTest {
 
     @Test
     fun `完全相同的目的地直接忽略`() {
-        val s = stack(BookshelfRoute, ExploreRoute)
-        s.navigateTo(ExploreRoute)
-        assertEquals(listOf(BookshelfRoute, ExploreRoute), s)
+        val s = stack(BookshelfRoute, SearchRoute())
+        s.navigateTo(SearchRoute())
+        assertEquals(listOf(BookshelfRoute, SearchRoute()), s)
+    }
+
+    @Test
+    fun `恢复旧发现页时保留上方的书籍预览`() {
+        val preview = BookPreviewRoute("preview")
+        val s = stack(BookshelfRoute, ExploreRoute, preview)
+        s.migrateExploreRoute()
+        assertEquals(listOf(BookshelfRoute, SearchRoute(initiallyExplore = true), preview), s)
     }
 }

@@ -155,9 +155,9 @@ private val BAR_GRADIENT = ProgressiveBlur.Top.copy(curve = 2.2f)
  *
  * 顶栏折叠照旧挂在 Scaffold 上（[topBarScroll]）：回弹层先把滚动量交给外层，顶栏收完 / 展开完才轮到它弹。
  */
-fun Modifier.pageScroll(): Modifier = this
+fun Modifier.pageScroll(onOffsetChanged: ((Float) -> Unit)? = null): Modifier = this
     .scrollEndHaptic()
-    .overScrollVertical()
+    .overScrollVertical(onOffsetChanged = onOffsetChanged)
 
 /**
  * Scaffold 给的内边距只留两侧（刘海 / 横屏导航栏）。配 [AppScaffold]：顶栏和导航栏的高度都垫进滚动内容的首尾，
