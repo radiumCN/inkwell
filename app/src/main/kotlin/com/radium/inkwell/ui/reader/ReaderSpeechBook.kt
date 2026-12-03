@@ -1,0 +1,130 @@
+package com.radium.inkwell.ui.reader
+
+import com.radium.inkwell.core.model.ChapterContent
+import com.radium.inkwell.core.source.Purifier
+import com.radium.inkwell.core.source.PurifyTimeoutException
+import com.radium.inkwell.core.util.RepeatedTitle
+import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.data.db.entity.BookType
+import com.radium.inkwell.data.db.entity.hasSameReadingSource
+import com.radium.inkwell.data.repo.BookRepository
+import com.radium.inkwell.data.repo.LocalReaderBookSource
+import com.radium.inkwell.data.repo.NetReaderBookSource
+import com.radium.inkwell.data.repo.ReplaceRuleRepository
+import com.radium.inkwell.data.source.IcuChineseConverter
+import com.radium.inkwell.reader.api.ReadPosition
+import com.radium.inkwell.reader.api.ReaderBookSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** 后台朗读只持有书籍和数据源，不持有阅读页或其 ViewModel。 */
+internal class ReaderSpeechBook(
+    private val book: BookEntity,
+    source: ReaderBookSource,
+    val simplifyChinese: Boolean,
+    private val bookRepo: BookRepository,
+    private val replaceRules: ReplaceRuleRepository,
+    private val chineseConverter: IcuChineseConverter,
+) : AutoCloseable {
+    private val source = (source as? LocalReaderBookSource)?.retain() ?: source
+    private data class Progress(val position: ReadPosition, val chapterUrl: String?)
+    private val progress = Channel<Progress>(Channel.CONFLATED)
+    val title = book.title
+    var hidden = book.hidden
+        private set
+    val chapterCount get() = source.chapterCount
+    val networkSource get() = source as? NetReaderBookSource
+
+    init {
+        // 单个写入者按顺序落库；关闭时让队列写完最后一个位置。
+        CoroutineScope(Dispatchers.IO).launch {
+            for ((position, chapterUrl) in progress) {
+                try {
+                    bookRepo.saveSpeechProgress(book, position.chapterIndex, position.charOffset, chapterUrl)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("ReaderSpeech", "Could not save reading progress (${e.javaClass.simpleName})")
+                }
+            }
+        }
+    }
+
+    fun observeBook() = bookRepo.observeBook(book.id)
+
+    fun updateBook(latest: BookEntity?): Boolean {
+        if (latest == null || latest.deleted || !book.hasSameReadingSource(latest)) return false
+        hidden = latest.hidden
+        return true
+    }
+
+    suspend fun load(index: Int): SpeechChapter {
+        val title = source.chapterTitle(index).orEmpty()
+        val raw = source.loadChapter(index)
+        val purified = purifyReaderContent(raw, book, book.id, replaceRules, chineseConverter).content
+        val prepared = prepareReaderChapter(purified, title, book.title)
+        val text = readerChapterText(title, prepared, simplifyChinese, chineseConverter)
+        return withContext(Dispatchers.Default) { speechChapter(index, text.title, text.content, text.offsets) }
+    }
+
+    fun save(position: ReadPosition) {
+        val chapterUrl = networkSource?.chapters?.getOrNull(position.chapterIndex)?.url
+        progress.trySend(Progress(position, chapterUrl))
+    }
+
+    override fun close() {
+        progress.close()
+        (source as? LocalReaderBookSource)?.close()
+    }
+}
+
+internal data class ReaderPurification(val content: ChapterContent, val timedOut: Boolean = false)
+
+internal suspend fun purifyReaderContent(
+    raw: ChapterContent,
+    book: BookEntity?,
+    bookId: String,
+    replaceRules: ReplaceRuleRepository,
+    chineseConverter: IcuChineseConverter,
+): ReaderPurification {
+    // 网络正文抓取时已应用通用规则。本地正文要在这里加上，以免漏过通用规则。
+    val rules = if (book != null && book.type != BookType.NET) {
+        replaceRules.purifyForLocalBook(book.title) + replaceRules.purifyForBook(bookId)
+    } else replaceRules.purifyForBook(bookId)
+    if (rules.isEmpty()) return ReaderPurification(raw)
+    return withContext(Dispatchers.Default) {
+        try {
+            ReaderPurification(Purifier.lenient(rules).apply(raw) {
+                projectSimplifiedText(it, chineseConverter::toSimplified)
+            })
+        } catch (_: PurifyTimeoutException) {
+            ReaderPurification(raw, timedOut = true)
+        }
+    }
+}
+
+internal fun prepareReaderChapter(content: ChapterContent, title: String, bookTitle: String): ChapterContent {
+    val elements = RepeatedTitle.strip(content.elements, title, bookTitle)
+    val removed = content.elements.size - elements.size
+    return if (removed == 0) content else ChapterContent(
+        elements,
+        content.anchors.mapValues { (_, index) -> (index - removed).coerceAtLeast(0) },
+    )
+}
+
+internal suspend fun readerChapterText(
+    title: String,
+    content: ChapterContent,
+    simplify: Boolean,
+    chineseConverter: IcuChineseConverter,
+): ReaderChineseText {
+    if (!simplify) return ReaderChineseText(title, content)
+    return withContext(Dispatchers.Default) {
+        simplifyReaderChapter(title, content, chineseConverter::toSimplified) { ensureActive() }
+    }
+}

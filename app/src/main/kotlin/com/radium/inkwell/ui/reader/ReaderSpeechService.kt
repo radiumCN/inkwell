@@ -22,6 +22,7 @@ import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.ContextCompat
@@ -37,7 +38,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 
 internal class ReaderSpeechService : Service() {
@@ -55,7 +58,7 @@ internal class ReaderSpeechService : Service() {
     private var owner: ReaderSpeech? = null
     private var notificationIcon = AppIcon.DEFAULT.shape.notificationIcon
     private var notificationArt: Bitmap? = null
-    private var publishedTitle: String? = null
+    private var publishedMetadata: Pair<String, Long?>? = null
     private var tts: ReaderSpeechEngine? = null
     private var offlinePreferenceKey: String? = null
     private var engineOperation: Job? = null
@@ -65,6 +68,9 @@ internal class ReaderSpeechService : Service() {
     private var timerJob: Job? = null
     /** 暂停太久就收场（见 [pause]） */
     private var pausedJob: Job? = null
+    private var bookObserver: Job? = null
+    private var mediaProgressJob: Job? = null
+    private var utteranceStartedAt: Long? = null
     private var playWhenReady = true
     private var engineSequence = 0L
     private var utteranceSequence = 0L
@@ -74,6 +80,7 @@ internal class ReaderSpeechService : Service() {
     private var nextChunk = 0
     private var foreground = false
     private var hasFocus = false
+    private var resumeOnFocusGain = false
 
     private val attributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -95,7 +102,7 @@ internal class ReaderSpeechService : Service() {
         focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(attributes)
             .setWillPauseWhenDucked(true)
-            .setOnAudioFocusChangeListener({ change -> if (change < 0) pause() }, handler)
+            .setOnAudioFocusChangeListener(::onAudioFocusChange, handler)
             .build()
         ContextCompat.registerReceiver(
             this, noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED,
@@ -121,21 +128,34 @@ internal class ReaderSpeechService : Service() {
                     if (owner == null) stopSelf(startId)
                     return START_NOT_STICKY
                 }
+                savePlaybackCheckpoint()
                 resetEngine()
                 owner?.let {
                     it.service = null
                     it.update(SpeechState())
+                    it.releaseBook(notifyReader = true)
                 }
                 owner = current
+                active = current
                 val icon = AppIconManager.current(this)
                 notificationIcon = icon.shape.notificationIcon
                 notificationArt = AppIconManager.drawable(this, icon).toBitmap(ART_SIZE_PX, ART_SIZE_PX, Bitmap.Config.ARGB_8888)
-                publishedTitle = null
+                publishedMetadata = null
                 current.service = this
                 val savedRate = preferences.getFloat("rate", 1f)
                 current.update(current.state.value.copy(rate = savedRate.takeIf { it in availableRates } ?: 1f))
                 media.isActive = true
-                if (enterForeground()) initializeEngine()
+                if (enterForeground()) {
+                    initializeEngine()
+                    val book = checkNotNull(current.book)
+                    bookObserver = scope.launch {
+                        book.observeBook().collect { latest ->
+                            val wasHidden = book.hidden
+                            if (!book.updateBook(latest)) finishPlayback(savePosition = false)
+                            else if (wasHidden != book.hidden) publish(current.state.value)
+                        }
+                    }
+                }
             }
             PREVIOUS -> step(-1)
             NEXT -> step(1)
@@ -273,7 +293,20 @@ internal class ReaderSpeechService : Service() {
     }
 
     private fun speechListener(engine: ReaderSpeechEngine): UtteranceProgressListener = object : UtteranceProgressListener() {
-        override fun onStart(id: String) = Unit
+        override fun onStart(id: String) {
+            handler.post {
+                if (tts !== engine || utterance != id) return@post
+                utteranceStartedAt = SystemClock.elapsedRealtime()
+                mediaProgressJob?.cancel()
+                mediaProgressJob = scope.launch {
+                    while (utterance == id) {
+                        val state = owner?.state?.value ?: break
+                        publishMediaState(state)
+                        delay(MEDIA_PROGRESS_INTERVAL_MS)
+                    }
+                }
+            }
+        }
 
         override fun onRangeStart(id: String, start: Int, end: Int, frame: Int) {
             handler.post {
@@ -287,6 +320,7 @@ internal class ReaderSpeechService : Service() {
         override fun onDone(id: String) {
             handler.post {
                 if (tts !== engine || utterance != id) return@post
+                stopMediaProgress()
                 utterance = null
                 speakNextChunk()
             }
@@ -369,8 +403,26 @@ internal class ReaderSpeechService : Service() {
         }
     }
 
+    private fun onAudioFocusChange(change: Int) {
+        if (!hasFocus) return
+        when (change) {
+            AudioManager.AUDIOFOCUS_GAIN -> if (resumeOnFocusGain) {
+                resumeOnFocusGain = false
+                play()
+            }
+            AudioManager.AUDIOFOCUS_LOSS -> pause()
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                if (playWhenReady) {
+                    resumeOnFocusGain = true
+                    pause(keepFocusRequest = true)
+                }
+            }
+        }
+    }
+
     fun play() {
         val current = owner ?: return
+        if (resumeOnFocusGain) return
         val state = current.state.value
         when (state.status) {
             SpeechStatus.PLAYING, SpeechStatus.IDLE, SpeechStatus.COMPLETE -> return
@@ -387,12 +439,14 @@ internal class ReaderSpeechService : Service() {
         }
     }
 
-    fun pause() {
+    fun pause() = pause(keepFocusRequest = false)
+
+    private fun pause(keepFocusRequest: Boolean) {
         val current = owner ?: return
+        if (!keepFocusRequest) releaseFocus()
         if (!playWhenReady) return
         playWhenReady = false
         val state = checkpoint(current)
-        releaseFocus()
         if (state.status == SpeechStatus.PLAYING || state.status == SpeechStatus.LOADING && engineTimeout == null) {
             loadJob?.cancel()
             stopUtterance()
@@ -432,7 +486,7 @@ internal class ReaderSpeechService : Service() {
     fun seek(chapter: Int, offset: Int) {
         val current = owner ?: return
         if (current.state.value.status == SpeechStatus.ERROR) {
-            if (chapter in 0 until current.chapterCount()) current.setTarget(chapter, offset)
+            if (chapter in 0 until (current.book?.chapterCount ?: 0)) current.setTarget(chapter, offset)
             return
         }
         seek(chapter, offset, playWhenReady)
@@ -444,7 +498,8 @@ internal class ReaderSpeechService : Service() {
         autoplay: Boolean,
     ) {
         val current = owner ?: return
-        if (chapter !in 0 until current.chapterCount()) return
+        val book = current.book ?: return
+        if (chapter !in 0 until book.chapterCount) return
         playWhenReady = autoplay
         current.setTarget(chapter, offset)
         val state = current.state.value
@@ -457,7 +512,9 @@ internal class ReaderSpeechService : Service() {
             // 下一章无文本时再次 seek，让新任务接手，避免在纯图片章节链上递归。
             yield()
             try {
-                val loaded = if (previous.chapter?.index == chapter) previous.chapter else current.load(chapter)
+                val loaded = if (previous.chapter?.index == chapter) previous.chapter
+                    else withTimeoutOrNull(CHAPTER_LOAD_TIMEOUT_MS) { book.load(chapter) }
+                        ?: error("Speech chapter load timed out")
                 val index = loaded.paragraphIndexAt(offset)
                 if (index < 0) {
                     if (offset == Int.MAX_VALUE) {
@@ -540,6 +597,7 @@ internal class ReaderSpeechService : Service() {
         val id = (++utteranceSequence).toString()
         utterance = id
         nextChunk = end
+        publishMediaState(state)
         val text = paragraph.spokenText.substring(start, end)
         speechSubmission = scope.launch {
             val accepted = try {
@@ -560,12 +618,22 @@ internal class ReaderSpeechService : Service() {
         val state = current.state.value
         val chapter = state.chapter ?: return
         val offset = state.chapterOffset ?: return
-        current.onPosition(chapter.index, chapter.textOffsets.toOriginal(offset))
+        current.recordPosition(chapter.index, chapter.textOffsets.toOriginal(offset))
+    }
+
+    private fun savePlaybackCheckpoint() {
+        val current = owner ?: return
+        if (current.state.value.status != SpeechStatus.PLAYING) return
+        val state = checkpoint(current)
+        val chapter = state.chapter ?: return
+        val offset = state.chapterOffset ?: return
+        current.recordPosition(chapter.index, chapter.textOffsets.toOriginal(offset))
     }
 
     private fun nextChapter(chapter: SpeechChapter, autoplay: Boolean, reachedEnd: Boolean) {
         val current = owner ?: return
-        if (chapter.index + 1 >= current.chapterCount()) {
+        val book = current.book ?: return
+        if (chapter.index + 1 >= book.chapterCount) {
             resetEngine()
             publish(current.state.value.copy(status = SpeechStatus.COMPLETE, timer = null))
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -600,13 +668,15 @@ internal class ReaderSpeechService : Service() {
         }
     }
 
-    fun finishPlayback(notifyReader: Boolean = true) {
+    fun finishPlayback(notifyReader: Boolean = true, savePosition: Boolean = true) {
         val current = owner ?: return
+        if (savePosition) savePlaybackCheckpoint()
         owner = null
+        if (active === current) active = null
         current.service = null
-        current.update(SpeechState())
-        if (notifyReader) current.onServiceEnded()
         resetEngine()
+        current.update(SpeechState())
+        current.releaseBook(notifyReader, preservePosition = savePosition)
         media.isActive = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         notifications.cancel(NOTIFICATION)
@@ -618,6 +688,7 @@ internal class ReaderSpeechService : Service() {
         speechSubmission?.cancel()
         speechSubmission = null
         utterance = null
+        stopMediaProgress()
         chunkStart = 0
         spokenOffset = 0
         nextChunk = 0
@@ -635,11 +706,14 @@ internal class ReaderSpeechService : Service() {
     }
 
     private fun releaseFocus() {
+        resumeOnFocusGain = false
         if (hasFocus) audio.abandonAudioFocusRequest(focus)
         hasFocus = false
     }
 
     private fun resetEngine() {
+        bookObserver?.cancel()
+        bookObserver = null
         loadJob?.cancel()
         timerJob?.cancel()
         pausedJob?.cancel()
@@ -649,12 +723,35 @@ internal class ReaderSpeechService : Service() {
         retireEngine()
     }
 
+    private fun stopMediaProgress() {
+        mediaProgressJob?.cancel()
+        mediaProgressJob = null
+        utteranceStartedAt = null
+    }
+
     // 不要 POST_NOTIFICATIONS：这条是带 MediaSession 的 MediaStyle 通知（见 notification()），Android 13 起媒体会话通知
     // 豁免通知权限，没授权也照常显示锁屏、通知栏控件。声明权限也不会自动授予，还得为它另做运行时申请
     @SuppressLint("NotificationPermission")
     private fun publish(state: SpeechState) {
         val current = owner ?: return
         current.update(state)
+        val title = displayTitle(current, state)
+        val duration = state.chapter?.estimatedDurationMs(state.rate)
+        val metadataKey = title to duration
+        if (publishedMetadata != metadataKey) {
+            val metadata = MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, getString(R.string.app_name))
+            if (duration != null) metadata.putLong(MediaMetadata.METADATA_KEY_DURATION, duration)
+            notificationArt?.let { metadata.putBitmap(MediaMetadata.METADATA_KEY_ART, it) }
+            media.setMetadata(metadata.build())
+            publishedMetadata = metadataKey
+        }
+        publishMediaState(state)
+        if (foreground || state.chapter != null) notifications.notify(NOTIFICATION, notification(current, state))
+    }
+
+    private fun publishMediaState(state: SpeechState) {
         val status = when (state.status) {
             SpeechStatus.PLAYING -> PlaybackState.STATE_PLAYING
             SpeechStatus.LOADING -> if (playWhenReady) PlaybackState.STATE_BUFFERING else PlaybackState.STATE_PAUSED
@@ -663,23 +760,31 @@ internal class ReaderSpeechService : Service() {
         }
         media.setPlaybackState(
             PlaybackState.Builder()
-                .setState(status, PlaybackState.PLAYBACK_POSITION_UNKNOWN, if (status == PlaybackState.STATE_PLAYING) 1f else 0f)
+                // 引擎实时合成，时轴按正文估算。由应用更新位置，避免系统在合成、停顿或段尾自行走表。
+                .setState(status, mediaPosition(state), 0f)
                 .setActions(
                     PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
                         PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_STOP,
                 )
                 .build(),
         )
-        val title = displayTitle(current, state)
-        if (publishedTitle != title) {
-            val metadata = MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, getString(R.string.app_name))
-            notificationArt?.let { metadata.putBitmap(MediaMetadata.METADATA_KEY_ART, it) }
-            media.setMetadata(metadata.build())
-            publishedTitle = title
+    }
+
+    private fun mediaPosition(state: SpeechState): Long {
+        val chapter = state.chapter ?: return PlaybackState.PLAYBACK_POSITION_UNKNOWN
+        val paragraph = state.paragraph ?: return PlaybackState.PLAYBACK_POSITION_UNKNOWN
+        if (state.status == SpeechStatus.COMPLETE) return chapter.estimatedDurationMs(state.rate)
+        val index = state.paragraphIndex
+        val startedAt = utteranceStartedAt
+        if (state.status != SpeechStatus.PLAYING || utterance == null || startedAt == null) {
+            val start = if (utterance == null) state.paragraphStart else spokenOffset
+            return chapter.estimatedTimeMs(index, paragraph.toSpokenOffset(start), state.rate)
         }
-        if (foreground || state.chapter != null) notifications.notify(NOTIFICATION, notification(current, state))
+        val chunkStartMs = chapter.estimatedTimeMs(index, chunkStart, state.rate)
+        val chunkEndMs = chapter.estimatedTimeMs(index, nextChunk, state.rate)
+        val elapsedMs = SystemClock.elapsedRealtime() - startedAt
+        val callbackMs = chapter.estimatedTimeMs(index, paragraph.toSpokenOffset(spokenOffset), state.rate)
+        return maxOf(callbackMs, chunkStartMs + elapsedMs).coerceAtMost(chunkEndMs)
     }
 
     private fun enterForeground(): Boolean {
@@ -706,8 +811,8 @@ internal class ReaderSpeechService : Service() {
     }
 
     private fun displayTitle(current: ReaderSpeech, state: SpeechState): String =
-        if (current.isPrivate()) "正在朗读"
-        else state.chapter?.title?.takeIf { it.isNotBlank() } ?: current.bookTitle()
+        if (current.book?.hidden != false) "正在朗读"
+        else state.chapter?.title?.takeIf { it.isNotBlank() } ?: current.book?.title.orEmpty()
 
     private fun notification(current: ReaderSpeech, state: SpeechState): Notification {
         val playing = isPlayingOrPreparing(state)
@@ -715,9 +820,12 @@ internal class ReaderSpeechService : Service() {
             .setSmallIcon(notificationIcon)
             .setLargeIcon(notificationArt)
             .setContentTitle(displayTitle(current, state))
-            .setContentText(if (playing) "朗读中" else "朗读已暂停")
+            .setContentText(buildString {
+                append(if (playing) "朗读中" else "朗读已暂停")
+                state.chapter?.let { append(" · 第 ${state.paragraphIndex + 1}/${it.paragraphs.size} 段 · 时长为估算") }
+            })
             .setContentIntent(openReader())
-            .setVisibility(if (current.isPrivate()) Notification.VISIBILITY_PRIVATE else Notification.VISIBILITY_PUBLIC)
+            .setVisibility(if (current.book?.hidden != false) Notification.VISIBILITY_PRIVATE else Notification.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
             .setOngoing(playing)
             .addAction(notificationAction(android.R.drawable.ic_media_previous, "上一段", PREVIOUS))
@@ -740,7 +848,9 @@ internal class ReaderSpeechService : Service() {
     )
 
     private fun openReader() = PendingIntent.getActivity(
-        this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        this, 0, Intent(this, MainActivity::class.java)
+            .setAction(OPEN_PLAYING_BOOK)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_IMMUTABLE,
     )
 
@@ -749,13 +859,14 @@ internal class ReaderSpeechService : Service() {
     }
 
     override fun onDestroy() {
+        savePlaybackCheckpoint()
         owner?.let {
             it.service = null
             val state = it.state.value
-            if (state.status != SpeechStatus.COMPLETE && state.status != SpeechStatus.ERROR) {
-                it.update(SpeechState())
-                it.onServiceEnded()
-            }
+            val interrupted = state.status != SpeechStatus.COMPLETE && state.status != SpeechStatus.ERROR
+            if (interrupted) it.update(SpeechState())
+            it.releaseBook(notifyReader = interrupted)
+            if (active === it) active = null
         }
         owner = null
         resetEngine()
@@ -769,6 +880,8 @@ internal class ReaderSpeechService : Service() {
     companion object {
         private const val ART_SIZE_PX = 128
         private const val ENGINE_INIT_TIMEOUT_MS = 15_000L
+        private const val CHAPTER_LOAD_TIMEOUT_MS = 15_000L
+        private const val MEDIA_PROGRESS_INTERVAL_MS = 1_000L
         /** 暂停多久算不听了：够接个电话、吃顿饭 */
         private const val PAUSED_TIMEOUT_MS = 30 * 60 * 1000L
         private const val CHANNEL = "reader_read_aloud"
@@ -778,10 +891,20 @@ internal class ReaderSpeechService : Service() {
         private const val TOGGLE = "reader.tts.TOGGLE"
         private const val NEXT = "reader.tts.NEXT"
         private const val PREVIOUS = "reader.tts.PREVIOUS"
+        const val OPEN_PLAYING_BOOK = "reader.tts.OPEN_PLAYING_BOOK"
         private var pending: ReaderSpeech? = null
+        private var active: ReaderSpeech? = null
+
+        fun sessionFor(bookId: String): ReaderSpeech? =
+            pending?.takeIf { it.bookId == bookId } ?: active?.takeIf { it.bookId == bookId }
+
+        fun playingBookId(): String? = active?.takeIf { it.book?.hidden == false }?.bookId
 
         fun start(context: Context, owner: ReaderSpeech): Boolean {
-            if (pending !== owner) pending?.update(SpeechState())
+            if (pending !== owner) pending?.let {
+                it.update(SpeechState())
+                it.releaseBook(notifyReader = true)
+            }
             pending = owner
             return try {
                 // 入口只在前台阅读页，服务收到请求后立即升为 mediaPlayback 前台服务。

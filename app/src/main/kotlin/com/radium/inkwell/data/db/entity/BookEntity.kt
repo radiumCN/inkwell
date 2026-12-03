@@ -99,5 +99,8 @@ data class BookEntity(
     val displayCoverPath: String? get() = customCoverPath ?: coverPath
 }
 
+internal fun BookEntity.hasSameReadingSource(other: BookEntity): Boolean =
+    type == other.type && localPath == other.localPath && sourceId == other.sourceId && bookUrl == other.bookUrl
+
 /** 阅读统计的轻量书目；不读取文件路径、封面、简介与阅读进度。 */
 data class StatsBook(val id: String, val title: String, val author: String, val hidden: Boolean)

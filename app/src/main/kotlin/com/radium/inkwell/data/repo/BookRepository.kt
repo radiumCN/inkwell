@@ -18,6 +18,7 @@ import com.radium.inkwell.data.db.dao.BookSourceHitDao
 import com.radium.inkwell.data.db.dao.ChapterDao
 import com.radium.inkwell.data.db.dao.ReplaceRuleDao
 import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.data.db.entity.hasSameReadingSource
 import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.db.entity.ChapterEntity
 import com.radium.inkwell.ui.bookshelf.DuplicateMerge
@@ -611,6 +612,22 @@ class BookRepository(
 
     suspend fun saveProgress(id: String, chapterIndex: Int, charOffset: Int) {
         bookDao.updateProgress(id, chapterIndex, charOffset, System.currentTimeMillis())
+    }
+
+    /** 朗读时书架也可以换源或追更；后台写入用章节 URL 对齐当前目录。 */
+    internal suspend fun saveSpeechProgress(book: BookEntity, chapterIndex: Int, charOffset: Int, chapterUrl: String?) {
+        db.withWriteTransaction {
+            val latest = bookDao.getById(book.id) ?: return@withWriteTransaction
+            if (latest.deleted || !book.hasSameReadingSource(latest)) return@withWriteTransaction
+            val currentIndex = if (book.type == BookType.NET) {
+                val url = chapterUrl ?: return@withWriteTransaction
+                val current = chapterDao.get(book.id, chapterIndex)
+                if (current?.url == url) chapterIndex else {
+                    chapterDao.getByBook(book.id).firstOrNull { it.url == url }?.index ?: return@withWriteTransaction
+                }
+            } else chapterIndex
+            bookDao.updateProgress(book.id, currentIndex, charOffset, System.currentTimeMillis())
+        }
     }
 
     suspend fun volumesOf(book: BookEntity): List<LocalSeriesVolume> = withContext(Dispatchers.IO) {

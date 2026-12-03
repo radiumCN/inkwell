@@ -21,6 +21,7 @@ import androidx.core.os.BundleCompat
 import androidx.core.view.WindowCompat
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.ui.nav.InkwellNavDisplay
+import com.radium.inkwell.ui.reader.ReaderSpeechService
 import com.radium.inkwell.ui.reader.ReaderWindowBrightness
 import com.radium.inkwell.ui.stats.ReadingWidgetProvider
 import com.radium.inkwell.ui.theme.InkwellTheme
@@ -47,11 +48,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     private var externalBooks by mutableStateOf<List<Intent>>(emptyList())
     private val externalSources = PendingSourceLinks()
     private var openReadingStats by mutableStateOf(false)
+    private var openPlayingBook by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         openReadingStats = savedInstanceState?.getBoolean(OPEN_STATS) ?: (intent.action == ReadingWidgetProvider.OPEN_READING_STATS)
+        openPlayingBook = savedInstanceState?.getBoolean(ReaderSpeechService.OPEN_PLAYING_BOOK)
+            ?: (intent.action == ReaderSpeechService.OPEN_PLAYING_BOOK)
         if (savedInstanceState == null) {
             receiveExternalBook(intent)
             receiveExternalSource(intent)
@@ -100,6 +104,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     onExternalSourceHandled = externalSources::handled,
                     openReadingStats = openReadingStats,
                     onReadingStatsOpened = { openReadingStats = false },
+                    openPlayingBook = openPlayingBook,
+                    onPlayingBookOpened = { openPlayingBook = false },
                 )
             }
         }
@@ -110,6 +116,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         receiveExternalBook(intent)
         receiveExternalSource(intent)
         if (intent.action == ReadingWidgetProvider.OPEN_READING_STATS) openReadingStats = true
+        if (intent.action == ReaderSpeechService.OPEN_PLAYING_BOOK) openPlayingBook = true
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -117,6 +124,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         outState.putParcelableArrayList(EXTERNAL_BOOKS, ArrayList(externalBooks))
         outState.putStringArrayList(EXTERNAL_SOURCE_URLS, externalSources.snapshot())
         outState.putBoolean(OPEN_STATS, openReadingStats)
+        outState.putBoolean(ReaderSpeechService.OPEN_PLAYING_BOOK, openPlayingBook)
     }
 
     private fun receiveExternalBook(intent: Intent) {

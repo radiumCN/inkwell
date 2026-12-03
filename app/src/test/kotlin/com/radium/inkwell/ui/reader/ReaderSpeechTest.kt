@@ -12,6 +12,41 @@ import org.junit.Test
 
 class ReaderSpeechTest {
     @Test
+    fun `media time counts preceding spoken paragraphs and responds to playback rate`() {
+        val chapter = SpeechChapter(0, "标题", listOf(
+            SpeechParagraph(2, 1, "第一段"),
+            SpeechParagraph(20, 4, "第二段朗读"),
+        ))
+
+        assertEquals(0L, chapter.estimatedTimeMs(0, 0, 1f))
+        assertEquals(600L, chapter.estimatedTimeMs(1, 0, 1f))
+        assertEquals(800L, chapter.estimatedTimeMs(1, 1, 1f))
+        assertEquals(1_600L, chapter.estimatedDurationMs(1f))
+        assertEquals(800L, chapter.estimatedDurationMs(2f))
+        assertEquals(1_600L, chapter.estimatedTimeMs(1, 999, 1f))
+    }
+
+    @Test
+    fun `reopening the reader attaches to the current speech position`() {
+        val speech = ReaderSpeech("book")
+        val previous = mutableListOf<Pair<Int, Int>>()
+        val reopened = mutableListOf<Pair<Int, Int>>()
+        val listener = ReaderSpeechListener({ chapter, offset -> previous.add(chapter to offset) }, {})
+        val nextListener = ReaderSpeechListener({ chapter, offset -> reopened.add(chapter to offset) }, {})
+
+        speech.attach(listener)
+        speech.recordPosition(1, 12)
+        speech.detach(listener)
+        speech.recordPosition(2, 25)
+        speech.attach(nextListener)
+        speech.detach(listener)
+        speech.recordPosition(2, 42)
+
+        assertEquals(listOf(1 to 12), previous)
+        assertEquals(listOf(2 to 25, 2 to 42), reopened)
+    }
+
+    @Test
     fun `speech anchors use the same offsets and element indices as pagination`() {
         val chapter = speechChapter(
             2,
@@ -169,7 +204,7 @@ class ReaderSpeechTest {
     @Test
     fun `a failed engine switch leaves the checkpoint and newer reader seeks intact`() {
         val chapter = SpeechChapter(2, "第三章", listOf(SpeechParagraph(120, 1, "前页后页")))
-        val reader = ReaderSpeech({ "书" }, { false }, { 4 }, { chapter }, { _, _ -> }, {})
+        val reader = ReaderSpeech("book")
         val playing = SpeechState(status = SpeechStatus.PLAYING, chapter = chapter)
         reader.setTarget(chapter.index, 120)
         reader.update(playing)

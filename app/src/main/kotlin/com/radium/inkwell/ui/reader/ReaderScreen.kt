@@ -158,6 +158,7 @@ fun ReaderScreen(
     val overlay by viewModel.overlay.collectAsStateWithLifecycle()
     val speech = viewModel.speech
     val speechState by speech.state.collectAsStateWithLifecycle()
+    val speechPosition by speech.position.collectAsStateWithLifecycle()
     val readerContext = LocalContext.current
     var showSpeechSheet by rememberSaveable { mutableStateOf(false) }
     var showTextSearch by rememberSaveable { mutableStateOf(false) }
@@ -207,10 +208,9 @@ fun ReaderScreen(
     }
     val speechChapter = speechState.chapter?.index
     val speechParagraph = speechState.paragraph
-    val speechOffset = speechState.chapterOffset?.let { speechState.chapter?.textOffsets?.toOriginal(it) }
-    LaunchedEffect(speechChapter, speechOffset, speechState.status) {
-        if (speechChapter != null && speechOffset != null && speechState.status != SpeechStatus.LOADING) {
-            viewModel.followSpeech(speechChapter, speechOffset)
+    LaunchedEffect(speechPosition, speechState.status) {
+        speechPosition?.takeIf { speechState.status != SpeechStatus.LOADING }?.let {
+            viewModel.followSpeech(it.chapterIndex, it.charOffset)
         }
     }
     val speechSelection = speechParagraph?.takeIf {

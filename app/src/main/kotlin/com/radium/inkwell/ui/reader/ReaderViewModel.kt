@@ -93,9 +93,6 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import com.radium.inkwell.core.source.Purifier
-import com.radium.inkwell.core.source.PurifyTimeoutException
-import com.radium.inkwell.core.util.RepeatedTitle
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
@@ -386,17 +383,16 @@ class ReaderViewModel(
     private var source: ReaderBookSource? = null
     private var position = ReadPosition(0, 0)
     private var speechPosition: ReadPosition? = null
-    internal val speech = ReaderSpeech(
-        bookTitle = { _state.value.bookTitle },
-        isPrivate = { book?.hidden == true },
-        chapterCount = { _state.value.chapterCount },
-        load = ::loadSpeechChapter,
+    internal val speech = ReaderSpeechService.sessionFor(bookId) ?: ReaderSpeech(bookId)
+    private val speechListener = ReaderSpeechListener(
         onPosition = { chapter, offset ->
             speechPosition = ReadPosition(chapter, offset)
             progressHeld = false
-            saveProgress()
+            saveProgressJob?.cancel()
         },
-        onServiceEnded = { settleSpeechPosition(returnToText = true) },
+        onEnded = { preservePosition ->
+            if (preservePosition) settleSpeechPosition(returnToText = true) else speechPosition = null
+        },
     )
     /**
      * 用户要去、但还没显示出来的位置（进书/翻章/跳目录都经 [showPosition] 记下，[showPage] 成功即清）。
@@ -484,6 +480,7 @@ class ReaderViewModel(
     private var watchedTextDownload: Job? = null
 
     init {
+        speech.attach(speechListener)
         viewModelScope.launch {
             _tocRule.value = try {
                 readerPrefs.bookTocRule(bookId)
@@ -501,7 +498,7 @@ class ReaderViewModel(
                 val previousSettings = _state.value.settings
                 val previous = previousSettings.theme.id
                 val conversionChanged = previousSettings.simplifyChinese != s.simplifyChinese
-                if (conversionChanged) stopSpeech(returnToText = false)
+                if (conversionChanged && speech.book?.simplifyChinese != s.simplifyChinese) stopSpeech(returnToText = false)
                 _state.value = _state.value.copy(settings = s)
                 if (conversionChanged) {
                     invalidateTextSearch()
@@ -587,7 +584,6 @@ class ReaderViewModel(
         val remap = TocRemap(old, rows)
         val s = _state.value
         invalidateTextSearch()
-        src.updateChapters(rows)
         // 只在末尾追加了新章（连载追更的常态）：手里记着的序号一个都没动，补上章数、刷新「下一章/书末」即可
         val held = buildSet {
             add(position.chapterIndex)
@@ -598,6 +594,7 @@ class ReaderViewModel(
             addAll(purifySkipped)
         }
         if (held.all { remap.map(it) == it }) {
+            src.updateChapters(rows)
             _state.value = s.copy(chapterCount = rows.size)
             if (navJob?.isActive != true && s.error == null && paginated[s.chapterIndex] != null) {
                 // 原地重出这一页：hasNext、邻页图层按新章数重算，到了章末还会去预载新出现的下一章
@@ -605,7 +602,8 @@ class ReaderViewModel(
             }
             return
         }
-        stopSpeech(returnToText = false)
+        stopSpeech(returnToText = false, savePosition = false)
+        src.updateChapters(rows)
         // 序号整体错位了：此前开工、手里拿着旧序号的加载，结果一律作废（见 tocGeneration）
         tocGeneration++
         recentChapterCrossing = null
@@ -659,6 +657,10 @@ class ReaderViewModel(
             (source as? AutoCloseable)?.close()
             var b = bookRepo.getBook(bookId) ?: error("书籍不存在")
             book = b
+            if (speech.book?.updateBook(b) == false) {
+                speech.stop(savePosition = false)
+                speechPosition = null
+            }
             // 打开即已知晓：书架上那个"有 N 章新的"红点该灭了；打开时间也记下来，书架按它排「最近阅读」
             bookRepo.markOpened(bookId)
             recentChapterCrossing = null
@@ -704,7 +706,14 @@ class ReaderViewModel(
                         if (b.newChapterCount > 0) bookRepo.markOpened(bookId)
                     }
                 }
-                NetReaderBookSource(
+                val playing = speech.book?.networkSource
+                val reusable = playing?.takeIf { sameReadingToc(it.chapters, chapters.take(it.chapterCount)) }
+                if (playing != null && reusable == null) {
+                    // 目录重排后旧朗读会话的章号已经失效。
+                    speech.stop(savePosition = false)
+                    speechPosition = null
+                }
+                reusable?.also { it.updateChapters(chapters) } ?: NetReaderBookSource(
                     bookId, chapters, rule, engine, contentCache, chapterDao, readHealth,
                     bookVariables = SourceVariables.decode(b.variable),
                 )
@@ -752,6 +761,10 @@ class ReaderViewModel(
                 // 网络书走到这里，是同步来的进度比本机目录新、补抓又没成：夹出来的只是占位，别写回去。
                 // 本地书是文件换成了更短的版本，目录就是权威，夹完照常保存
                 progressHeld = b.type == BookType.NET
+            }
+            speechPosition?.takeIf { it.chapterIndex in 0 until src.chapterCount }?.let {
+                position = it
+                progressHeld = false
             }
             _state.value = _state.value.copy(
                 settings = initialSettingsForBook(),
@@ -943,10 +956,15 @@ class ReaderViewModel(
 
     internal fun startSpeech(context: Context) {
         val page = _state.value.page ?: return
-        if (sourceChanging || _state.value.loading) return
+        val book = book ?: return
+        val source = source ?: return
+        if (sourceChanging || _state.value.loading || speech.state.value.active) return
         stopAutoFlip()
         dismissMenu()
-        speech.start(context, _state.value.chapterIndex, page.spec.startCharOffset)
+        val speechBook = ReaderSpeechBook(
+            book, source, _state.value.settings.simplifyChinese, bookRepo, replaceRules, chineseConverter,
+        )
+        speech.start(context, speechBook, _state.value.chapterIndex, page.spec.startCharOffset)
     }
 
     internal fun endSpeech() {
@@ -955,9 +973,9 @@ class ReaderViewModel(
         if (hadPosition) viewModelScope.launch { messageBus.emit("已回到朗读位置") }
     }
 
-    private fun stopSpeech(returnToText: Boolean) {
+    private fun stopSpeech(returnToText: Boolean, savePosition: Boolean = true) {
         if (!speech.state.value.active) return
-        speech.stop()
+        speech.stop(savePosition = savePosition)
         settleSpeechPosition(returnToText)
     }
 
@@ -978,11 +996,14 @@ class ReaderViewModel(
      */
     private fun releaseSpeechPosition() {
         val status = speech.state.value.status
-        if (status != SpeechStatus.PLAYING && status != SpeechStatus.LOADING) speechPosition = null
+        if (status != SpeechStatus.PLAYING && status != SpeechStatus.LOADING) {
+            speechPosition = null
+            speech.releasePosition()
+        }
     }
 
     internal fun followSpeech(chapter: Int, offset: Int) {
-        if (speechPosition != ReadPosition(chapter, offset)) return
+        if (!sessionReady || speechPosition != ReadPosition(chapter, offset)) return
         followSpeech(ReadPosition(chapter, offset))
     }
 
@@ -1027,19 +1048,6 @@ class ReaderViewModel(
 
     private fun shortenChapterTitle(src: ReaderBookSource?): Boolean =
         _tocRule.value != BookTocRule.ORIGINAL && (src as? LocalReaderBookSource)?.hasNestedToc != true
-
-    private suspend fun loadSpeechChapter(index: Int): SpeechChapter {
-        val src = checkNotNull(source)
-        val generation = tocGeneration
-        val simplify = _state.value.settings.simplifyChinese
-        val title = src.chapterTitle(index).orEmpty()
-        val raw = withTimeoutOrNull(CONTENT_TIMEOUT_MS) { src.loadChapter(index) }
-            ?: throw ContentTimeoutException()
-        val purified = loadPurified(raw, index)
-        check(source === src && generation == tocGeneration)
-        val text = chapterText(title, prepareChapter(purified, title), simplify)
-        return withContext(Dispatchers.Default) { speechChapter(index, text.title, text.content, text.offsets) }
-    }
 
     fun gotoChapter(index: Int, charOffset: Int = 0) = gotoChapter(index, charOffset, retainScrollPage = false)
 
@@ -2347,53 +2355,19 @@ class ReaderViewModel(
      * 本地书没有「抓取时」，通用规则也只能在这里跑。
      */
     private suspend fun loadPurified(raw: ChapterContent, chapterIndex: Int, reportTimeout: Boolean = true): ChapterContent {
-        // 本地书不经过引擎，通用规则从前一条都不跑（从阅读导进来一批去广告的规则，本地书毫无反应），在这里和书内规则一起跑。
-        // 网上的书不加：通用规则在抓取时已经跑过、结果进了缓存，这里再跑一遍，「a → ab」这种规则会替换两次
-        val b = book
-        val rules = if (b != null && b.type != BookType.NET) {
-            replaceRules.purifyForLocalBook(b.title) + replaceRules.purifyForBook(bookId)
-        } else {
-            replaceRules.purifyForBook(bookId)
+        val (content, timedOut) = purifyReaderContent(raw, book, bookId, replaceRules, chineseConverter)
+        // 邻章可能只是预载，净化超时等到该章实际显示时再提示。
+        if (reportTimeout) {
+            if (timedOut) purifySkipped.add(chapterIndex) else purifySkipped.remove(chapterIndex)
         }
-        if (rules.isEmpty()) {
-            if (reportTimeout) purifySkipped.remove(chapterIndex)
-            return raw
-        }
-        // 编译规则、逐段替换都切到 Default。调用方在主线程（Main.immediate）上：正则规则交给
-        // RegexWatchdog 看着跑，它在 future.get 里一等就是 3 秒 —— 从前这 3 秒卡的就是主线程，
-        // 翻页、动画全冻住，严重时直接 ANR。
-        //
-        // 净化超时：正文照常显示（未净化），但**必须**告诉用户 —— 否则"我的替换规则怎么不生效了"
-        // 无从查起。这条路径以前没有任何时间上限：净化是在 engineMutex 里跑的，一旦某条规则
-        // 陷进灾难性回溯，锁死的不只是当前章，而是此后所有章节的加载。
-        // 提示不在这里弹：这一章可能只是邻章预载，用户眼前那章好好的。记下来，等它真显示出来再说（见 showPage）。
-        return withContext(Dispatchers.Default) {
-            try {
-                val purifier = Purifier.lenient(rules)
-                purifier.apply(raw) { projectSimplifiedText(it, chineseConverter::toSimplified) }
-                    .also { if (reportTimeout) purifySkipped.remove(chapterIndex) }
-            } catch (_: PurifyTimeoutException) {
-                if (reportTimeout) purifySkipped.add(chapterIndex)
-                raw
-            }
-        }
+        return content
     }
 
-    private fun prepareChapter(content: ChapterContent, title: String): ChapterContent {
-        val elements = RepeatedTitle.strip(content.elements, title, book?.title.orEmpty())
-        val removed = content.elements.size - elements.size
-        return if (removed == 0) content else ChapterContent(
-            elements,
-            content.anchors.mapValues { (_, index) -> (index - removed).coerceAtLeast(0) },
-        )
-    }
+    private fun prepareChapter(content: ChapterContent, title: String) =
+        prepareReaderChapter(content, title, book?.title.orEmpty())
 
-    private suspend fun chapterText(title: String, content: ChapterContent, simplify: Boolean): ReaderChineseText {
-        if (!simplify) return ReaderChineseText(title, content)
-        return withContext(Dispatchers.Default) {
-            simplifyReaderChapter(title, content, chineseConverter::toSimplified) { ensureActive() }
-        }
-    }
+    private suspend fun chapterText(title: String, content: ChapterContent, simplify: Boolean) =
+        readerChapterText(title, content, simplify, chineseConverter)
 
     /** 这一章是按未净化显示的（净化超时）：显示出来时提示一次 */
     private fun notifyIfUnpurified(chapterIndex: Int) {
@@ -2870,11 +2844,12 @@ class ReaderViewModel(
     /** 试读结束：不上架。墓碑试读只清目录；新试读真删，不留同步墓碑。 */
     suspend fun discardUnshelved() = withContext(NonCancellable) {
         skipProgressFlush = true
+        stopSpeech(returnToText = false)
         bookRepo.discardUnshelved(bookId)
     }
 
     private fun saveProgress() {
-        if (skipProgressFlush || progressHeld) return
+        if (skipProgressFlush || progressHeld || speechPosition != null) return
         saveProgressJob?.cancel()
         saveProgressJob = viewModelScope.launch {
             delay(PROGRESS_DEBOUNCE_MS)
@@ -2883,8 +2858,8 @@ class ReaderViewModel(
     }
 
     private suspend fun persistProgress() {
-        if (skipProgressFlush || progressHeld) return
-        val p = speechPosition ?: position
+        if (skipProgressFlush || progressHeld || speechPosition != null) return
+        val p = position
         withContext(Dispatchers.IO + NonCancellable) {
             bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset)
         }
@@ -2892,9 +2867,9 @@ class ReaderViewModel(
 
     /** 离开阅读页 / 进后台时立刻刷盘，避免防抖窗口里进程被杀丢进度 */
     fun flushProgress() {
-        if (skipProgressFlush || progressHeld) return
+        if (skipProgressFlush || progressHeld || speechPosition != null) return
         saveProgressJob?.cancel()
-        val p = speechPosition ?: position
+        val p = position
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO + NonCancellable).launch {
             bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset)
         }
@@ -2928,7 +2903,7 @@ class ReaderViewModel(
 
     override fun onCleared() {
         trace("closed")
-        stopSpeech(returnToText = false)
+        speech.detach(speechListener)
         onReaderStopped()
         flushProgress()
         (source as? AutoCloseable)?.close()

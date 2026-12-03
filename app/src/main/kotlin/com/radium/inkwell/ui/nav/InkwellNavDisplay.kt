@@ -65,7 +65,9 @@ import com.radium.inkwell.ui.feedback.FeedbackViewModel
 import com.radium.inkwell.ui.preview.BookPreviewScreen
 import com.radium.inkwell.ui.preview.BookPreviewViewModel
 import com.radium.inkwell.ui.reader.ReaderScreen
+import com.radium.inkwell.ui.reader.ReaderSpeechService
 import com.radium.inkwell.ui.reader.ReaderViewModel
+import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.ui.replace.ReplaceRuleScreen
 import com.radium.inkwell.ui.replace.ReplaceRuleViewModel
 import com.radium.inkwell.ui.rss.RssArticleScreen
@@ -113,6 +115,8 @@ fun InkwellNavDisplay(
     onExternalSourceHandled: (String) -> Unit = {},
     openReadingStats: Boolean = false,
     onReadingStatsOpened: () -> Unit = {},
+    openPlayingBook: Boolean = false,
+    onPlayingBookOpened: () -> Unit = {},
 ) {
     val backStack = rememberNavBackStack(BookshelfRoute)
     val nav = remember(backStack) {
@@ -141,6 +145,20 @@ fun InkwellNavDisplay(
         if (openReadingStats) {
             if (backStack.lastOrNull() != ReadingStatsRoute) nav.go(ReadingStatsRoute)
             onReadingStatsOpened()
+        }
+    }
+    val bookRepo = koinInject<BookRepository>()
+    LaunchedEffect(openPlayingBook) {
+        if (openPlayingBook) {
+            val bookId = ReaderSpeechService.playingBookId()
+            val book = bookId?.let { bookRepo.getBook(it) }
+            if (book != null && book.inShelf && !book.deleted && !book.hidden &&
+                ReaderSpeechService.playingBookId() == book.id && backStack.lastOrNull() != ReaderRoute(book.id)
+            ) {
+                nav.openOrigin.value = TransformOrigin.Center
+                nav.go(ReaderRoute(book.id))
+            }
+            onPlayingBookOpened()
         }
     }
     LaunchedEffect(backStack) {
