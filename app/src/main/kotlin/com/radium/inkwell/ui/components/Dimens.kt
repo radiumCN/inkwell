@@ -80,6 +80,7 @@ object Dimens {
      * 多行输入框默认只有一行高，看着和单行框一模一样，用户写两句就停了。
      */
     val textAreaMinHeight = 160.dp
+    val replyTextAreaMinHeight = 76.dp
 
     // ---- 图标 ----
     /** 18dp。行内的小标记（已隐藏、已缓存） */

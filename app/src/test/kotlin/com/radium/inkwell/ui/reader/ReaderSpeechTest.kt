@@ -3,6 +3,7 @@ package com.radium.inkwell.ui.reader
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.InlineImage
+import com.radium.inkwell.data.db.entity.ChapterEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -11,6 +12,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReaderSpeechTest {
+    @Test
+    fun `after the old last chapter, speech can continue into the updated toc`() {
+        val first = ChapterEntity("book", 0, "第一章", url = "chapter/1")
+        val last = ChapterEntity("book", 1, "第二章", url = "chapter/2", variable = "original")
+        val third = ChapterEntity("book", 3, "第三章", url = "chapter/3")
+        val speech = SpeechChapter(last.index, last.title, emptyList(), sourceChapter = last)
+
+        assertNull(speech.nextIndexIn(listOf(first, last)))
+        assertEquals(2, speech.nextIndexIn(listOf(first, last, third.copy(index = 2))))
+        val duplicate = last.copy(variable = "inserted")
+        assertEquals(3, speech.nextIndexIn(listOf(first, duplicate, last.copy(index = 2), third)))
+    }
+
+    @Test
+    fun `speech finds the closest repeated chapter when the source changes its titles`() {
+        val original = ChapterEntity("book", 2, "第二章", url = "chapter/repeated")
+        val speech = SpeechChapter(original.index, original.title, emptyList(), sourceChapter = original)
+        val distant = original.copy(index = 0, title = "重复章节")
+        val closest = original.copy(index = 3, title = "第二章（修订）")
+
+        assertEquals(3, speech.indexIn(listOf(distant, closest)))
+        assertEquals(0, speech.copy(index = 1).indexIn(listOf(distant, closest)))
+        assertNull(speech.indexIn(listOf(distant.copy(url = "chapter/new"))))
+    }
+
     @Test
     fun `media time counts preceding spoken paragraphs and responds to playback rate`() {
         val chapter = SpeechChapter(0, "标题", listOf(

@@ -1094,17 +1094,17 @@ private fun BookShelfListRow(
     } else {
         null
     }
-    val overlineContent: (@Composable () -> Unit)? = if (book.author.isNotBlank()) {
+    val latest = book.latestChapterTitle?.takeIf { book.newChapterCount > 0 && it.isNotBlank() }
+    val supportingContent: (@Composable () -> Unit)? = if (book.author.isNotBlank() || latest != null) {
         {
-            Text(book.author, style = ContentListDefaults.overlineStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    } else {
-        null
-    }
-    val latest = book.latestChapterTitle
-    val supportingContent: (@Composable () -> Unit)? = if (!latest.isNullOrBlank()) {
-        {
-            Text(latest, style = ContentListDefaults.supportingStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column {
+                if (book.author.isNotBlank()) {
+                    Text(book.author, style = ContentListDefaults.supportingStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (latest != null) {
+                    Text("最新 · $latest", style = MiuixTheme.textStyles.footnote2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
     } else {
         null
@@ -1123,7 +1123,6 @@ private fun BookShelfListRow(
             modifier = modifier,
             leadingContent = leadingContent,
             trailingContent = trailingContent,
-            overlineContent = overlineContent,
             supportingContent = supportingContent,
             contentPadding = ContentListDefaults.MediaPadding,
             colors = colors,
@@ -1136,7 +1135,6 @@ private fun BookShelfListRow(
             onLongClick = onLongClick,
             modifier = modifier,
             leadingContent = leadingContent,
-            overlineContent = overlineContent,
             supportingContent = supportingContent,
             contentPadding = ContentListDefaults.MediaPadding,
             colors = colors,

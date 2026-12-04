@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -157,7 +156,7 @@ internal fun ReaderTextSearchSheet(
     }
     AppBottomSheet(onDismissRequest = onDismiss, title = "查找正文") {
         Column(
-            Modifier.fillMaxWidth().imePadding().padding(horizontal = cardMargin(), vertical = Dimens.gapS),
+            Modifier.fillMaxWidth().padding(horizontal = cardMargin(), vertical = Dimens.gapS),
             verticalArrangement = Arrangement.spacedBy(Dimens.gapS),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

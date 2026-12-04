@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
@@ -242,6 +243,9 @@ fun CompactTextArea(
     isError: Boolean = false,
     supportingText: String? = null,
     readOnly: Boolean = false,
+    minHeight: Dp = Dimens.textAreaMinHeight,
+    maxLines: Int = Int.MAX_VALUE,
+    onFocusChange: ((Boolean) -> Unit)? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val style = rememberFieldStyle(interactionSource, isError = isError)
@@ -251,19 +255,21 @@ fun CompactTextArea(
             value = value,
             onValueChange = onValueChange,
             singleLine = false,
+            maxLines = maxLines,
             readOnly = readOnly,
             textStyle = textStyle,
             cursorBrush = SolidColor(style.cursor),
             interactionSource = interactionSource,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = Dimens.textAreaMinHeight)
+                .heightIn(min = minHeight)
+                .then(if (onFocusChange == null) Modifier else Modifier.onFocusChanged { onFocusChange(it.isFocused) })
                 .fieldChrome(style, AppShapes.radiusLarge),
             decorationBox = { innerTextField ->
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = Dimens.textAreaMinHeight)
+                        .heightIn(min = minHeight)
                         .padding(Dimens.gapM),
                     contentAlignment = Alignment.TopStart,
                 ) {

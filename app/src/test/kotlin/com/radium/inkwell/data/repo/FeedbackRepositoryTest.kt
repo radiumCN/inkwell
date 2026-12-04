@@ -12,6 +12,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import java.io.File
@@ -69,8 +70,8 @@ class FeedbackRepositoryTest {
             """{"id":42,"body":"**反馈提交者（来自 Inkwell）**\n\n已验证","user":{"login":"relay"}}""",
         ))
         val receipt = FeedbackReceipt(123, "https://github.com/radiumCN/inkwell/issues/123", "测试", "private-token")
-        assertNull(repo.reply(receipt.copy(replyToken = null), "已验证"))
-        val reply = requireNotNull(repo.reply(receipt, "已验证"))
+        assertEquals(FeedbackReplyResult.Forbidden, repo.reply(receipt.copy(replyToken = null), "已验证"))
+        val reply = assertIs<FeedbackReplyResult.Sent>(repo.reply(receipt, "已验证")).comment
         assertEquals(42L, reply.id)
         assertEquals("已验证", reply.message)
         assertEquals("反馈提交者", reply.authorLabel)
@@ -79,6 +80,32 @@ class FeedbackRepositoryTest {
         assertEquals("/api/v1/feedback/123/comments", request.path)
         assertEquals("Bearer private-token", request.getHeader("Authorization"))
         assertEquals("已验证", (Json.parseToJsonElement(request.body.readUtf8()) as JsonObject)["body"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `仅附文件的回复使用同一编号重试并识别服务端大小限制`() = runBlocking {
+        val receipt = FeedbackReceipt(123, "https://github.com/radiumCN/inkwell/issues/123", "测试", "private-token")
+        val requestId = "11111111-2222-3333-4444-555555555555"
+        val attachments = File.createTempFile("feedback-reply-files", ".zip")
+        try {
+            attachments.writeText("private-files")
+            server.enqueue(MockResponse().setResponseCode(413))
+            server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":42,"body":"已附带用户文件"}"""))
+            assertEquals(FeedbackReplyResult.AttachmentTooLarge, repo.reply(receipt, "", attachments, requestId))
+            assertEquals(42L, assertIs<FeedbackReplyResult.Sent>(repo.reply(receipt, "", attachments, requestId)).comment.id)
+            repeat(2) {
+                val request = server.takeRequest()
+                assertEquals("/api/v1/feedback/123/comments", request.path)
+                assertEquals("Bearer private-token", request.getHeader("Authorization"))
+                assertTrue(request.getHeader("Content-Type")?.startsWith("multipart/form-data") == true)
+                val body = request.body.readUtf8()
+                assertTrue(body.contains("""{"body":"","request_id":"$requestId"}"""))
+                assertTrue(body.contains("name=\"attachments\"; filename=\"attachments.zip\""))
+                assertTrue(body.contains("private-files"))
+            }
+        } finally {
+            attachments.delete()
+        }
     }
 
     @Test

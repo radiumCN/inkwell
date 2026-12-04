@@ -1,15 +1,23 @@
 package com.radium.inkwell.ui.feedback
 
+import android.text.format.Formatter
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -18,18 +26,28 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import com.radium.inkwell.data.prefs.FeedbackReceipt
 import com.radium.inkwell.data.repo.FeedbackComment
 import com.radium.inkwell.data.repo.FeedbackLogUploadResult
+import com.radium.inkwell.data.repo.FeedbackReplyResult
 import com.radium.inkwell.data.repo.FeedbackRepository
 import com.radium.inkwell.ui.components.AppAlertDialog
+import com.radium.inkwell.ui.components.AppIconButton
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppSnackbarHost
 import com.radium.inkwell.ui.components.AppToolbar
 import com.radium.inkwell.ui.components.BackButton
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.CompactTextArea
+import com.radium.inkwell.ui.components.ContentListDefaults
+import com.radium.inkwell.ui.components.ContentListItem
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.MessageBus
 import com.radium.inkwell.ui.components.NO_BROWSER_MESSAGE
@@ -47,9 +65,11 @@ import com.radium.inkwell.ui.components.settingsPageColor
 import com.radium.inkwell.util.RunLogRecorder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.File
@@ -83,6 +103,7 @@ internal fun FeedbackHistoryScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FeedbackDiscussionScreen(
     receipt: FeedbackReceipt,
@@ -97,16 +118,99 @@ internal fun FeedbackDiscussionScreen(
     var loadFailed by remember(receipt.url) { mutableStateOf(false) }
     var sending by remember(receipt.url) { mutableStateOf(false) }
     var draft by rememberSaveable(receipt.url) { mutableStateOf("") }
+    var attachments by remember(receipt.url) { mutableStateOf(emptyList<FeedbackAttachment>()) }
+    var readingAttachments by remember(receipt.url) { mutableStateOf(false) }
+    var replyRequestId by rememberSaveable(receipt.url) { mutableStateOf<String?>(null) }
     var confirmLogUpload by rememberSaveable(receipt.url) { mutableStateOf(false) }
     var uploadingLogs by remember(receipt.url) { mutableStateOf(false) }
     var logUploadId by rememberSaveable(receipt.url) { mutableStateOf<String?>(null) }
     val hasReplyToken = !receipt.replyToken.isNullOrBlank()
-    val discussionBusy = loading || sending || uploadingLogs
+    val discussionBusy = loading || sending || uploadingLogs || readingAttachments
+    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val messages = remember { MessageBus() }
     val snackbar = remember { SnackbarHostState() }
     val links = rememberExternalLinkOpener { messages.emit(NO_BROWSER_MESSAGE) }
     CollectMessages(messages, snackbar)
+
+    val pickAttachments = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty() || sending || readingAttachments) return@rememberLauncherForActivityResult
+        readingAttachments = true
+        scope.launch {
+            try {
+                val selected = context.addFeedbackAttachments(attachments, uris)
+                if (selected != attachments) {
+                    attachments = selected
+                    replyRequestId = null
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: TooManyFeedbackFiles) {
+                messages.emit("最多添加 $MAX_FEEDBACK_FILES 个附件")
+            } catch (_: FeedbackFilesTooLarge) {
+                messages.emit("附件合计最多 $MAX_FEEDBACK_FILE_MIB MiB")
+            } catch (_: Exception) {
+                messages.emit("无法读取所选附件，请重新选择")
+            } finally {
+                readingAttachments = false
+            }
+        }
+    }
+
+    var editorFocused by remember { mutableStateOf(false) }
+    val composer = remember { BringIntoViewRequester() }
+    val ime = WindowInsets.ime
+    val imeTarget = WindowInsets.imeAnimationTarget
+    val density = LocalDensity.current
+    val keyboardOpen = ime.getBottom(density) > 0
+    LaunchedEffect(editorFocused, keyboardOpen, attachments.size) {
+        if (editorFocused && keyboardOpen) {
+            snapshotFlow {
+                val bottom = ime.getBottom(density)
+                bottom > 0 && bottom >= imeTarget.getBottom(density)
+            }.first { it }
+            withFrameNanos { }
+            composer.bringIntoView()
+        }
+    }
+
+    fun sendReply() {
+        val body = draft.trim()
+        val files = attachments
+        if (sending || discussionBusy || (body.isEmpty() && files.isEmpty()) || body.length > FeedbackRepository.MAX_CONTENT_LENGTH) return
+        sending = true
+        val requestId = if (files.isEmpty()) null else replyRequestId ?: UUID.randomUUID().toString().also { replyRequestId = it }
+        scope.launch {
+            var archive: File? = null
+            try {
+                if (files.isNotEmpty()) withContext(Dispatchers.IO) { archive = context.packFeedbackAttachments(files) }
+                when (val result = repo.reply(receipt, body, archive, requestId)) {
+                    is FeedbackReplyResult.Sent -> {
+                        comments = (comments + result.comment).distinctBy { it.id }
+                        draft = ""
+                        attachments = emptyList()
+                        replyRequestId = null
+                        focusManager.clearFocus()
+                    }
+                    FeedbackReplyResult.Forbidden -> messages.emit("反馈凭证已失效，无法发送回复")
+                    FeedbackReplyResult.InvalidAttachment -> messages.emit("服务端无法接收附件，请检查后重试")
+                    FeedbackReplyResult.AttachmentTooLarge -> messages.emit("附件合计最多 $MAX_FEEDBACK_FILE_MIB MiB")
+                    FeedbackReplyResult.RateLimited -> messages.emit("回复过于频繁，请稍后再试")
+                    FeedbackReplyResult.Unconfirmed -> messages.emit("回复未确认，请刷新讨论后再试")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: FeedbackFilesTooLarge) {
+                messages.emit("附件合计最多 $MAX_FEEDBACK_FILE_MIB MiB")
+            } catch (_: Exception) {
+                messages.emit("无法读取附件，请移除后重新选择")
+            } finally {
+                archive?.delete()
+                sending = false
+            }
+        }
+    }
 
     suspend fun load(cursor: String? = null) {
         loading = true
@@ -127,9 +231,9 @@ internal fun FeedbackDiscussionScreen(
 
     LaunchedEffect(receipt.url) { load() }
 
-    FeedbackPage("处理进展", onBack, snackbar) { padding ->
+    FeedbackPage("处理进展", onBack, snackbar, avoidIme = true) { padding ->
         LazyColumn(
-            Modifier.fillMaxSize().consumeWindowInsets(padding).imePadding(),
+            Modifier.fillMaxSize(),
             contentPadding = padding,
             verticalArrangement = Arrangement.spacedBy(Dimens.gapS),
         ) {
@@ -204,43 +308,47 @@ internal fun FeedbackDiscussionScreen(
                 if (!hasReplyToken) {
                     SettingFootnote("这条反馈没有应用内回复凭证，可在 GitHub 讨论中回复。")
                 } else {
-                    SectionHeader("回复")
-                    SettingGroup {
-                        SettingBlock {
-                            CompactTextArea(
-                                value = draft,
-                                onValueChange = { draft = it },
-                                placeholder = "补充复现步骤或回复开发者",
-                                isError = draft.length > FeedbackRepository.MAX_CONTENT_LENGTH,
-                                readOnly = sending,
+                    Column(Modifier.bringIntoViewRequester(composer).padding(bottom = Dimens.gapS)) {
+                        SectionHeader("回复")
+                        SettingGroup {
+                            SettingBlock {
+                                CompactTextArea(
+                                    value = draft,
+                                    onValueChange = {
+                                        draft = it
+                                        replyRequestId = null
+                                    },
+                                    placeholder = "补充复现步骤或回复开发者",
+                                    isError = draft.length > FeedbackRepository.MAX_CONTENT_LENGTH,
+                                    readOnly = sending,
+                                    minHeight = Dimens.replyTextAreaMinHeight,
+                                    maxLines = 4,
+                                    onFocusChange = { editorFocused = it },
+                                )
+                            }
+                            ReplyAttachmentRows(
+                                attachments = attachments,
+                                canEdit = !discussionBusy,
+                                reading = readingAttachments,
+                                onAdd = { pickAttachments.launch(arrayOf("*/*")) },
+                                onRemove = { attachment ->
+                                    attachments = attachments - attachment
+                                    replyRequestId = null
+                                },
                             )
                         }
+                        SettingFootnote(
+                            "最多 $MAX_FEEDBACK_FILES 个，合计不超过 $MAX_FEEDBACK_FILE_MIB MiB。正文公开，附件仅供开发者排查，保存 30 天。",
+                        )
+                        PrimaryButton(
+                            text = "发送回复",
+                            enabled = !discussionBusy && (draft.isNotBlank() || attachments.isNotEmpty()) &&
+                                draft.length <= FeedbackRepository.MAX_CONTENT_LENGTH,
+                            loading = sending,
+                            onClick = ::sendReply,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding),
+                        )
                     }
-                    SettingFootnote("回复会公开显示在 GitHub 讨论中。")
-                    PrimaryButton(
-                        text = "发送回复",
-                        enabled = !discussionBusy && draft.isNotBlank() &&
-                            draft.length <= FeedbackRepository.MAX_CONTENT_LENGTH,
-                        loading = sending,
-                        onClick = {
-                            val body = draft.trim()
-                            sending = true
-                            scope.launch {
-                                try {
-                                    val comment = repo.reply(receipt, body)
-                                    if (comment == null) {
-                                        messages.emit("回复未确认，请刷新讨论后再试")
-                                    } else {
-                                        comments = (comments + comment).distinctBy { it.id }
-                                        draft = ""
-                                    }
-                                } finally {
-                                    sending = false
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding),
-                    )
                 }
             }
         }
@@ -291,15 +399,53 @@ internal fun FeedbackDiscussionScreen(
 }
 
 @Composable
+private fun ReplyAttachmentRows(
+    attachments: List<FeedbackAttachment>,
+    canEdit: Boolean,
+    reading: Boolean,
+    onAdd: () -> Unit,
+    onRemove: (FeedbackAttachment) -> Unit,
+) {
+    val context = LocalContext.current
+    val canAdd = canEdit && attachments.size < MAX_FEEDBACK_FILES
+    val colors = MiuixTheme.colorScheme
+    val addColor = if (canAdd) colors.primary else colors.onSurfaceVariantSummary
+    ContentListItem(
+        onClick = onAdd,
+        enabled = canAdd,
+        leadingContent = { Icon(AppIcons.Add, null, Modifier.size(Dimens.iconMd), tint = addColor) },
+        trailingContent = { Text("${attachments.size} / $MAX_FEEDBACK_FILES", style = ContentListDefaults.supportingStyle) },
+        contentPadding = ContentListDefaults.MediaPadding,
+    ) {
+        Text(if (reading) "正在读取附件" else "添加图片或文件", style = ContentListDefaults.titleStyle, color = addColor)
+    }
+    attachments.forEachIndexed { index, attachment ->
+        SettingRow(
+            title = attachment.name,
+            subtitle = attachment.sizeBytes?.let { Formatter.formatShortFileSize(context, it) },
+            icon = AppIcons.Folder,
+            trailing = {
+                AppIconButton(onClick = { onRemove(attachment) }, enabled = canEdit) {
+                    Icon(AppIcons.Close, "移除 ${attachment.name}", Modifier.size(Dimens.iconSm))
+                }
+            },
+            position = groupPosition(index + 1, attachments.size + 1),
+        )
+    }
+}
+
+@Composable
 private fun FeedbackPage(
     title: String,
     onBack: () -> Unit,
     snackbar: SnackbarHostState? = null,
+    avoidIme: Boolean = false,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val pageColor = settingsPageColor()
     AppScaffold(
         containerColor = pageColor,
+        avoidIme = avoidIme,
         topBar = {
             AppToolbar(navigationIcon = { BackButton(onClick = onBack) }, containerColor = pageColor) {
                 ToolbarTitle(title)

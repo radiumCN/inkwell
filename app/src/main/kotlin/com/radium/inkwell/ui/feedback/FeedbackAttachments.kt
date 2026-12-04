@@ -3,7 +3,9 @@ package com.radium.inkwell.ui.feedback
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.util.zip.Deflater
@@ -18,6 +20,19 @@ internal const val MAX_FEEDBACK_FILE_MIB = 25
 internal const val MAX_FEEDBACK_FILE_BYTES = MAX_FEEDBACK_FILE_MIB * 1024L * 1024L
 
 internal class FeedbackFilesTooLarge : IOException()
+internal class TooManyFeedbackFiles : IOException()
+
+internal suspend fun Context.addFeedbackAttachments(
+    current: List<FeedbackAttachment>,
+    uris: List<Uri>,
+): List<FeedbackAttachment> = withContext(Dispatchers.IO) {
+    val newUris = uris.distinct().filter { uri -> current.none { it.uri == uri } }
+    if (current.size + newUris.size > MAX_FEEDBACK_FILES) throw TooManyFeedbackFiles()
+    val files = current + newUris.map { readFeedbackAttachment(it) }
+    val total = files.sumOf { (it.sizeBytes ?: 0).coerceAtMost(MAX_FEEDBACK_FILE_BYTES + 1) }
+    if (total > MAX_FEEDBACK_FILE_BYTES) throw FeedbackFilesTooLarge()
+    files
+}
 
 internal fun Context.readFeedbackAttachment(uri: Uri): FeedbackAttachment {
     val fallback = FeedbackAttachment(uri, "未命名附件", null)

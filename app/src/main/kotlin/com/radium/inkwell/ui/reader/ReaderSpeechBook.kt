@@ -6,6 +6,7 @@ import com.radium.inkwell.core.source.PurifyTimeoutException
 import com.radium.inkwell.core.util.RepeatedTitle
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
+import com.radium.inkwell.data.db.entity.ChapterEntity
 import com.radium.inkwell.data.db.entity.hasSameReadingSource
 import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.data.repo.LocalReaderBookSource
@@ -32,7 +33,7 @@ internal class ReaderSpeechBook(
     private val chineseConverter: IcuChineseConverter,
 ) : AutoCloseable {
     private val source = (source as? LocalReaderBookSource)?.retain() ?: source
-    private data class Progress(val position: ReadPosition, val chapterUrl: String?)
+    private data class Progress(val position: ReadPosition, val sourceChapter: ChapterEntity?)
     private val progress = Channel<Progress>(Channel.CONFLATED)
     val title = book.title
     var hidden = book.hidden
@@ -43,9 +44,9 @@ internal class ReaderSpeechBook(
     init {
         // 单个写入者按顺序落库；关闭时让队列写完最后一个位置。
         CoroutineScope(Dispatchers.IO).launch {
-            for ((position, chapterUrl) in progress) {
+            for ((position, sourceChapter) in progress) {
                 try {
-                    bookRepo.saveSpeechProgress(book, position.chapterIndex, position.charOffset, chapterUrl)
+                    bookRepo.saveSpeechProgress(book, position.chapterIndex, position.charOffset, sourceChapter)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -57,6 +58,8 @@ internal class ReaderSpeechBook(
 
     fun observeBook() = bookRepo.observeBook(book.id)
 
+    suspend fun readToc() = bookRepo.readSpeechToc(book)
+
     fun updateBook(latest: BookEntity?): Boolean {
         if (latest == null || latest.deleted || !book.hasSameReadingSource(latest)) return false
         hidden = latest.hidden
@@ -64,17 +67,17 @@ internal class ReaderSpeechBook(
     }
 
     suspend fun load(index: Int): SpeechChapter {
+        val sourceChapter = networkSource?.chapters?.getOrNull(index)
         val title = source.chapterTitle(index).orEmpty()
         val raw = source.loadChapter(index)
         val purified = purifyReaderContent(raw, book, book.id, replaceRules, chineseConverter).content
         val prepared = prepareReaderChapter(purified, title, book.title)
         val text = readerChapterText(title, prepared, simplifyChinese, chineseConverter)
-        return withContext(Dispatchers.Default) { speechChapter(index, text.title, text.content, text.offsets) }
+        return withContext(Dispatchers.Default) { speechChapter(index, text.title, text.content, text.offsets, sourceChapter) }
     }
 
-    fun save(position: ReadPosition) {
-        val chapterUrl = networkSource?.chapters?.getOrNull(position.chapterIndex)?.url
-        progress.trySend(Progress(position, chapterUrl))
+    fun save(position: ReadPosition, sourceChapter: ChapterEntity?) {
+        progress.trySend(Progress(position, sourceChapter))
     }
 
     override fun close() {

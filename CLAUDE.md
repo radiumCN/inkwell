@@ -68,7 +68,7 @@ App 的 UI 库是 **[Miuix](https://github.com/compose-miuix-ui/miuix)**（Hyper
 
 「跟随壁纸」是一个预设 id（`AppThemes.DYNAMIC`），日/夜两槽都能选；颜色由 Miuix `ThemeController`（Monet 模式、不给 keyColor）读系统调色板生成。解析统一走 `rememberResolvedScheme`（MainActivity 设窗体底色、`InkwellTheme` 铺整树共用这一个结果），别在别处直接调 `AppThemes.resolve` 而漏掉壁纸配色。
 
-Miuix 是 **0.x 实验线**，升级前先读发行说明的破坏性变更，再核对 Compose 版本。当前 Miuix 0.9.5-rc03 基于 Compose 1.13 RC，Android 侧使用同一版本线的稳定 BOM。玻璃边缘高光由 `miuix-material` 的 `GlassEdgeStrokes` 与 `Modifier.edgeStroke` 提供。
+Miuix 是 **0.x 实验线**，升级前先读发行说明的破坏性变更，再核对 Compose 版本。当前 Miuix 0.9.5-rc04 基于 Compose 1.13.0，Android 侧使用同一版本线的稳定 BOM。玻璃边缘高光由 `miuix-material` 的 `GlassEdgeStrokes` 与 `Modifier.edgeStroke` 提供。
 
 ### 圆角 → `AppShapes`（`ui/theme/AppTheme.kt`）
 
@@ -163,7 +163,7 @@ Miuix 没有主题级 Shapes，组件按 Dp 收圆角。刻度：`extraSmall`(4)
 - **触控目标 ≥ 48dp**（`Dimens.touchTarget`）。图标可小，可点区不能小；Miuix `IconButton` 默认只有 40dp，一律走 `AppIconButton`；别用 `Modifier.size(32.dp)` 把可点元素钉到下限以下。
 - **对比度**：正文 ≥ 4.5:1（见「颜色」）。阅读纸张主题在 `ReaderThemeContrastTest` 里钉死 ≥ 7:1，新增纸色配色不合格测试直接挂。
 - **系统返回键**：有暂态浮层（菜单/面板/选区/多选模式）时用 `BackHandler` 先收起它们，再退页面。
-- **edge-to-edge / 键盘**：可滚动的表单/列表在 `enableEdgeToEdge`（`MainActivity`）下键盘会遮挡，给它们加 `Modifier.imePadding()`。
+- **edge-to-edge / 键盘**：有输入框的整页用 `AppScaffold(avoidIme = true)`，由页面骨架按实际遮挡调整高度。`AppBottomSheet` 的键盘避让由 Miuix 面板统一处理。
 - **内容滚到顶栏与手势条下面**：可滚动的页面外层只用 `padding(padding.horizontalOnly())`（`AppScaffold.kt`），顶栏高度 `padding.calculateTopPadding()` 垫在**滚动内容开头**、导航栏高度 `padding.calculateBottomPadding()` 垫在**滚动内容末尾**（Lazy 列表进 `contentPadding`，滚动 Column 加在 `verticalScroll` 之后）—— 顶栏是毛玻璃，内容不滚到它下面就白做了。别再 `Modifier.padding(padding)` 整块抬上去 —— 列表会在手势条上方截断、下面空一条底色。不滚动的加载 / 空态 / 错误态照旧整块 `padding(padding)`。会滚动的底部弹层同理：`AppBottomSheet(padNavigationBar = false)`，列表末尾垫 `sheetBottomInset()`（目录、阅读设置、换源）；只有几行的弹层用默认值（面板自己在内容末尾垫导航栏）
 
 ---

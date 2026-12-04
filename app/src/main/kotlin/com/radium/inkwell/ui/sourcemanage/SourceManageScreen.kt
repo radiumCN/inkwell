@@ -9,11 +9,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -192,6 +190,7 @@ fun SourceManageScreen(
         }
     }
     AppScaffold(
+        avoidIme = true,
         // 两条都用窄栏（AppToolbar），不换 AppTopBar 的大标题折叠栏：这页有多选态，
         // 上下文操作栏与常规栏来回切，两者高度不同就会让进出多选像跳了一下
         containerColor = pageColor,
@@ -332,18 +331,14 @@ fun SourceManageScreen(
                     hint = "换个关键词，或放宽筛选条件",
                     actionLabel = "清除筛选",
                     onAction = viewModel::clearFilters,
-                    modifier = Modifier.padding(padding).consumeWindowInsets(padding).imePadding(),
+                    modifier = Modifier.padding(padding),
                 )
             } else LazyColumn(
                 // 只让开两侧：顶栏（连同压在下面的搜索、筛选）的高度垫在列表开头，列表滚到毛玻璃下面；
-                // 导航栏高度垫在末尾，滚到手势条下面（见 AppScaffold）。
-                // 顶栏里有搜索框：edge-to-edge 下键盘弹起会盖住列表下半截，最后几条滚不出来 ——
-                // padding 里已含导航栏高度，标成已消费，免得键盘上方多一道空隙
+                // 导航栏高度垫在末尾，键盘弹出时由 AppScaffold 调整。
                 Modifier
                     .fillMaxSize()
                     .padding(padding.horizontalOnly())
-                    .consumeWindowInsets(padding)
-                    .imePadding()
                     .pageScroll(),
                 contentPadding = PaddingValues(
                     top = padding.calculateTopPadding() + Dimens.gapS,

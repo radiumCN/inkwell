@@ -8,8 +8,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -170,6 +168,7 @@ fun SearchScreen(
     val showResults = !showHistory && !showEmpty
 
     AppScaffold(
+        avoidIme = true,
         containerColor = pageColor,
         topBar = {
             // 留窄栏：标题位放的是输入框。换成 AppTopBar 的大标题，输入框没处放 ——
@@ -271,11 +270,10 @@ fun SearchScreen(
             }
             return@AppScaffold
         }
-        // 里面的列表各自 imePadding：padding 里已含导航栏高度，标成已消费，免得键盘上方多一道空隙
-        Box(Modifier.fillMaxSize().consumeWindowInsets(padding)) {
+        Box(Modifier.fillMaxSize()) {
             // 列表只让开两侧：顶栏（连同钉在里面的进度/排序条）的高度垫在列表开头，内容滚到玻璃顶栏下面；
             // 导航栏高度垫在末尾，滚到手势条下面（见 AppScaffold）
-            val listModifier = Modifier.padding(padding.horizontalOnly()).imePadding().pageScroll()
+            val listModifier = Modifier.padding(padding.horizontalOnly()).pageScroll()
             if (showHistory) {
                 SearchHistoryList(
                     modifier = listModifier,
@@ -314,7 +312,6 @@ fun SearchScreen(
                     )
                 }
             } else {
-                // edge-to-edge 下让结果列表底部让开键盘，不然最后几条被盖住也滚不出来。
                 // 结果拼成一张卡（HyperOS 的灰底白卡），行间不留缝 —— 留了卡就断开
                 val resultCount = state.results.size
                 val resultSearchId = state.searchId
@@ -428,7 +425,6 @@ private fun SearchHistoryList(
     onClear: () -> Unit,
 ) {
     val motion = AppTheme.motionScheme
-    // 键盘弹着时历史多半在它底下，同结果列表一样让开（imePadding 在调用方的 modifier 里）
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(top = topInset, bottom = Dimens.gapL + bottomInset),

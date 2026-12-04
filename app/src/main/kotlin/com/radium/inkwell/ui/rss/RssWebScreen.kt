@@ -9,9 +9,7 @@ import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -87,6 +85,7 @@ fun RssWebScreen(
 
     val pageColor = settingsPageColor()
     AppScaffold(
+        avoidIme = true,
         blurBars = false,
         containerColor = pageColor,
         snackbarHost = { AppSnackbarHost(snackbar) },
@@ -114,9 +113,7 @@ fun RssWebScreen(
         Box(
             Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .consumeWindowInsets(padding)
-                .imePadding(),
+                .padding(padding),
         ) {
             val url = state.url
             val error = state.error

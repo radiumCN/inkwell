@@ -5,10 +5,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -105,6 +103,7 @@ private fun FormStep(state: SourceWizardUiState, viewModel: SourceWizardViewMode
     // 每一步各记各的滚动位置：从核对页底下点进「高级」，不该落在高级页的半中间
     val scroll = key(state.step) { rememberScrollState() }
     AppScaffold(
+        avoidIme = true,
         modifier = Modifier.topBarScroll(topBarScroll),
         containerColor = pageColor,
         topBar = {
@@ -121,10 +120,6 @@ private fun FormStep(state: SourceWizardUiState, viewModel: SourceWizardViewMode
                 .fillMaxSize()
                 // 只让开两侧：顶栏高度垫在滚动内容开头（内容滚到毛玻璃顶栏下面），导航栏高度垫在末尾（见 AppScaffold）
                 .padding(padding.horizontalOnly())
-                // padding 里已含导航栏高度：先标成已消费，下面的 imePadding 才不会把导航栏那截再算一遍
-                .consumeWindowInsets(padding)
-                // 网址、书名、书源名、规则各栏都是输入框：键盘弹起会盖住下面的按钮
-                .imePadding()
                 .pageScroll()
                 .verticalScroll(scroll, overscrollEffect = null)
                 .padding(
@@ -159,6 +154,7 @@ private fun WebStep(state: SourceWizardUiState, viewModel: SourceWizardViewModel
     }
     // 整页是 WebView：它不在 Compose 里画，录不进毛玻璃取样的图层，顶栏保持实色
     AppScaffold(
+        avoidIme = true,
         blurBars = false,
         topBar = {
             AppToolbar(navigationIcon = { BackButton(onClick = goBack) }) {
@@ -170,9 +166,7 @@ private fun WebStep(state: SourceWizardUiState, viewModel: SourceWizardViewModel
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .consumeWindowInsets(padding)
-                .imePadding(),
+                .padding(padding),
         ) {
             // 换步骤（搜索 → 点目录）就换一个全新的 WebView：注入的脚本跟着模式走，旧页面的状态别带过来
             key(state.step, start) {

@@ -36,10 +36,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 
@@ -618,7 +620,7 @@ internal class ReaderSpeechService : Service() {
         val state = current.state.value
         val chapter = state.chapter ?: return
         val offset = state.chapterOffset ?: return
-        current.recordPosition(chapter.index, chapter.textOffsets.toOriginal(offset))
+        current.recordPosition(chapter.index, chapter.textOffsets.toOriginal(offset), chapter.sourceChapter)
     }
 
     private fun savePlaybackCheckpoint() {
@@ -627,13 +629,47 @@ internal class ReaderSpeechService : Service() {
         val state = checkpoint(current)
         val chapter = state.chapter ?: return
         val offset = state.chapterOffset ?: return
-        current.recordPosition(chapter.index, chapter.textOffsets.toOriginal(offset))
+        current.recordPosition(chapter.index, chapter.textOffsets.toOriginal(offset), chapter.sourceChapter)
     }
 
     private fun nextChapter(chapter: SpeechChapter, autoplay: Boolean, reachedEnd: Boolean) {
         val current = owner ?: return
         val book = current.book ?: return
-        if (chapter.index + 1 >= book.chapterCount) {
+        val next = chapter.index + 1
+        if (next < book.chapterCount || current.readerAttached || book.networkSource == null) {
+            advanceChapter(next, autoplay, reachedEnd)
+            return
+        }
+        // 离开阅读页后没有目录监听。到旧目录末尾时查一次本地库，接上书架追更写入的章节。
+        loadJob?.cancel()
+        stopUtterance()
+        val previousStatus = current.state.value.status
+        publish(current.state.value.copy(status = SpeechStatus.LOADING))
+        loadJob = scope.launch {
+            yield()
+            try {
+                val toc = withTimeout(CHAPTER_LOAD_TIMEOUT_MS) { book.readToc() }
+                if (toc == null) {
+                    finishPlayback(savePosition = false)
+                    return@launch
+                }
+                val refreshedNext = current.refreshTocAtEnd(chapter, toc) ?: next
+                current.update(current.state.value.copy(status = previousStatus))
+                advanceChapter(refreshedNext, playWhenReady, reachedEnd)
+            } catch (e: TimeoutCancellationException) {
+                fail("目录读取超时，请重试")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                fail("目录读取失败，请重试")
+            }
+        }
+    }
+
+    private fun advanceChapter(next: Int, autoplay: Boolean, reachedEnd: Boolean) {
+        val current = owner ?: return
+        val book = current.book ?: return
+        if (next >= book.chapterCount) {
             resetEngine()
             publish(current.state.value.copy(status = SpeechStatus.COMPLETE, timer = null))
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -642,9 +678,9 @@ internal class ReaderSpeechService : Service() {
             publish(current.state.value.copy(timer = null))
             // 章末定时后继续时从下一章起播。
             pause()
-            current.setTarget(chapter.index + 1, 0)
+            current.setTarget(next, 0)
         } else {
-            seek(chapter.index + 1, 0, autoplay)
+            seek(next, 0, autoplay)
         }
     }
 

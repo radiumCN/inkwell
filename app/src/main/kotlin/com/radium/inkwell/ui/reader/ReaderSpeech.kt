@@ -8,6 +8,8 @@ import com.radium.inkwell.core.model.charLength
 import com.radium.inkwell.core.model.inlineImageSpaceOffsets
 import com.radium.inkwell.core.model.textOrNull
 import com.radium.inkwell.core.model.withInlineImageSpaces
+import com.radium.inkwell.data.db.entity.ChapterEntity
+import com.radium.inkwell.data.db.entity.closestWithSameUrl
 import com.radium.inkwell.reader.api.ReadPosition
 import com.radium.inkwell.reader.paginate.ChapterTextOffsets
 import java.security.MessageDigest
@@ -50,6 +52,7 @@ internal data class SpeechChapter(
     val title: String,
     val paragraphs: List<SpeechParagraph>,
     val textOffsets: ChapterTextOffsets = ChapterTextOffsets.Identity,
+    val sourceChapter: ChapterEntity? = null,
 ) {
     private val spokenLengths = LongArray(paragraphs.size + 1).apply {
         paragraphs.forEachIndexed { index, paragraph -> this[index + 1] = this[index] + paragraph.spokenText.length }
@@ -67,6 +70,11 @@ internal data class SpeechChapter(
         val next = paragraphs.indexOfFirst { it.offset + it.text.length > offset }
         return if (next < 0) paragraphs.lastIndex else next
     }
+
+    fun indexIn(chapters: List<ChapterEntity>): Int? = sourceChapter?.closestWithSameUrl(chapters, index)?.index
+
+    fun nextIndexIn(chapters: List<ChapterEntity>): Int? =
+        indexIn(chapters)?.plus(1)?.takeIf { it in chapters.indices }
 }
 
 internal fun speechChunkEnd(text: String, start: Int, limit: Int): Int {
@@ -79,6 +87,7 @@ internal fun speechChapter(
     title: String,
     content: ChapterContent,
     textOffsets: ChapterTextOffsets = ChapterTextOffsets.Identity,
+    sourceChapter: ChapterEntity? = null,
 ): SpeechChapter {
     // 和 Paginator 一样，标题占章内偏移，正文元素从 1 开始。
     var offset = title.length
@@ -92,7 +101,7 @@ internal fun speechChapter(
             offset += element.charLength
         }
     }
-    return SpeechChapter(index, title, paragraphs, textOffsets)
+    return SpeechChapter(index, title, paragraphs, textOffsets, sourceChapter)
 }
 
 internal enum class SpeechStatus { IDLE, LOADING, PLAYING, PAUSED, NO_VOICE, ERROR, COMPLETE }
@@ -182,6 +191,7 @@ internal class ReaderSpeech(val bookId: String) {
     private val playbackPosition = MutableStateFlow<ReadPosition?>(null)
     val position = playbackPosition.asStateFlow()
     private var listener: ReaderSpeechListener? = null
+    val readerAttached get() = listener != null
     var targetChapter = 0
         private set
     var targetOffset = 0
@@ -200,11 +210,28 @@ internal class ReaderSpeech(val bookId: String) {
         if (this.listener === listener) this.listener = null
     }
 
-    fun recordPosition(chapter: Int, offset: Int) {
+    fun recordPosition(chapter: Int, offset: Int, sourceChapter: ChapterEntity? = null) {
         val latest = ReadPosition(chapter, offset)
-        book?.save(latest)
+        book?.save(latest, sourceChapter)
         listener?.onPosition?.invoke(chapter, offset)
         playbackPosition.value = latest
+    }
+
+    fun refreshTocAtEnd(ended: SpeechChapter, chapters: List<ChapterEntity>): Int? {
+        val source = book?.networkSource ?: return null
+        // 阅读页打开时，它负责换目录和重排，朗读不能抢先更换共用的数据源。
+        if (readerAttached) return null
+        val next = ended.nextIndexIn(chapters) ?: return null
+        source.updateChapters(chapters)
+        val current = state.value
+        current.chapter?.let { chapter ->
+            val mapped = chapter.indexIn(chapters)
+            if (mapped != chapter.index) {
+                update(current.copy(chapter = mapped?.let { chapter.copy(index = it) }))
+                playbackPosition.value = mapped?.let { playbackPosition.value?.copy(chapterIndex = it) }
+            }
+        }
+        return next
     }
 
     fun releasePosition() { playbackPosition.value = null }

@@ -1,6 +1,7 @@
 package com.radium.inkwell.data.db.entity
 
 import androidx.room3.Entity
+import kotlin.math.abs
 
 @Entity(tableName = "chapter", primaryKeys = ["bookId", "index"])
 data class ChapterEntity(
@@ -20,6 +21,15 @@ data class ChapterEntity(
      */
     val variable: String = "",
 )
+
+/** 同一 URL 可能挂在多章。优先保留目录里的标题和变量，再按原序号就近匹配。 */
+internal fun ChapterEntity.closestWithSameUrl(chapters: List<ChapterEntity>, nearIndex: Int): ChapterEntity? {
+    if (url == null) return null
+    return chapters.asSequence().filter { it.url == url }.minWithOrNull(
+        compareBy<ChapterEntity> { it.title != title || it.variable != variable }
+            .thenBy { abs(it.index - nearIndex) },
+    )
+}
 
 /**
  * 阅读页盯目录用的投影：[ChapterEntity] 去掉书 id 和本地书的字节偏移。

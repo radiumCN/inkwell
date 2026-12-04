@@ -83,29 +83,21 @@ class FeedbackViewModel(
     fun addAttachments(uris: List<Uri>) {
         val s = _state.value
         if (uris.isEmpty() || s.submitting || s.pending || s.readingAttachments) return
-        val newUris = uris.distinct().filter { uri -> s.attachments.none { it.uri == uri } }
-        if (newUris.isEmpty()) return
-        if (s.attachments.size + newUris.size > MAX_FEEDBACK_FILES) {
-            messages.emit("最多添加 ${MAX_FEEDBACK_FILES} 个附件")
-            return
-        }
         _state.value = s.copy(readingAttachments = true)
         viewModelScope.launch {
             try {
-                val files = withContext(Dispatchers.IO) { newUris.map { context.readFeedbackAttachment(it) } }
-                val total = (s.attachments + files).fold(0L) { sum, file ->
-                    sum + (file.sizeBytes ?: 0).coerceAtMost(MAX_FEEDBACK_FILE_BYTES + 1)
-                }
-                if (total > MAX_FEEDBACK_FILE_BYTES) {
-                    messages.emit("附件合计最多 ${MAX_FEEDBACK_FILE_MIB} MiB，可裁短录屏或减少文件")
-                    return@launch
-                }
+                val files = context.addFeedbackAttachments(s.attachments, uris)
+                if (files == s.attachments) return@launch
                 _state.value = _state.value.copy(
-                    attachments = s.attachments + files,
+                    attachments = files,
                     requestId = UUID.randomUUID().toString(),
                 )
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: TooManyFeedbackFiles) {
+                messages.emit("最多添加 $MAX_FEEDBACK_FILES 个附件")
+            } catch (_: FeedbackFilesTooLarge) {
+                messages.emit("附件合计最多 $MAX_FEEDBACK_FILE_MIB MiB，可裁短录屏或减少文件")
             } catch (_: Exception) {
                 messages.emit("无法读取所选附件，请重新选择")
             } finally {
