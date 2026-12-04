@@ -4,14 +4,14 @@
 
 [安卓 APK 官方下载](https://book.skylark.run/android) · [TXT 和 EPUB 离线朗读教程](https://book.skylark.run/guide/read-aloud)
 
-![platform](https://img.shields.io/badge/Android-13%2B%20(minSdk%2033)-3DDC84?logo=android&logoColor=white)
+![platform](https://img.shields.io/badge/Android-12%2B%20(minSdk%2031)-3DDC84?logo=android&logoColor=white)
 [![web](https://img.shields.io/badge/Web-book.skylark.run-111111)](https://book.skylark.run)
-![kotlin](https://img.shields.io/badge/Kotlin-2.3-7F52FF?logo=kotlin&logoColor=white)
+![kotlin](https://img.shields.io/badge/Kotlin-2.5.0-7F52FF?logo=kotlin&logoColor=white)
 ![compose](https://img.shields.io/badge/Jetpack%20Compose-UI-4285F4)
 ![license](https://img.shields.io/badge/License-MIT-blue)
 [![release](https://img.shields.io/github/v/release/radiumCN/inkwell?display_name=tag)](https://github.com/radiumCN/inkwell/releases)
 
-Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号即可本地阅读、没有推送。排版引擎全自绘、进度以「章节 + 章内偏移」为真身，改字号也不丢位置；书架、进度与用户配置可通过 WebDAV 单文件同步，本地书原文件可手动备份。另有[网页版](https://book.skylark.run)，使用书架与阅读需先登录注册，与 App 填同一套 WebDAV 即可同步。**默认不内置任何第三方内容或访问规则**；规则如需使用，均由用户自行导入并对其合法性负责（见下方免责声明）。
+Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号即可本地阅读、没有推送。排版引擎全自绘、进度以「章节 + 章内偏移」为真身，改字号也不丢位置；书架、进度与用户配置可通过 WebDAV 同步，本地书原文件可手动备份。另有[网页版](https://book.skylark.run)，使用书架与阅读需先登录注册，与 App 填同一套 WebDAV 即可同步。**默认不内置任何第三方内容或访问规则**；规则如需使用，均由用户自行导入并对其合法性负责（见下方免责声明）。
 
 ## ✨ 功能特性
 
@@ -35,13 +35,13 @@ Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号�
 - 目录刷新：书架下拉可检查更新、显示最新章节与未读提示。
 - 离线缓存：网络书可缓存往后 50 章、到最后一章或全本，离开详情页照常进行，已缓存的章自动跳过。
 - 主题可「跟随壁纸」取色；书籍详情页按封面换强调色。
-- 分组筛选、书内 / 全局搜索、可开关的发现入口（仅在用户已导入相应规则时可用）。
+- 分组筛选、书内 / 全局搜索。「发现」在搜索页内，外观设置开启入口且有已启用的来源支持发现时显示。
 - 长按书籍弹出操作面板（详情 / 分组 / 删除等）；面板内可进入多选，批量删除、分组或隐藏。
 - 私密书架：可选生物识别 / 密码保护的隐藏分区，入口本身不可见（长按书架标题进入）。
 - RSS 订阅：导入订阅源、浏览文章列表与正文。
 
 **同步与维护**
-- WebDAV 单文件（`inkwell/backup.json.gz`）增量同步，字段级 Last-Write-Wins 合并（进度按 `readAt`、元数据按 `updatedAt`）；凭据经系统密钥库加密存放。
+- WebDAV 按字段合并书架和阅读进度（进度按 `readAt`、元数据按 `updatedAt`）。官方服务使用 `inkwell/backup.json.gz` 作为主备份，并在有简体匹配规则时单独保存 `inkwell/backup-simplified-rules-v1.json.gz`，供旧版回写后恢复匹配词。凭据经系统密钥库加密存放。
 - Android 可将选中的本地书原文件手动备份至 `inkwell/books/`。换机后先同步书架，再恢复原文件即可接着读。官方同步页显示账号已用空间和总配额。
 - [网页版](https://book.skylark.run)（需登录注册）：书架、来源与阅读；与 App 共用同一套 WebDAV，读写同一份备份文件。
 - 设置页直接显示上次同步时间；自动同步失败时写明原因。
@@ -57,12 +57,12 @@ Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号�
 | `:reader` | 阅读排版引擎：Canvas 自绘 + `TextMeasurer` 分页；测量层抽象为接口，分页算法纯 Kotlin 可测 |
 | `:app` | Compose UI、Room、DataStore、导航、DI（Koin）、同步 |
 
-技术栈：Kotlin 2.3 · Jetpack Compose · Room · Koin · OkHttp · Jsoup · Rhino · kotlinx.serialization。
+技术栈：Kotlin 2.5.0 · Jetpack Compose · Room · Koin · OkHttp · Jsoup · Rhino · kotlinx.serialization。
 
 ## 🔨 构建
 
 ```bash
-# 需要 JDK 21 与 Android SDK (platform 36+, build-tools 与 compileSdk 对齐)
+# 需要 JDK 21 和 Android SDK Platform 37.2（platforms;android-37.2）
 ./gradlew assembleDebug   # 产出 app/build/outputs/apk/debug/app-debug.apk
 ./gradlew test            # 全部 JVM 单元测试
 ```

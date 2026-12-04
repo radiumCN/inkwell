@@ -11,10 +11,8 @@ import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -135,6 +133,7 @@ internal fun SourceLoginBrowser(
         if (view != null && view.canGoBack()) view.goBack() else onBack()
     }
     AppScaffold(
+        avoidIme = true,
         blurBars = false,
         topBar = {
             AppToolbar(
@@ -194,7 +193,7 @@ internal fun SourceLoginBrowser(
         },
         snackbarHost = { AppSnackbarHost(snackbar) },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
+        Box(Modifier.fillMaxSize().padding(padding)) {
             // 从登录入口重开，站点才能按新 UA 选路由。Profile 继续使用这个来源自己的会话。
             if (!rendererGone) key(page, desktopMode) {
                 AndroidView(

@@ -16,22 +16,17 @@ internal class MobiHeader(record0: ByteArray) {
     val compression = record0.u16(0)
     val textLength = record0.u32(4)
     val textRecordCount = record0.u16(8)
-    val textRecordSize = record0.u16(10)
     val encryption = record0.u16(12)
 
     private val hasMobi = record0.hasMagic(16, "MOBI")
     val headerLength = if (hasMobi) record0.u32(20).toInt() else 0
-    val mobiType = if (hasMobi) record0.u32(24).toInt() else 0
     val textEncoding = if (hasMobi) record0.u32(28).toInt() else 1252
     val charset: Charset =
         if (textEncoding == 65001) Charsets.UTF_8
         else runCatching { Charset.forName("windows-1252") }.getOrDefault(Charsets.ISO_8859_1)
 
     val fileVersion = if (hasMobi) record0.u32(0x68).toInt() else 0
-    val firstNonBookIndex = if (hasMobi) record0.u32(0x50) else NULL_INDEX
     val firstImageIndex = if (hasMobi) record0.u32(0x6C) else NULL_INDEX
-    val huffmanRecordOffset = if (hasMobi) record0.u32(0x70) else NULL_INDEX
-    val huffmanRecordCount = if (hasMobi) record0.u32(0x74) else 0L
     val exthFlags = if (hasMobi) record0.u32(0x80) else 0L
 
     /** 记录尾部额外数据标志；headerLength 超范围时按 0 处理（老文件/垃圾值） */
@@ -46,8 +41,6 @@ internal class MobiHeader(record0: ByteArray) {
     private val hasKf8Fields = hasMobi && fileVersion >= 8 && headerLength >= 0x108 && record0.size >= 0x108
     val fragmentIndex = if (hasKf8Fields) record0.u32(0xF8) else NULL_INDEX   // DIVTBL
     val skeletonIndex = if (hasKf8Fields) record0.u32(0xFC) else NULL_INDEX
-    val datpIndex = if (hasKf8Fields) record0.u32(0x100) else NULL_INDEX
-    val guideIndex = if (hasKf8Fields) record0.u32(0x104) else NULL_INDEX
     val fdstCount = if (hasKf8Fields) record0.u32(0xC4) else 0L
     // fdstCount <= 1 时 fdst 记录号可能是垃圾值
     val fdstIndex = if (hasKf8Fields && fdstCount > 1) record0.u32(0xC0) else NULL_INDEX

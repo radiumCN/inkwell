@@ -11,21 +11,18 @@ import com.radium.inkwell.core.source.BookSourceEngine
 import com.radium.inkwell.core.source.BookSourceRule
 import com.radium.inkwell.core.source.SearchResult
 import com.radium.inkwell.data.prefs.AppPrefs
-import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.data.repo.BookSourceRepository
 import com.radium.inkwell.data.repo.NetBookRepository
-import com.radium.inkwell.ui.bookshelf.ShelfIndex
-import com.radium.inkwell.ui.bookshelf.searchableShelf
 import com.radium.inkwell.ui.components.MessageBus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import org.koin.core.component.KoinComponent
-import org.koin.core.component.inject
 
 data class ExploreSource(val id: String, val name: String, val categories: List<String>)
 
@@ -81,8 +78,6 @@ data class ExploreUiState(
     val loadMoreFailed: Boolean = false,
     /** 正在加入书架的那几本（bookUrl）。可以同时加好几本 */
     val addingUrls: Set<String> = emptySet(),
-    /** 书架上有哪些书；列表据此把已在架的书显示为"已加入"（隐藏区上锁时不含隐藏的书），见 [ShelfIndex] */
-    val shelf: ShelfIndex = ShelfIndex(),
     /** 最近用过的书源 id（新→旧，最多 3 个）。选择器「最近」区按它置顶 */
     val recentSourceIds: List<String> = emptyList(),
 ) {
@@ -95,35 +90,32 @@ class ExploreViewModel(
     private val sourceRepo: BookSourceRepository,
     private val netBookRepo: NetBookRepository,
     private val engine: BookSourceEngine,
-    private val bookRepo: BookRepository,
-) : ViewModel(), KoinComponent {
-
-    /** 只为读「隐藏区上没上锁」这一个开关，同 BookPreviewViewModel 从 Koin 现取 */
-    private val appPrefs: AppPrefs by inject()
-
+    private val appPrefs: AppPrefs,
+) : ViewModel() {
     private val _state = MutableStateFlow(ExploreUiState())
     val state: StateFlow<ExploreUiState> = _state.asStateFlow()
 
     val messages = MessageBus()
 
     private var loadJob: Job? = null
+    private var browsing = false
+    private var needsFirstPage = true
     private val ruleCache = mutableMapOf<String, BookSourceRule>()
 
     init {
-        // 书架变动时刷新"已加入"标记。隐藏区上了锁时隐藏的书不算在架，见 searchableShelf
+        // 只在开关或启用来源的规则变化时重算页签资格。进入搜索页不会请求分类书单。
         viewModelScope.launch {
-            searchableShelf(bookRepo, appPrefs).collect { shelf ->
-                _state.value = _state.value.copy(shelf = shelf)
+            val enabledSources = sourceRepo.sources.map { list ->
+                list.filter { it.enabled }.map { it.id to it.updatedAt }
             }
-        }
-        // 书源跟着库走，而不是进页时读一次：从「没有可用的发现源」点「去导入规则」导入回来、
-        // 或在书源管理里启停之后，发现页还停在旧的源列表上（甚至一直是空态）。
-        // 只在启用的源或其规则（id / updatedAt）变了才重读：校验结果写回不该让发现页重载。
-        viewModelScope.launch {
-            sourceRepo.sources
-                .map { list -> list.filter { it.enabled }.map { it.id to it.updatedAt } }
+            combine(appPrefs.exploreEnabled, enabledSources) { enabled, sources ->
+                if (enabled) sources else emptyList()
+            }
                 .distinctUntilChanged()
-                .collectLatest { reloadSources() }
+                .collectLatest { sources ->
+                    val rules = if (sources.isEmpty()) emptyList() else sourceRepo.getEnabledRules()
+                    updateSources(rules.filter { it.explore.isNotEmpty() })
+                }
         }
         // 「最近」的初值从盘上读回来：选择器面板一打开就该有，不能等第一次切源才出现
         viewModelScope.launch {
@@ -135,31 +127,43 @@ class ExploreViewModel(
         }
     }
 
-    private suspend fun reloadSources() {
-        val rules = sourceRepo.getEnabledRules().filter { it.explore.isNotEmpty() }
+    private fun updateSources(rules: List<BookSourceRule>) {
+        val prev = _state.value
+        val previousRule = prev.currentSource?.let { ruleCache[it.id] }
         ruleCache.clear()
         rules.forEach { ruleCache[it.id] = it }
         val sources = rules.map { r -> ExploreSource(r.id, r.name, r.explore.map { it.name }) }
-        val prev = _state.value
-        // 正看着的源还在就留在它上面，别因为别处启停了一个源就把人甩回第一个
         val keep = sources.indexOfFirst { it.id == prev.currentSource?.id }
-        val sameView = keep >= 0 && prev.categoryIndex < sources[keep].categories.size
-        _state.value = prev.copy(
+        val sameRule = keep >= 0 && rules[keep] == previousRule
+        val categoryIndex = if (sameRule) prev.categoryIndex else
+            matchedCategoryIndex(sources.getOrNull(keep)?.categories.orEmpty(), prev.categories.getOrNull(prev.categoryIndex))
+        val updated = prev.copy(
             sources = sources,
             sourcesLoaded = true,
             sourceIndex = keep.coerceAtLeast(0),
-            categoryIndex = if (sameView) prev.categoryIndex else 0,
+            categoryIndex = categoryIndex,
         )
-        when {
-            sources.isEmpty() -> {
-                loadJob?.cancel()
-                _state.value = _state.value.copy(
-                    books = emptyList(), hasMore = false, loading = false, loadingMore = false,
-                )
-            }
-            // 还是同一个源同一个分类、列表也已经有了：别把用户翻到第几页的内容冲掉
-            !sameView || prev.books.isEmpty() -> loadPage(reset = true)
+        if (sameRule) {
+            _state.value = updated
+        } else {
+            loadJob?.cancel()
+            needsFirstPage = true
+            _state.value = updated.copy(
+                books = emptyList(),
+                page = 1,
+                hasMore = false,
+                loading = sources.isNotEmpty(),
+                loadingMore = false,
+                error = null,
+                loadMoreFailed = false,
+            )
         }
+        if (browsing && needsFirstPage) loadPage(reset = true)
+    }
+
+    internal fun setBrowsing(active: Boolean) {
+        browsing = active
+        if (active && needsFirstPage) loadPage(reset = true)
     }
 
     fun selectSource(index: Int) {
@@ -204,6 +208,7 @@ class ExploreViewModel(
         val source = s.currentSource ?: return
         val rule = ruleCache[source.id] ?: return
         val page = if (reset) 1 else s.page + 1
+        needsFirstPage = false
 
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
@@ -216,6 +221,7 @@ class ExploreViewModel(
             )
             runCatching { engine.explore(rule, s.categoryIndex, page) }
                 .onSuccess { result ->
+                    ensureActive()
                     // 站点的分类书单在两次翻页之间会错位（「最近更新」这类最常见）：第 2 页开头常常
                     // 就是第 1 页末尾那几本，一页里也可能把同一本书列两次。列表按 exploreKey 做 key，
                     // 重复一条就是「Key was already used」崩溃 —— 合并时按同一个 key 去重。

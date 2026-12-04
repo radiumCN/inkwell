@@ -9,8 +9,10 @@ import com.radium.inkwell.data.db.entity.ReplaceRuleEntity
 import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.data.repo.ReplaceRuleRepository
 import com.radium.inkwell.data.repo.RuleImportItem
+import com.radium.inkwell.data.source.IcuChineseConverter
 import com.radium.inkwell.ui.components.MessageBus
 import com.radium.inkwell.ui.components.writeExportFile
+import com.radium.inkwell.ui.reader.projectSimplifiedText
 import com.radium.inkwell.core.source.ExportPurifyRule
 import com.radium.inkwell.core.source.ImportedPurifyRule
 import com.radium.inkwell.core.source.PurifyImportException
@@ -83,6 +85,7 @@ class ReplaceRuleViewModel(
     private val http: OkHttpClient,
     /** 导出「本书专属」的规则时查书名（见 [exportSelected]） */
     private val books: BookRepository,
+    private val chineseConverter: IcuChineseConverter,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(ReplaceRuleUiState())
@@ -188,7 +191,8 @@ class ReplaceRuleViewModel(
         viewModelScope.launch {
             try {
                 var orphaned = 0
-                val rules = picked.mapNotNull { r ->
+                val simplified = picked.count { it.matchSimplified }
+                val rules = picked.filterNot { it.matchSimplified }.mapNotNull { r ->
                     val scope = if (r.bookId.isEmpty()) {
                         r.scope
                     } else {
@@ -208,7 +212,10 @@ class ReplaceRuleViewModel(
                     )
                 }
                 if (rules.isEmpty()) {
-                    messages.emit("选中的规则对应的书都已删除，没有可导出的")
+                    messages.emit(
+                        if (simplified > 0) "阅读格式仅支持原文匹配，所选规则没有可导出的项目"
+                        else "选中的规则对应的书都已删除，没有可导出的",
+                    )
                     return@launch
                 }
                 val text = withContext(Dispatchers.Default) { PurifyRuleExport.toJson(rules) }
@@ -216,6 +223,7 @@ class ReplaceRuleViewModel(
                 clearSelection()
                 _exportFile.emit(file)
                 if (orphaned > 0) messages.emit("已跳过 $orphaned 条本书专属规则：对应的书已删除")
+                if (simplified > 0) messages.emit("已跳过 ${simplified} 条简体匹配规则，阅读格式仅支持原文匹配")
             } catch (e: CancellationException) {
                 // 退出页面会取消导出：接住不放就会弹一条假的「导出失败」
                 throw e
@@ -274,7 +282,7 @@ class ReplaceRuleViewModel(
             _state.value = _state.value.copy(patternError = null, sampleResult = null)
             return
         }
-        if (!draft.isRegex) {
+        if (!draft.isRegex && !draft.matchSimplified) {
             _state.value = _state.value.copy(
                 patternError = null,
                 sampleResult = sample.replace(draft.pattern, draft.replacement),
@@ -291,8 +299,8 @@ class ReplaceRuleViewModel(
         recomputeJob = viewModelScope.launch {
             val outcome = withContext(Dispatchers.Default) {
                 runCatching {
-                    Purifier.strict(listOf(PurifyRule(draft.pattern, draft.replacement, isRegex = true)))
-                        .apply(sample)
+                    Purifier.strict(listOf(PurifyRule(draft.pattern, draft.replacement, draft.isRegex, draft.matchSimplified)))
+                        .apply(sample) { projectSimplifiedText(it, chineseConverter::toSimplified) }
                 }
             }
             outcome.fold(

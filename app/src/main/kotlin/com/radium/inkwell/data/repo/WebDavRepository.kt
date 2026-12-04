@@ -174,7 +174,8 @@ class WebDavRepository(
         val client = clientFor(config, url)
         val official = OfficialWebDav.resolveDavUrl(url) == OfficialWebDav.DAV
         // 版本标记连同是哪个地址、哪个账号一起记：换了账号，旧标记不能被当成「远端没变」
-        val account = url + "\u0000" + config.username + "\u0000"
+        // 升级后的第一次同步要为已有简体规则创建独立备份，即使主文件没有变化。
+        val account = "rules-v1\u0000" + url + "\u0000" + config.username + "\u0000"
 
         // 两边都没动过就整次跳过。自动同步的常态是「切出 App 时什么都没改」：从前每次都整份下载、
         // 合并、再整份上传 —— 几千个书源的备份就是每切一次后台几 MB 的上下行。
@@ -505,9 +506,10 @@ class WebDavRepository(
             },
             replaceRules = replaceRules.getAll().filterNot { it.bookId in nativeBookIds }.map { r ->
                 BackupReplaceRule(
-                    id = r.id, name = r.name, pattern = r.pattern, replacement = r.replacement,
+                    id = r.id, name = r.name, pattern = if (r.matchSimplified) "" else r.pattern, replacement = r.replacement,
                     isRegex = r.isRegex, scope = r.scope, bookId = r.bookId, enabled = r.enabled,
                     sortOrder = r.sortOrder, updatedAt = r.updatedAt, deleted = r.deleted,
+                    simplifiedPattern = r.pattern.takeIf { r.matchSimplified },
                 )
             },
             rssSources = rssDao.getAll().map { it.toBackupRssSource() },
@@ -744,11 +746,20 @@ internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
 
 /** 写事务内重读后的规则裁决；null 表示最新本地行胜出、不必写库。 */
 internal fun applySyncedRule(existing: ReplaceRuleEntity?, r: BackupReplaceRule): ReplaceRuleEntity? {
-    if (existing != null && existing.updatedAt >= r.updatedAt) return null
+    val simplified = r.simplifiedPattern
+    if (existing != null && existing.updatedAt >= r.updatedAt) {
+        if (existing.updatedAt == r.updatedAt && existing.pattern.isEmpty() &&
+            !existing.matchSimplified && !simplified.isNullOrEmpty()
+        ) {
+            return existing.copy(pattern = simplified, matchSimplified = true)
+        }
+        return null
+    }
     return ReplaceRuleEntity(
-        id = r.id, name = r.name, pattern = r.pattern, replacement = r.replacement,
+        id = r.id, name = r.name, pattern = simplified ?: r.pattern, replacement = r.replacement,
         isRegex = r.isRegex, scope = r.scope, bookId = r.bookId, enabled = r.enabled,
         sortOrder = r.sortOrder, updatedAt = r.updatedAt, deleted = r.deleted,
+        matchSimplified = simplified != null,
     )
 }
 

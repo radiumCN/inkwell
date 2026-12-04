@@ -124,6 +124,8 @@ data class BackupReplaceRule(
     val updatedAt: Long = 0,
     /** 软删除墓碑，语义见 [BackupBook.deleted] */
     val deleted: Boolean = false,
+    /** 简体匹配规则的查询。旧客户端读到的 [pattern] 为空，规则会被跳过。 */
+    val simplifiedPattern: String? = null,
 )
 
 @Serializable
@@ -275,13 +277,13 @@ object BackupMerger {
         val localRules = local.replaceRules.associateBy { it.id }
         val remoteRules = remote.replaceRules.associateBy { it.id }
         val mergedRules = (localRules.keys + remoteRules.keys).map { id ->
-            val l = localRules[id]
-            val r = remoteRules[id]
-            when {
-                l == null -> r!!
-                r == null -> l
-                else -> if (r.updatedAt > l.updatedAt) r else l
-            }
+            val l = localRules[id] ?: return@map remoteRules.getValue(id)
+            val r = remoteRules[id] ?: return@map l
+            val (winner, other) = if (r.updatedAt > l.updatedAt) r to l else l to r
+            // 任一端都可能只保存了旧版占位记录。启停、删除等字段仍以胜出记录为准。
+            if (winner.pattern.isEmpty() && winner.simplifiedPattern == null && other.simplifiedPattern != null) {
+                winner.copy(simplifiedPattern = other.simplifiedPattern)
+            } else winner
         }
         val changedRules = mergedRules.filter { it != localRules[it.id] }
 

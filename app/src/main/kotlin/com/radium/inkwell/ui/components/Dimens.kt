@@ -80,6 +80,7 @@ object Dimens {
      * 多行输入框默认只有一行高，看着和单行框一模一样，用户写两句就停了。
      */
     val textAreaMinHeight = 160.dp
+    val replyTextAreaMinHeight = 76.dp
 
     // ---- 图标 ----
     /** 18dp。行内的小标记（已隐藏、已缓存） */
@@ -124,6 +125,9 @@ object Dimens {
      * Miuix `IconButton` 默认只有 40dp，[AppIconButton] 把它抬到这个数。
      */
     val touchTarget = 48.dp
+    val textTabMinWidth = 56.dp
+    val tabIndicatorHeight = 2.dp
+    val compactChoiceHeight = 28.dp
     /** 主题色板 / 图标预览的色块（52dp；图标预览按 squircle 裁，见 AppIconSheet） */
     val swatch = 52.dp
     /** 阅读配色弹窗中可拖动取色的色板高度。 */
@@ -137,8 +141,6 @@ object Dimens {
      */
     val articleThumbWidth = 80.dp
     val articleThumbHeight = 60.dp
-    /** 「有新东西」的小红点（书架「继续阅读」卡上的「● 3 章更新」）：只是个点，不是数字角标 */
-    val newDot = 8.dp
     /** 详情 / 预览页书封（3:4） */
     val coverDetailWidth = 96.dp
     val coverDetailHeight = 128.dp

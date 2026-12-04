@@ -33,6 +33,7 @@ import com.radium.inkwell.ui.components.AppAlertDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import com.radium.inkwell.util.UsageLog
 import androidx.compose.ui.Alignment
@@ -54,7 +55,6 @@ import com.radium.inkwell.ui.components.Motion
 import com.radium.inkwell.ui.components.animationsEnabled
 import com.radium.inkwell.ui.detail.BookDetailScreen
 import com.radium.inkwell.ui.detail.BookDetailViewModel
-import com.radium.inkwell.ui.explore.ExploreScreen
 import androidx.navigationevent.NavigationEventTransitionState
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import com.radium.inkwell.ui.explore.ExploreViewModel
@@ -65,7 +65,9 @@ import com.radium.inkwell.ui.feedback.FeedbackViewModel
 import com.radium.inkwell.ui.preview.BookPreviewScreen
 import com.radium.inkwell.ui.preview.BookPreviewViewModel
 import com.radium.inkwell.ui.reader.ReaderScreen
+import com.radium.inkwell.ui.reader.ReaderSpeechService
 import com.radium.inkwell.ui.reader.ReaderViewModel
+import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.ui.replace.ReplaceRuleScreen
 import com.radium.inkwell.ui.replace.ReplaceRuleViewModel
 import com.radium.inkwell.ui.rss.RssArticleScreen
@@ -109,15 +111,54 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 fun InkwellNavDisplay(
     externalBook: Intent? = null,
     onExternalBookHandled: (Intent) -> Unit = {},
+    externalSourceUrl: String? = null,
+    onExternalSourceHandled: (String) -> Unit = {},
     openReadingStats: Boolean = false,
     onReadingStatsOpened: () -> Unit = {},
+    openPlayingBook: Boolean = false,
+    onPlayingBookOpened: () -> Unit = {},
 ) {
     val backStack = rememberNavBackStack(BookshelfRoute)
-    val nav = remember(backStack) { InkwellNavigator(backStack) }
+    val nav = remember(backStack) {
+        backStack.migrateExploreRoute()
+        InkwellNavigator(backStack)
+    }
+    if (externalSourceUrl != null) key(externalSourceUrl) {
+        var waitingForEditor by remember { mutableStateOf(false) }
+        var acknowledged by rememberSaveable { mutableStateOf(false) }
+        LaunchedEffect(backStack.lastOrNull()) {
+            waitingForEditor = !nav.openSharedSourceWhenReady()
+        }
+        if (waitingForEditor && !acknowledged) {
+            AppAlertDialog(
+                title = "收到来源链接",
+                text = "退出当前页面后，将继续预览这份来源。",
+                confirmText = "稍后导入",
+                dismissText = "忽略链接",
+                closeOnConfirm = true,
+                onConfirm = { acknowledged = true },
+                onDismissRequest = { onExternalSourceHandled(externalSourceUrl) },
+            )
+        }
+    }
     LaunchedEffect(openReadingStats) {
         if (openReadingStats) {
             if (backStack.lastOrNull() != ReadingStatsRoute) nav.go(ReadingStatsRoute)
             onReadingStatsOpened()
+        }
+    }
+    val bookRepo = koinInject<BookRepository>()
+    LaunchedEffect(openPlayingBook) {
+        if (openPlayingBook) {
+            val bookId = ReaderSpeechService.playingBookId()
+            val book = bookId?.let { bookRepo.getBook(it) }
+            if (book != null && book.inShelf && !book.deleted && !book.hidden &&
+                ReaderSpeechService.playingBookId() == book.id && backStack.lastOrNull() != ReaderRoute(book.id)
+            ) {
+                nav.openOrigin.value = TransformOrigin.Center
+                nav.go(ReaderRoute(book.id))
+            }
+            onPlayingBookOpened()
         }
     }
     LaunchedEffect(backStack) {
@@ -263,7 +304,6 @@ fun InkwellNavDisplay(
                     onOpenBook = { id, origin -> nav.openBook(id, origin) },
                     onOpenDetail = { nav.go(BookDetailRoute(it)) },
                     onOpenSearch = { nav.go(SearchRoute()) },
-                    onOpenExplore = { nav.go(ExploreRoute) },
                     onOpenRss = { nav.go(RssTimelineRoute()) },
                     onOpenSettings = { nav.go(SettingsRoute) },
                     onOpenWebDav = { nav.go(WebDavSettingsRoute) },
@@ -301,21 +341,14 @@ fun InkwellNavDisplay(
             entry<ReaderTranslationModelsRoute> {
                 TranslationModelsScreen(onBack = { nav.back() })
             }
-            entry<SearchRoute> {
-                val vm = koinViewModel<SearchViewModel>()
+            entry<SearchRoute> { route ->
                 SearchScreen(
                     onBack = { nav.back() },
                     onOpenPreview = { nav.go(BookPreviewRoute.of(it)) },
-                    viewModel = vm,
-                )
-            }
-            entry<ExploreRoute> {
-                val vm = koinViewModel<ExploreViewModel>()
-                ExploreScreen(
-                    onBack = { nav.back() },
                     onOpenSourceManage = { nav.go(SourceManageRoute) },
-                    onOpenPreview = { nav.go(BookPreviewRoute.of(it)) },
-                    viewModel = vm,
+                    viewModel = koinViewModel<SearchViewModel>(),
+                    exploreViewModel = koinViewModel<ExploreViewModel>(),
+                    initiallyExplore = route.initiallyExplore,
                 )
             }
             entry<BookPreviewRoute> { route ->
@@ -338,6 +371,8 @@ fun InkwellNavDisplay(
                     onOpen = { nav.go(SourceDetailRoute(it)) },
                     onCreate = { nav.go(SourceWizardRoute) },
                     viewModel = vm,
+                    sharedSourceUrl = externalSourceUrl.takeIf { backStack.lastOrNull() == SourceManageRoute },
+                    onSharedSourceHandled = onExternalSourceHandled,
                 )
             }
             entry<SourceWizardRoute>(

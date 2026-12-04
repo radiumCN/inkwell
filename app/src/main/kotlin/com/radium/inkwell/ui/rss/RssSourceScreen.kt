@@ -6,9 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -54,6 +52,7 @@ import com.radium.inkwell.ui.components.InlineTag
 import com.radium.inkwell.ui.components.ListSearchHeader
 import com.radium.inkwell.ui.components.LoadingState
 import com.radium.inkwell.ui.components.SettingFootnote
+import com.radium.inkwell.ui.components.SourceGroupDialog
 import com.radium.inkwell.ui.components.ToolbarTitle
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.highlightMatches
@@ -91,7 +90,6 @@ fun RssSourceScreen(
     var importText by remember { mutableStateOf("") }
     var confirmBatchDelete by remember { mutableStateOf(false) }
     var showGroupAssign by remember { mutableStateOf(false) }
-    var groupInput by remember { mutableStateOf("") }
     // 多选态底部操作条占掉的高度（BatchActionBar 量好报上来），垫到列表末尾
     var batchBarHeight by remember { mutableStateOf(0.dp) }
     val selectionMode = selected.isNotEmpty()
@@ -124,6 +122,7 @@ fun RssSourceScreen(
         }
     }
     AppScaffold(
+        avoidIme = true,
         // 两条都用窄栏（AppToolbar），不用 AppTopBar 的大标题折叠栏（同来源管理）：这页有多选态，
         // 上下文操作栏与常规栏来回切，高度不同进出多选就像跳了一下；大标题栏夹着搜索框也会忽高忽低
         containerColor = pageColor,
@@ -196,10 +195,7 @@ fun RssSourceScreen(
                     BatchAction(AppIcons.Delete, "删除", onClick = { confirmBatchDelete = true }, destructive = true),
                 ),
                 more = listOf(
-                    AppMenuItem("设置分组", onClick = {
-                        groupInput = ""
-                        showGroupAssign = true
-                    }),
+                    AppMenuItem("设置分组", onClick = { showGroupAssign = true }),
                 ),
                 onHeightChange = { batchBarHeight = it },
             )
@@ -226,18 +222,15 @@ fun RssSourceScreen(
                 hint = "换个关键词，或放宽筛选条件",
                 actionLabel = "清除筛选",
                 onAction = viewModel::clearFilters,
-                modifier = Modifier.padding(padding).consumeWindowInsets(padding).imePadding(),
+                modifier = Modifier.padding(padding),
             )
         } else {
             // 只让开两侧：顶栏（连同压在下面的搜索、筛选）的高度垫在列表开头，列表滚到毛玻璃下面；
-            // 导航栏高度垫在末尾（见 AppScaffold）。顶栏里有搜索框：键盘弹起会盖住列表下半截，
-            // padding 里已含导航栏高度，标成已消费，免得键盘上方多一道空隙
+            // 导航栏高度垫在末尾，键盘弹出时由 AppScaffold 调整。
             LazyColumn(
                 Modifier
                     .fillMaxSize()
                     .padding(padding.horizontalOnly())
-                    .consumeWindowInsets(padding)
-                    .imePadding()
                     .pageScroll(),
                 contentPadding = PaddingValues(
                     top = padding.calculateTopPadding() + Dimens.gapS,
@@ -311,27 +304,9 @@ fun RssSourceScreen(
     }
 
     if (showGroupAssign) {
-        // 关掉时顺手清空：下次再开别还躺着上次的组名（同来源管理）
-        fun dismissGroupAssign() {
-            showGroupAssign = false
-            groupInput = ""
-        }
-        AppAlertDialog(
-            onDismissRequest = { dismissGroupAssign() },
-            title = "设置分组",
-            confirmText = "确定",
-            onConfirm = {
-                val name = groupInput
-                dismissGroupAssign()
-                viewModel.setGroupSelected(name)
-            },
-            content = {
-                CompactTextField(
-                    value = groupInput,
-                    onValueChange = { groupInput = it },
-                    placeholder = "分组名，留空则移出",
-                )
-            },
+        SourceGroupDialog(
+            onDismiss = { showGroupAssign = false },
+            onAssign = viewModel::setGroupSelected,
         )
     }
 

@@ -80,7 +80,8 @@ class WebDavPrefs(
         val OFFICIAL_ACCESS = stringPreferencesKey("official_access")
         val OFFICIAL_REFRESH = stringPreferencesKey("official_refresh")
         val SYNC_LOCAL_STAMP = longPreferencesKey("sync_local_stamp")
-        val REMOTE_VERSION = stringPreferencesKey("remote_version")
+        // 旧同步标记可能对应缺少简体匹配词的本地快照。升级后先完整回读一次，再复用 ETag。
+        val REMOTE_VERSION = stringPreferencesKey("remote_version_v2")
         val CERTIFICATE_ORIGIN = stringPreferencesKey("certificate_origin")
         val CERTIFICATE_SHA256 = stringPreferencesKey("certificate_sha256")
     }

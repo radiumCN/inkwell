@@ -11,6 +11,7 @@ jobs:
   release:
     runs-on: ubuntu-latest
     env:
+      INKWELL_SOURCE_ORIGIN: https://source.skylark.run
       HAS_SIGNING: ${{ secrets.SIGNING_KEYSTORE_BASE64 != '' }}
     steps:
       - uses: actions/checkout@v7

@@ -40,11 +40,12 @@ HTML 的 `list` 和字段选择器可用 `steps` 逐步选择。每一步使用 
 | --- | --- |
 | [HTML](fixtures/html.json) | GBK 路径参数、POST 表单、参数覆盖、搜索停页、重定向后的相对地址、目录合并后倒序、正文净化、图片偏移、分页循环 |
 | [公开 JSON 书目](fixtures/catalog.json) | 固定请求、本地匹配、URL 多段插值和单段插值、去重、无效行、按书籍地址访问目录、JSON 字段中的 HTML 正文 |
+| [AI 生成的 HTML 书源](fixtures/ai-generated.json) | 搜索、两个发现分类、目录去重与翻页、正文跨页净化和续读摘要 |
 | [导入拒绝](fixtures/rejected.json) | 未知版本和格式、缺失字段、带凭据的地址、选择器冲突、请求体冲突和未知执行字段 |
 | [Legado 自动转换](fixtures/portable-import.json) | 两端生成相同的 V1 定义和 ID，超出共同范围的样例保留 Legado |
 | [原生备份](fixtures/native-sync.json) | gzip 解压后的共用快照，包含原始规则、书架记录和章节位置。旧格式恢复拒绝此封装 |
 
-- 正例的 `source` 是可直接导入的来源对象。每个 `case` 独立运行，`operation` 为 `search`、`toc` 或 `content`，输入取自 `input`。`toc` 从书籍 URL 进入，有详情阶段时一并执行。
+- 正例的 `source` 是可直接导入的来源对象。每个 `case` 独立运行，`operation` 为 `search`、`discover`、`toc` 或 `content`，输入取自 `input`。`discover` 使用从零开始的分类下标 `index`。`toc` 从书籍 URL 进入，有详情阶段时一并执行。
 - 用测试传输层按顺序返回 `exchanges`。对比 HTTP 方法、编码后的地址、声明的请求头及请求体。响应省略 `status` 时按 `200`，省略 `body` 时按空字节串。正文用 UTF-8 给出，测试中不解析 DNS 或访问样例站点。
 - 对比 `expected` 中声明的输出字段，保留集合中的项顺序，并断言请求序列已用完。请求过多、过少或顺序变化都应失败。
 - 目录回放核对从零开始的章节索引、顺序、标题和 URL。正文样例以 `input.chapterTitle` 提供原始章名，在 `expected.textHash` 固定正式续读算法生成的正文摘要，共同比对净化、段落和分隔线对续读位置的影响。

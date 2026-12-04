@@ -203,17 +203,8 @@ class BookshelfViewModel(
     }
 
     /**
-     * 书架顶栏是否显示「发现」入口。从预热版取（见 AppPrefs 的「设置页读的预热版」），初值也用它此刻的值：
-     * 从前初值写死 true，关了发现入口的人冷启动首帧先画出「发现」图标再消失，搜索图标跟着挪位。
-     * 冷启动时首帧要等主题读到才放行（MainActivity），这两样出自同一次磁盘读取，到那时基本都已就位。
-     */
-    val exploreEnabled: StateFlow<Boolean> = appPrefs.exploreEnabledState
-        .map { it ?: true }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), appPrefs.exploreEnabledState.value ?: true)
-
-    /**
      * 书架顶栏是否显示「订阅」入口：设置里开着（默认开），**且**至少有一个开着的订阅源 ——
-     * 没订阅、或订阅源全关了的人，顶栏照旧四个按钮。两样都取预热版、初值用此刻的值，理由同 [exploreEnabled]；
+     * 两样都取预热版并用此刻的值作为初值，避免首帧按钮移位。
      * 订阅源还没从库里读回来（null）先当没有，宁可晚出现，也别先画出来再消失。
      */
     val rssEntryVisible: StateFlow<Boolean> = combine(

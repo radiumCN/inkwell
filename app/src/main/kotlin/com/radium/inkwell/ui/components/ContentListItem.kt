@@ -36,6 +36,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.theme.AppShapes
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.LocalContentColor
@@ -366,6 +367,7 @@ fun ContentListItem(
  * - **读过的**（[read]）：字换成说明小字那一档（`onSurfaceVariantSummary`，卡上对比度仍 ≥ 4.5:1），读屏补一句「已读」。
  * - **48dp 高**（[ContentListDefaults.CompactPadding]）：目录是单行的长列表，内容行默认的 56dp 放在这里一屏少两三章。
  * - [highlight]：搜索章节时，章名里命中的字标强调色。
+ * - [titleIndent]：章节层级缩进只加在章名上，高亮和行尾仍以整行为基准。
  */
 @Composable
 fun ChapterListItem(
@@ -376,6 +378,7 @@ fun ChapterListItem(
     enabled: Boolean = true,
     read: Boolean = false,
     highlight: String? = null,
+    titleIndent: Dp = 0.dp,
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
     val dimmed = read && !selected
@@ -396,6 +399,7 @@ fun ChapterListItem(
         content = {
             Text(
                 text,
+                modifier = Modifier.padding(start = titleIndent),
                 style = MiuixTheme.textStyles.body2,
                 color = if (dimmed) MiuixTheme.colorScheme.onSurfaceVariantSummary else LocalContentColor.current,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,

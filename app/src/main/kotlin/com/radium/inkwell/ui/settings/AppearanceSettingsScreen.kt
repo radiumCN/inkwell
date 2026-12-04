@@ -23,14 +23,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.ui.bookshelf.BookshelfLayout
 import com.radium.inkwell.ui.bookshelf.ShelfColumns
-import com.radium.inkwell.ui.components.SegmentedChoice
-import com.radium.inkwell.ui.components.SettingBlock
 import com.radium.inkwell.ui.components.expandEnter
 import com.radium.inkwell.ui.components.expandExit
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.ui.text.font.FontWeight
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.radium.inkwell.ui.components.AppSnackbarHost
 import com.radium.inkwell.ui.components.AppTopBar
 import com.radium.inkwell.ui.components.CollectMessages
@@ -97,8 +92,6 @@ fun AppearanceSettingsScreen(
                 .verticalScroll(rememberScrollState(), overscrollEffect = null)
                 .padding(top = padding.calculateTopPadding() + Dimens.gapS, bottom = padding.calculateBottomPadding()),
         ) {
-            // 按「改的是哪儿」分两组：整个 App 的样子 / 书架这一页。「发现」入口长在书架顶栏上，
-            // 从前却单独一组挂在最后，跟同样管书架的「书架显示」隔开了
             SectionHeader("应用")
             SettingGroup {
                 SettingRow(
@@ -118,6 +111,18 @@ fun AppearanceSettingsScreen(
                     checked = confirmExit,
                     onCheckedChange = { on -> scope.launch { appPrefs.setConfirmExit(on) } },
                     position = SettingGroupPosition.Last,
+                    compact = true,
+                )
+            }
+            SectionHeader("搜索")
+            SettingGroup {
+                SwitchRow(
+                    title = "显示「发现」入口",
+                    subtitle = "有可用的发现来源时，在搜索页显示",
+                    checked = exploreEnabled,
+                    onCheckedChange = { on -> scope.launch { appPrefs.setExploreEnabled(on) } },
+                    position = SettingGroupPosition.Alone,
+                    compact = true,
                 )
             }
             SectionHeader("书架")
@@ -148,17 +153,15 @@ fun AppearanceSettingsScreen(
                     enter = expandEnter(),
                     exit = expandExit(),
                 ) {
-                    BookshelfColumnsBlock(
-                        columns = bookshelfColumns,
-                        onSelect = { picked -> scope.launch { appPrefs.setBookshelfColumns(picked) } },
+                    SpinnerSettingRow(
+                        title = "每行本数",
+                        subtitle = "书架上双指捏合可调整，平板和横屏会多排几本",
+                        options = ShelfColumns.OPTIONS.map { PickerOption(id = it.toString(), label = "$it 本") },
+                        selectedId = bookshelfColumns.toString(),
+                        onSelect = { picked -> scope.launch { appPrefs.setBookshelfColumns(picked.id.toInt()) } },
+                        position = SettingGroupPosition.Middle,
                     )
                 }
-                SwitchRow(
-                    title = "显示「发现」入口",
-                    checked = exploreEnabled,
-                    onCheckedChange = { on -> scope.launch { appPrefs.setExploreEnabled(on) } },
-                    position = SettingGroupPosition.Middle,
-                )
                 // 开着也要有开着的订阅源才出现：说明里写清楚，不然开了开关书架上没有，像是坏了
                 SwitchRow(
                     title = "显示「订阅」入口",
@@ -166,6 +169,7 @@ fun AppearanceSettingsScreen(
                     checked = rssEntryEnabled,
                     onCheckedChange = { on -> scope.launch { appPrefs.setRssEntryEnabled(on) } },
                     position = SettingGroupPosition.Middle,
+                    compact = true,
                 )
                 // 关掉只是书架上不再出那张提示卡；「设置 → 同步与存储 → 整理重复的书」照样能进去
                 SwitchRow(
@@ -174,6 +178,7 @@ fun AppearanceSettingsScreen(
                     checked = duplicateHint,
                     onCheckedChange = { on -> scope.launch { appPrefs.setDuplicateHintEnabled(on) } },
                     position = SettingGroupPosition.Last,
+                    compact = true,
                 )
             }
             Spacer(Modifier.height(Dimens.gapXL))
@@ -193,36 +198,6 @@ fun AppearanceSettingsScreen(
                 }
             },
             onDismiss = { showIconPicker = false },
-        )
-    }
-}
-
-/**
- * 「每行本数」：标题 + 说明 + 3 本 / 4 本 / 5 本的分段。只有三档、固定不变，正是 [SegmentedChoice] 的用法，
- * 点一下就换，不用再弹列表。
- *
- * 标题和说明照 Miuix 设置行（BasicComponent）的字号写，上下 16dp 也同那些行 —— 夹在一串设置行中间，
- * 这一块的标题要和上下几行的标题看着是一排的。说明里点出书架上能捏合：手势没人告诉就没人知道。
- */
-@Composable
-private fun BookshelfColumnsBlock(columns: Int, onSelect: (Int) -> Unit) {
-    SettingBlock(Modifier.padding(vertical = Dimens.gapXS)) {
-        Column {
-            Text(
-                "每行本数",
-                style = MiuixTheme.textStyles.headline1,
-                fontWeight = FontWeight.Medium,
-            )
-            Text(
-                "书架上双指捏合也能换；平板、横屏会多排几本",
-                style = MiuixTheme.textStyles.body2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-        }
-        SegmentedChoice(
-            options = ShelfColumns.OPTIONS.map { "$it 本" },
-            selectedIndex = ShelfColumns.OPTIONS.indexOf(columns),
-            onSelect = { onSelect(ShelfColumns.OPTIONS[it]) },
         )
     }
 }

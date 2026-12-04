@@ -1,6 +1,7 @@
 package com.radium.inkwell.ui.detail
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Arrangement
@@ -94,6 +95,9 @@ fun BookDetailScreen(
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::recoverLocalFile)
     }
+    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        uri?.let(viewModel::selectLocalCover)
+    }
     val snackbar = remember { SnackbarHostState() }
     CollectMessages(viewModel.messages, snackbar)
     // 点目录：进度写完才进阅读器（见 BookDetailViewModel.openChapter）
@@ -145,6 +149,7 @@ fun BookDetailScreen(
                 onSearch = viewModel::searchCovers,
                 onStop = viewModel::stopCoverSearch,
                 onSelect = viewModel::selectCover,
+                onPickLocal = { coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 onSave = viewModel::saveCover,
                 onDismiss = viewModel::closeCoverEditor,
             )

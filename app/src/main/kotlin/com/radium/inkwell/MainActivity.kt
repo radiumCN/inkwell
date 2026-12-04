@@ -21,6 +21,7 @@ import androidx.core.os.BundleCompat
 import androidx.core.view.WindowCompat
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.ui.nav.InkwellNavDisplay
+import com.radium.inkwell.ui.reader.ReaderSpeechService
 import com.radium.inkwell.ui.reader.ReaderWindowBrightness
 import com.radium.inkwell.ui.stats.ReadingWidgetProvider
 import com.radium.inkwell.ui.theme.InkwellTheme
@@ -28,6 +29,8 @@ import com.radium.inkwell.ui.theme.rememberResolvedScheme
 import com.radium.inkwell.ui.theme.ThemeConfig
 import com.radium.inkwell.update.UpdateNotifier
 import com.radium.inkwell.util.KeyEventBus
+import com.radium.inkwell.util.PendingSourceLinks
+import com.radium.inkwell.util.sourceUrlFromDeepLink
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
@@ -43,15 +46,23 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     private val appPrefs: AppPrefs by inject()
     private val updateNotifier: UpdateNotifier by inject()
     private var externalBooks by mutableStateOf<List<Intent>>(emptyList())
+    private val externalSources = PendingSourceLinks()
     private var openReadingStats by mutableStateOf(false)
+    private var openPlayingBook by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         openReadingStats = savedInstanceState?.getBoolean(OPEN_STATS) ?: (intent.action == ReadingWidgetProvider.OPEN_READING_STATS)
+        openPlayingBook = savedInstanceState?.getBoolean(ReaderSpeechService.OPEN_PLAYING_BOOK)
+            ?: (intent.action == ReaderSpeechService.OPEN_PLAYING_BOOK)
         if (savedInstanceState == null) {
             receiveExternalBook(intent)
+            receiveExternalSource(intent)
         } else {
+            val savedUrls = savedInstanceState.getStringArrayList(EXTERNAL_SOURCE_URLS)
+                ?: listOfNotNull(savedInstanceState.getString(EXTERNAL_SOURCE_URL))
+            savedUrls.forEach(externalSources::add)
             externalBooks = BundleCompat.getParcelableArrayList(savedInstanceState, EXTERNAL_BOOKS, Intent::class.java)
                 .orEmpty()
         }
@@ -89,8 +100,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 InkwellNavDisplay(
                     externalBook = externalBooks.firstOrNull(),
                     onExternalBookHandled = { request -> externalBooks = externalBooks.filterNot { it === request } },
+                    externalSourceUrl = externalSources.first,
+                    onExternalSourceHandled = externalSources::handled,
                     openReadingStats = openReadingStats,
                     onReadingStatsOpened = { openReadingStats = false },
+                    openPlayingBook = openPlayingBook,
+                    onPlayingBookOpened = { openPlayingBook = false },
                 )
             }
         }
@@ -99,13 +114,17 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         receiveExternalBook(intent)
+        receiveExternalSource(intent)
         if (intent.action == ReadingWidgetProvider.OPEN_READING_STATS) openReadingStats = true
+        if (intent.action == ReaderSpeechService.OPEN_PLAYING_BOOK) openPlayingBook = true
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putParcelableArrayList(EXTERNAL_BOOKS, ArrayList(externalBooks))
+        outState.putStringArrayList(EXTERNAL_SOURCE_URLS, externalSources.snapshot())
         outState.putBoolean(OPEN_STATS, openReadingStats)
+        outState.putBoolean(ReaderSpeechService.OPEN_PLAYING_BOOK, openPlayingBook)
     }
 
     private fun receiveExternalBook(intent: Intent) {
@@ -113,6 +132,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         if (intent.action != Intent.ACTION_VIEW || uri.scheme != "content") return
         if (externalBooks.any { it.data == uri }) return
         externalBooks = externalBooks + Intent(Intent.ACTION_VIEW).setDataAndType(uri, intent.type)
+    }
+
+    private fun receiveExternalSource(intent: Intent) {
+        if (intent.action != Intent.ACTION_VIEW) return
+        intent.data?.let(::sourceUrlFromDeepLink)?.let(externalSources::add)
     }
 
     /** 首帧是否已按读到的主题组合过；见 [holdFirstFrameUntilThemed] */
@@ -143,6 +167,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         const val THEME_WAIT_MS = 300L
         const val EXTERNAL_BOOKS = "external_book_requests"
         const val OPEN_STATS = "open_reading_stats"
+        const val EXTERNAL_SOURCE_URL = "external_source_url"
+        const val EXTERNAL_SOURCE_URLS = "external_source_urls"
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

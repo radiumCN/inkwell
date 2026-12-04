@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.reader
 
+import com.radium.inkwell.core.util.VolumeChapterTitle
 import com.radium.inkwell.data.prefs.BookTocRule
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -58,4 +59,39 @@ class TocDisplayTest {
     }
 
     private fun tocOf(vararg titles: String) = titles.mapIndexed { index, title -> TocItem(index, title) }
+
+    @Test fun `simplified titles drive search and preview while navigation retains the original entry`() {
+        val chapter = TocItem(4, "第一卷 風雲 第三章 燈臺", cached = true, anchor = "燈臺", depth = 1, key = 16)
+        val toc = listOf(chapter)
+        val titles = listOf("第一卷 风云 第三章 灯台")
+        val plain = displayToc(toc, emptyList(), BookTocRule.ORIGINAL, query = "灯台", titles = titles).single()
+        assertEquals(titles.single(), plain.title)
+        assertSame(chapter, plain.item)
+        assertEquals(chapter.title, displayToc(toc, emptyList(), BookTocRule.ORIGINAL).single().title)
+        val volumes = tocVolumes(titles)
+        val grouped = displayToc(toc, volumes, BookTocRule.GROUP_VOLUMES, query = "风云", titles = titles)
+        assertEquals("第一卷 风云", grouped.single().volumeHeading)
+        assertEquals("第三章 灯台", grouped.single().title)
+        assertEquals(grouped, previewToc(toc, volumes, BookTocRule.GROUP_VOLUMES, chapter.key, titles))
+    }
+
+    @Test fun `search matches the literal and simplified query against visible chapter titles`() {
+        val toc = tocOf("第一章 著作", "第二章 看著", "第三章 尾聲")
+        val titles = listOf("第一章 著作", "第二章 看着", "第三章 尾声")
+        val matches = displayToc(
+            toc, emptyList(), BookTocRule.ORIGINAL, query = "著", titles = titles, simplifiedQuery = "着",
+        )
+        assertEquals(titles.take(2), matches.map { it.title })
+    }
+
+    @Test fun `traditional and simplified volume titles split at the same chapter ordinal`() {
+        val original = "第一卷 風雨 第一節 起點"
+        val simplified = "第一卷 风雨 第一节 起点"
+        val toc = tocOf(original)
+        for ((fullTitle, shortTitle) in listOf(original to "第一節 起點", simplified to "第一节 起点")) {
+            val titles = listOf(fullTitle)
+            assertEquals(shortTitle, VolumeChapterTitle.parse(fullTitle)?.chapter)
+            assertEquals(shortTitle, displayToc(toc, tocVolumes(titles), BookTocRule.HIDE_VOLUME, titles = titles).single().title)
+        }
+    }
 }

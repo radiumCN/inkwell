@@ -1,7 +1,10 @@
 package com.radium.inkwell.ui.reader
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -181,6 +185,7 @@ private fun PaperColorDialog(
 
 @Composable
 private fun PaperQuickColors(choices: List<List<Pair<String, Long>>>, color: Long?, onPick: (Long) -> Unit) {
+    val indication = LocalIndication.current
     Column(
         Modifier.fillMaxWidth().selectableGroup(),
         verticalArrangement = Arrangement.spacedBy(Dimens.gapS),
@@ -190,9 +195,12 @@ private fun PaperQuickColors(choices: List<List<Pair<String, Long>>>, color: Lon
                 for ((name, argb) in row) {
                     val fill = Color(argb)
                     val selected = color == argb
+                    val pressSource = remember { MutableInteractionSource() }
                     Column(
                         Modifier.weight(1f).selectable(
                             selected = selected,
+                            interactionSource = pressSource,
+                            indication = null,
                             role = Role.RadioButton,
                             onClick = { onPick(argb) },
                         ),
@@ -201,7 +209,9 @@ private fun PaperQuickColors(choices: List<List<Pair<String, Long>>>, color: Lon
                     ) {
                         Box(
                             Modifier.size(Dimens.swatch)
+                                .clip(CircleShape)
                                 .background(fill, CircleShape)
+                                .indication(pressSource, indication)
                                 .border(
                                     if (selected) Dimens.strokeThick else Dimens.strokeThin,
                                     if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.dividerLine,

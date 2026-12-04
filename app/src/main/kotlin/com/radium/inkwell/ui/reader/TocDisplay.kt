@@ -26,14 +26,19 @@ internal fun displayToc(
     rule: BookTocRule,
     reversed: Boolean = false,
     query: String = "",
+    titles: List<String>? = null,
+    simplifiedQuery: String = query,
 ): List<TocDisplayRow> = buildList {
     val indices = if (reversed) toc.indices.reversed() else toc.indices
     var previousVolume: Int? = null
     for (index in indices) {
         val item = toc[index]
+        val fullTitle = titles?.get(index) ?: item.title
         val volume = if (rule == BookTocRule.ORIGINAL) null else volumes.getOrNull(index)
-        val title = volume?.title?.chapter ?: item.title
-        if (query.isNotEmpty() && !item.title.contains(query, ignoreCase = true) && !title.contains(query, ignoreCase = true)) continue
+        val title = volume?.title?.chapter ?: fullTitle
+        if (query.isNotEmpty() && !fullTitle.contains(query, ignoreCase = true) &&
+            (simplifiedQuery.isEmpty() || !fullTitle.contains(simplifiedQuery, ignoreCase = true))
+        ) continue
 
         val heading = volume?.title?.volume.takeIf {
             rule == BookTocRule.GROUP_VOLUMES && volume?.firstChapter != previousVolume
@@ -48,6 +53,7 @@ internal fun previewToc(
     volumes: List<TocVolume?>,
     rule: BookTocRule,
     currentKey: Int?,
+    titles: List<String>? = null,
 ): List<TocDisplayRow> {
     val current = toc.indexOfFirst { it.key == currentKey }.coerceAtLeast(0)
     val match = if (rule == BookTocRule.ORIGINAL) -1 else {
@@ -57,5 +63,5 @@ internal fun previewToc(
     val from = if (match >= 0) match else current.coerceAtMost((toc.size - 2).coerceAtLeast(0))
     val to = (from + 2).coerceAtMost(toc.size)
     val sampleVolumes = if (volumes.isEmpty()) emptyList() else volumes.subList(from, to)
-    return displayToc(toc.subList(from, to), sampleVolumes, rule)
+    return displayToc(toc.subList(from, to), sampleVolumes, rule, titles = titles?.subList(from, to))
 }

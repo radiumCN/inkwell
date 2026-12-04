@@ -29,6 +29,9 @@ interface ChapterDao {
     @Query("SELECT * FROM chapter WHERE bookId = :bookId AND `index` = :index")
     suspend fun get(bookId: String, index: Int): ChapterEntity?
 
+    @Query("SELECT * FROM chapter WHERE bookId = :bookId AND url = :url ORDER BY `index`")
+    suspend fun getByUrl(bookId: String, url: String): List<ChapterEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(chapters: List<ChapterEntity>)
 

@@ -19,7 +19,7 @@ import kotlin.test.assertTrue
 
 /** v1 夹具取自 be399b89 的三个实体，再核对 Room 导出的最新结构。 */
 class MigrationChainTest {
-    private val currentVersion = 26
+    private val currentVersion = 27
     private fun SQLiteConnection.seedV1() {
         execSQL("""CREATE TABLE book (
             id TEXT NOT NULL PRIMARY KEY, type INTEGER NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL,
@@ -43,7 +43,7 @@ class MigrationChainTest {
         execSQL("INSERT INTO book_source VALUES ('legacy', '旧格式来源', 1, 0, '{}', 100)")
     }
 
-    @Test fun `v1 through current schema keeps book chapter progress and subscription data`() = runBlocking {
+    @Test fun `v1 through current schema keeps reading data subscriptions and replacement rules`() = runBlocking {
         BundledSQLiteDriver().open(":memory:").use { db ->
             db.seedV1()
             val chain = InkwellDb.ALL_MIGRATIONS
@@ -61,6 +61,12 @@ class MigrationChainTest {
                 migration.migrate(db)
                 if (migration.endVersion == 9) {
                     db.execSQL("INSERT INTO rss_source (id, name, json, groupName, icon, sortOrder) VALUES ('rss', '订阅', '{}', '技术', 'icon.png', 7)")
+                }
+                if (migration.endVersion == 26) {
+                    db.execSQL("""
+                        INSERT INTO replace_rule (id, name, pattern, replacement, isRegex, scope, bookId, enabled, sortOrder, updatedAt, deleted)
+                        VALUES ('rule', '旧规则', '著', '', 0, '', 'local', 1, 0, 100, 0)
+                    """.trimIndent())
                 }
             }
             db.prepare("SELECT localPath, readChapterIndex, readCharOffset, readAt, inShelf, removedFromShelf, " +
@@ -100,6 +106,11 @@ class MigrationChainTest {
                 assertTrue(it.step())
                 assertEquals("藏书", it.getText(0))
                 assertEquals(listOf(8L, 500L, 2L, 0L, 0L), (1..5).map(it::getLong))
+            }
+            db.prepare("SELECT pattern, matchSimplified FROM replace_rule WHERE id = 'rule'").use {
+                assertTrue(it.step())
+                assertEquals("著", it.getText(0))
+                assertEquals(0L, it.getLong(1))
             }
             db.validateCurrentSchema()
         }

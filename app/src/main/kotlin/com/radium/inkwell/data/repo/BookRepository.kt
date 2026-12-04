@@ -1,8 +1,10 @@
 package com.radium.inkwell.data.repo
 
+import android.content.ContentResolver
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.room3.withReadTransaction
 import androidx.room3.withWriteTransaction
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
@@ -18,8 +20,10 @@ import com.radium.inkwell.data.db.dao.BookSourceHitDao
 import com.radium.inkwell.data.db.dao.ChapterDao
 import com.radium.inkwell.data.db.dao.ReplaceRuleDao
 import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.data.db.entity.hasSameReadingSource
 import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.db.entity.ChapterEntity
+import com.radium.inkwell.data.db.entity.closestWithSameUrl
 import com.radium.inkwell.ui.bookshelf.DuplicateMerge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -66,10 +70,23 @@ class BookRepository(
     /** 单本书的实时流。详情页追更后封面/章数/简介会变，订阅它 UI 才跟得上。 */
     fun observeBook(id: String): Flow<BookEntity?> = bookDao.observeById(id)
 
-    suspend fun saveSourceCover(bookId: String, coverUrl: String) = withContext(Dispatchers.IO) {
+    suspend fun saveSourceCover(bookId: String, coverUrl: String) {
         val url = coverHttpUrl(coverUrl) ?: error("封面地址无效")
+        saveCustomCover(bookId, url)
+    }
+
+    suspend fun saveLocalCover(bookId: String, uri: Uri) {
+        require(uri.scheme == ContentResolver.SCHEME_CONTENT) { "本地图片地址无效" }
+        saveCustomCover(bookId, uri)
+    }
+
+    suspend fun localCoverDisplayName(uri: Uri): String? = withContext(Dispatchers.IO) {
+        runCatching { queryDisplayName(uri) }.getOrNull()?.takeIf(String::isNotBlank)
+    }
+
+    private suspend fun saveCustomCover(bookId: String, model: Any) = withContext(Dispatchers.IO) {
         val request = ImageRequest.Builder(context)
-            .data(url)
+            .data(model)
             .size(1024)
             .allowHardware(false)
             .build()
@@ -611,6 +628,33 @@ class BookRepository(
 
     suspend fun saveProgress(id: String, chapterIndex: Int, charOffset: Int) {
         bookDao.updateProgress(id, chapterIndex, charOffset, System.currentTimeMillis())
+    }
+
+    internal suspend fun readSpeechToc(book: BookEntity): List<ChapterEntity>? = db.withReadTransaction {
+        val latest = bookDao.getById(book.id) ?: return@withReadTransaction null
+        if (latest.deleted || !book.hasSameReadingSource(latest)) return@withReadTransaction null
+        chapterDao.getByBook(book.id)
+    }
+
+    /** 朗读时书架也可以换源或追更；后台写入用加载正文时的目录项对齐当前目录。 */
+    internal suspend fun saveSpeechProgress(
+        book: BookEntity, chapterIndex: Int, charOffset: Int, sourceChapter: ChapterEntity?,
+    ) {
+        db.withWriteTransaction {
+            val latest = bookDao.getById(book.id) ?: return@withWriteTransaction
+            if (latest.deleted || !book.hasSameReadingSource(latest)) return@withWriteTransaction
+            val currentIndex = if (book.type == BookType.NET) {
+                val url = sourceChapter?.url ?: return@withWriteTransaction
+                val current = chapterDao.get(book.id, chapterIndex)
+                if (current?.url == url && current.title == sourceChapter.title && current.variable == sourceChapter.variable) {
+                    chapterIndex
+                } else {
+                    sourceChapter.closestWithSameUrl(chapterDao.getByUrl(book.id, url), chapterIndex)?.index
+                        ?: return@withWriteTransaction
+                }
+            } else chapterIndex
+            bookDao.updateProgress(book.id, currentIndex, charOffset, System.currentTimeMillis())
+        }
     }
 
     suspend fun volumesOf(book: BookEntity): List<LocalSeriesVolume> = withContext(Dispatchers.IO) {

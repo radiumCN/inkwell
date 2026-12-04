@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -96,6 +94,7 @@ fun SourceDetailScreen(
     val detailScroll = rememberScrollState()
     val scroll = if (repair == null) detailScroll else rememberScrollState()
     AppScaffold(
+        avoidIme = true,
         modifier = Modifier.topBarScroll(topBarScroll),
         containerColor = pageColor,
         topBar = {
@@ -128,10 +127,6 @@ fun SourceDetailScreen(
                 .fillMaxSize()
                 // 只让开两侧：顶栏高度垫在滚动内容开头（内容滚到毛玻璃顶栏下面），导航栏高度垫在末尾（见 AppScaffold）
                 .padding(padding.horizontalOnly())
-                // padding 里已含导航栏高度：先把这份 inset 标成已消费，下面的 imePadding 才不会把导航栏那截再算一遍（键盘上方多一道空隙）
-                .consumeWindowInsets(padding)
-                // 顶上有测试关键词输入框：edge-to-edge 下键盘弹起会盖住下面的测试报告与规则
-                .imePadding()
                 .pageScroll()
                 .verticalScroll(scroll, overscrollEffect = null)
                 .padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()),

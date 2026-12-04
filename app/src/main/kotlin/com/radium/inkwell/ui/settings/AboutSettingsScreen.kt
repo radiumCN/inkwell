@@ -1,6 +1,11 @@
 package com.radium.inkwell.ui.settings
 
 import com.radium.inkwell.ui.components.horizontalOnly
+import com.radium.inkwell.ui.components.SwitchRow
+import com.radium.inkwell.ui.polls.ReaderPollViewModel
+import com.radium.inkwell.ui.polls.ReaderPollHost
+import org.koin.compose.viewmodel.koinViewModel
+import com.radium.inkwell.ui.polls.recordPollExposure
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.SectionHeader
 import android.os.SystemClock
@@ -12,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +33,7 @@ import com.radium.inkwell.ui.components.AppSnackbarHost
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.MessageBus
 import com.radium.inkwell.ui.components.NO_BROWSER_MESSAGE
+import com.radium.inkwell.ui.components.rememberDeferredBarBlur
 import com.radium.inkwell.ui.components.rememberExternalLinkOpener
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.SettingGroup
@@ -49,13 +56,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import com.radium.inkwell.ui.components.AppToolbar
@@ -67,6 +78,7 @@ import com.radium.inkwell.util.AppIconManager
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.round
 
 /** 网页版 / 官网，与 README 里的 book.skylark.run 同一处 */
 private const val SITE_URL = "https://book.skylark.run"
@@ -103,6 +115,9 @@ fun AboutSettingsScreen(
     val links = rememberExternalLinkOpener { messages.emit(NO_BROWSER_MESSAGE) }
     val snackbar = remember { SnackbarHostState() }
     CollectMessages(messages, snackbar)
+    val polls: ReaderPollViewModel = koinViewModel()
+    val invite by polls.invitation.collectAsStateWithLifecycle()
+    ReaderPollHost(polls, true, snackbar)
     var versionTaps by remember { mutableIntStateOf(0) }
     var lastTapAt by remember { mutableLongStateOf(0L) }
     val currentVersion = remember {
@@ -139,6 +154,7 @@ fun AboutSettingsScreen(
     val scroll = rememberScrollState()
     var heroHeight by remember { mutableIntStateOf(0) }
     var barHeight by remember { mutableIntStateOf(0) }
+    var overscrollOffset by remember { mutableFloatStateOf(0f) }
     // 头部滚上去了多少：0 = 停在顶部，1 = 头部底边到了栏底边（整个头部都在栏下面了）
     val collapse by remember {
         derivedStateOf {
@@ -148,7 +164,7 @@ fun AboutSettingsScreen(
     }
     AppScaffold(
         containerColor = pageColor,
-        blurBars = false,
+        blurBars = rememberDeferredBarBlur(),
         topBar = {
             AppToolbar(
                 modifier = Modifier.onSizeChanged { barHeight = it.height },
@@ -161,70 +177,96 @@ fun AboutSettingsScreen(
         },
         snackbarHost = { AppSnackbarHost(snackbar) },
     ) { padding ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                // 栏的高度垫在头部**里面**（彩色底一直铺到状态栏），导航栏的高度垫在滚动内容末尾（见 AppScaffold）
-                .padding(padding.horizontalOnly())
-                .pageScroll()
-                .verticalScroll(scroll, overscrollEffect = null)
-                .padding(bottom = padding.calculateBottomPadding()),
-        ) {
-            AboutHero(
-                version = currentVersion,
-                topInset = padding.calculateTopPadding(),
-                pageColor = pageColor,
-                onVersionTap = onVersionTap,
-                modifier = Modifier.onSizeChanged { heroHeight = it.height },
-            )
-            SectionHeader("支持")
-            SettingGroup {
-                SettingRow(
-                    title = "意见反馈",
-                    onClick = onOpenFeedback,
-                    position = SettingGroupPosition.First,
+        Box(Modifier.fillMaxSize().padding(padding.horizontalOnly()).clipToBounds()) {
+            if (heroHeight > 0) {
+                AboutHeroBackground(
+                    pageColor = pageColor,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .wrapContentHeight(Alignment.Top, unbounded = true)
+                        .height(with(LocalDensity.current) { heroHeight.toDp() })
+                        .graphicsLayer {
+                            // 下拉时从屏幕顶部拉长背景，底边随头部移动。常规滚动时背景跟随头部上移。
+                            val offset = round(overscrollOffset)
+                            transformOrigin = TransformOrigin(0.5f, 0f)
+                            translationY = offset.coerceAtMost(0f) - scroll.value
+                            scaleY = 1f + offset.coerceAtLeast(0f) / size.height
+                        },
                 )
-                SettingRow(
-                    title = "用户协议与免责声明",
-                    onClick = onOpenDisclaimer,
-                    position = if (developerMode) SettingGroupPosition.Middle else SettingGroupPosition.Last,
+            }
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .pageScroll { overscrollOffset = it }
+                    .verticalScroll(scroll, overscrollEffect = null)
+                    .padding(bottom = padding.calculateBottomPadding()),
+            ) {
+                AboutHero(
+                    version = currentVersion,
+                    topInset = padding.calculateTopPadding(),
+                    onVersionTap = onVersionTap,
+                    modifier = Modifier.onSizeChanged { heroHeight = it.height },
                 )
-                if (developerMode) {
+                SectionHeader("支持")
+                SettingGroup {
                     SettingRow(
-                        title = "开发者选项",
-                        onClick = onOpenDeveloper,
+                        title = "意见反馈",
+                        onClick = onOpenFeedback,
+                        position = SettingGroupPosition.First,
+                    )
+                    SettingRow(
+                        title = "用户协议与免责声明",
+                        onClick = onOpenDisclaimer,
+                        position = if (developerMode) SettingGroupPosition.Middle else SettingGroupPosition.Last,
+                    )
+                    if (developerMode) {
+                        SettingRow(
+                            title = "开发者选项",
+                            onClick = onOpenDeveloper,
+                            position = SettingGroupPosition.Last,
+                        )
+                    }
+                }
+                SectionHeader("读者投票")
+                SettingGroup {
+                    val current = invite.poll
+                    SwitchRow("接收读者投票邀请", checked = invite.enabled, onCheckedChange = polls::enable,
+                        position = if (current == null) SettingGroupPosition.Alone else SettingGroupPosition.First)
+                    if (current != null) {
+                        Box(Modifier.recordPollExposure(polls, current.id)) {
+                            SettingRow("参与本期读者投票", onClick = { polls.open(current.id) }, position = SettingGroupPosition.Last)
+                        }
+                    }
+                }
+                SectionHeader("应用信息")
+                SettingGroup {
+                    // 行尾带 ›，点开就是这一版改了什么（从前点了只在数「再点 N 次进入开发者模式」）
+                    SettingRow(
+                        title = "版本",
+                        value = "v$currentVersion",
+                        onClick = { showNotes = true },
+                        position = SettingGroupPosition.First,
+                    )
+                    SettingRow(
+                        title = "开源许可",
+                        value = "MIT License",
+                        position = SettingGroupPosition.Middle,
+                    )
+                    SettingRow(
+                        title = "官网（web）",
+                        value = SITE_URL,
+                        onClick = { links.open(SITE_URL) },
+                        position = SettingGroupPosition.Middle,
+                    )
+                    SettingRow(
+                        title = "开源地址",
+                        value = UpdateChecker.REPO_URL,
+                        onClick = { links.open(UpdateChecker.REPO_URL) },
                         position = SettingGroupPosition.Last,
                     )
                 }
+                Spacer(Modifier.height(Dimens.gapXL))
             }
-            SectionHeader("应用信息")
-            SettingGroup {
-                // 行尾带 ›，点开就是这一版改了什么（从前点了只在数「再点 N 次进入开发者模式」）
-                SettingRow(
-                    title = "版本",
-                    value = "v$currentVersion",
-                    onClick = { showNotes = true },
-                    position = SettingGroupPosition.First,
-                )
-                SettingRow(
-                    title = "开源许可",
-                    value = "MIT License",
-                    position = SettingGroupPosition.Middle,
-                )
-                SettingRow(
-                    title = "官网（web）",
-                    value = SITE_URL,
-                    onClick = { links.open(SITE_URL) },
-                    position = SettingGroupPosition.Middle,
-                )
-                SettingRow(
-                    title = "开源地址",
-                    value = UpdateChecker.REPO_URL,
-                    onClick = { links.open(UpdateChecker.REPO_URL) },
-                    position = SettingGroupPosition.Last,
-                )
-            }
-            Spacer(Modifier.height(Dimens.gapXL))
         }
     }
 
@@ -257,6 +299,18 @@ fun AboutSettingsScreen(
 /** 读随包说明的结果；[notes] 为 null = 这个包没带（本地编的） */
 private class NotesLoad(val notes: BundledReleaseNotes?)
 
+@Composable
+private fun AboutHeroBackground(pageColor: Color, modifier: Modifier = Modifier) {
+    Box(modifier) {
+        FlowBackground(baseColor = pageColor, modifier = Modifier.matchParentSize())
+        Box(
+            Modifier
+                .matchParentSize()
+                .background(Brush.verticalGradient(0.55f to pageColor.copy(alpha = 0f), 1f to pageColor)),
+        )
+    }
+}
+
 /**
  * 关于页头部：HyperOS 流动彩色底（[FlowBackground]）上放当前桌面图标、应用名、版本，底边化进页面底色。
  *
@@ -266,63 +320,50 @@ private class NotesLoad(val notes: BundledReleaseNotes?)
 private fun AboutHero(
     version: String,
     topInset: Dp,
-    pageColor: Color,
     /** 连点版本号进开发者模式（见 [DEV_TAPS]） */
     onVersionTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val icon = remember(context) { AppIconManager.current(context) }
-    Box(modifier.fillMaxWidth()) {
-        FlowBackground(
-            baseColor = pageColor,
-            modifier = Modifier.matchParentSize(),
+    Column(
+        modifier
+            .fillMaxWidth()
+            // 下边距比从前少一截：版本号那行撑到了触控下限 48dp，多出来的高度从这里还回去
+            .padding(top = topInset + Dimens.gapXXL, bottom = Dimens.gapXXL + Dimens.gapS),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        AppIconImage(
+            icon = icon,
+            size = Dimens.aboutHeroIcon,
+            modifier = Modifier.squircleClip(AppShapes.radiusExtraLarge),
         )
-        // 下半截化进页面底色：下面的分组卡坐在页面底上，不是坐在彩色底上
+        Text(
+            "Inkwell",
+            style = MiuixTheme.textStyles.title1,
+            fontWeight = FontWeight.Bold,
+            color = MiuixTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(top = Dimens.gapM),
+        )
+        // 连点进开发者模式的地方。不给按压反馈：这是个彩蛋，点一下就闪一块灰反倒像坏了；
+        // 可点区撑到触控下限，读屏照样念得到、点得到
         Box(
             Modifier
-                .matchParentSize()
-                .background(Brush.verticalGradient(0.55f to pageColor.copy(alpha = 0f), 1f to pageColor)),
-        )
-        Column(
-            Modifier
-                .fillMaxWidth()
-                // 下边距比从前少一截：版本号那行撑到了触控下限 48dp，多出来的高度从这里还回去
-                .padding(top = topInset + Dimens.gapXXL, bottom = Dimens.gapXXL + Dimens.gapS),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            AppIconImage(
-                icon = icon,
-                size = Dimens.aboutHeroIcon,
-                modifier = Modifier.squircleClip(AppShapes.radiusExtraLarge),
-            )
-            Text(
-                "Inkwell",
-                style = MiuixTheme.textStyles.title1,
-                fontWeight = FontWeight.Bold,
-                color = MiuixTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(top = Dimens.gapM),
-            )
-            // 连点进开发者模式的地方。不给按压反馈：这是个彩蛋，点一下就闪一块灰反倒像坏了；
-            // 可点区撑到触控下限，读屏照样念得到、点得到
-            Box(
-                Modifier
-                    .heightIn(min = Dimens.touchTarget)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        role = Role.Button,
-                        onClick = onVersionTap,
-                    )
-                    .padding(horizontal = Dimens.gapM),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    "v$version",
-                    style = MiuixTheme.textStyles.body2,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                .heightIn(min = Dimens.touchTarget)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onVersionTap,
                 )
-            }
+                .padding(horizontal = Dimens.gapM),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "v$version",
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
         }
     }
 }

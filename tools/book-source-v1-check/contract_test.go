@@ -42,7 +42,7 @@ func TestSourceContract(t *testing.T) {
 		})
 	}
 
-	for _, name := range []string{"html", "catalog"} {
+	for _, name := range []string{"html", "catalog", "ai-generated"} {
 		t.Run(name, func(t *testing.T) {
 			var fixture struct {
 				Source map[string]any
@@ -78,7 +78,7 @@ func TestSourceContract(t *testing.T) {
 						t.Fatal("replay case needs input, exchanges and expected output")
 					}
 					switch example.Operation {
-					case "search", "toc", "content":
+					case "search", "discover", "toc", "content":
 					default:
 						t.Fatalf("unexpected replay operation %q", example.Operation)
 					}

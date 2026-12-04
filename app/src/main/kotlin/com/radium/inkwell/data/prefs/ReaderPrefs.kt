@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -76,6 +77,7 @@ private fun decodeBookLayout(raw: String): BookLayout? = runCatching { Json.deco
 internal enum class BookTocRule { ORIGINAL, GROUP_VOLUMES, HIDE_VOLUME }
 
 private fun bookTocRuleKey(bookId: String) = stringPreferencesKey("book_toc_rule_$bookId")
+private fun bookSimplifiedChineseKey(bookId: String) = booleanPreferencesKey("book_simplified_chinese_$bookId")
 
 /**
  * @param fontAvailable 这个字体在本机能不能用（见 ReaderFontStore.isAvailable）。只在导入备份时用：
@@ -267,6 +269,16 @@ class ReaderPrefs internal constructor(
     }
 
     internal fun bookLayout(bookId: String) = store.data.map { readBookLayout(it, bookId) }
+
+    internal fun bookSimplifiedChinese(bookId: String) =
+        store.data.map { it[bookSimplifiedChineseKey(bookId)] == true }.distinctUntilChanged()
+
+    internal suspend fun setBookSimplifiedChinese(bookId: String, enabled: Boolean) {
+        val key = bookSimplifiedChineseKey(bookId)
+        store.edit { prefs ->
+            if (enabled) prefs[key] = true else prefs.remove(key)
+        }
+    }
 
     /** 单书的目录显示规则只保存在本机，目录刷新和换源共用同一个书 id。 */
     internal suspend fun bookTocRule(bookId: String): BookTocRule {

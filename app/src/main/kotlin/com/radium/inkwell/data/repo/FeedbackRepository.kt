@@ -95,6 +95,15 @@ enum class FeedbackLogUploadResult {
     UNCONFIRMED,
 }
 
+sealed interface FeedbackReplyResult {
+    data class Sent(val comment: FeedbackComment) : FeedbackReplyResult
+    data object Forbidden : FeedbackReplyResult
+    data object InvalidAttachment : FeedbackReplyResult
+    data object AttachmentTooLarge : FeedbackReplyResult
+    data object RateLimited : FeedbackReplyResult
+    data object Unconfirmed : FeedbackReplyResult
+}
+
 /**
  * 意见反馈：POST 到中转服务器，服务端据此在公开仓库建一个 GitHub issue。
  *
@@ -147,23 +156,45 @@ class FeedbackRepository(
             }
         }
 
-    suspend fun reply(receipt: FeedbackReceipt, body: String): FeedbackComment? = withContext(Dispatchers.IO) {
-        val token = receipt.replyToken ?: return@withContext null
-        if (receipt.issue <= 0 || body.isBlank() || body.length > MAX_CONTENT_LENGTH) return@withContext null
+    suspend fun reply(
+        receipt: FeedbackReceipt,
+        body: String,
+        attachments: File? = null,
+        requestId: String? = null,
+    ): FeedbackReplyResult = withContext(Dispatchers.IO) {
+        val token = receipt.replyToken?.takeIf(String::isNotBlank) ?: return@withContext FeedbackReplyResult.Forbidden
+        if (feedbackRepo(receipt) == null) return@withContext FeedbackReplyResult.Forbidden
+        if (body.length > MAX_CONTENT_LENGTH || body.isBlank() && attachments == null) {
+            return@withContext FeedbackReplyResult.Unconfirmed
+        }
+        if (attachments != null && requestId.isNullOrBlank()) return@withContext FeedbackReplyResult.InvalidAttachment
+        val payload = json.encodeToString(ReplyBody(body, requestId))
+        val requestBody = if (attachments == null) payload.toRequestBody(JSON_MEDIA) else {
+            MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("payload", payload)
+                .addFormDataPart("attachments", "attachments.zip", attachments.asRequestBody(ZIP_MEDIA))
+                .build()
+        }
         val request = Request.Builder().url("$baseUrl/api/v1/feedback/${receipt.issue}/comments")
             .header("Authorization", "Bearer $token")
-            .post(json.encodeToString(ReplyBody(body)).toRequestBody(JSON_MEDIA)).build()
+            .post(requestBody).build()
         try {
-            val call = replyHttp.newCall(request)
-            call.timeout().timeout(25, TimeUnit.SECONDS)
+            val call = (if (attachments == null) replyHttp else attachmentHttp).newCall(request)
+            if (attachments == null) call.timeout().timeout(25, TimeUnit.SECONDS)
             call.execute().use { response ->
-                if (response.code != 201) return@withContext null
-                json.decodeFromString<FeedbackComment>(response.body.string())
+                when (response.code) {
+                    201 -> FeedbackReplyResult.Sent(json.decodeFromString<FeedbackComment>(response.body.string()))
+                    400, 415 -> if (attachments == null) FeedbackReplyResult.Unconfirmed else FeedbackReplyResult.InvalidAttachment
+                    403 -> FeedbackReplyResult.Forbidden
+                    413 -> FeedbackReplyResult.AttachmentTooLarge
+                    429 -> FeedbackReplyResult.RateLimited
+                    else -> FeedbackReplyResult.Unconfirmed
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            null
+            FeedbackReplyResult.Unconfirmed
         }
     }
 
@@ -289,7 +320,7 @@ class FeedbackRepository(
     )
 
     @Serializable
-    private data class ReplyBody(val body: String)
+    private data class ReplyBody(val body: String, @SerialName("request_id") val requestId: String? = null)
 
     @Serializable
     private data class ErrorResponse(val code: String = "")

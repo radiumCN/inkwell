@@ -6,11 +6,92 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.squircle.squircleClip
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+/** 短下划线标记当前页，整格至少保留 48dp 的触控区。 */
+@Composable
+fun AppTextTabs(
+    labels: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    fillWidth: Boolean = false,
+    enabled: Boolean = true,
+) {
+    val scheme = MiuixTheme.colorScheme
+    val accent = scheme.onTertiaryContainer
+    val indication = LocalIndication.current
+    Row(
+        modifier.selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(Dimens.gapXS),
+    ) {
+        labels.forEachIndexed { index, label ->
+            val selected = index == selectedIndex
+            val pressSource = remember { MutableInteractionSource() }
+            Box(
+                (if (fillWidth) Modifier.weight(1f) else Modifier.widthIn(min = Dimens.textTabMinWidth))
+                    .heightIn(min = Dimens.touchTarget)
+                    .selectable(
+                        selected = selected,
+                        interactionSource = pressSource,
+                        indication = null,
+                        enabled = enabled,
+                        role = Role.Tab,
+                        onClick = { onSelect(index) },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    modifier = Modifier
+                        .padding(vertical = Dimens.gapXS)
+                        .squircleClip(AppShapes.radiusSmall)
+                        .indication(pressSource, indication)
+                        .padding(Dimens.gapXS),
+                    style = MiuixTheme.textStyles.body2,
+                    textAlign = TextAlign.Center,
+                    color = if (selected) accent else scheme.onSurfaceVariantSummary,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                )
+                if (selected) {
+                    Box(
+                        Modifier.align(Alignment.BottomCenter)
+                            .padding(bottom = Dimens.gapXS)
+                            .size(Dimens.gapL, Dimens.tabIndicatorHeight)
+                            .background(accent, CircleShape),
+                    )
+                }
+            }
+        }
+    }
+}
 
 /**
  * 分段页签的内容区：按切换方向轻轻横移 + 淡入淡出。

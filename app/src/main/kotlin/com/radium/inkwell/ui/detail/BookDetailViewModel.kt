@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.detail
 
+import android.content.ContentResolver
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -53,10 +54,15 @@ data class BookDetailUiState(
     val missingLocalFile: Boolean = false,
 )
 
+internal sealed interface CoverSelection {
+    data class Source(val candidate: CoverCandidate) : CoverSelection
+    data class Local(val uri: Uri, val displayName: String = "本地图片") : CoverSelection
+}
+
 internal data class CoverEditorState(
     val query: String,
     val results: List<CoverCandidate> = emptyList(),
-    val selected: CoverCandidate? = null,
+    val selected: CoverSelection? = null,
     val searching: Boolean = false,
     val searched: Boolean = false,
     val sourcesDone: Int = 0,
@@ -137,8 +143,9 @@ class BookDetailViewModel(
         if (editor.saved) messages.emit("封面已保存")
     }
 
-    fun setCoverQuery(query: String) = _coverEditor.update {
-        if (it == null || it.searching || it.busy) it else CoverEditorState(query)
+    fun setCoverQuery(query: String) = _coverEditor.update { editor ->
+        if (editor == null || editor.searching || editor.busy) editor
+        else CoverEditorState(query, selected = editor.selected as? CoverSelection.Local)
     }
 
     fun searchCovers() {
@@ -148,7 +155,12 @@ class BookDetailViewModel(
         if (keyword.isEmpty() || editor.searching || editor.busy) return
         val author = book.author.takeIf { TitleMatch.normalize(book.title) == TitleMatch.normalize(keyword) }.orEmpty()
         val generation = ++coverSearchGeneration
-        _coverEditor.value = CoverEditorState(query = keyword, searching = true, searched = true)
+        _coverEditor.value = CoverEditorState(
+            query = keyword,
+            selected = editor.selected as? CoverSelection.Local,
+            searching = true,
+            searched = true,
+        )
         coverSearch = viewModelScope.launch {
             try {
                 val sources = AutoSourceSwitcher.rank(sourceRepo.getEnabledForSwitch(), book.sourceId)
@@ -179,18 +191,39 @@ class BookDetailViewModel(
     }
 
     internal fun selectCover(candidate: CoverCandidate) = _coverEditor.update {
-        if (it == null || it.busy) it else it.copy(selected = candidate, error = null)
+        if (it == null || it.busy) it else it.copy(selected = CoverSelection.Source(candidate), error = null)
+    }
+
+    internal fun selectLocalCover(uri: Uri) {
+        val editor = _coverEditor.value ?: return
+        if (editor.busy) return
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) {
+            _coverEditor.value = editor.copy(error = "无法读取这张图片，请选择其他图片")
+            return
+        }
+        val selected = CoverSelection.Local(uri)
+        _coverEditor.value = editor.copy(selected = selected, error = null)
+        viewModelScope.launch {
+            val displayName = bookRepo.localCoverDisplayName(uri) ?: return@launch
+            _coverEditor.update { current ->
+                if (current == null || current.selected !== selected) current
+                else current.copy(selected = selected.copy(displayName = displayName))
+            }
+        }
     }
 
     fun saveCover() {
         val editor = _coverEditor.value ?: return
-        val candidate = editor.selected ?: return
+        val selected = editor.selected ?: return
         if (editor.busy) return
         stopCoverSearch()
         _coverEditor.update { it?.copy(saving = true, error = null) }
         viewModelScope.launch {
             try {
-                bookRepo.saveSourceCover(bookId, candidate.url)
+                when (selected) {
+                    is CoverSelection.Source -> bookRepo.saveSourceCover(bookId, selected.candidate.url)
+                    is CoverSelection.Local -> bookRepo.saveLocalCover(bookId, selected.uri)
+                }
                 _coverEditor.update { it?.copy(saving = false, saved = true) }
             } catch (e: CancellationException) {
                 throw e

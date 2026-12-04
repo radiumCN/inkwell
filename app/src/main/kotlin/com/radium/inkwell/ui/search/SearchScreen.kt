@@ -2,16 +2,12 @@ package com.radium.inkwell.ui.search
 
 import androidx.compose.ui.unit.Dp
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -19,6 +15,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppTextButton
+import com.radium.inkwell.ui.components.AppTextTabs
 import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.BackButton
 import com.radium.inkwell.ui.components.DeterminateProgressBar
@@ -33,11 +30,13 @@ import com.radium.inkwell.ui.components.pageScroll
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -45,15 +44,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.core.source.SearchResult
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.BookListRow
+import com.radium.inkwell.ui.components.ChipRow
 import com.radium.inkwell.ui.components.ContentListItem
 import com.radium.inkwell.ui.components.SectionHeader
 import com.radium.inkwell.ui.components.CollectMessages
@@ -66,6 +67,10 @@ import com.radium.inkwell.ui.components.animationsEnabled
 import com.radium.inkwell.ui.components.expandEnter
 import com.radium.inkwell.ui.components.expandExit
 import com.radium.inkwell.ui.components.settingsPageColor
+import com.radium.inkwell.ui.explore.ExploreContent
+import com.radium.inkwell.ui.explore.ExploreSourceCapsule
+import com.radium.inkwell.ui.explore.ExploreSourceSheet
+import com.radium.inkwell.ui.explore.ExploreViewModel
 import com.radium.inkwell.ui.theme.AppTheme
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
@@ -76,12 +81,32 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 fun SearchScreen(
     onBack: () -> Unit,
     onOpenPreview: (List<SearchResult>) -> Unit,
+    onOpenSourceManage: () -> Unit,
     viewModel: SearchViewModel,
+    exploreViewModel: ExploreViewModel,
+    initiallyExplore: Boolean = false,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val exploreState by exploreViewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     CollectMessages(viewModel.messages, snackbar)
+    CollectMessages(exploreViewModel.messages, snackbar)
     var confirmClearHistory by rememberSaveable { mutableStateOf(false) }
+    var exploreSelected by rememberSaveable { mutableStateOf(initiallyExplore) }
+    val exploreAvailable = exploreState.sources.isNotEmpty()
+    val showExplore = exploreSelected && exploreAvailable
+    var sourceSheetOpen by remember(showExplore) { mutableStateOf(false) }
+    var sourceBarHeight by remember { mutableStateOf(0.dp) }
+    val tabState = rememberSaveableStateHolder()
+    LaunchedEffect(exploreState.sourcesLoaded, exploreAvailable) {
+        if (exploreState.sourcesLoaded && !exploreAvailable) exploreSelected = false
+    }
+    if (showExplore) {
+        DisposableEffect(exploreViewModel) {
+            exploreViewModel.setBrowsing(true)
+            onDispose { exploreViewModel.setBrowsing(false) }
+        }
+    }
 
     // 滚动位置活在 ViewModel：进详情再返回时 Composable 会重建，但 VM 还在返回栈上。
     // 初值从 VM 读；滑动过程持续写回。只有 searchId/sortId 相对上次钉顶变了才滚回顶 ——
@@ -119,11 +144,17 @@ fun SearchScreen(
     val pageColor = settingsPageColor()
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val submitSearch = {
+        exploreSelected = false
+        keyboard?.hide()
+        focusManager.clearFocus()
+        viewModel.search()
+    }
     // 进搜索页就是来打字的：还没搜过、框里也是空的就直接把光标放进去，不必再点一下输入框。
     // 从预览页返回（已经搜过）不抢焦点，别平白把键盘弹出来挡住结果
     val searchFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        if (state.searchId == 0 && viewModel.query.isEmpty()) searchFocus.requestFocus()
+        if (!exploreSelected && state.searchId == 0 && viewModel.query.isEmpty()) searchFocus.requestFocus()
     }
     // 历史在两种时候出来：进页还没搜过；搜过之后把输入框清空了 —— 清空就是「换个词」的意思，
     // 这时候还摆着上一个词的结果（或「没找到」）没有用，从前得退出页面再进来才看得到历史。
@@ -137,6 +168,7 @@ fun SearchScreen(
     val showResults = !showHistory && !showEmpty
 
     AppScaffold(
+        avoidIme = true,
         containerColor = pageColor,
         topBar = {
             // 留窄栏：标题位放的是输入框。换成 AppTopBar 的大标题，输入框没处放 ——
@@ -147,41 +179,65 @@ fun SearchScreen(
                 },
                 containerColor = pageColor,
                 actions = {
-                    AppIconButton(onClick = { viewModel.search() }) {
+                    AppIconButton(onClick = submitSearch) {
                         Icon(AppIcons.Search, contentDescription = "搜索")
                     }
                 },
                 // 进度条、暂停条、数量/排序条都钉在顶栏里：结果列表从它们下面滚过去、一起被毛玻璃盖住，
                 // 而不是在列表顶上永远挡着一截
                 bottomContent = {
-                    AnimatedVisibility(
-                        visible = state.searching || state.searchPaused,
-                        enter = expandEnter(),
-                        exit = expandExit(),
-                    ) {
-                        Column {
-                            DeterminateProgressBar(
-                                progress = if (state.sourceCount == 0) 0f else state.doneCount.toFloat() / state.sourceCount,
-                            )
-                            if (state.searchPaused) {
-                                SearchPauseBar(
-                                    // 提前结束要说清楚是「找到了」而不是「卡住了」，还剩多少源没搜
-                                    label = if (state.earlyStopped) "已找到这本书，还有 ${state.pausedRemaining} 个来源没搜"
-                                    else "搜索已暂停",
-                                    onResume = viewModel::resumeSearch,
+                    if (exploreAvailable) {
+                        AppTextTabs(
+                            labels = listOf("搜索", "发现"),
+                            selectedIndex = if (showExplore) 1 else 0,
+                            onSelect = { index ->
+                                if (index == 1) {
+                                    keyboard?.hide()
+                                    focusManager.clearFocus()
+                                }
+                                exploreSelected = index == 1
+                            },
+                            modifier = Modifier.padding(horizontal = Dimens.listHorizontal),
+                        )
+                    }
+                    if (showExplore && exploreState.categories.size > 1) {
+                        ChipRow(
+                            options = exploreState.categories,
+                            selectedIndex = exploreState.categoryIndex,
+                            onSelect = exploreViewModel::selectCategory,
+                            contentPadding = PaddingValues(horizontal = Dimens.listHorizontal),
+                        )
+                    }
+                    if (!showExplore) {
+                        AnimatedVisibility(
+                            visible = state.searching || state.searchPaused,
+                            enter = expandEnter(),
+                            exit = expandExit(),
+                        ) {
+                            Column {
+                                DeterminateProgressBar(
+                                    progress = if (state.sourceCount == 0) 0f else state.doneCount.toFloat() / state.sourceCount,
                                 )
+                                if (state.searchPaused) {
+                                    SearchPauseBar(
+                                        // 提前结束要说清楚是「找到了」而不是「卡住了」，还剩多少源没搜
+                                        label = if (state.earlyStopped) "已找到这本书，还有 ${state.pausedRemaining} 个来源没搜"
+                                        else "搜索已暂停",
+                                        onResume = viewModel::resumeSearch,
+                                    )
+                                }
                             }
                         }
-                    }
-                    if (showResults) {
-                        // 列表上方一条：左侧数量、右侧当前排序。不塞进标题行 ——
-                        // 那一行已经是搜索框 + 搜索按钮，再加排序图标会挤成一团。
-                        SearchSortBar(
-                            count = state.results.size,
-                            sort = state.sort,
-                            searching = state.searching,
-                            onSelectSort = viewModel::setSort,
-                        )
+                        if (showResults) {
+                            // 列表上方一条：左侧数量、右侧当前排序。不塞进标题行 ——
+                            // 那一行已经是搜索框 + 搜索按钮，再加排序图标会挤成一团。
+                            SearchSortBar(
+                                count = state.results.size,
+                                sort = state.sort,
+                                searching = state.searching,
+                                onSelectSort = viewModel::setSort,
+                            )
+                        }
                     }
                 },
             ) {
@@ -190,25 +246,34 @@ fun SearchScreen(
                     value = viewModel.query,
                     onValueChange = viewModel::setQuery,
                     placeholder = "书名 / 作者",
-                    onSearch = {
-                        // 回车搜了就收键盘：IME 的 Search 动作默认不收，键盘一直挡着大半屏结果
-                        keyboard?.hide()
-                        focusManager.clearFocus()
-                        viewModel.search()
-                    },
+                    onSearch = submitSearch,
                     modifier = Modifier
                         .padding(end = Dimens.gapS)
-                        .focusRequester(searchFocus),
+                        .focusRequester(searchFocus)
+                        .onFocusChanged { if (it.isFocused) exploreSelected = false },
                 )
             }
         },
         snackbarHost = { AppSnackbarHost(snackbar) },
+        floatingToolbar = {
+            ExploreSourceCapsule(
+                visible = showExplore,
+                sourceName = exploreState.currentSource?.name.orEmpty(),
+                onClick = { sourceSheetOpen = true },
+                onHeightChange = { sourceBarHeight = it },
+            )
+        },
     ) { padding ->
-        // 里面的列表各自 imePadding：padding 里已含导航栏高度，标成已消费，免得键盘上方多一道空隙
-        Box(Modifier.fillMaxSize().consumeWindowInsets(padding)) {
+        if (showExplore) {
+            tabState.SaveableStateProvider("explore") {
+                ExploreContent(exploreState, state.shelf, padding, sourceBarHeight, onOpenPreview, exploreViewModel)
+            }
+            return@AppScaffold
+        }
+        Box(Modifier.fillMaxSize()) {
             // 列表只让开两侧：顶栏（连同钉在里面的进度/排序条）的高度垫在列表开头，内容滚到玻璃顶栏下面；
             // 导航栏高度垫在末尾，滚到手势条下面（见 AppScaffold）
-            val listModifier = Modifier.padding(padding.horizontalOnly()).imePadding().pageScroll()
+            val listModifier = Modifier.padding(padding.horizontalOnly()).pageScroll()
             if (showHistory) {
                 SearchHistoryList(
                     modifier = listModifier,
@@ -247,7 +312,6 @@ fun SearchScreen(
                     )
                 }
             } else {
-                // edge-to-edge 下让结果列表底部让开键盘，不然最后几条被盖住也滚不出来。
                 // 结果拼成一张卡（HyperOS 的灰底白卡），行间不留缝 —— 留了卡就断开
                 val resultCount = state.results.size
                 val resultSearchId = state.searchId
@@ -317,6 +381,17 @@ fun SearchScreen(
         }
     }
 
+    if (showExplore && sourceSheetOpen) {
+        ExploreSourceSheet(
+            sources = exploreState.sources,
+            recentIds = exploreState.recentSourceIds,
+            currentId = exploreState.currentSource?.id,
+            onPick = exploreViewModel::selectSource,
+            onOpenManage = onOpenSourceManage,
+            onDismiss = { sourceSheetOpen = false },
+        )
+    }
+
     if (confirmClearHistory) {
         AppAlertDialog(
             onDismissRequest = { confirmClearHistory = false },
@@ -350,7 +425,6 @@ private fun SearchHistoryList(
     onClear: () -> Unit,
 ) {
     val motion = AppTheme.motionScheme
-    // 键盘弹着时历史多半在它底下，同结果列表一样让开（imePadding 在调用方的 modifier 里）
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(top = topInset, bottom = Dimens.gapL + bottomInset),
@@ -423,25 +497,21 @@ private fun SearchSortBar(
         )
         Spacer(Modifier.weight(1f))
         Box {
-            Row(
-                Modifier
-                    .clickable(role = Role.Button, onClick = { sortMenuOpen = true })
-                    .heightIn(min = Dimens.touchTarget)
-                    .padding(horizontal = Dimens.gapXS),
-                verticalAlignment = Alignment.CenterVertically,
+            AppTextButton(
+                onClick = { sortMenuOpen = true },
+                contentPadding = PaddingValues(horizontal = Dimens.gapXS),
+                contentColor = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             ) {
                 Icon(
                     AppIcons.Sort,
                     contentDescription = null,
                     Modifier.size(Dimens.iconSm),
-                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
                 Text(
                     sort.label,
                     Modifier.padding(start = Dimens.gapXS),
                     style = MiuixTheme.textStyles.body2,
                     fontWeight = FontWeight.Medium,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

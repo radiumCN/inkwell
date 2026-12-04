@@ -1,5 +1,6 @@
 package com.radium.inkwell.core.webdav
 
+import com.radium.inkwell.core.util.awaitResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -7,10 +8,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.Credentials
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -21,7 +19,6 @@ import okhttp3.Response
 import java.io.File
 import java.io.IOException
 import java.util.UUID
-import kotlin.coroutines.resumeWithException
 
 /**
  * 覆盖备份和同步所需的 WebDAV 操作。
@@ -318,7 +315,7 @@ class WebDavClient(
             .header("Authorization", Credentials.basic(username, password, Charsets.UTF_8))
     }
 
-    private suspend fun execute(request: Request): Response = http.awaitWebDavResponse(request)
+    private suspend fun execute(request: Request): Response = http.newCall(request).awaitResponse()
 
     /** 从 multistatus 里抽 href 的最后一段名；集合自身条目（以请求路径结尾）被剔除 */
     private fun parseHrefs(xml: String, selfPath: String): List<String> {
@@ -336,19 +333,3 @@ class WebDavClient(
         val HREF_REGEX = Regex("<(?:[a-zA-Z0-9]+:)?href[^>]*>([^<]+)</(?:[a-zA-Z0-9]+:)?href>", RegexOption.IGNORE_CASE)
     }
 }
-
-internal suspend fun OkHttpClient.awaitWebDavResponse(request: Request): Response =
-    suspendCancellableCoroutine { cont ->
-        val call = newCall(request)
-        cont.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                cont.resumeWithException(e)
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                // 响应到达与取消撞车时把它关掉，别让连接泄漏在池外
-                cont.resume(response) { _, _, _ -> response.close() }
-            }
-        })
-    }

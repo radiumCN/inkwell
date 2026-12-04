@@ -101,6 +101,32 @@ class BackupSettingsMergeTest {
         assertEquals(setOf("a", "c"), m.changedReplaceRules.map { it.id }.toSet())
     }
 
+    @Test
+    fun `旧客户端停用简体匹配规则时保留匹配词`() {
+        val rule = BackupReplaceRule(id = "a", name = "净化", pattern = "", simplifiedPattern = "着", updatedAt = 100)
+        val legacy = rule.copy(simplifiedPattern = null, enabled = false, updatedAt = 200)
+        val merged = BackupMerger.merge(payload(rules = listOf(rule)), payload(rules = listOf(legacy)))
+        assertEquals(legacy.copy(simplifiedPattern = "着"), merged.changedReplaceRules.single())
+    }
+
+    @Test fun `upgraded client repairs its empty rule before uploading and subsequent merges are stable`() {
+        val complete = BackupReplaceRule(id = "a", name = "净化", pattern = "", simplifiedPattern = "着", updatedAt = 100)
+        val remote = payload(rules = listOf(complete))
+        for (placeholder in listOf(
+            complete.copy(simplifiedPattern = null),
+            complete.copy(simplifiedPattern = null, enabled = false, deleted = true, updatedAt = 200),
+        )) {
+            val repaired = placeholder.copy(simplifiedPattern = "着")
+            val merged = BackupMerger.merge(payload(rules = listOf(placeholder)), remote)
+            assertEquals(listOf(repaired), merged.replaceRules)
+            assertEquals(listOf(repaired), merged.changedReplaceRules)
+            val next = BackupMerger.merge(payload(rules = listOf(repaired)), payload(rules = merged.replaceRules))
+            assertTrue(next.changedReplaceRules.isEmpty())
+        }
+        val edited = complete.copy(pattern = "原文", simplifiedPattern = null, updatedAt = 101)
+        assertEquals(listOf(edited), BackupMerger.merge(payload(rules = listOf(edited)), remote).replaceRules)
+    }
+
     /**
      * 预置的净化规则在两台设备上必须是同一个 id，否则一同步就翻倍。
      * 仓库那边用的是 "seed:<名称>" 这种确定性 id —— 这里守住合并端的前提。

@@ -1,10 +1,12 @@
 package com.radium.inkwell.ui.components
 
 import android.view.WindowManager
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -20,6 +22,9 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppThemes
 import java.util.function.Consumer
@@ -30,6 +35,7 @@ import top.yukonga.miuix.kmp.basic.ListPopupColumn
 import top.yukonga.miuix.kmp.basic.PopupPositionProvider
 import top.yukonga.miuix.kmp.squircle.addSquircleRect
 import top.yukonga.miuix.kmp.squircle.isSquircleEnabled
+import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.LocalDismissState
@@ -55,16 +61,18 @@ import top.yukonga.miuix.kmp.window.WindowListPopup
  *
  * 用法与 Miuix 弹层一样：**和锚点放进同一个父布局**，弹层按那个父布局的位置定位、靠右对齐（[PopupPositionProvider.Align.End]）。
  * 点了某项先轻震、执行它的 onClick，再收起（收起走 [onDismissRequest]，退场动画播完调 [onDismissFinished]）。
+ * [enableWindowBackdrop] 控制整屏压暗和模糊。阅读设置关闭它，只在行尾绘制一张随纸色变化的实色菜单。
  */
 @Composable
 internal fun GlassDropdownPopup(
     show: Boolean,
     items: List<DropdownItem>,
     onDismissRequest: () -> Unit,
+    enableWindowBackdrop: Boolean = true,
     onDismissFinished: () -> Unit = {},
 ) {
     val scheme = MiuixTheme.colorScheme
-    val glass = rememberCrossWindowBlurEnabled()
+    val glass = enableWindowBackdrop && rememberCrossWindowBlurEnabled()
     val dark = scheme.surface.luminance() < 0.5f
     val container = scheme.surfaceContainer
     val floor = if (glass) popupGlassFloor(container, dark) else container
@@ -88,11 +96,13 @@ internal fun GlassDropdownPopup(
         WindowListPopup(
             show = show,
             alignment = PopupPositionProvider.Align.End,
+            enableWindowDim = enableWindowBackdrop,
             onDismissRequest = onDismissRequest,
             onDismissFinished = onDismissFinished,
         ) {
             // 这里已经在弹层自己的 Dialog 窗口里：只有在这儿拿得到那个窗口
             if (glass) DialogWindowBlur(visible = show)
+            if (!enableWindowBackdrop) FollowHostSystemBarAppearance()
             val dismiss = LocalDismissState.current
             Box(Modifier.squircleSurface(cardColor, AppShapes.radiusPopup)) {
                 ListPopupColumn {
@@ -112,8 +122,30 @@ internal fun GlassDropdownPopup(
                         )
                     }
                 }
-                if (glass) GlassRim(dark, Modifier.matchParentSize())
+                if (glass) {
+                    GlassRim(dark, Modifier.matchParentSize())
+                } else if (!enableWindowBackdrop) {
+                    Box(
+                        Modifier.matchParentSize()
+                            .squircleBorder(Dimens.strokeThin, scheme.dividerLine, AppShapes.radiusPopup),
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun FollowHostSystemBarAppearance() {
+    val host = LocalActivity.current?.window ?: return
+    val view = LocalView.current
+    val popup = (view.parent as? DialogWindowProvider)?.window ?: return
+    SideEffect {
+        // 正文还露在弹层后面，系统栏图标继续随阅读页的纸色取深浅。
+        val hostBars = WindowCompat.getInsetsController(host, host.decorView)
+        WindowCompat.getInsetsController(popup, view).apply {
+            isAppearanceLightStatusBars = hostBars.isAppearanceLightStatusBars
+            isAppearanceLightNavigationBars = hostBars.isAppearanceLightNavigationBars
         }
     }
 }

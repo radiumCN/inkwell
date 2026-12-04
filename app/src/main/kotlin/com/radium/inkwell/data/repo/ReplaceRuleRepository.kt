@@ -89,7 +89,7 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
     fun observeForBook(bookId: String): Flow<List<ReplaceRuleEntity>> = dao.observeForBook(bookId)
 
     private fun ReplaceRuleEntity.toPurify() =
-        PurifyRule(pattern = pattern, replacement = replacement, isRegex = isRegex)
+        PurifyRule(pattern, replacement, isRegex, matchSimplified)
 
     suspend fun save(rule: ReplaceRuleEntity) {
         dao.upsert(rule.copy(updatedAt = System.currentTimeMillis()))
@@ -102,6 +102,7 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
         isRegex: Boolean,
         scope: String,
         bookId: String = "",
+        matchSimplified: Boolean = false,
     ): ReplaceRuleEntity {
         val rule = ReplaceRuleEntity(
             id = UUID.randomUUID().toString(),
@@ -113,6 +114,7 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
             bookId = bookId,
             sortOrder = dao.maxSortOrder() + 1,
             updatedAt = System.currentTimeMillis(),
+            matchSimplified = matchSimplified,
         )
         dao.upsert(rule)
         return rule
@@ -121,10 +123,14 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
     /**
      * 阅读页长按选中一段文字 → 一条只对这本书生效的净化规则。
      *
-     * 一律用**纯文本**而不是正则：用户选的是眼前的一句话，里面的 `.` `(` `*` 都是字面量，
-     * 当正则解释八成会匹配错、甚至编译不过。要正则的人可以回规则页把开关拨过去。
+     * 匹配按字面量进行，保留选字时所用的文本形式。
      */
-    suspend fun createFromSelection(bookId: String, selected: String, replacement: String = ""): ReplaceRuleEntity =
+    suspend fun createFromSelection(
+        bookId: String,
+        selected: String,
+        replacement: String = "",
+        matchSimplified: Boolean = false,
+    ): ReplaceRuleEntity =
         create(
             name = selected.take(16).replace('\n', ' '),
             pattern = selected,
@@ -132,6 +138,7 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
             isRegex = false,
             scope = "",
             bookId = bookId,
+            matchSimplified = matchSimplified,
         )
 
     suspend fun setEnabled(id: String, enabled: Boolean) = dao.setEnabled(id, enabled, System.currentTimeMillis())
@@ -228,6 +235,7 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
                         replacement = r.replacement,
                         isRegex = r.isRegex,
                         scope = r.scope,
+                        matchSimplified = false,
                         updatedAt = now,
                     )
                 }
@@ -263,7 +271,7 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
         }
 
         private fun ReplaceRuleEntity.sameAs(r: ImportedPurifyRule, compareName: Boolean): Boolean =
-            pattern == r.pattern && replacement == r.replacement && isRegex == r.isRegex &&
+            !matchSimplified && pattern == r.pattern && replacement == r.replacement && isRegex == r.isRegex &&
                 scope.trim() == r.scope && (!compareName || name == r.name)
 
         /** 都是各站最常见的植入语。默认关闭，用户自己决定开哪条 */

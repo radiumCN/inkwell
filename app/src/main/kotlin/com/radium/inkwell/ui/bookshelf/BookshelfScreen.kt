@@ -8,6 +8,11 @@ import androidx.compose.ui.semantics.stateDescription
 import org.koin.compose.koinInject
 import com.radium.inkwell.update.UpdateNotifier
 import com.radium.inkwell.ui.components.AppIcons
+import com.radium.inkwell.ui.polls.ReaderPollHost
+import com.radium.inkwell.ui.polls.ReaderPollViewModel
+import org.koin.compose.viewmodel.koinViewModel
+import androidx.compose.ui.layout.onSizeChanged
+import com.radium.inkwell.ui.polls.ReaderPollToolbarButton
 import com.radium.inkwell.ui.components.BadgeDot
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.groupPosition
@@ -164,7 +169,6 @@ fun BookshelfScreen(
     onOpenBook: (String, TransformOrigin) -> Unit,
     onOpenDetail: (String) -> Unit,
     onOpenSearch: () -> Unit,
-    onOpenExplore: () -> Unit,
     /** 顶栏的「订阅」：进订阅源列表（同「设置 → 订阅源」） */
     onOpenRss: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -258,7 +262,6 @@ fun BookshelfScreen(
     var showWatchedFolders by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     CollectMessages(viewModel.messages, snackbar)
-    val exploreEnabled by viewModel.exploreEnabled.collectAsStateWithLifecycle()
     val rssEntryVisible by viewModel.rssEntryVisible.collectAsStateWithLifecycle()
     val showHidden by viewModel.showHidden.collectAsStateWithLifecycle()
     val requireAuth by viewModel.hiddenRequireAuth.collectAsStateWithLifecycle()
@@ -307,7 +310,7 @@ fun BookshelfScreen(
 
     /**
      * 换了分组就回到顶上。从前停在「全部」的第 20 排切到只有 10 本的分组，人会被夹在列表末尾，
-     * 或停在锚定的那本书附近（发现页切分类同理，见 ExploreScreen）。
+     * 或停在锚定的那本书附近。
      *
      * 等新分组的列表到了再滚（最多等一会儿）：先滚的话列表随后按旧的锚点 key 又跳到别处。
      * 「旧列表」得在**点下 chip 的那一刻**记（[groupSwitchFrom]）：到了 effect 里再取，新分组和新列表
@@ -424,6 +427,11 @@ fun BookshelfScreen(
     val showWelcome = allBooks.isEmpty() && onboarded != true
     // 有书可摆：Room 第一帧到了、不是欢迎页也不是空态。隐藏区胶囊与分组筛选条只在这时出现
     val showShelf = shelfReady && !showWelcome && allBooks.isNotEmpty() && !allHidden
+    val polls: ReaderPollViewModel = koinViewModel()
+    val invite by polls.invitation.collectAsStateWithLifecycle()
+    val pollSurface = shelfReady && !showWelcome && !selectionMode && !readerOpen
+    ReaderPollHost(polls, pollSurface, snackbar)
+    var toolbarWidth by remember { mutableStateOf(0) }
 
     /**
      * 钉在顶栏下面、不随书滚走的分组筛选条。放进顶栏的 bottomContent（多选栏也放，挑书时照样能切分组），
@@ -538,6 +546,7 @@ fun BookshelfScreen(
                 )
             } else {
                 AppToolbar(
+                    modifier = Modifier.onSizeChanged { toolbarWidth = it.width },
                     containerColor = pageColor,
                     title = {
                         // 长按标题 = 隐藏书籍的入口。它本身不可见、不可猜 ——
@@ -564,18 +573,15 @@ fun BookshelfScreen(
                         }
                     },
                     actions = {
-                        // 网格/列表改在「设置 → 外观 → 书架显示」—— 顶栏留给搜索/发现/导入，少一个占位
+                        if (pollSurface && invite.poll != null) {
+                            ReaderPollToolbarButton(
+                                polls, invite, toolbarWidth, rssEntryVisible,
+                                progressText = if (refreshProgress.running) "更新中 ${refreshProgress.done}/${refreshProgress.total}" else null,
+                            )
+                        }
                         AppIconButton(onClick = onOpenSearch) {
                             Icon(AppIcons.Search, contentDescription = "搜索")
                         }
-                        // 发现入口可在设置里关掉 —— 不看发现页的人，那个图标只是碍事
-                        if (exploreEnabled) {
-                            AppIconButton(onClick = onOpenExplore) {
-                                // Miuix 图标里没有罗盘，用 Material 的线条版，与 Miuix 的线条图标一个笔触
-                                Icon(AppIcons.SearchDevice, contentDescription = "发现")
-                            }
-                        }
-                        // 订阅紧跟发现：搜索 · 发现 · 订阅是「去看东西」，导入、设置是「管东西」。
                         // 只在有开着的订阅源时出现（见 BookshelfViewModel.rssEntryVisible），设置里也能关。
                         // Miuix 图标里没有 RSS，用 Material 的线条版（和设置页「订阅源」那一行同一个）
                         if (rssEntryVisible) {
@@ -1088,17 +1094,17 @@ private fun BookShelfListRow(
     } else {
         null
     }
-    val overlineContent: (@Composable () -> Unit)? = if (book.author.isNotBlank()) {
+    val latest = book.latestChapterTitle?.takeIf { book.newChapterCount > 0 && it.isNotBlank() }
+    val supportingContent: (@Composable () -> Unit)? = if (book.author.isNotBlank() || latest != null) {
         {
-            Text(book.author, style = ContentListDefaults.overlineStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    } else {
-        null
-    }
-    val latest = book.latestChapterTitle
-    val supportingContent: (@Composable () -> Unit)? = if (!latest.isNullOrBlank()) {
-        {
-            Text(latest, style = ContentListDefaults.supportingStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column {
+                if (book.author.isNotBlank()) {
+                    Text(book.author, style = ContentListDefaults.supportingStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (latest != null) {
+                    Text("最新 · $latest", style = MiuixTheme.textStyles.footnote2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
     } else {
         null
@@ -1117,7 +1123,6 @@ private fun BookShelfListRow(
             modifier = modifier,
             leadingContent = leadingContent,
             trailingContent = trailingContent,
-            overlineContent = overlineContent,
             supportingContent = supportingContent,
             contentPadding = ContentListDefaults.MediaPadding,
             colors = colors,
@@ -1130,7 +1135,6 @@ private fun BookShelfListRow(
             onLongClick = onLongClick,
             modifier = modifier,
             leadingContent = leadingContent,
-            overlineContent = overlineContent,
             supportingContent = supportingContent,
             contentPadding = ContentListDefaults.MediaPadding,
             colors = colors,

@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.sourcemanage
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -8,24 +9,25 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -37,6 +39,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import com.radium.inkwell.R
 import com.radium.inkwell.data.db.entity.BookSourceListItem
 import com.radium.inkwell.data.db.entity.CheckStatus
 import com.radium.inkwell.data.repo.BookSourceRepository
@@ -69,6 +74,7 @@ import com.radium.inkwell.ui.components.InlineTag
 import com.radium.inkwell.ui.components.ListSearchHeader
 import com.radium.inkwell.ui.components.LoadingState
 import com.radium.inkwell.ui.components.PickerOption
+import com.radium.inkwell.ui.components.SourceGroupDialog
 import com.radium.inkwell.ui.components.SpinnerSettingRow
 import com.radium.inkwell.ui.components.ToolbarTitle
 import com.radium.inkwell.ui.components.groupedCardItem
@@ -76,6 +82,9 @@ import com.radium.inkwell.ui.components.highlightMatches
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.settingsPageColor
+import com.radium.inkwell.util.isTrustedSourceImport
+import com.radium.inkwell.util.parseSourceImportUrl
+import com.radium.inkwell.util.sourceUrlFromDeepLink
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
@@ -90,6 +99,8 @@ fun SourceManageScreen(
     /** 新建书源（按网址识别），见 SourceWizardScreen */
     onCreate: () -> Unit,
     viewModel: SourceManageViewModel,
+    sharedSourceUrl: String? = null,
+    onSharedSourceHandled: (String) -> Unit = {},
 ) {
     val sources by viewModel.sources.collectAsStateWithLifecycle()
     val sourcesLoaded by viewModel.sourcesLoaded.collectAsStateWithLifecycle()
@@ -111,7 +122,6 @@ fun SourceManageScreen(
     var showCheckOptions by remember { mutableStateOf(false) }
     var showSortPicker by remember { mutableStateOf(false) }
     var showGroupAssign by remember { mutableStateOf(false) }
-    var groupInput by remember { mutableStateOf("") }
 
     // 导出：写到缓存目录后交给系统分享（存网盘、发给别人都行）
     CollectExportShares(viewModel.exportFile, chooserTitle = "导出来源")
@@ -124,9 +134,33 @@ fun SourceManageScreen(
     CollectMessages(viewModel.messages, snackbar)
     // 多选态底部操作条占掉的高度（BatchActionBar 量好报上来），垫到列表末尾
     var batchBarHeight by remember { mutableStateOf(0.dp) }
-    var showUrlImport by remember { mutableStateOf(false) }
+    var showUrlImport by rememberSaveable { mutableStateOf(false) }
     var showImportMenu by remember { mutableStateOf(false) }
-    var importUrl by remember { mutableStateOf("") }
+    var importUrl by rememberSaveable { mutableStateOf("") }
+    var scannedSourceUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    val sourceShareOrigin = stringResource(R.string.source_share_origin)
+    LaunchedEffect(scannedSourceUrl, sharedSourceUrl, importing, importPreview, showUrlImport, sourceShareOrigin) {
+        val url = scannedSourceUrl ?: sharedSourceUrl ?: return@LaunchedEffect
+        if (viewModel.importing.value || viewModel.importPreview.value != null || showUrlImport) return@LaunchedEffect
+        if (isTrustedSourceImport(url, sourceShareOrigin)) {
+            viewModel.importFromUrl(url)
+        } else {
+            importUrl = url
+            showUrlImport = true
+        }
+        if (scannedSourceUrl != null) scannedSourceUrl = null else onSharedSourceHandled(url)
+    }
+
+    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val content = result.contents?.trim() ?: return@rememberLauncherForActivityResult
+        val url = if (content.startsWith("inkwell://")) {
+            sourceUrlFromDeepLink(Uri.parse(content))
+        } else {
+            parseSourceImportUrl(content)?.toString()
+        }
+        if (url == null) viewModel.messages.emit("这个二维码没有有效的来源链接")
+        else scannedSourceUrl = url
+    }
 
     val fileImportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -156,6 +190,7 @@ fun SourceManageScreen(
         }
     }
     AppScaffold(
+        avoidIme = true,
         // 两条都用窄栏（AppToolbar），不换 AppTopBar 的大标题折叠栏：这页有多选态，
         // 上下文操作栏与常规栏来回切，两者高度不同就会让进出多选像跳了一下
         containerColor = pageColor,
@@ -214,7 +249,16 @@ fun SourceManageScreen(
                                     showImportMenu = false
                                     showUrlImport = true
                                 }),
-                                // 和两种导入分开说清：导入要的是现成的书源文件，这个只要一本书的网址
+                                AppMenuItem("扫码导入", onClick = {
+                                    showImportMenu = false
+                                    scanLauncher.launch(ScanOptions().apply {
+                                        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                        setPrompt("将来源二维码放入框内")
+                                        setBeepEnabled(false)
+                                        setOrientationLocked(false)
+                                    })
+                                }, enabled = !importing),
+                                // 导入需要现成的来源文件，新建只需一本书的网址
                                 AppMenuItem("按书的网址新建", onClick = {
                                     showImportMenu = false
                                     onCreate()
@@ -248,10 +292,7 @@ fun SourceManageScreen(
                 more = listOf(
                     AppMenuItem("置顶", onClick = viewModel::moveToTop),
                     AppMenuItem("置底", onClick = viewModel::moveToBottom),
-                    AppMenuItem("设置分组", onClick = {
-                        groupInput = ""
-                        showGroupAssign = true
-                    }),
+                    AppMenuItem("设置分组", onClick = { showGroupAssign = true }),
                     AppMenuItem("导出选中", onClick = viewModel::exportSelected),
                 ),
                 onHeightChange = { batchBarHeight = it },
@@ -290,18 +331,14 @@ fun SourceManageScreen(
                     hint = "换个关键词，或放宽筛选条件",
                     actionLabel = "清除筛选",
                     onAction = viewModel::clearFilters,
-                    modifier = Modifier.padding(padding).consumeWindowInsets(padding).imePadding(),
+                    modifier = Modifier.padding(padding),
                 )
             } else LazyColumn(
                 // 只让开两侧：顶栏（连同压在下面的搜索、筛选）的高度垫在列表开头，列表滚到毛玻璃下面；
-                // 导航栏高度垫在末尾，滚到手势条下面（见 AppScaffold）。
-                // 顶栏里有搜索框：edge-to-edge 下键盘弹起会盖住列表下半截，最后几条滚不出来 ——
-                // padding 里已含导航栏高度，标成已消费，免得键盘上方多一道空隙
+                // 导航栏高度垫在末尾，键盘弹出时由 AppScaffold 调整。
                 Modifier
                     .fillMaxSize()
                     .padding(padding.horizontalOnly())
-                    .consumeWindowInsets(padding)
-                    .imePadding()
                     .pageScroll(),
                 contentPadding = PaddingValues(
                     top = padding.calculateTopPadding() + Dimens.gapS,
@@ -389,26 +426,9 @@ fun SourceManageScreen(
     }
 
     if (showGroupAssign) {
-        fun dismissGroupAssign() {
-            showGroupAssign = false
-            groupInput = ""
-        }
-        AppAlertDialog(
-            onDismissRequest = { dismissGroupAssign() },
-            title = "设置分组",
-            confirmText = "确定",
-            onConfirm = {
-                val name = groupInput
-                dismissGroupAssign()
-                viewModel.setGroup(name)
-            },
-            content = {
-                CompactTextField(
-                    value = groupInput,
-                    onValueChange = { groupInput = it },
-                    placeholder = "分组名，留空则移出",
-                )
-            },
+        SourceGroupDialog(
+            onDismiss = { showGroupAssign = false },
+            onAssign = viewModel::setGroup,
         )
     }
 
