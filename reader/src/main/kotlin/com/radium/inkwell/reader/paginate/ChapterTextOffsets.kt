@@ -1,12 +1,27 @@
 package com.radium.inkwell.reader.paginate
 
 /** 阅读进度沿用原文的 UTF-16 偏移，分页使用转换后的偏移。只记录长度发生变化的区段。 */
-class ChapterTextOffsets(private val changes: List<Change>) {
+class ChapterTextOffsets private constructor(
+    private val changes: List<Change>,
+    private val next: ChapterTextOffsets?,
+) {
+    constructor(changes: List<Change>) : this(changes, null)
+
     data class Change(val originalStart: Int, val originalEnd: Int, val displayStart: Int, val displayEnd: Int)
 
-    fun toDisplay(original: Int): Int = map(original, toDisplay = true)
+    fun toDisplay(original: Int): Int {
+        val offset = map(original, toDisplay = true)
+        return next?.toDisplay(offset) ?: offset
+    }
 
-    fun toOriginal(display: Int): Int = map(display, toDisplay = false)
+    fun toOriginal(display: Int): Int = map(next?.toOriginal(display) ?: display, toDisplay = false)
+
+    /** 按顺序应用两个转换，保存位置时按反顺序还原。 */
+    fun then(displayOffsets: ChapterTextOffsets): ChapterTextOffsets = when {
+        this === Identity -> displayOffsets
+        displayOffsets === Identity -> this
+        else -> ChapterTextOffsets(changes, next?.then(displayOffsets) ?: displayOffsets)
+    }
 
     private fun map(offset: Int, toDisplay: Boolean): Int {
         if (offset == Int.MAX_VALUE) return offset

@@ -3,14 +3,20 @@ package com.radium.inkwell.ui.reader
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.createFontFamilyResolver
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.InlineImage
 import com.radium.inkwell.reader.flip.CurlRenderer
+import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.reader.measure.ComposeTextMeasureFacade
 import com.radium.inkwell.reader.paginate.ImageInfo
 import com.radium.inkwell.reader.paginate.LayoutSpec
@@ -19,8 +25,10 @@ import com.radium.inkwell.reader.paginate.Paginator
 import com.radium.inkwell.reader.render.RenderablePage
 import com.radium.inkwell.reader.render.SelectionEnd
 import com.radium.inkwell.reader.render.TextSelection
+import com.radium.inkwell.reader.render.drawPage
 import com.radium.inkwell.reader.render.imageAt
 import com.radium.inkwell.reader.render.readableSelectionText
+import com.radium.inkwell.reader.render.selectWordAt
 import com.radium.inkwell.reader.render.selectionHandlePosition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -29,6 +37,49 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ReaderRenderingTest {
+    @Test
+    fun tableAndCodeDrawAndRetainSelectableText() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val paginator = Paginator(ComposeTextMeasureFacade(createFontFamilyResolver(context), Density(1f)))
+        val spec = LayoutSpec(
+            viewportWidthPx = 480, viewportHeightPx = 620,
+            marginLeftPx = 20f, marginTopPx = 24f, marginRightPx = 20f, marginBottomPx = 24f,
+            headerHeightPx = 0f, footerHeightPx = 0f, fontSizePx = 24f, lineHeightPx = 36f,
+            paragraphSpacingPx = 12f,
+        )
+        val code = "fun main() {\n    val result = 1\n\n}"
+        val content = ChapterContent(listOf(
+            ContentElement.TableCell("规则", 0, 2, isHeader = true, startsTable = true),
+            ContentElement.TableCell("Go", 1, 2, isHeader = true),
+            ContentElement.TableCell("类型转换", 0, 2, columnSpan = 2),
+            ContentElement.Code(code),
+        ))
+        val result = paginator.paginate(0, "", content, spec)
+        val page = RenderablePage(result.chapter.pages.single(), result.measured)
+        val slices = page.spec.items.filterIsInstance<PageItem.TextSlice>()
+        val right = slices[1]
+        val measured = result.measured.getValue(right.elementIndex).renderHandle as TextLayoutResult
+        val glyph = measured.getBoundingBox(0).center
+        val selected = page.selectWordAt(spec.marginLeftPx + right.textLeft + glyph.x,
+            spec.marginTopPx + right.yTopInPage + glyph.y, spec)
+        assertEquals("Go", selected?.text)
+        assertEquals(code, page.readableSelectionText(TextSelection(4, 0, code.length, code)))
+        assertEquals(listOf("规则", "Go", "类型转换", code),
+            page.bilingualParts(splitSentences = false).filterIsInstance<BilingualPart.TextBlock>().map { it.text })
+
+        val bitmap = Bitmap.createBitmap(spec.viewportWidthPx, spec.viewportHeightPx, Bitmap.Config.ARGB_8888)
+        try {
+            CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr,
+                androidx.compose.ui.graphics.Canvas(bitmap.asImageBitmap()), Size(480f, 620f)) {
+                drawPage(page, spec, ReaderTheme.PAPER, selected)
+            }
+            val y = spec.marginTopPx.toInt() + 3
+            assertTrue(bitmap.getPixel(spec.marginLeftPx.toInt() + 3, y) != bitmap.getPixel(0, y))
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
     @Test
     fun inlineFormulasShareTheTextLineAndKeepCharacterOffsets() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

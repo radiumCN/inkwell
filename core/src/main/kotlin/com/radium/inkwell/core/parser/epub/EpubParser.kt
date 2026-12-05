@@ -83,9 +83,7 @@ private class EpubBookHandle(
                 else -> resolvePath(dir, src.substringBefore('#').substringBefore('?'))
             }
         }, keepInlineImages = true, blockImages = blockImages(doc, dir))
-        val anchors = mutableMapOf<String, Int>()
-        val elements = converter.convert(doc.body(), anchors)
-        return ChapterContent(elements, anchors)
+        return converter.convertBook(doc.body(), trackAnchors = true)
     }
 
     /** 只读包内样式的块级图片声明，避免与图注同段的大图被压成字高。 */

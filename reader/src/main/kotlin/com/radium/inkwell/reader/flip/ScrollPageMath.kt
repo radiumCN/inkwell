@@ -133,7 +133,10 @@ fun scrollPageHeight(page: RenderablePage?): Float {
     var bottom = 0f
     for (item in items) {
         when (item) {
-            is PageItem.TextSlice -> bottom = maxOf(bottom, item.yTopInPage + item.height)
+            is PageItem.TextSlice -> {
+                val height = item.tableCell?.let { it.height - it.padding } ?: item.height
+                bottom = maxOf(bottom, item.yTopInPage + height)
+            }
             is PageItem.ImageBox -> bottom = maxOf(bottom, item.top + item.height)
         }
     }

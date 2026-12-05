@@ -113,10 +113,13 @@ internal suspend fun purifyReaderContent(
 
 internal fun prepareReaderChapter(content: ChapterContent, title: String, bookTitle: String): ChapterContent {
     val elements = RepeatedTitle.strip(content.elements, title, bookTitle)
+    val legacyElements = content.legacyElements?.let { RepeatedTitle.strip(it, title, bookTitle) }
     val removed = content.elements.size - elements.size
-    return if (removed == 0) content else ChapterContent(
-        elements,
-        content.anchors.mapValues { (_, index) -> (index - removed).coerceAtLeast(0) },
+    if (removed == 0 && legacyElements === content.legacyElements) return content
+    return content.copy(
+        elements = elements,
+        anchors = if (removed == 0) content.anchors else content.anchors.mapValues { (_, index) -> (index - removed).coerceAtLeast(0) },
+        legacyElements = legacyElements,
     )
 }
 
@@ -126,8 +129,12 @@ internal suspend fun readerChapterText(
     simplify: Boolean,
     chineseConverter: IcuChineseConverter,
 ): ReaderChineseText {
-    if (!simplify) return ReaderChineseText(title, content)
+    if (!simplify && content.legacyElements == null) return ReaderChineseText(title, content)
     return withContext(Dispatchers.Default) {
-        simplifyReaderChapter(title, content, chineseConverter::toSimplified) { ensureActive() }
+        if (simplify) {
+            simplifyReaderChapter(title, content, chineseConverter::toSimplified) { ensureActive() }
+        } else {
+            ReaderChineseText(title, content, bookFormatOffsets(title, content) { ensureActive() })
+        }
     }
 }

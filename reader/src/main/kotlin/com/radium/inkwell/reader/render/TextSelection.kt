@@ -186,7 +186,7 @@ fun RenderablePage.selectionHandlePosition(
     val top = layout.marginTopPx + layout.headerHeightPx + slice.yTopInPage - para.lineTop(slice.startLine)
     val bottom = para.lineBottom(line)
     return SelectionHandlePosition(
-        anchor = Offset(layout.marginLeftPx + x, top + bottom),
+        anchor = Offset(layout.marginLeftPx + slice.textLeft + x, top + bottom),
         lineCenterY = top + (para.lineTop(line) + bottom) / 2f,
     )
 }
@@ -300,12 +300,14 @@ private fun RenderablePage.snap(point: TextPoint, edge: SelectionEnd): TextPoint
 private fun RenderablePage.pointAt(x: Float, y: Float, layout: LayoutSpec): TextPoint? {
     val contentTop = layout.marginTopPx + layout.headerHeightPx
     val slice = textSlices().minByOrNull { s ->
-        val top = contentTop + s.yTopInPage
-        when {
-            y < top -> top - y
-            y > top + s.height -> y - top - s.height
-            else -> 0f
-        }
+        val cell = s.tableCell
+        val top = contentTop + s.yTopInPage - (cell?.padding ?: 0f)
+        val dy = maxOf(top - y, y - top - (cell?.height ?: s.height), 0f)
+        val dx = cell?.let {
+            val left = layout.marginLeftPx + cell.left
+            maxOf(left - x, x - left - cell.width, 0f)
+        } ?: 0f
+        dx * dx + dy * dy
     } ?: return null
     val para = measured[slice.elementIndex] ?: return null
     return TextPoint(slice.elementIndex, offsetOnSlice(slice, x, y, layout, para))
@@ -371,7 +373,11 @@ private fun RenderablePage.hitTest(
         item is PageItem.TextSlice && run {
             val s = item
             val top = contentTop + s.yTopInPage
-            y >= top && y <= top + s.height
+            val inColumn = s.tableCell?.let { cell ->
+                val left = layout.marginLeftPx + cell.left
+                x >= left && x < left + cell.width
+            } ?: true
+            inColumn && y >= top && y <= top + s.height
         }
     } as? PageItem.TextSlice ?: return null
     val para = measured[slice.elementIndex] ?: return null
@@ -390,7 +396,7 @@ private fun toParagraphLocal(
     layout: LayoutSpec,
     para: com.radium.inkwell.reader.measure.MeasuredParagraph,
 ): Pair<Float, Float> {
-    val contentLeft = layout.marginLeftPx
+    val contentLeft = layout.marginLeftPx + slice.textLeft
     val contentTop = layout.marginTopPx + layout.headerHeightPx
     val sliceTopInParagraph = para.lineTop(slice.startLine)
     return (x - contentLeft) to (y - contentTop - slice.yTopInPage + sliceTopInParagraph)

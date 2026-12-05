@@ -1,0 +1,123 @@
+package com.radium.inkwell.ui.reader
+
+import com.radium.inkwell.core.model.ChapterContent
+import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.asParagraph
+import com.radium.inkwell.core.model.textOrNull
+import com.radium.inkwell.reader.paginate.ChapterTextOffsets
+
+/** 本地书继续用旧版折叠空白的字符流保存和同步阅读进度。 */
+internal fun bookFormatOffsets(title: String, content: ChapterContent, checkActive: () -> Unit = {}): ChapterTextOffsets {
+    val legacy = content.legacyElements ?: return ChapterTextOffsets.Identity
+    val original = legacy.positionText()
+    val display = content.elements.positionText()
+    val changes = mutableListOf<ChapterTextOffsets.Change>()
+    var from = 0
+    var to = 0
+    var steps = 0
+
+    fun skipTo(fromEnd: Int, toEnd: Int) {
+        if (fromEnd - from != toEnd - to) {
+            changes += ChapterTextOffsets.Change(title.length + from, title.length + fromEnd, title.length + to, title.length + toEnd)
+        }
+        from = fromEnd
+        to = toEnd
+    }
+
+    while (from < original.length && to < display.length) {
+        if (steps++ % 4096 == 0) checkActive()
+        val before = original.codePointAt(from)
+        val after = display.codePointAt(to)
+        if (before == after) {
+            val width = Character.charCount(before)
+            from += width
+            to += width
+        } else if (original[from].isWhitespace() || display[to].isWhitespace()) {
+            // 换行、缩进以及旧版把段首/段尾去掉的空白都属于同一个字间位置。
+            skipTo(original.afterWhitespace(from), display.afterWhitespace(to))
+        } else {
+            // 表题、被略过的行号等会增删文字。优先在附近找回共同正文，避免误把后面的段落都算作改动。
+            val match = sharedTextNear(original, display, from, to)
+            if (match != null) {
+                skipTo(match.first, match.second)
+            } else {
+                // 大段内容发生变化时，至少保留仍能精确匹配的末尾。按字符走，避免切开代理对。
+                var fromEnd = original.length
+                var toEnd = display.length
+                while (fromEnd > from && toEnd > to) {
+                    val oldEnd = original.beforeWhitespace(from, fromEnd)
+                    val newEnd = display.beforeWhitespace(to, toEnd)
+                    if (oldEnd == from || newEnd == to) break
+                    val point = original.codePointBefore(oldEnd)
+                    if (point != display.codePointBefore(newEnd)) break
+                    val width = Character.charCount(point)
+                    fromEnd = oldEnd - width
+                    toEnd = newEnd - width
+                }
+                skipTo(fromEnd, toEnd)
+            }
+        }
+    }
+    skipTo(original.length, display.length)
+    return if (changes.isEmpty()) ChapterTextOffsets.Identity else ChapterTextOffsets(changes)
+}
+
+private fun List<ContentElement>.positionText(): String = buildString {
+    for (element in this@positionText) {
+        // Paginator 的分隔线占一位，图片占零位，元素之间不加字符。
+        if (element == ContentElement.Divider) append('\uFFFC')
+        else element.asParagraph().textOrNull?.let(::append)
+    }
+}
+
+private fun String.afterWhitespace(start: Int): Int {
+    var end = start
+    while (end < length && this[end].isWhitespace()) end++
+    return end
+}
+
+private fun String.beforeWhitespace(start: Int, end: Int): Int {
+    var offset = end
+    while (offset > start && this[offset - 1].isWhitespace()) offset--
+    return offset
+}
+
+private class NonWhitespaceWindow(source: String, start: Int) {
+    private val end = minOf(source.length, start + 2048)
+    val offsets = IntArray(end - start)
+    val text = buildString(end - start) {
+        for (offset in start until end) {
+            val char = source[offset]
+            if (char.isWhitespace()) continue
+            offsets[length] = offset
+            append(char)
+        }
+    }
+}
+
+private fun sharedTextNear(original: String, display: String, from: Int, to: Int): Pair<Int, Int>? {
+    val oldWindow = NonWhitespaceWindow(original, from)
+    val newWindow = NonWhitespaceWindow(display, to)
+    var nearest: Pair<Int, Int>? = null
+    var distance = Int.MAX_VALUE
+
+    fun record(old: Int, new: Int) {
+        if (old + new >= distance) return
+        nearest = oldWindow.offsets[old] to newWindow.offsets[new]
+        distance = old + new
+    }
+
+    fun scan(source: String, target: String, recordMatch: (Int, Int) -> Unit) {
+        val length = 8
+        for (start in 0..minOf(48, source.length - length)) {
+            if (start >= distance) break
+            if (source[start].isLowSurrogate()) continue
+            val match = target.indexOf(source.substring(start, start + length))
+            if (match >= 0) recordMatch(start, match)
+        }
+    }
+
+    scan(oldWindow.text, newWindow.text, ::record)
+    scan(newWindow.text, oldWindow.text) { new, old -> record(old, new) }
+    return nearest
+}

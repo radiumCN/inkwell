@@ -68,8 +68,10 @@ sealed interface PageItem {
         val yTopInPage: Float,
         val height: Float,
         val isTitle: Boolean,
+        val tableCell: TableCellBox? = null,
     ) : PageItem {
         val lineRange: IntRange get() = startLine..endLine
+        val textLeft: Float get() = tableCell?.let { it.left + it.padding } ?: 0f
     }
 
     /**
@@ -89,6 +91,14 @@ sealed interface PageItem {
         val bitmapKey: Int = elementIndex,
     ) : PageItem
 }
+
+data class TableCellBox(
+    val left: Float,
+    val width: Float,
+    val height: Float,
+    val padding: Float,
+    val isHeader: Boolean,
+)
 
 data class PaginatedChapter(
     val chapterIndex: Int,

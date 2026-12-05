@@ -39,7 +39,7 @@ class Purifier private constructor(
 
     fun apply(content: ChapterContent, projectSimplified: ((String) -> TextProjection)? = null): ChapterContent {
         if (compiled.isEmpty()) return content
-        return guarded(projectSimplified) { run ->
+        val cleanedContent = guarded(projectSimplified) { run ->
             if (content.anchors.isEmpty()) return@guarded content.copy(elements = apply(content.elements, run))
             val elements = content.elements
             val indices = IntArray(elements.size + 1)
@@ -50,8 +50,16 @@ class Purifier private constructor(
                 }
                 indices[elements.size] = size
             }
-            ChapterContent(cleaned, content.anchors.mapValues { (_, index) -> indices[index] })
+            content.copy(elements = cleaned, anchors = content.anchors.mapValues { (_, index) -> indices[index] })
         }
+        val legacy = content.legacyElements ?: return cleanedContent
+        // 旧版净化超时时按原文记进度。旧字符流单独计时，避免消耗新版正文的净化预算。
+        val cleanedLegacy = try {
+            guarded(projectSimplified) { apply(legacy, it) }
+        } catch (_: PurifyTimeoutException) {
+            legacy
+        }
+        return cleanedContent.copy(legacyElements = cleanedLegacy)
     }
 
     /**
@@ -100,6 +108,8 @@ class Purifier private constructor(
             }
         }
         is ContentElement.Heading -> clean(element.text, run)?.let { ContentElement.Heading(element.level, it) }
+        is ContentElement.Code -> element.copy(text = apply(element.text, run))
+        is ContentElement.TableCell -> element.copy(text = apply(element.text, run).trim())
         else -> element
     }
 
@@ -145,7 +155,11 @@ class Purifier private constructor(
             else {
                 flush(index)
                 indices?.set(index, out.size)
-                if (el is ContentElement.Paragraph) cleanElement(el, run)?.let(out::add) else out += el
+                when (el) {
+                    is ContentElement.Paragraph, is ContentElement.Code, is ContentElement.TableCell ->
+                        cleanElement(el, run)?.let(out::add)
+                    else -> out += el
+                }
             }
         }
         flush(elements.size)

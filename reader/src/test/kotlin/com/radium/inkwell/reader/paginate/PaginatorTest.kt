@@ -2,6 +2,11 @@ package com.radium.inkwell.reader.paginate
 
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.reader.flip.scrollPageHeight
+import com.radium.inkwell.reader.render.RenderablePage
+import com.radium.inkwell.reader.render.TextSelection
+import com.radium.inkwell.reader.render.extendSelection
+import com.radium.inkwell.reader.render.offsetAt
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -27,6 +32,80 @@ class PaginatorTest {
     private val paginator = Paginator(FakeTextMeasureFacade())
 
     private fun cjk(n: Int) = "字".repeat(n)
+
+    @Test
+    fun `table row stays together and hit testing finds the right column`() {
+        val rows = listOf(
+            ContentElement.TableCell("规则", 0, 3, isHeader = true),
+            ContentElement.TableCell("egg", 1, 3, isHeader = true),
+            ContentElement.TableCell("Go", 2, 3, isHeader = true),
+            ContentElement.TableCell("遮蔽", 0, 3),
+            ContentElement.TableCell("禁止\n(E106)", 1, 3),
+            ContentElement.TableCell("允许", 2, 3),
+        )
+        val layout = spec(viewportH = 100)
+        val result = paginator.paginate(0, "", ChapterContent(rows, mapOf("error" to 4)), layout)
+        val pages = result.chapter.pages
+        assertEquals(2, pages.size)
+        assertEquals(1, result.chapter.pageIndexForAnchor("error"))
+        assertEquals(pages[0].endCharOffset, pages[1].startCharOffset)
+        val page = RenderablePage(pages[1], result.measured)
+        val cells = page.spec.items.filterIsInstance<PageItem.TextSlice>()
+        assertEquals(listOf(4, 5, 6), cells.map { it.elementIndex })
+        assertEquals(listOf(0f, 100f, 200f), cells.map { it.tableCell?.left })
+        assertEquals(1, cells.map { it.yTopInPage }.distinct().size)
+        assertEquals(2, result.measured.getValue(5).lineCount)
+        assertEquals(5 to 0, page.offsetAt(cells[1].textLeft, 15f, layout))
+        assertEquals(cells[1].tableCell?.height, scrollPageHeight(page))
+    }
+
+    @Test
+    fun `dragging through a short cell stays in that column and adjacent tables have spacing`() {
+        val rows = listOf(
+            ContentElement.TableCell("甲\n乙\n丙", 0, 2, startsTable = true),
+            ContentElement.TableCell("结果", 1, 2),
+            ContentElement.TableCell("标题", 0, 2, isHeader = true, startsTable = true),
+            ContentElement.TableCell("说明", 1, 2, isHeader = true),
+        )
+        val layout = spec(paragraphSpacing = 12f)
+        val result = paginator.paginate(0, "", ChapterContent(rows), layout)
+        val page = RenderablePage(result.chapter.pages.single(), result.measured)
+        val cells = page.spec.items.filterIsInstance<PageItem.TextSlice>()
+        val firstBox = checkNotNull(cells.first().tableCell)
+        assertEquals(firstBox.height + 12f, cells[2].yTopInPage - firstBox.padding, 0.01f)
+        val selection = page.extendSelection(TextSelection(1, 0, 1, "甲"), 153f, 90f, layout)
+        assertEquals(2, selection.endElementIndex)
+        assertEquals("甲\n乙\n丙\n结果", selection.text)
+    }
+
+    @Test
+    fun `an oversize table row keeps all its text and anchors in fallback pagination`() {
+        val longCell = cjk(255)
+        val rows = listOf(
+            ContentElement.TableCell(longCell, 0, 2, startsTable = true),
+            ContentElement.TableCell("结尾", 1, 2),
+        )
+        val content = ChapterContent(rows, anchors = mapOf("ending" to 1))
+        val result = paginator.paginate(0, "", content, spec(viewportH = 90))
+        val pages = result.chapter.pages
+        assertTrue(pages.size > 1)
+        assertTrue(pages.flatMap { it.items }.filterIsInstance<PageItem.TextSlice>().all { it.tableCell == null })
+        assertTrue(pages.zipWithNext().all { (prev, next) -> prev.endCharOffset == next.startCharOffset })
+        assertEquals(pages.lastIndex, result.chapter.pageIndexForAnchor("ending"))
+        assertEquals(longCell.length, result.chapter.anchorOffsets.getValue("ending"))
+        assertEquals(longCell.length + 2, result.chapter.totalChars)
+    }
+
+    @Test
+    fun `code wraps across pages with its line breaks and indentation intact`() {
+        val code = "fn main() {\n    const x = 1\n\n}"
+        val result = paginator.paginate(0, "", ChapterContent(listOf(ContentElement.Code(code))), spec(viewportH = 90))
+        assertEquals(code, result.measured.getValue(1).text)
+        val pages = result.chapter.pages
+        assertEquals(listOf(0..1, 2..3), pages.map { (it.items.single() as PageItem.TextSlice).lineRange })
+        assertEquals(code.indexOf("\n\n") + 1, pages[1].startCharOffset)
+        assertEquals(code.length, result.chapter.totalChars)
+    }
 
     @Test
     fun `single short paragraph fits one page`() {

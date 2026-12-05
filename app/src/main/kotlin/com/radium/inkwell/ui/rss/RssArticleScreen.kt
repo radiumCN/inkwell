@@ -201,6 +201,7 @@ fun RssArticleScreen(
                     is ContentElement.Image -> ArticleImage(el, imageSizes, imageReferer)
                     ContentElement.Divider -> Spacer(Modifier.height(Dimens.gapM))
                     is ContentElement.Code -> ArticleCodeBlock(el)
+                    is ContentElement.TableCell -> Text(el.text, style = paragraphStyle)
                     is ContentElement.ListItem -> ArticleListItem(el, paragraphStyle)
                     is ContentElement.Quote -> ArticleQuote(el, paragraphStyle)
                 }

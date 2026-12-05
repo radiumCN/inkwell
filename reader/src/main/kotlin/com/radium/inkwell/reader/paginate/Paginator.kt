@@ -61,8 +61,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
     ): Result {
         val elements = buildList {
             add(TitleElement(displayTitle))
-            // 代码、列表、引用只有订阅文章有，书里不会出现；万一出现也排成段落，别在下面的 when 里悄悄漏掉。
-            // 一对一换，下标不变（PageItem.elementIndex 指的还是同一块）
+            // 列表和引用降为正文。保留下标，PageItem.elementIndex 仍指向同一块。
             addAll(content.elements.map { it.asParagraph() })
         }
         val measured = HashMap<Int, MeasuredParagraph>()
@@ -70,10 +69,12 @@ class Paginator(private val measurer: TextMeasureFacade) {
         val pages = mutableListOf<PageSpec>()
         var cursor = PageCursor(spec)
         var charOffset = 0
-        // 一章只有三种样式：循环里复用，别每段 new 一个 data class 去砸分配器
         val bodyStyle = spec.bodyStyle()
         val titleStyle = spec.titleStyle()
         val headingStyle = spec.headingStyle()
+        val codeStyle = bodyStyle.copy(fontId = "mono", firstLineIndentEm = 0f, justify = false, letterSpacingEm = 0f)
+        val cellStyle = bodyStyle.copy(firstLineIndentEm = 0f, justify = false, letterSpacingEm = 0f)
+        val headerCellStyle = cellStyle.copy(isBold = true)
         val failedImageLabel by lazy(LazyThreadSafetyMode.NONE) {
             measurer.measureParagraph(IMAGE_FAILED_LABEL, spec.failedLabelStyle(), spec.contentWidthPx)
         }
@@ -115,7 +116,9 @@ class Paginator(private val measurer: TextMeasureFacade) {
         /** 章内断页：页尾垫上的段距要记着，滚动模式拼页时补回来（见 [PageSpec.trailingGapPx]） */
         fun seal() = sealPage(endOfChapter = false)
 
-        elements.forEachIndexed { idx, element ->
+        var nextElement = 0
+        for ((idx, element) in elements.withIndex()) {
+            if (idx < nextElement) continue
             if (isAbandoned()) return snapshot(complete = false)
             elementOffsets[idx] = charOffset
             when (element) {
@@ -152,6 +155,62 @@ class Paginator(private val measurer: TextMeasureFacade) {
                         cursor.addGap(spec.paragraphSpacingPx)
                     }
                     charOffset += element.text.length
+                }
+                is ContentElement.Code -> {
+                    if (element.text.isNotBlank()) {
+                        val mp = measurer.measureParagraph(element.text, codeStyle, spec.contentWidthPx)
+                        measured[idx] = mp
+                        placeParagraph(idx, element.text.length, mp, spec, cursor, charOffset,
+                            isTitle = false, onSeal = ::seal, currentCursor = { cursor })
+                        cursor.addGap(spec.paragraphSpacingPx)
+                    }
+                    charOffset += element.text.length
+                }
+                is ContentElement.TableCell -> {
+                    // 一整行共用一个高度和页码，章内偏移仍按单元格原有顺序计算。
+                    val cells = mutableListOf(element)
+                    nextElement = idx + 1
+                    while (nextElement < elements.size) {
+                        val cell = elements[nextElement] as? ContentElement.TableCell ?: break
+                        if (cell.column == 0) break
+                        cells += cell
+                        nextElement++
+                    }
+                    val columnWidth = spec.contentWidthPx.toFloat() / element.columnCount
+                    val padding = minOf(spec.fontSizePx / 3f, columnWidth / 8f)
+                    val grid = if (columnWidth >= cellStyle.fontSizePx * 1.5f) {
+                        cells.map { cell ->
+                            val style = if (cell.isHeader) headerCellStyle else cellStyle
+                            val width = (columnWidth * cell.columnSpan - 2 * padding).toInt()
+                            measurer.measureParagraph(cell.text, style, width)
+                        }
+                    } else emptyList()
+                    val rowHeight = (grid.maxOfOrNull { it.lineBottom(it.lineCount - 1) - it.lineTop(0) } ?: 0f) + 2 * padding
+                    val keepGrid = grid.isNotEmpty() && rowHeight <= spec.contentHeightPx
+                    if (keepGrid && !cursor.fits(rowHeight) && !cursor.isEmpty) seal()
+                    cells.forEachIndexed { index, cell ->
+                        val cellIndex = idx + index
+                        elementOffsets[cellIndex] = charOffset
+                        if (keepGrid) {
+                            val mp = grid[index]
+                            measured[cellIndex] = mp
+                            val box = TableCellBox(columnWidth * cell.column, columnWidth * cell.columnSpan,
+                                rowHeight, padding, cell.isHeader)
+                            cursor.addTextSlice(cellIndex, 0 until mp.lineCount, mp, false, charOffset, box)
+                        } else if (cell.text.isNotBlank()) {
+                            // 极窄视口或单行表格内容超过整页时，按单元格依次分页，保留全部文字与定位。
+                            val style = if (cell.isHeader) headerCellStyle else cellStyle
+                            val mp = measurer.measureParagraph(cell.text, style, spec.contentWidthPx)
+                            measured[cellIndex] = mp
+                            placeParagraph(cellIndex, cell.text.length, mp, spec, cursor, charOffset,
+                                isTitle = false, onSeal = ::seal, currentCursor = { cursor })
+                            cursor.addGap(spec.paragraphSpacingPx)
+                        }
+                        charOffset += cell.text.length
+                    }
+                    if (keepGrid) cursor.finishTableRow(rowHeight)
+                    val nextCell = elements.getOrNull(nextElement) as? ContentElement.TableCell
+                    if (keepGrid && (nextCell == null || nextCell.startsTable)) cursor.addGap(spec.paragraphSpacingPx)
                 }
                 is ContentElement.Image -> {
                     when (val info = if (spec.showImages) images(element) else null) {
@@ -380,11 +439,19 @@ internal class PageCursor(private val spec: LayoutSpec) {
         return count
     }
 
-    fun addTextSlice(elementIndex: Int, lineRange: IntRange, mp: MeasuredParagraph, isTitle: Boolean, elementCharBase: Int) {
+    fun addTextSlice(
+        elementIndex: Int,
+        lineRange: IntRange,
+        mp: MeasuredParagraph,
+        isTitle: Boolean,
+        elementCharBase: Int,
+        tableCell: TableCellBox? = null,
+    ) {
         val startLine = lineRange.first
         val endLine = lineRange.last
         val height = mp.lineBottom(endLine) - mp.lineTop(startLine)
-        items += PageItem.TextSlice(elementIndex, startLine, endLine, usedHeight, height, isTitle)
+        val top = usedHeight + (tableCell?.padding ?: 0f)
+        items += PageItem.TextSlice(elementIndex, startLine, endLine, top, height, isTitle, tableCell)
         for (image in mp.inlineImages) {
             if (image.line !in lineRange) continue
             val resourceId = image.span.resourceId ?: continue
@@ -398,12 +465,19 @@ internal class PageCursor(private val spec: LayoutSpec) {
                 bitmapKey = -items.size,
             )
         }
-        usedHeight += height
-        contentBottom = usedHeight
+        if (tableCell == null) {
+            usedHeight += height
+            contentBottom = usedHeight
+        }
         val sliceStart = elementCharBase + mp.lineStartOffset(startLine)
         val sliceEnd = elementCharBase + mp.lineEndOffset(endLine)
         if (startChar < 0) startChar = sliceStart
         endChar = maxOf(endChar, sliceEnd)
+    }
+
+    fun finishTableRow(height: Float) {
+        usedHeight += height
+        contentBottom = usedHeight
     }
 
     fun addImage(

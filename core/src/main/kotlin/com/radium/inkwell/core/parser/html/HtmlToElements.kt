@@ -1,5 +1,6 @@
 package com.radium.inkwell.core.parser.html
 
+import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.InlineImage
 import com.radium.inkwell.core.model.textOrNull
@@ -31,8 +32,7 @@ internal fun hasBlockDisplay(declarations: String): Boolean = blockDisplay.conta
  *
  * [keepBlocks]（默认跟 [keepImages] 一起；书显式关掉，等于只给订阅文章开）：代码块、列表、引用各成一种元素
  * （[ContentElement.Code] / [ContentElement.ListItem] / [ContentElement.Quote]），文章页按各自的样子排。
- * 从前它们全压成普通段落：代码块的换行、缩进一个不剩，挤成一行（「她和她的猫」那篇被反馈过）；
- * 列表没有圆点，引用和正文一个样。书不开 —— 阅读器只排段落，书里的这些照旧当段落。
+ * [convertBook] 为本地书保留明确标记的代码块和数据表格。
  */
 class HtmlToElements(
     private val keepImages: Boolean = false,
@@ -43,8 +43,21 @@ class HtmlToElements(
     private val preserveLineBreaks: Boolean = false,
 ) {
 
-    fun convert(body: Element, anchors: MutableMap<String, Int>? = null): List<ContentElement> {
-        val run = Run(anchors)
+    fun convert(body: Element, anchors: MutableMap<String, Int>? = null): List<ContentElement> =
+        convert(body, anchors, formatBook = false)
+
+    internal fun convertBook(body: Element, trackAnchors: Boolean = false): ChapterContent {
+        val anchors = if (trackAnchors) mutableMapOf<String, Int>() else null
+        val elements = convert(body, anchors, formatBook = true)
+        val legacyElements = if (elements.any { it is ContentElement.Code || it is ContentElement.TableCell }) {
+            // EPUB 记录锚点时也会切段。用和旧解析相同的选项，连代码块前后粘连的段落也照旧恢复。
+            convert(body, if (trackAnchors) mutableMapOf() else null, formatBook = false)
+        } else null
+        return ChapterContent(elements, anchors.orEmpty(), legacyElements)
+    }
+
+    private fun convert(body: Element, anchors: MutableMap<String, Int>?, formatBook: Boolean): List<ContentElement> {
+        val run = Run(anchors, formatBook)
         run.recordAnchors(body)
         body.childNodes().forEach(run::walk)
         run.flushText()
@@ -52,7 +65,7 @@ class HtmlToElements(
     }
 
     /** 一次转换的状态。写成类而不是 convert 里的局部函数：遍历、列表、引用要互相递归调用 */
-    private inner class Run(private val anchors: MutableMap<String, Int>?) {
+    private inner class Run(private val anchors: MutableMap<String, Int>?, private val formatBook: Boolean) {
         val out = mutableListOf<ContentElement>()
         private val textBuf = StringBuilder()
         private val inlineImages = mutableListOf<ContentElement.Image>()
@@ -119,9 +132,13 @@ class HtmlToElements(
 
         private fun walkElement(node: Element) {
             val tag = node.normalName()
+            val bookCode = if (tag == "pre" && formatBook && isBookCode(node) && !hasDistinctChildAnchors(node)) {
+                codeOf(node, preserveWhitespace = true)
+            } else null
+            val codeBlock = tag == "pre" && (keepBlocks || bookCode != null)
             if (anchors != null && tag !in IGNORED_ANCHOR_TAGS) {
-                if (tag in ANCHOR_BLOCKS) flushText()
-                recordAnchors(node, includeChildren = tag in HEADING_TAGS || tag == "svg")
+                if (tag in ANCHOR_BLOCKS || codeBlock) flushText()
+                recordAnchors(node, includeChildren = tag in HEADING_TAGS || tag == "svg" || codeBlock)
             }
             when (tag) {
                     "h1", "h2", "h3", "h4", "h5", "h6" -> {
@@ -156,9 +173,9 @@ class HtmlToElements(
                     } else {
                         flushText()
                     }
-                    "pre" -> if (keepBlocks) {
+                    "pre" -> if (codeBlock) {
                         flushText()
-                        codeOf(node)?.let { out += it }
+                        (bookCode ?: codeOf(node))?.let { out += it }
                     } else {
                         node.childNodes().forEach(::walk)
                     }
@@ -180,13 +197,12 @@ class HtmlToElements(
                         flushText()
                     }
                     "table" -> {
+                        flushText()
                         if (keepBlocks && node.selectFirst("pre") != null) {
                             // 带行号的代码块（Hugo 的 lntable、不少博客主题）：一格行号、一格代码，各是一个 pre
-                            flushText()
                             codeTable(node)
-                        } else {
+                        } else if (!formatBook || !textTable(node)) {
                             // 按单元格顺序保留段落与图片。直接取 text() 会吞掉插图，并把表格前的文字挪到后面。
-                            flushText()
                             node.select("td, th").filter { cell ->
                                 cell.parents().firstOrNull { it.tagName() == "table" } === node
                             }.forEach { cell ->
@@ -258,14 +274,69 @@ class HtmlToElements(
                 codeOf(pre)?.let { out += it }
             }
         }
+
+        private fun textTable(table: Element): Boolean {
+            // 旧版电子书会用无表头的表格排目录、版权页等。只给有数据表格标记的内容加网格。
+            val role = table.attr("role").trim().lowercase()
+            if (role == "presentation" || role == "none") return false
+            val hasTableSemantics = role == "table" || table.selectFirst("th, thead, caption") != null
+            val bordered = (table.attr("border").trim().toIntOrNull() ?: 0) > 0
+            if (!hasTableSemantics && !bordered) return false
+            // 这些表格复用正文路径，保留内嵌的内容及其锚点。
+            if (table.getElementsByTag("table").size > 1 ||
+                table.selectFirst("pre, img, image, svg, hr, [rowspan]:not([rowspan=1])") != null
+            ) return false
+            val rows = table.getElementsByTag("tr").associateWith { row ->
+                row.children().filter { it.normalName() in CELL_TAGS }
+            }.filterValues { it.isNotEmpty() }
+            val columnCount = rows.values.maxOfOrNull { row -> row.sumOf(::columnSpan) } ?: return false
+            if (!hasTableSemantics && columnCount == 1) return false
+            if (rows.values.any { cells -> cells.any(::hasDistinctChildAnchors) }) return false
+            table.children().filter { it.normalName() == "caption" }.forEach {
+                walk(it)
+                flushText()
+            }
+            val converter = HtmlToElements()
+            val firstCellIndex = out.size
+            for ((row, cells) in rows) {
+                row.parent()?.let { recordAnchors(it) }
+                recordAnchors(row)
+                var column = 0
+                for (cell in cells) {
+                    recordAnchors(cell, includeChildren = true)
+                    val text = converter.convert(cell).mapNotNull { it.textOrNull }.joinToString("\n")
+                    val span = columnSpan(cell)
+                    out += ContentElement.TableCell(text, column, columnCount, span,
+                        isHeader = cell.normalName() == "th", startsTable = out.size == firstCellIndex)
+                    column += span
+                }
+                if (column < columnCount) out += ContentElement.TableCell("", column, columnCount, columnCount - column)
+            }
+            return true
+        }
+
+        private fun hasDistinctChildAnchors(block: Element): Boolean {
+            if (anchors == null || block.children().none { it.selectFirst("[id], a[name]") != null }) return false
+            // 阅读器给锚点记元素下标。合并后若会把后面段落的锚点指向开头，沿用原来的切段。
+            val targets = mutableMapOf<String, Int>()
+            HtmlToElements().convert(block, targets)
+            return targets.values.any { it > 0 }
+        }
+
+        private fun columnSpan(cell: Element): Int = cell.attr("colspan").toIntOrNull()?.coerceIn(1, 1000) ?: 1
     }
+
+    /** 小说也用 pre 排信件和诗歌。含插图的块继续走原有的正文遍历。 */
+    private fun isBookCode(pre: Element): Boolean =
+        pre.selectFirst("img, image, svg, hr, table") == null &&
+            (pre.selectFirst("code") != null || languageOf(pre) != null)
 
     /**
      * 代码块的字：原样的换行与缩进。代码高亮把一行拆成一堆 span，换行字符还在里面，照原样拼回来；
      * 有的高亮器一行一个 div、不带换行字符，或者用 br 换行，这两种补上换行。行内行号（Hugo 的 `ln`）不要。
-     * 首尾的空行去掉，每行行尾的空白去掉；制表符换成四个空格（Compose 的 Text 不按制表位对齐）。
+     * 订阅文章收去首尾空行和行尾留白。制表符换成四个空格（Compose 的 Text 不按制表位对齐）。
      */
-    private fun codeOf(pre: Element): ContentElement.Code? {
+    private fun codeOf(pre: Element, preserveWhitespace: Boolean = false): ContentElement.Code? {
         val sb = StringBuilder()
         fun newLine() {
             if (sb.isNotEmpty() && sb.last() != '\n') sb.append('\n')
@@ -290,17 +361,14 @@ class HtmlToElements(
             }
         }
         pre.childNodes().forEach(::collect)
-        val lines = sb.toString()
+        val raw = sb.toString()
             .replace("\r\n", "\n")
             .replace('\r', '\n')
             .replace('\u00A0', ' ')
             .replace("\t", TAB)
-            .lines()
-            .map { it.trimEnd() }
-            .dropWhile { it.isBlank() }
-            .dropLastWhile { it.isBlank() }
-        if (lines.isEmpty()) return null
-        return ContentElement.Code(lines.joinToString("\n"), languageOf(pre))
+        val text = if (preserveWhitespace) raw else raw.lines()
+            .map { it.trimEnd() }.dropWhile { it.isBlank() }.dropLastWhile { it.isBlank() }.joinToString("\n")
+        return text.takeIf(String::isNotBlank)?.let { ContentElement.Code(it, languageOf(pre)) }
     }
 
     /**
@@ -411,6 +479,7 @@ class HtmlToElements(
         if (preserveLineBreaks) text.replace(LINE_BREAK_MARKER, '\n') else text
 
     private companion object {
+        val CELL_TAGS = setOf("td", "th")
         val HEADING_TAGS = setOf("h1", "h2", "h3", "h4", "h5", "h6")
         val IGNORED_ANCHOR_TAGS = setOf("script", "style", "head")
         val ANCHOR_BLOCKS = HEADING_TAGS + setOf(
