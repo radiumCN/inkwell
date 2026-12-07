@@ -9,7 +9,9 @@ import com.radium.inkwell.reader.paginate.ChapterTextOffsets
 /** 本地书继续用旧版折叠空白的字符流保存和同步阅读进度。 */
 internal fun bookFormatOffsets(title: String, content: ChapterContent, checkActive: () -> Unit = {}): ChapterTextOffsets {
     val legacy = content.legacyElements ?: return ChapterTextOffsets.Identity
-    val original = legacy.positionText()
+    val removedNumbers = mutableListOf<ChapterTextOffsets.Change>()
+    // 净化后仍在旧字符流里的行号才占旧偏移，先移除它们再对齐两边的正文。
+    val original = legacy.positionText(title.length, removedNumbers)
     val display = content.elements.positionText()
     val changes = mutableListOf<ChapterTextOffsets.Change>()
     var from = 0
@@ -36,7 +38,7 @@ internal fun bookFormatOffsets(title: String, content: ChapterContent, checkActi
             // 换行、缩进以及旧版把段首/段尾去掉的空白都属于同一个字间位置。
             skipTo(original.afterWhitespace(from), display.afterWhitespace(to))
         } else {
-            // 表题、被略过的行号等会增删文字。优先在附近找回共同正文，避免误把后面的段落都算作改动。
+            // 表题等会增删文字。优先在附近找回共同正文，避免误把后面的段落都算作改动。
             val match = sharedTextNear(original, display, from, to)
             if (match != null) {
                 skipTo(match.first, match.second)
@@ -59,14 +61,34 @@ internal fun bookFormatOffsets(title: String, content: ChapterContent, checkActi
         }
     }
     skipTo(original.length, display.length)
-    return if (changes.isEmpty()) ChapterTextOffsets.Identity else ChapterTextOffsets(changes)
+    val format = if (changes.isEmpty()) ChapterTextOffsets.Identity else ChapterTextOffsets(changes)
+    return if (removedNumbers.isEmpty()) format else ChapterTextOffsets(removedNumbers).then(format)
 }
 
-private fun List<ContentElement>.positionText(): String = buildString {
+private fun List<ContentElement>.positionText(
+    titleLength: Int = 0,
+    removedNumbers: MutableList<ChapterTextOffsets.Change>? = null,
+): String = buildString {
+    var removedLength = 0
     for (element in this@positionText) {
-        // Paginator 的分隔线占一位，图片占零位，元素之间不加字符。
-        if (element == ContentElement.Divider) append('\uFFFC')
-        else element.asParagraph().textOrNull?.let(::append)
+        when {
+            removedNumbers != null && element is ContentElement.Paragraph && element.legacyLineNumbers.isNotEmpty() -> {
+                var offset = 0
+                for (number in element.legacyLineNumbers) {
+                    append(element.text, offset, number.first)
+                    val displayOffset = titleLength + length
+                    val start = displayOffset + removedLength
+                    val width = number.last - number.first + 1
+                    removedNumbers += ChapterTextOffsets.Change(start, start + width, displayOffset, displayOffset)
+                    removedLength += width
+                    offset = number.last + 1
+                }
+                append(element.text, offset, element.text.length)
+            }
+            // Paginator 的分隔线占一位，图片占零位，元素之间不加字符。
+            element == ContentElement.Divider -> append('\uFFFC')
+            else -> element.asParagraph().textOrNull?.let(::append)
+        }
     }
 }
 

@@ -48,16 +48,22 @@ class HtmlToElements(
 
     internal fun convertBook(body: Element, trackAnchors: Boolean = false): ChapterContent {
         val anchors = if (trackAnchors) mutableMapOf<String, Int>() else null
-        val elements = convert(body, anchors, formatBook = true)
+        val omittedNumbers = mutableSetOf<Element>()
+        val elements = convert(body, anchors, formatBook = true, omittedNumbers = omittedNumbers)
         val legacyElements = if (elements.any { it is ContentElement.Code || it is ContentElement.TableCell }) {
             // EPUB 记录锚点时也会切段。用和旧解析相同的选项，连代码块前后粘连的段落也照旧恢复。
-            convert(body, if (trackAnchors) mutableMapOf() else null, formatBook = false)
+            convert(body, if (trackAnchors) mutableMapOf() else null, formatBook = false, omittedNumbers = omittedNumbers)
         } else null
         return ChapterContent(elements, anchors.orEmpty(), legacyElements)
     }
 
-    private fun convert(body: Element, anchors: MutableMap<String, Int>?, formatBook: Boolean): List<ContentElement> {
-        val run = Run(anchors, formatBook)
+    private fun convert(
+        body: Element,
+        anchors: MutableMap<String, Int>?,
+        formatBook: Boolean,
+        omittedNumbers: MutableSet<Element>? = null,
+    ): List<ContentElement> {
+        val run = Run(anchors, formatBook, omittedNumbers)
         run.recordAnchors(body)
         body.childNodes().forEach(run::walk)
         run.flushText()
@@ -65,10 +71,16 @@ class HtmlToElements(
     }
 
     /** 一次转换的状态。写成类而不是 convert 里的局部函数：遍历、列表、引用要互相递归调用 */
-    private inner class Run(private val anchors: MutableMap<String, Int>?, private val formatBook: Boolean) {
+    private inner class Run(
+        private val anchors: MutableMap<String, Int>?,
+        private val formatBook: Boolean,
+        private val omittedNumbers: MutableSet<Element>?,
+    ) {
         val out = mutableListOf<ContentElement>()
         private val textBuf = StringBuilder()
         private val inlineImages = mutableListOf<ContentElement.Image>()
+        private val rawLineNumbers = mutableListOf<IntRange>()
+        private var inLineNumber = false
 
         fun recordAnchors(element: Element, includeChildren: Boolean = false) {
             val targets = anchors ?: return
@@ -84,6 +96,7 @@ class HtmlToElements(
         fun flushText() {
             val raw = textBuf.toString()
             textBuf.setLength(0)
+            val positions = if (rawLineNumbers.isEmpty()) null else LegacyNumberPositions(raw, rawLineNumbers)
             // 有的站点正文既不用 <p> 也不用 <br>：靠原始换行分段，每段开头全角空格（或 &nbsp;）缩进。
             // 不切的话整章会挤成一大坨，而段首缩进不在 WHITESPACE 字符类里、会原样留在句子之间，
             // 变成正文里一个个空隙 —— 恰好落在本该分段的位置。
@@ -92,7 +105,9 @@ class HtmlToElements(
                 val text = normalize(piece)
                 if (inlineImages.isEmpty() || INLINE_IMAGE_MARKER !in text) {
                     val paragraph = restoreLineBreaks(text)
-                    if (paragraph.isNotBlank()) out += ContentElement.Paragraph(paragraph)
+                    if (paragraph.isNotBlank()) {
+                        out += ContentElement.Paragraph(paragraph, legacyLineNumbers = positions?.inParagraph(paragraph).orEmpty())
+                    }
                     return@forEach
                 }
                 val parts = text.split(INLINE_IMAGE_MARKER)
@@ -111,9 +126,13 @@ class HtmlToElements(
                     }
                 }
                 if (paragraph.isEmpty()) images.forEach { out += it.image }
-                else out += ContentElement.Paragraph(restoreLineBreaks(paragraph.toString()), images)
+                else {
+                    val restored = restoreLineBreaks(paragraph.toString())
+                    out += ContentElement.Paragraph(restored, images, positions?.inParagraph(restored).orEmpty())
+                }
             }
             inlineImages.clear()
+            rawLineNumbers.clear()
         }
 
         fun walk(node: Node) {
@@ -124,16 +143,22 @@ class HtmlToElements(
                     var text = node.wholeText
                     if (keepInlineImages) text = text.replace(INLINE_IMAGE_MARKER, '\uFFFD')
                     if (preserveLineBreaks) text = text.replace(LINE_BREAK_MARKER, '\uFFFD')
+                    if (inLineNumber && text.isNotEmpty()) rawLineNumbers += textBuf.length until textBuf.length + text.length
                     textBuf.append(text)
                 }
-                is Element -> walkElement(node)
+                is Element -> {
+                    val previous = inLineNumber
+                    if (!formatBook && omittedNumbers?.contains(node) == true) inLineNumber = true
+                    walkElement(node)
+                    inLineNumber = previous
+                }
             }
         }
 
         private fun walkElement(node: Element) {
             val tag = node.normalName()
             val bookCode = if (tag == "pre" && formatBook && isBookCode(node) && !hasDistinctChildAnchors(node)) {
-                codeOf(node, preserveWhitespace = true)
+                codeOf(node, preserveWhitespace = true, omittedNumbers = omittedNumbers)
             } else null
             val codeBlock = tag == "pre" && (keepBlocks || bookCode != null)
             if (anchors != null && tag !in IGNORED_ANCHOR_TAGS) {
@@ -326,6 +351,37 @@ class HtmlToElements(
         private fun columnSpan(cell: Element): Int = cell.attr("colspan").toIntOrNull()?.coerceIn(1, 1000) ?: 1
     }
 
+    /** 旧版折叠空白并单独记录行内图。按未变化的正文字符把行号标记投影到折叠后的段落。 */
+    private inner class LegacyNumberPositions(private val raw: String, private val numbers: List<IntRange>) {
+        private var source = 0
+        private var numberIndex = 0
+
+        fun inParagraph(text: String): List<IntRange> {
+            val ranges = mutableListOf<IntRange>()
+            for (offset in text.indices) {
+                val char = text[offset]
+                if (char.isWhitespace()) continue
+                while (source < raw.length && isIgnored(raw[source])) source++
+                if (raw.getOrNull(source) != char) {
+                    source = raw.length
+                    return emptyList()
+                }
+                while (numberIndex < numbers.size && numbers[numberIndex].last < source) numberIndex++
+                if (numbers.getOrNull(numberIndex)?.contains(source) == true) {
+                    val last = ranges.lastOrNull()
+                    if (last != null && last.last == offset - 1) ranges[ranges.lastIndex] = last.first..offset
+                    else ranges += offset..offset
+                }
+                source++
+            }
+            return ranges
+        }
+
+        private fun isIgnored(char: Char): Boolean = char.isWhitespace() ||
+            (keepInlineImages && char == INLINE_IMAGE_MARKER) ||
+            (preserveLineBreaks && char == LINE_BREAK_MARKER)
+    }
+
     /** 小说也用 pre 排信件和诗歌。含插图的块继续走原有的正文遍历。 */
     private fun isBookCode(pre: Element): Boolean =
         pre.selectFirst("img, image, svg, hr, table") == null &&
@@ -336,8 +392,13 @@ class HtmlToElements(
      * 有的高亮器一行一个 div、不带换行字符，或者用 br 换行，这两种补上换行。行内行号（Hugo 的 `ln`）不要。
      * 订阅文章收去首尾空行和行尾留白。制表符换成四个空格（Compose 的 Text 不按制表位对齐）。
      */
-    private fun codeOf(pre: Element, preserveWhitespace: Boolean = false): ContentElement.Code? {
+    private fun codeOf(
+        pre: Element,
+        preserveWhitespace: Boolean = false,
+        omittedNumbers: MutableSet<Element>? = null,
+    ): ContentElement.Code? {
         val sb = StringBuilder()
+        val lineNumbers = if (omittedNumbers != null) mutableListOf<Element>() else null
         fun newLine() {
             if (sb.isNotEmpty() && sb.last() != '\n') sb.append('\n')
         }
@@ -347,13 +408,14 @@ class HtmlToElements(
                 is Element -> {
                     val tag = node.tagName().lowercase()
                     when {
-                        LINE_NUMBER_CLASS.containsMatchIn(node.className()) -> Unit
+                        LINE_NUMBER_CLASS.containsMatchIn(node.className()) -> lineNumbers?.add(node)
                         tag == "br" -> sb.append('\n')
                         tag == "img" || tag == "image" -> emojiText(node)?.let { sb.append(it) }
                         tag in CODE_LINE_TAGS -> {
                             newLine()
+                            val lineStart = sb.length
                             node.childNodes().forEach(::collect)
-                            newLine()
+                            if (preserveWhitespace && sb.length == lineStart) sb.append('\n') else newLine()
                         }
                         else -> node.childNodes().forEach(::collect)
                     }
@@ -368,7 +430,9 @@ class HtmlToElements(
             .replace("\t", TAB)
         val text = if (preserveWhitespace) raw else raw.lines()
             .map { it.trimEnd() }.dropWhile { it.isBlank() }.dropLastWhile { it.isBlank() }.joinToString("\n")
-        return text.takeIf(String::isNotBlank)?.let { ContentElement.Code(it, languageOf(pre)) }
+        if (text.isBlank()) return null
+        omittedNumbers?.addAll(lineNumbers.orEmpty())
+        return ContentElement.Code(text, languageOf(pre))
     }
 
     /**

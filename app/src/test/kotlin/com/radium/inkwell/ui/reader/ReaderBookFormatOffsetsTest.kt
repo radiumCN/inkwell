@@ -2,14 +2,85 @@ package com.radium.inkwell.ui.reader
 
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.textOrNull
+import com.radium.inkwell.core.parser.epub.EpubParser
 import com.radium.inkwell.core.source.Purifier
 import com.radium.inkwell.core.source.PurifyRule
 import com.radium.inkwell.data.source.IcuChineseConverter
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlin.io.path.createTempFile
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ReaderBookFormatOffsetsTest {
+    @Test
+    fun `numbered short code lines keep their legacy offsets`() {
+        val title = "示例"
+        val raw = numberedChapter(title)
+        val cleaned = Purifier.strict(listOf(PurifyRule("pass", "return", isRegex = false))).apply(raw)
+        assertShortCodeOffsets(title, raw, "pass", 100)
+        assertShortCodeOffsets(title, cleaned, "return", 100)
+    }
+
+    @Test
+    fun `partial line number purification keeps legacy offsets`() {
+        val title = "示例"
+        val rule = PurifyRule("""(?<!\S)\d{2,}(?=pass)""", "")
+        val book = numberedChapter(title)
+        for (rules in listOf(listOf(rule), listOf(rule, PurifyRule("(?s)不存在的附注", "")))) {
+            val cleaned = Purifier.strict(rules).apply(book)
+            assertShortCodeOffsets(title, cleaned, "pass", 9)
+        }
+    }
+
+    private fun numberedChapter(title: String): ChapterContent {
+        val numbered = (1..100).joinToString("\n") { """<span class="lineno">$it</span>pass""" }
+        val input = createTempFile(suffix = ".epub").toFile()
+        return try {
+            val entries = mapOf(
+                "mimetype" to "application/epub+zip",
+                "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                    <rootfiles><rootfile full-path="book.opf"/></rootfiles></container>""",
+                "book.opf" to """<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                    <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>$title</dc:title></metadata>
+                    <manifest><item id="ch" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest>
+                    <spine><itemref idref="ch"/></spine></package>""",
+                "chapter.xhtml" to "<html><body><p>前文</p><pre><code>$numbered</code></pre><p>回到正文。</p></body></html>",
+            )
+            ZipOutputStream(input.outputStream()).use { zip ->
+                for ((name, text) in entries) {
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(text.toByteArray())
+                    zip.closeEntry()
+                }
+            }
+            EpubParser().open(input).use { it.loadChapter(0) }
+        } finally {
+            input.delete()
+        }
+    }
+
+    private fun assertShortCodeOffsets(title: String, chapter: ChapterContent, token: String, numberedLines: Int) {
+        val original = title + checkNotNull(chapter.legacyElements).joinToString("") { it.textOrNull.orEmpty() }
+        val display = title + chapter.elements.joinToString("") { it.textOrNull.orEmpty() }
+        val legacyLines = Regex("""(\d*)$token""").findAll(original).toList()
+        val displayLines = Regex(token).findAll(display).toList()
+        assertEquals(100, legacyLines.size)
+        assertEquals(100, displayLines.size)
+        assertEquals(numberedLines, legacyLines.count { it.groupValues[1].isNotEmpty() })
+        val offsets = bookFormatOffsets(title, chapter)
+        for ((index, legacyLine) in legacyLines.withIndex()) {
+            val saved = legacyLine.range.first + legacyLine.groupValues[1].length + 1
+            val rendered = displayLines[index].range.first + 1
+            assertEquals("line ${index + 1} ($token)", rendered, offsets.toDisplay(saved))
+            assertEquals("line ${index + 1} ($token)", saved, offsets.toOriginal(rendered))
+        }
+        assertEquals(display.indexOf("回到正文"), offsets.toDisplay(original.indexOf("回到正文")))
+        assertEquals(original.indexOf("回到正文"), offsets.toOriginal(display.indexOf("回到正文")))
+    }
+
     @Test
     fun `reopens saved offsets within a table and code and after both`() = runTest {
         val title = "第一章"

@@ -248,6 +248,18 @@ class EpubParserTest {
     }
 
     @Test
+    fun `preserves blank code lines represented by block elements`() {
+        val f = temp()
+        EpubFixture.minimalEpub(f, firstChapterExtra =
+            """<pre><code><div></div><div>first()</div><div></div><div><br/></div><div>last()</div><div></div></code></pre>""",
+        )
+        EpubParser().open(f).use { book ->
+            val code = book.loadChapter(0).elements.filterIsInstance<ContentElement.Code>().single()
+            assertEquals("\nfirst()\n\n\nlast()\n\n", code.text)
+        }
+    }
+
+    @Test
     fun `marks consecutive tables separately and preserves non-renderable code as text`() {
         val f = temp()
         EpubFixture.minimalEpub(f, firstChapterExtra = """
