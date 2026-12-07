@@ -85,7 +85,7 @@ internal fun ContinueReadingCard(
     val author = book.author.compactWhitespace().replaceFirst(AUTHOR_PREFIX, "")
     val latestChapter = book.latestChapterTitle
         ?.compactWhitespace()
-        ?.takeIf { book.newChapterCount > 0 && it.isNotEmpty() }
+        ?.takeIf { it.isNotEmpty() }
     // 按下时整张玻璃卡朝按住的那个角倾一下（见 tiltOnPress）：反馈挂在卡片外层，点击在里面那行，共用这一个源
     val press = remember { MutableInteractionSource() }
     var artwork by remember(book.id, book.displayCoverPath) { mutableStateOf<Painter?>(null) }
