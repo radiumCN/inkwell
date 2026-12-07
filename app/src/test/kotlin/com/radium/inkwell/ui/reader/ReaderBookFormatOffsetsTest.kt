@@ -35,8 +35,62 @@ class ReaderBookFormatOffsetsTest {
         }
     }
 
+    @Test
+    fun `adjacent short table captions do not absorb saved positions in cells`() {
+        val title = "示例"
+        val chapter = epubChapter(title, """
+            <table><caption>表一</caption><tr><td>东南</td><td>西北</td></tr></table>
+            <table><caption>表二</caption><tr><td>上下</td><td>左右</td></tr></table>
+        """.trimIndent())
+        val original = "东南西北上下左右"
+        val display = "表一东南西北表二上下左右"
+        val cleaned = Purifier.strict(listOf(PurifyRule("(?s)不存在的附注", ""))).apply(chapter)
+
+        for (content in listOf(chapter, cleaned)) {
+            val offsets = bookFormatOffsets(title, content)
+            assertEquals(original, checkNotNull(content.legacyElements).joinToString("") { it.textOrNull.orEmpty() })
+            assertEquals(display, content.elements.joinToString("") { it.textOrNull.orEmpty() })
+            for ((index, char) in original.withIndex()) {
+                val saved = title.length + index
+                val rendered = title.length + display.indexOf(char)
+                assertEquals(char.toString(), rendered, offsets.toDisplay(saved))
+                assertEquals(char.toString(), saved, offsets.toOriginal(rendered))
+            }
+        }
+    }
+
+    @Test
+    fun `captured code is not removed from saved offsets when a rule strips its line number`() {
+        val title = "示例"
+        val chapter = epubChapter(title, """<pre><code><span class="lineno">1</span>print</code></pre>""")
+        val replace = PurifyRule("""^\d+(print)$""", "\$1")
+        val named = PurifyRule("""^\d+(?<code>print)$""", "\${code}")
+        for (rules in listOf(listOf(replace), listOf(named, PurifyRule("(?s)不存在", "")))) {
+            val cleaned = Purifier.strict(rules).apply(chapter)
+            val legacyCode = checkNotNull(cleaned.legacyElements).single() as ContentElement.Paragraph
+            assertEquals("print", legacyCode.text)
+            assertEquals(emptyList<IntRange>(), legacyCode.legacyLineNumbers)
+            assertEquals("print", cleaned.elements.single().textOrNull)
+
+            val offsets = bookFormatOffsets(title, cleaned)
+            for (index in 0..legacyCode.text.length) {
+                val offset = title.length + index
+                assertEquals(offset, offsets.toDisplay(offset))
+                assertEquals(offset, offsets.toOriginal(offset))
+            }
+        }
+
+        val retained = Purifier.strict(listOf(PurifyRule("""^(\d+)(print)$""", "\$1\$2"))).apply(chapter)
+        assertEquals(listOf(0..0), (checkNotNull(retained.legacyElements).single() as ContentElement.Paragraph).legacyLineNumbers)
+        assertEquals(title.length + 3, bookFormatOffsets(title, retained).toOriginal(title.length + 2))
+    }
+
     private fun numberedChapter(title: String): ChapterContent {
         val numbered = (1..100).joinToString("\n") { """<span class="lineno">$it</span>pass""" }
+        return epubChapter(title, "<p>前文</p><pre><code>$numbered</code></pre><p>回到正文。</p>")
+    }
+
+    private fun epubChapter(title: String, body: String): ChapterContent {
         val input = createTempFile(suffix = ".epub").toFile()
         return try {
             val entries = mapOf(
@@ -47,7 +101,7 @@ class ReaderBookFormatOffsetsTest {
                     <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>$title</dc:title></metadata>
                     <manifest><item id="ch" href="chapter.xhtml" media-type="application/xhtml+xml"/></manifest>
                     <spine><itemref idref="ch"/></spine></package>""",
-                "chapter.xhtml" to "<html><body><p>前文</p><pre><code>$numbered</code></pre><p>回到正文。</p></body></html>",
+                "chapter.xhtml" to "<html><body>$body</body></html>",
             )
             ZipOutputStream(input.outputStream()).use { zip ->
                 for ((name, text) in entries) {

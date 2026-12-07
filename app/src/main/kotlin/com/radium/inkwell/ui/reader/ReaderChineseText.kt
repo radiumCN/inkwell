@@ -64,6 +64,10 @@ internal fun simplifyReaderChapter(
                 val text = convertText(element.text)
                 if (text == element.text) element else element.copy(text = text)
             }
+            is ContentElement.Code -> {
+                val text = convertText(element.text)
+                if (text == element.text) element else element.copy(text = text)
+            }
             else -> {
                 originalOffset += element.charLength
                 displayOffset += element.charLength

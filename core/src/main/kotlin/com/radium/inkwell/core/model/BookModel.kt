@@ -38,6 +38,8 @@ sealed interface ContentElement {
         val inlineImages: List<InlineImage> = emptyList(),
         /** 只在旧版字符流中记录新版隐藏的代码行号，范围按段内 UTF-16 偏移计。 */
         val legacyLineNumbers: List<IntRange> = emptyList(),
+        /** 旧版不读取 HTML 表题，续读映射应将这段文字作为插入。 */
+        val isTableCaption: Boolean = false,
     ) : ContentElement
     data class Heading(val level: Int, val text: String) : ContentElement
     /** resourceId 对本地书是解析器内部标识，对网络书是图片绝对 URL */

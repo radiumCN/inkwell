@@ -12,7 +12,9 @@ internal fun bookFormatOffsets(title: String, content: ChapterContent, checkActi
     val removedNumbers = mutableListOf<ChapterTextOffsets.Change>()
     // 净化后仍在旧字符流里的行号才占旧偏移，先移除它们再对齐两边的正文。
     val original = legacy.positionText(title.length, removedNumbers)
-    val display = content.elements.positionText()
+    val addedCaptions = mutableListOf<ChapterTextOffsets.Change>()
+    // 表题的位置由解析器确定，即使相邻表格的正文很短，也能逐字对齐。
+    val display = content.elements.positionText(title.length, addedCaptions = addedCaptions)
     val changes = mutableListOf<ChapterTextOffsets.Change>()
     var from = 0
     var to = 0
@@ -61,15 +63,17 @@ internal fun bookFormatOffsets(title: String, content: ChapterContent, checkActi
         }
     }
     skipTo(original.length, display.length)
-    val format = if (changes.isEmpty()) ChapterTextOffsets.Identity else ChapterTextOffsets(changes)
-    return if (removedNumbers.isEmpty()) format else ChapterTextOffsets(removedNumbers).then(format)
+    return listOf(removedNumbers, changes, addedCaptions).fold(ChapterTextOffsets.Identity) { offsets, stage ->
+        if (stage.isEmpty()) offsets else offsets.then(ChapterTextOffsets(stage))
+    }
 }
 
 private fun List<ContentElement>.positionText(
     titleLength: Int = 0,
     removedNumbers: MutableList<ChapterTextOffsets.Change>? = null,
+    addedCaptions: MutableList<ChapterTextOffsets.Change>? = null,
 ): String = buildString {
-    var removedLength = 0
+    var skippedLength = 0
     for (element in this@positionText) {
         when {
             removedNumbers != null && element is ContentElement.Paragraph && element.legacyLineNumbers.isNotEmpty() -> {
@@ -77,13 +81,19 @@ private fun List<ContentElement>.positionText(
                 for (number in element.legacyLineNumbers) {
                     append(element.text, offset, number.first)
                     val displayOffset = titleLength + length
-                    val start = displayOffset + removedLength
+                    val start = displayOffset + skippedLength
                     val width = number.last - number.first + 1
                     removedNumbers += ChapterTextOffsets.Change(start, start + width, displayOffset, displayOffset)
-                    removedLength += width
+                    skippedLength += width
                     offset = number.last + 1
                 }
                 append(element.text, offset, element.text.length)
+            }
+            addedCaptions != null && element is ContentElement.Paragraph && element.isTableCaption -> {
+                val offset = titleLength + length
+                val start = offset + skippedLength
+                addedCaptions += ChapterTextOffsets.Change(offset, offset, start, start + element.text.length)
+                skippedLength += element.text.length
             }
             // Paginator 的分隔线占一位，图片占零位，元素之间不加字符。
             element == ContentElement.Divider -> append('\uFFFC')

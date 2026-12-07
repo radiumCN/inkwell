@@ -317,9 +317,14 @@ class HtmlToElements(
             val columnCount = rows.values.maxOfOrNull { row -> row.sumOf(::columnSpan) } ?: return false
             if (!hasTableSemantics && columnCount == 1) return false
             if (rows.values.any { cells -> cells.any(::hasDistinctChildAnchors) }) return false
-            table.children().filter { it.normalName() == "caption" }.forEach {
-                walk(it)
+            for (caption in table.children().filter { it.normalName() == "caption" }) {
+                val begin = out.size
+                walk(caption)
                 flushText()
+                for (index in begin until out.size) {
+                    val paragraph = out[index] as? ContentElement.Paragraph ?: continue
+                    out[index] = paragraph.copy(isTableCaption = true)
+                }
             }
             val converter = HtmlToElements()
             val firstCellIndex = out.size

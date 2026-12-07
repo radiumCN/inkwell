@@ -96,22 +96,20 @@ class Purifier private constructor(
     private fun cleanElement(element: ContentElement, run: Run): ContentElement? = when (element) {
         is ContentElement.Paragraph -> {
             if (element.inlineImages.isEmpty() && element.legacyLineNumbers.isEmpty()) {
-                clean(element.text, run)?.let { ContentElement.Paragraph(it) }
+                clean(element.text, run)?.let { element.copy(text = it) }
             } else {
                 val images = element.inlineImages
                 val offsets = images.map { it.offset }.toIntArray()
-                val numbers = element.legacyLineNumbers
-                val tracked = if (numbers.isEmpty()) null else TextBoundaries(numbers, offsets)
-                val replaced = apply(element.text, run, tracked?.offsets ?: offsets, mapInsideToEnd = tracked != null)
+                val numbers = element.legacyLineNumbers.takeIf { it.isNotEmpty() }?.let(::LineNumbers)
+                val replaced = apply(element.text, run, offsets, lineNumbers = numbers)
                 val leading = replaced.length - replaced.trimStart().length
                 val text = replaced.trim()
                 if (text.isEmpty() && images.isEmpty()) null else element.copy(
                     text = text,
                     inlineImages = images.mapIndexed { index, image ->
-                        val offset = tracked?.get(image.offset) ?: offsets[index]
-                        image.copy(offset = (offset - leading).coerceIn(0, text.length))
+                        image.copy(offset = (offsets[index] - leading).coerceIn(0, text.length))
                     },
-                    legacyLineNumbers = tracked?.mapRanges(numbers).orEmpty()
+                    legacyLineNumbers = numbers?.ranges.orEmpty()
                         .mapNotNull { it.inTextSlice(leading, leading + text.length) },
                 )
             }
@@ -139,15 +137,16 @@ class Purifier private constructor(
         fun flush(endIndex: Int) {
             if (buffer.isEmpty()) return
             val firstIndex = endIndex - buffer.size
-            if (buffer.any { it is ContentElement.TableCell }) {
+            if (buffer.any { it is ContentElement.TableCell || it is ContentElement.Code }) {
                 val cleaned = cleanStructuredBlock(buffer, run)
                 for ((index, element) in buffer.withIndex()) {
                     indices?.set(firstIndex + index, out.size)
-                    if (element is ContentElement.TableCell) {
-                        out += element.copy(text = cleaned[index])
-                    } else {
-                        cleaned[index].lineSequence().map(String::trim).filter(String::isNotEmpty)
-                            .forEach { out += ContentElement.Paragraph(it) }
+                    when (element) {
+                        is ContentElement.TableCell -> out += element.copy(text = cleaned[index])
+                        is ContentElement.Code -> out += element.copy(text = cleaned[index])
+                        is ContentElement.Paragraph -> cleaned[index].lineSequence().map(String::trim).filter(String::isNotEmpty)
+                            .forEach { out += element.copy(text = it) }
+                        else -> error("Unexpected element in a text block")
                     }
                 }
                 buffer.clear()
@@ -165,12 +164,9 @@ class Purifier private constructor(
                     append(paragraph.text)
                 }
             }
-            val tracked = if (numbers.isEmpty()) null else TextBoundaries(numbers, starts ?: IntArray(0))
-            val cleaned = apply(joined, run, tracked?.offsets ?: starts, mapInsideToEnd = tracked != null)
-            if (starts != null && tracked != null) {
-                for (index in starts.indices) starts[index] = tracked[starts[index]]
-            }
-            val mappedNumbers = tracked?.mapRanges(numbers).orEmpty()
+            val tracked = numbers.takeIf { it.isNotEmpty() }?.let(::LineNumbers)
+            val cleaned = apply(joined, run, starts, lineNumbers = tracked)
+            val mappedNumbers = tracked?.ranges.orEmpty()
             var numberIndex = 0
             var lineStart = 0
             var boundary = 0
@@ -202,14 +198,15 @@ class Purifier private constructor(
             buffer.clear()
         }
         for ((index, el) in elements.withIndex()) {
-            if (el is ContentElement.TableCell || (el is ContentElement.Paragraph && el.inlineImages.isEmpty())) {
+            if (el is ContentElement.TableCell || el is ContentElement.Code ||
+                (el is ContentElement.Paragraph && el.inlineImages.isEmpty())
+            ) {
                 buffer += el
             } else {
                 flush(index)
                 indices?.set(index, out.size)
                 when (el) {
-                    is ContentElement.Paragraph, is ContentElement.Code ->
-                        cleanElement(el, run)?.let(out::add)
+                    is ContentElement.Paragraph -> cleanElement(el, run)?.let(out::add)
                     else -> out += el
                 }
             }
@@ -220,11 +217,12 @@ class Purifier private constructor(
     }
 
     private fun cleanStructuredBlock(elements: List<ContentElement>, run: Run): List<String> {
-        data class Part(val elementIndex: Int, var text: String)
+        data class Part(val elementIndex: Int, var text: String, var hasSeparator: Boolean = false)
         val parts = buildList {
             for ((index, element) in elements.withIndex()) {
                 when (element) {
                     is ContentElement.Paragraph -> add(Part(index, element.text))
+                    is ContentElement.Code -> add(Part(index, element.text))
                     is ContentElement.TableCell -> element.text.lineSequence().filter(String::isNotBlank)
                         .forEach { add(Part(index, it)) }
                     else -> error("Unexpected element in a text block")
@@ -232,32 +230,40 @@ class Purifier private constructor(
             }
         }
         // 空单元格和排版补位格没有旧段落。保留真正的段间换行，使下一条规则能看到上一次替换的结果。
-        for (index in 0 until parts.lastIndex) parts[index].text += '\n'
+        for (index in 0 until parts.lastIndex) {
+            parts[index].text += '\n'
+            parts[index].hasSeparator = true
+        }
         for (rule in compiled) {
-            if (!rule.multiline) {
-                for ((index, part) in parts.withIndex()) {
-                    val separator = if (index < parts.lastIndex && part.text.endsWith('\n')) "\n" else ""
-                    part.text = applyRule(part.text.removeSuffix(separator), run, rule) + separator
-                }
-                continue
-            }
             if (parts.isEmpty()) break
-            val starts = IntArray(parts.size)
+            // 单独跟踪拼接用的换行，以便恢复代码块自带的空行和缩进。
+            val boundaries = IntArray(parts.size * 2)
+            val cells = mutableListOf<CellPart>()
             val joined = buildString {
                 for ((index, part) in parts.withIndex()) {
-                    starts[index] = length
+                    val start = length
                     append(part.text)
+                    val end = length - if (part.hasSeparator) 1 else 0
+                    boundaries[index * 2] = start
+                    boundaries[index * 2 + 1] = end
+                    if (!rule.multiline && elements[part.elementIndex] is ContentElement.TableCell) {
+                        cells += CellPart(index, start, end)
+                    }
                 }
             }
-            val cleaned = applyRule(joined, run, rule, starts, mapInsideToEnd = true)
+            val cleaned = applyRule(joined, run, rule, boundaries, mapInsideToEnd = true, cells = cells)
             for ((index, part) in parts.withIndex()) {
-                val end = starts.getOrElse(index + 1) { cleaned.length }
-                part.text = cleaned.substring(starts[index], end)
+                val start = boundaries[index * 2]
+                val end = boundaries.getOrElse(index * 2 + 2) { cleaned.length }
+                part.text = cleaned.substring(start, end)
+                part.hasSeparator = part.hasSeparator && part.text.endsWith('\n') && boundaries[index * 2 + 1] == end - 1
             }
         }
         val texts = List(elements.size) { StringBuilder() }
         for (part in parts) {
-            val text = part.text.trim()
+            val text = if (elements[part.elementIndex] is ContentElement.Code) {
+                if (part.hasSeparator) part.text.dropLast(1) else part.text
+            } else part.text.trim()
             if (text.isEmpty()) continue
             val output = texts[part.elementIndex]
             if (output.isNotEmpty()) output.append('\n')
@@ -270,8 +276,10 @@ class Purifier private constructor(
         text: String,
         run: Run,
         offsets: IntArray? = null,
-        mapInsideToEnd: Boolean = false,
-    ): String = compiled.fold(text) { acc, rule -> applyRule(acc, run, rule, offsets, mapInsideToEnd) }
+        lineNumbers: LineNumbers? = null,
+    ): String = compiled.fold(text) { acc, rule ->
+        applyRule(acc, run, rule, offsets, mapInsideToEnd = lineNumbers != null, lineNumbers = lineNumbers)
+    }
 
     private fun applyRule(
         text: String,
@@ -279,16 +287,18 @@ class Purifier private constructor(
         rule: Compiled,
         offsets: IntArray? = null,
         mapInsideToEnd: Boolean = false,
+        lineNumbers: LineNumbers? = null,
+        cells: List<CellPart> = emptyList(),
     ): String {
         run.pattern = rule.pattern
         // apply 期兜底：替换串里的 `$`（Illegal group reference）、灾难性回溯的 StackOverflowError
         // 都会在这里炸。runCatching 捕获 Throwable，宽松模式保原文、严格模式抛 SourceException。
-        return runCatching { rule.apply(text, run, offsets, mapInsideToEnd) }.getOrElse { e ->
+        return runCatching { rule.apply(text, run, offsets, mapInsideToEnd, lineNumbers, cells) }.getOrElse { e ->
             // 超时是**整章级别的降级信号**，不能被"跳过这条坏规则"的宽松逻辑吞掉：吞了的话
             // 后面每条规则都会立刻再超时一次，最后静默返回原文 —— 用户只会看到"我的净化规则
             // 怎么不生效了"，永远查不到原因。与本项目「catch 前先 rethrow 取消」同一个道理。
             if (e is RegexBudgetExceeded) throw PurifyTimeoutException()
-            if (literalFallback) rule.applyLiteral(text, offsets, mapInsideToEnd)
+            if (literalFallback) rule.apply(text, run, offsets, mapInsideToEnd, lineNumbers, cells, forceLiteral = true)
             else if (lenient) text
             else throw SourceException("净化规则执行失败: ${rule.pattern}", e)
         }
@@ -307,28 +317,46 @@ class Purifier private constructor(
         /** 跨段规则：正则含换行（字面 `\n` 或真换行）或 DOTALL 标志，需在整章文本上匹配 */
         val multiline: Boolean = rule.isRegex &&
             (rule.pattern.contains("\\n") || rule.pattern.contains('\n') || rule.pattern.contains("(?s)"))
-        // 字面替换不回溯，不必包 —— 只有正则才需要那层取字符的关卡
-        fun apply(text: String, run: Run, offsets: IntArray?, mapInsideToEnd: Boolean): String {
-            if (matchSimplified) {
-                val projected = run.projectSimplified?.invoke(text) ?: return text
-                if (projected.text != text) {
-                    val matcher = if (regex == null) Pattern.compile(literal, Pattern.LITERAL).matcher(projected.text)
-                    else regex.toPattern().matcher(GuardedText(projected.text, run.budget))
-                    val template = if (regex == null) Matcher.quoteReplacement(replacement) else replacement
-                    return replaceTrackingOffsets(matcher, template, text, offsets, projected, mapInsideToEnd)
-                }
+        fun apply(
+            text: String,
+            run: Run,
+            offsets: IntArray?,
+            mapInsideToEnd: Boolean,
+            lineNumbers: LineNumbers?,
+            cells: List<CellPart>,
+            forceLiteral: Boolean = false,
+        ): String {
+            val project = if (matchSimplified && !forceLiteral) run.projectSimplified ?: return text else null
+            val projected = project?.invoke(text)?.takeIf { it.text != text }
+            val activeRegex = regex.takeUnless { forceLiteral }
+            if (offsets == null && lineNumbers == null && cells.isEmpty() && projected == null) {
+                return activeRegex?.replace(GuardedText(text, run.budget), replacement) ?: text.replace(literal, replacement)
             }
-            if (regex == null) return applyLiteral(text, offsets, mapInsideToEnd)
-            val input = GuardedText(text, run.budget)
-            return if (offsets == null) regex.replace(input, replacement)
-            else replaceTrackingOffsets(regex.toPattern().matcher(input), replacement, text, offsets, mapInsideToEnd = mapInsideToEnd)
-        }
 
-        /** 按字面替换（替换串也按字面，`$` 不是组引用） */
-        fun applyLiteral(text: String, offsets: IntArray?, mapInsideToEnd: Boolean): String {
-            if (offsets == null) return text.replace(literal, replacement)
-            val matcher = Pattern.compile(literal, Pattern.LITERAL).matcher(text)
-            return replaceTrackingOffsets(matcher, Matcher.quoteReplacement(replacement), text, offsets, mapInsideToEnd = mapInsideToEnd)
+            val pattern = activeRegex?.toPattern() ?: Pattern.compile(literal, Pattern.LITERAL)
+            val template = if (activeRegex == null) Matcher.quoteReplacement(replacement) else replacement
+            fun matcher(input: String): Matcher = pattern.matcher(
+                if (activeRegex == null) input else GuardedText(input, run.budget),
+            )
+
+            val numbers = lineNumbers?.ranges.orEmpty()
+            val cellScopes = contiguousCellScopes(cells)
+            val global = findReplacements(matcher(projected?.text ?: text), template, projected, numbers) { start, end ->
+                val i = cellScopes.binarySearchBy(start) { it.first }.let { if (it < 0) -it - 2 else it }
+                i < 0 || end > cellScopes[i].last + 1
+            }
+            // 普通正文仍按整块匹配。单元格自己的逐段匹配只补充整块替换未覆盖的范围。
+            val edits = if (cells.isEmpty()) global else {
+                val local = cells.asSequence().flatMap { cell ->
+                    val input = text.substring(cell.start, cell.end)
+                    val projection = project?.invoke(input)?.takeIf { it.text != input }
+                    findReplacements(matcher(projection?.text ?: input), template, projection, emptyList()).map {
+                        it.copy(start = it.start + cell.start, end = it.end + cell.start, owner = cell.index * 2)
+                    }
+                }
+                mergeReplacements(global, local)
+            }
+            return replaceTrackingOffsets(text, edits, offsets, mapInsideToEnd, lineNumbers)
         }
     }
 
@@ -420,23 +448,42 @@ class Purifier private constructor(
 /** 净化超时：某条规则陷入灾难性回溯，已放弃净化（正文按未净化返回） */
 class PurifyTimeoutException : RuntimeException("净化规则执行超时")
 
-/** 记录替换前后的位置，同时跟踪段首或图片位置以及旧版行号的两端。 */
-private class TextBoundaries(ranges: List<IntRange>, positions: IntArray) {
-    private val original = buildSet {
-        positions.forEach(::add)
-        for (range in ranges) {
-            add(range.first)
-            add(range.last + 1)
+private class LineNumbers(var ranges: List<IntRange>)
+
+private data class CellPart(val index: Int, val start: Int, val end: Int)
+
+private data class TextReplacement(
+    val start: Int,
+    val end: Int,
+    val text: String,
+    val numbers: List<IntRange> = emptyList(),
+    val owner: Int? = null,
+)
+
+private fun contiguousCellScopes(cells: List<CellPart>): List<IntRange> = buildList {
+    var previous = -2
+    for (cell in cells) {
+        val start = if (previous + 1 == cell.index) removeAt(lastIndex).first else cell.start
+        add(start until cell.end)
+        previous = cell.index
+    }
+}
+
+private fun mergeReplacements(global: Sequence<TextReplacement>, local: Sequence<TextReplacement>): Sequence<TextReplacement> = sequence {
+    val iterator = local.iterator()
+    fun nextLocal(): TextReplacement? = if (iterator.hasNext()) iterator.next() else null
+    var cell = nextLocal()
+    for (edit in global) {
+        while (cell != null && cell.start < edit.start && cell.end <= edit.start) {
+            yield(cell)
+            cell = nextLocal()
         }
-    }.sorted().toIntArray()
-    val offsets = original.copyOf()
-
-    operator fun get(position: Int): Int = offsets[original.binarySearch(position)]
-
-    fun mapRanges(ranges: List<IntRange>): List<IntRange> = ranges.mapNotNull {
-        val from = get(it.first)
-        val end = get(it.last + 1)
-        if (from < end) from until end else null
+        while (cell != null && (cell.start < edit.end || cell.start == edit.start)) cell = nextLocal()
+        yield(edit)
+    }
+    while (cell != null) {
+        yield(cell)
+        cell = nextLocal()
     }
 }
 
@@ -446,57 +493,155 @@ private fun IntRange.inTextSlice(start: Int, end: Int): IntRange? {
     return if (from < to) (from - start) until (to - start) else null
 }
 
-/** 和替换共用同一次匹配，按实际展开的组引用长度移动后续段首。 */
-private fun replaceTrackingOffsets(
+private fun findReplacements(
     matcher: Matcher,
     replacement: String,
-    text: String,
-    offsets: IntArray?,
-    projected: Purifier.TextProjection? = null,
-    mapInsideToEnd: Boolean = false,
-): String {
-    if (!matcher.find()) return text
-    val result = StringBuffer()
-    val mapped = offsets?.let { IntArray(it.size) }
-    val expansion = projected?.let { StringBuffer() }
-    var originalEnd = 0
-    var displayEnd = 0
-    var boundary = 0
-    var delta = 0
-    do {
+    projected: Purifier.TextProjection?,
+    numbers: List<IntRange>,
+    accept: (Int, Int) -> Boolean = { _, _ -> true },
+): Sequence<TextReplacement> = sequence {
+    val expansion = StringBuffer()
+    var previousEnd = 0
+    while (matcher.find()) {
         val matchStart = matcher.start()
         val matchEnd = matcher.end()
         val start = projected?.toOriginal?.invoke(matchStart) ?: matchStart
         val end = projected?.toOriginal?.invoke(matchEnd) ?: matchEnd
-        if (start == end && matchStart != matchEnd) continue
+        if ((start == end && matchStart != matchEnd) || !accept(start, end)) continue
+        matcher.appendReplacement(expansion, replacement)
+        val output = expansion.substring(matchStart - previousEnd)
+        expansion.setLength(0)
+        previousEnd = matchEnd
+
+        val firstNumber = numbers.firstNumberAt(start)
+        val number = numbers.getOrNull(firstNumber)
+        val retained = when {
+            number == null || number.first >= end || output.isEmpty() -> emptyList()
+            start >= number.first && end <= number.last + 1 -> listOf(output.indices)
+            else -> matcher.retainedNumbers(replacement, numbers, projected)
+        }
+        yield(TextReplacement(start, end, output, retained))
+    }
+}
+
+private fun List<IntRange>.firstNumberAt(position: Int): Int =
+    binarySearch { it.last.compareTo(position) }.let { if (it < 0) -it - 1 else it }
+
+private fun List<IntRange>.numbersIn(start: Int, end: Int): Sequence<IntRange> = sequence {
+    for (i in firstNumberAt(start) until size) {
+        val number = this@numbersIn[i]
+        if (number.first >= end) break
+        number.inTextSlice(start, end)?.let { yield(it) }
+    }
+}
+
+/** 展开器已校验模板。这里只定位捕获组贡献的字符，避免把整段替换文字当成行号。 */
+private fun Matcher.retainedNumbers(
+    template: String,
+    numbers: List<IntRange>,
+    projected: Purifier.TextProjection?,
+): List<IntRange> = buildList {
+    var index = 0
+    var output = 0
+    while (index < template.length) {
+        when (template[index++]) {
+            '\\' -> { index++; output++ }
+            '$' -> {
+                val (from, end) = if (template[index] == '{') {
+                    val close = template.indexOf('}', index + 1)
+                    val name = template.substring(index + 1, close)
+                    index = close + 1
+                    start(name) to end(name)
+                } else {
+                    var group = template[index++].digitToInt()
+                    while (index < template.length && template[index] in '0'..'9') {
+                        val next = group.toLong() * 10 + template[index].digitToInt()
+                        if (next > groupCount()) break
+                        group = next.toInt()
+                        index++
+                    }
+                    start(group) to end(group)
+                }
+                if (from == -1) continue
+                if (projected == null) {
+                    for (span in numbers.numbersIn(from, end)) add((output + span.first)..(output + span.last))
+                } else {
+                    val startInOriginal = projected.toOriginal(from)
+                    val endInOriginal = projected.toOriginal(end)
+                    for (span in numbers.numbersIn(startInOriginal, endInOriginal)) {
+                        val lo = projected.displayBoundary(from, end, startInOriginal + span.first)
+                        val hi = projected.displayBoundary(from, end, startInOriginal + span.last + 1)
+                        if (lo < hi) add((output + lo - from) until (output + hi - from))
+                    }
+                }
+                output += end - from
+            }
+            else -> output++
+        }
+    }
+}
+
+private fun Purifier.TextProjection.displayBoundary(start: Int, end: Int, original: Int): Int {
+    var low = start
+    var high = end
+    while (low < high) {
+        val middle = (low + high) ushr 1
+        if (toOriginal(middle) < original) low = middle + 1 else high = middle
+    }
+    return low
+}
+
+/** 只有整条规则成功时才提交锚点和行号区间。 */
+private fun replaceTrackingOffsets(
+    text: String,
+    replacements: Sequence<TextReplacement>,
+    offsets: IntArray?,
+    mapInsideToEnd: Boolean,
+    lineNumbers: LineNumbers?,
+): String {
+    val edits = replacements.iterator()
+    if (!edits.hasNext()) return text
+    val result = StringBuilder()
+    val mapped = offsets?.let { IntArray(it.size) }
+    val keptNumbers = lineNumbers?.let { mutableListOf<IntRange>() }
+    var previousEnd = 0
+    var boundary = 0
+    var delta = 0
+
+    fun appendUnchanged(end: Int) {
+        if (lineNumbers != null && keptNumbers != null) {
+            for (span in lineNumbers.ranges.numbersIn(previousEnd, end)) {
+                keptNumbers += (result.length + span.first)..(result.length + span.last)
+            }
+        }
+        result.append(text, previousEnd, end)
+    }
+
+    for ((start, end, replacement, numbers, owner) in edits) {
         if (offsets != null && mapped != null) {
             while (boundary < offsets.size && offsets[boundary] < start) {
                 mapped[boundary] = offsets[boundary] + delta
                 boundary++
             }
-            while (boundary < offsets.size && offsets[boundary] == start) {
+            // 单元格在同一位置插入时，只让该单元格自己的起点留在插入之前。
+            while (boundary < offsets.size && offsets[boundary] == start && (owner == null || boundary <= owner)) {
                 mapped[boundary++] = start + delta
             }
         }
-        if (expansion == null) {
-            matcher.appendReplacement(result, replacement)
-        } else {
-            // 展开正则组引用，拼回匹配区间之外的原文。
-            matcher.appendReplacement(expansion, replacement)
-            result.append(text, originalEnd, start)
-            result.append(expansion, matchStart - displayEnd, expansion.length)
-            expansion.setLength(0)
-            originalEnd = end
-            displayEnd = matchEnd
+        appendUnchanged(start)
+        if (keptNumbers != null) for (span in numbers) {
+            keptNumbers += (result.length + span.first)..(result.length + span.last)
         }
+        result.append(replacement)
         if (offsets != null && mapped != null) {
             // 被替换吞掉的单元格分界移到替换文本之后，使替换落在匹配开始的单元格。
             val boundaryPosition = if (mapInsideToEnd) result.length else start + delta
             while (boundary < offsets.size && offsets[boundary] < end) mapped[boundary++] = boundaryPosition
         }
+        previousEnd = end
         delta = result.length - end
-    } while (matcher.find())
-    if (expansion == null) matcher.appendTail(result) else result.append(text, originalEnd, text.length)
+    }
+    appendUnchanged(text.length)
     if (offsets != null && mapped != null) {
         while (boundary < offsets.size) {
             mapped[boundary] = offsets[boundary] + delta
@@ -505,6 +650,7 @@ private fun replaceTrackingOffsets(
         // 非法组引用会中途失败，整条规则成功后才提交段首位置。
         mapped.copyInto(offsets)
     }
+    if (lineNumbers != null && keptNumbers != null) lineNumbers.ranges = keptNumbers
     return result.toString()
 }
 

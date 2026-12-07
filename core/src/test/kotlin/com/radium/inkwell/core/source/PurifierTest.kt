@@ -46,6 +46,30 @@ class PurifierTest {
     }
 
     @Test
+    fun multilineRulesCrossFromBodyIntoCodeWithoutLosingCodeFormatting() {
+        val book = parseBook("""<p id="body">正文 START</p><pre id="code"><code class="language-kotlin">END 保留
+
+    next</code></pre><p id="after">后文</p>""")
+        val originalCode = book.elements.filterIsInstance<ContentElement.Code>().single()
+        val cleaned = Purifier.strict(listOf(PurifyRule("(?s)START.*?END", ""))).apply(book)
+
+        assertEquals(listOf(ContentElement.Paragraph("正文"), originalCode.copy(text = " 保留\n\n    next"),
+            ContentElement.Paragraph("后文")), cleaned.elements)
+        assertEquals(book.anchors, cleaned.anchors)
+    }
+
+    @Test
+    fun ordinaryParagraphsBesideTablesKeepTheContinuousBlockMatchScope() {
+        val book = parseBook("""<p>正文开头</p><p id="body">广告</p>
+            <table><tr><th>标签</th><td id="cell"><p>广告</p><p>保留</p></td></tr></table><p>后文</p>""")
+        val rules = listOf(PurifyRule("(?s)不存在", ""), PurifyRule("^广告$", ""), PurifyRule("标签", "标签+"))
+        val cleaned = Purifier.strict(rules).apply(book)
+
+        assertEquals(listOf("正文开头", "广告", "标签+", "保留", "后文"), cleaned.elements.map { it.textOrNull })
+        assertEquals(book.anchors, cleaned.anchors)
+    }
+
+    @Test
     fun paddingCellsDoNotAddSeparatorsToMultilineRules() {
         val book = parseBook("""<table><tr><th id="start">START</th></tr>
             <tr><td id="end">END</td><td>保留</td></tr></table>""")
