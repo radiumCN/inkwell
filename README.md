@@ -4,7 +4,7 @@
 
 [安卓 APK 官方下载](https://book.skylark.run/android) · [TXT 和 EPUB 离线朗读教程](https://book.skylark.run/guide/read-aloud)
 
-![platform](https://img.shields.io/badge/Android-12%2B%20(minSdk%2031)-3DDC84?logo=android&logoColor=white)
+![platform](https://img.shields.io/badge/Android-11%2B%20(minSdk%2030)-3DDC84?logo=android&logoColor=white)
 [![web](https://img.shields.io/badge/Web-book.skylark.run-111111)](https://book.skylark.run)
 ![kotlin](https://img.shields.io/badge/Kotlin-2.5.0-7F52FF?logo=kotlin&logoColor=white)
 ![compose](https://img.shields.io/badge/Jetpack%20Compose-UI-4285F4)

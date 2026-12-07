@@ -15,7 +15,7 @@ android {
     defaultConfig {
         applicationId = "com.radium.inkwell"
         manifestPlaceholders["translationEnginePackage"] = "com.radium.inkwell.translationengine"
-        minSdk = 31
+        minSdk = 30
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 37
         // 版本号单点配置在 gradle/libs.versions.toml 的 [versions] inkwell
