@@ -113,8 +113,6 @@ fun InkwellNavDisplay(
     onExternalBookHandled: (Intent) -> Unit = {},
     externalSourceUrl: String? = null,
     onExternalSourceHandled: (String) -> Unit = {},
-    openReadingStats: Boolean = false,
-    onReadingStatsOpened: () -> Unit = {},
     openPlayingBook: Boolean = false,
     onPlayingBookOpened: () -> Unit = {},
 ) {
@@ -139,12 +137,6 @@ fun InkwellNavDisplay(
                 onConfirm = { acknowledged = true },
                 onDismissRequest = { onExternalSourceHandled(externalSourceUrl) },
             )
-        }
-    }
-    LaunchedEffect(openReadingStats) {
-        if (openReadingStats) {
-            if (backStack.lastOrNull() != ReadingStatsRoute) nav.go(ReadingStatsRoute)
-            onReadingStatsOpened()
         }
     }
     val bookRepo = koinInject<BookRepository>()
