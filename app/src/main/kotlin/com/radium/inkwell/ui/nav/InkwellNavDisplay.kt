@@ -67,6 +67,7 @@ import com.radium.inkwell.ui.preview.BookPreviewViewModel
 import com.radium.inkwell.ui.reader.ReaderScreen
 import com.radium.inkwell.ui.reader.ReaderSpeechService
 import com.radium.inkwell.ui.reader.ReaderViewModel
+import com.radium.inkwell.ui.reader.rememberReaderOrientation
 import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.ui.replace.ReplaceRuleScreen
 import com.radium.inkwell.ui.replace.ReplaceRuleViewModel
@@ -117,6 +118,7 @@ fun InkwellNavDisplay(
     onPlayingBookOpened: () -> Unit = {},
 ) {
     val backStack = rememberNavBackStack(BookshelfRoute)
+    val readerOrientation = rememberReaderOrientation(reading = backStack.lastOrNull() is ReaderRoute)
     val nav = remember(backStack) {
         backStack.migrateExploreRoute()
         InkwellNavigator(backStack)
@@ -324,6 +326,7 @@ fun InkwellNavDisplay(
                 ReaderOpenCorners {
                     ReaderScreen(
                         bookId = route.bookId,
+                        orientation = readerOrientation,
                         onExit = { nav.back() },
                         onOpenTranslationModels = { nav.go(ReaderTranslationModelsRoute) },
                         viewModel = vm,

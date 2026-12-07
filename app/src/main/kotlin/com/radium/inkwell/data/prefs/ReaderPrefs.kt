@@ -120,6 +120,7 @@ class ReaderPrefs internal constructor(
         val CUSTOM_NIGHT_TEXT = longPreferencesKey("custom_night_text")
         val FLIP = stringPreferencesKey("flip")
         val BRIGHTNESS = floatPreferencesKey("brightness")
+        val SCREEN_ORIENTATION = stringPreferencesKey("screen_orientation")
         val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
         val SHOW_BATTERY = booleanPreferencesKey("show_battery")
         val BATTERY_DISPLAY_STYLE = stringPreferencesKey("battery_display_style")
@@ -158,6 +159,16 @@ class ReaderPrefs internal constructor(
 
     /** UI 层算出生效日夜后调这个；主题随之切到对应槽 */
     fun setDarkActive(dark: Boolean) { darkActive.value = dark }
+
+    // 屏幕方向是本机偏好，独立于排版方案和 WebDAV 同步。
+    internal val screenOrientation: StateFlow<ReaderOrientation> = store.data.map { prefs ->
+        ReaderOrientation.entries.firstOrNull { it.name == prefs[Keys.SCREEN_ORIENTATION] }
+            ?: ReaderOrientation.SYSTEM
+    }.stateIn(scope, SharingStarted.Eagerly, ReaderOrientation.SYSTEM)
+
+    internal suspend fun setScreenOrientation(orientation: ReaderOrientation) {
+        store.edit { it[Keys.SCREEN_ORIENTATION] = orientation.name }
+    }
 
     // 热 StateFlow：进阅读页时 `.value` 应已是真实设置，ViewModel 首帧就用它播种。
     // 初始占位也按系统日夜给出深/浅底，避免 DataStore 首次读到之前那一帧仍是浅色默认。

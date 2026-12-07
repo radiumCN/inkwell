@@ -147,8 +147,9 @@ private data class SelectionTranslation(val selection: TextSelection, val page: 
 /** 弹层宿主与正文共用窗口，供阅读设置局部取样。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ReaderScreen(
+internal fun ReaderScreen(
     bookId: String,
+    orientation: ReaderOrientationSetting,
     onExit: () -> Unit,
     onOpenTranslationModels: () -> Unit,
     viewModel: ReaderViewModel,
@@ -1149,6 +1150,7 @@ fun ReaderScreen(
             onPaperColorChange = viewModel::updatePaperColor,
             onSetTextSelection = { viewModel.setTextSelectionEnabled(it) },
             onSetSimplifiedChinese = viewModel::setBookSimplifiedChinese,
+            orientation = orientation,
             typography = rememberTypographyActions(viewModel),
             onSearchSources = { viewModel.searchOtherSources() },
             onRefreshChapter = { viewModel.refreshCurrentChapter() },

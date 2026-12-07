@@ -154,6 +154,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.radium.inkwell.ui.components.sinkOnPress
 import com.radium.inkwell.data.prefs.BookTocRule
+import com.radium.inkwell.data.prefs.ReaderOrientation
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 
@@ -179,6 +180,7 @@ internal fun ReaderMenu(
     onPaperColorChange: (ReaderTheme) -> Unit,
     onSetTextSelection: (Boolean) -> Unit,
     onSetSimplifiedChinese: (Boolean) -> Unit,
+    orientation: ReaderOrientationSetting,
     typography: TypographyActions,
     onSearchSources: () -> Unit,
     onRefreshChapter: () -> Unit,
@@ -492,6 +494,7 @@ internal fun ReaderMenu(
                         textSelectionEnabled = currentSession.textSelectionEnabled,
                         onTextSelectionChange = onSetTextSelection,
                         onSimplifiedChineseChange = onSetSimplifiedChinese,
+                        orientation = orientation,
                         typography = typography,
                         autoFlipping = overlay.autoFlipping,
                         canToggleAutoFlip = canToggleAutoFlip,
@@ -732,6 +735,7 @@ private fun TypographyPanel(
     textSelectionEnabled: Boolean,
     onTextSelectionChange: (Boolean) -> Unit,
     onSimplifiedChineseChange: (Boolean) -> Unit,
+    orientation: ReaderOrientationSetting,
     typography: TypographyActions,
     autoFlipping: Boolean,
     canToggleAutoFlip: Boolean,
@@ -825,7 +829,7 @@ private fun TypographyPanel(
                         SettingsPage.Flip -> FlipTab(settings, onUpdate, autoFlipping, canToggleAutoFlip, onToggleAutoFlip)
                         SettingsPage.More -> MoreTab(
                             settings, isNetBook, onUpdate, typography.onAdjust,
-                            textSelectionEnabled, onTextSelectionChange, onSimplifiedChineseChange,
+                            textSelectionEnabled, onTextSelectionChange, onSimplifiedChineseChange, orientation,
                         )
                     }
                 }
@@ -1654,6 +1658,7 @@ private fun MoreTab(
     textSelectionEnabled: Boolean,
     onTextSelectionChange: (Boolean) -> Unit,
     onSimplifiedChineseChange: (Boolean) -> Unit,
+    orientation: ReaderOrientationSetting,
 ) {
     ReaderGroup("文字") {
         SwitchRow(
@@ -1676,12 +1681,22 @@ private fun MoreTab(
         )
     }
     ReaderGroup("显示") {
+        SpinnerSettingRow(
+            title = "屏幕方向",
+            subtitle = if (orientation.systemManaged) "当前窗口由系统管理方向" else null,
+            options = ReaderOrientation.entries.map { PickerOption(it.name, it.label, it.summary) },
+            selectedId = orientation.selected.name,
+            onSelect = { orientation.onSelect(ReaderOrientation.valueOf(it.id)) },
+            position = SettingGroupPosition.First,
+            enabled = !orientation.systemManaged,
+            enablePopupBackdrop = false,
+        )
         SwitchRow(
             compact = true,
             title = "阅读时显示系统状态栏",
             checked = settings.showStatusBar,
             onCheckedChange = { onUpdate(settings.copy(showStatusBar = it)) },
-            position = SettingGroupPosition.First,
+            position = SettingGroupPosition.Middle,
         )
         SwitchRow(
             compact = true,
