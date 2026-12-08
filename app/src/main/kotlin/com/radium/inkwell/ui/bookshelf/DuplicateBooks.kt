@@ -91,7 +91,7 @@ internal fun DuplicateHintCard(
 ) {
     val press = remember { MutableInteractionSource() }
     val covers = remember(groups) {
-        groups.asSequence().flatMap { it.books }.take(HINT_COVERS).map { it.title to it.displayCoverPath }.toList()
+        groups.asSequence().flatMap { it.books }.take(HINT_COVERS).map { it.displayTitle to it.displayCoverPath }.toList()
     }
     CoverMosaicGlassCard(covers = covers, modifier = modifier.fillMaxWidth().sinkOnPress(press)) {
         val content = LocalContentColor.current
@@ -294,7 +294,7 @@ private fun DuplicateCopyRow(
         colors = ContentListDefaults.plainColors(),
         leadingContent = {
             BookCover(
-                title = book.title,
+                title = book.displayTitle,
                 coverModel = book.displayCoverPath,
                 modifier = Modifier
                     .size(Dimens.coverThumbWidth, Dimens.coverThumbHeight)

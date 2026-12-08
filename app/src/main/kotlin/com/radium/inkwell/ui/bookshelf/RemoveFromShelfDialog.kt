@@ -29,7 +29,7 @@ internal fun RemoveFromShelfDialog(
     var confirmDeletion by remember(ids) { mutableStateOf(false) }
     val hasLocal = books.any { it.type != BookType.NET }
     val hasNet = books.any { it.type == BookType.NET }
-    val target = if (books.size == 1) "《${books.first().title}》" else "选中的 ${books.size} 本书"
+    val target = if (books.size == 1) "《${books.first().displayTitle}》" else "选中的 ${books.size} 本书"
     if (confirmDeletion) {
         AppAlertDialog(
             onDismissRequest = onDismiss,

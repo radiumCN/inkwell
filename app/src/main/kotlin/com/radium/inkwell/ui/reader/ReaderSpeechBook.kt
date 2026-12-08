@@ -35,7 +35,8 @@ internal class ReaderSpeechBook(
     private val source = (source as? LocalReaderBookSource)?.retain() ?: source
     private data class Progress(val position: ReadPosition, val sourceChapter: ChapterEntity?)
     private val progress = Channel<Progress>(Channel.CONFLATED)
-    val title = book.title
+    var title = book.displayTitle
+        private set
     var hidden = book.hidden
         private set
     val chapterCount get() = source.chapterCount
@@ -62,6 +63,7 @@ internal class ReaderSpeechBook(
 
     fun updateBook(latest: BookEntity?): Boolean {
         if (latest == null || latest.deleted || !book.hasSameReadingSource(latest)) return false
+        title = latest.displayTitle
         hidden = latest.hidden
         return true
     }

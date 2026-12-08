@@ -141,6 +141,7 @@ internal fun currentTocKey(toc: List<TocItem>, chapterIndex: Int, position: TocR
 
 data class ReaderUiState(
     val bookTitle: String = "",
+    val originalBookTitle: String = "",
     /** 书行上的作者。换源面板拿它认「作者对不上」的候选 */
     val bookAuthor: String = "",
     /** 进书 splash 用：正文还没就位时，在纸面上显示这本书的封面（见 ReaderScreen 加载分支的 splash） */
@@ -252,6 +253,7 @@ data class ReaderSessionUi(
     /** 未上架的试读：退出阅读时提示是否加入书架 */
     val inShelf: Boolean = true,
     val bookAuthor: String = "",
+    val originalBookTitle: String = "",
 )
 
 data class ReaderOverlayUi(
@@ -283,7 +285,7 @@ private fun ReaderUiState.toPage() = ReaderPageUi(
 
 private fun ReaderUiState.toSession() = ReaderSessionUi(
     bookTitle, coverPath, chapterCount, settings, isNetBook, currentSourceName, textSelectionEnabled, inShelf,
-    bookAuthor,
+    bookAuthor, originalBookTitle,
 )
 
 private fun ReaderUiState.toOverlay() = ReaderOverlayUi(
@@ -673,7 +675,8 @@ class ReaderViewModel(
             // 出场的就是一块无名素色块，起不到「交代在开哪本书」的作用。
             _state.value = _state.value.copy(
                 settings = initialSettingsForBook(),
-                bookTitle = b.title,
+                bookTitle = b.displayTitle,
+                originalBookTitle = b.title,
                 bookAuthor = b.author,
                 coverPath = b.displayCoverPath,
                 inShelf = b.inShelf && !b.deleted,
@@ -768,7 +771,8 @@ class ReaderViewModel(
             }
             _state.value = _state.value.copy(
                 settings = initialSettingsForBook(),
-                bookTitle = b.title,
+                bookTitle = b.displayTitle,
+                originalBookTitle = b.title,
                 bookAuthor = b.author,
                 coverPath = b.displayCoverPath,
                 chapterCount = src.chapterCount,

@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppDropdownMenu
 import com.radium.inkwell.ui.components.AppMenuItem
@@ -26,6 +27,9 @@ import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,10 +38,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImagePainter
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.ui.components.AppIconButton
@@ -67,6 +73,7 @@ import com.radium.inkwell.data.repo.OfflineRange
 import com.radium.inkwell.ui.bookshelf.SeriesEditorDialog
 import com.radium.inkwell.ui.bookshelf.SeriesEditorVolume
 import com.radium.inkwell.ui.components.AppAlertDialog
+import com.radium.inkwell.ui.components.AppFormField
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
@@ -105,6 +112,7 @@ fun BookDetailScreen(
         viewModel.openReader.collect { onRead() }
     }
     val book = state.book
+    var renaming by rememberSaveable(book?.id) { mutableStateOf(false) }
     if (book?.type == BookType.LOCAL_SERIES) {
         seriesVolumes?.let { volumes ->
             SeriesEditorDialog(
@@ -142,6 +150,12 @@ fun BookDetailScreen(
     val reveal = rememberToolbarTitleReveal(listState)
     // 整页换上封面的强调色（只换 primary 一族，底色不动），见 CoverTintedTheme
     CoverTintedTheme(rememberCoverSeed(book?.displayCoverPath)) {
+        if (renaming && book != null) {
+            RenameBookDialog(book, onDismiss = { renaming = false }) { name ->
+                viewModel.renameBook(name)
+                renaming = false
+            }
+        }
         coverEditor?.let { editor ->
             BookCoverEditorSheet(
                 state = editor,
@@ -195,7 +209,7 @@ fun BookDetailScreen(
                         }
                     },
                 ) {
-                    ToolbarTitle(book?.title.orEmpty(), Modifier.graphicsLayer { alpha = reveal.titleAlpha })
+                    ToolbarTitle(book?.displayTitle.orEmpty(), Modifier.graphicsLayer { alpha = reveal.titleAlpha })
                 }
             },
             snackbarHost = { AppSnackbarHost(snackbar) },
@@ -243,6 +257,7 @@ fun BookDetailScreen(
                         onResumeDownload = viewModel::resumeDownload,
                         onCancelDownload = viewModel::cancelDownload,
                         onEditCover = viewModel::openCoverEditor,
+                        onRename = { renaming = true },
                     )
                 }
                 item {
@@ -339,6 +354,42 @@ fun BookDetailScreen(
     }
 }
 
+@Composable
+private fun RenameBookDialog(book: BookEntity, onDismiss: () -> Unit, onSave: (String?) -> Unit) {
+    var draft by rememberSaveable(book.id) { mutableStateOf(book.displayTitle) }
+    AppAlertDialog(
+        title = "书名重命名",
+        confirmText = "保存",
+        confirmEnabled = draft.isNotBlank(),
+        closeOnConfirm = true,
+        onDismissRequest = onDismiss,
+        onConfirm = { onSave(draft.trim().takeUnless { it == book.title }) },
+    ) {
+        val focus = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            withFrameNanos { }
+            focus.requestFocus()
+        }
+        AppFormField(
+            modifier = Modifier.focusRequester(focus),
+            value = draft,
+            onValueChange = { draft = it },
+            label = "显示书名",
+            placeholder = "输入书名",
+            trailingIcon = {
+                if (draft.isNotEmpty()) AppIconButton(onClick = { draft = "" }) {
+                    Icon(AppIcons.Clear, contentDescription = "清空书名")
+                }
+            },
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("原书名　${book.title}", modifier = Modifier.weight(1f),
+                style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            AppTextButton("恢复原书名", onClick = { draft = book.title }, enabled = draft != book.title)
+        }
+    }
+}
+
 private fun offlineRangeHint(range: OfflineRange): String = when (range) {
     OfflineRange.NEXT_50 -> "从读到的这一章起，往后 50 章"
     OfflineRange.TO_END -> "从读到的这一章起，一直到最后一章"
@@ -367,10 +418,12 @@ private fun Header(
     onResumeDownload: () -> Unit,
     onCancelDownload: () -> Unit,
     onEditCover: () -> Unit,
+    onRename: () -> Unit,
 ) {
+    var artwork by remember(book.id, book.displayCoverPath) { mutableStateOf<Painter?>(null) }
     Box {
         // 底的终点是页面底 surface（Miuix 的分层），与 Scaffold 画布同色，化进去不留边
-        CoverHeaderBackground(book.title, book.displayCoverPath, Modifier.matchParentSize())
+        CoverHeaderBackground(book.displayTitle, artwork, Modifier.matchParentSize())
         // 左右与下面目录卡的边对齐（listHorizontal）：封面、按钮、简介和目录卡是一条竖线。
         // 从前是 screenPadding（20dp），比目录卡（16dp）往里缩一截，两个按钮比下面的卡窄
         Column(
@@ -381,19 +434,21 @@ private fun Header(
         ) {
             Row {
                 BookCover(
-                    title = book.title,
+                    title = book.displayTitle,
                     coverModel = book.displayCoverPath,
                     modifier = Modifier.size(
                         width = Dimens.coverDetailWidth,
                         height = Dimens.coverDetailHeight,
                     ),
                     placeholderChars = 4,
+                    fixedSize = DpSize(Dimens.coverDetailWidth, Dimens.coverDetailHeight),
+                    onCoverResult = { artwork = (it as? AsyncImagePainter.State.Success)?.painter },
                     // 书名就在右边，封面不再进读屏
                     contentDescription = null,
                 )
                 Column(Modifier.padding(start = Dimens.gapL).align(Alignment.CenterVertically)) {
                     Text(
-                        book.title,
+                        book.displayTitle,
                         modifier = titleModifier,
                         style = MiuixTheme.textStyles.title3,
                         maxLines = 2,
@@ -411,7 +466,13 @@ private fun Header(
                         style = MiuixTheme.textStyles.footnote1,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
-                    AppTextButton("换封面", onClick = onEditCover)
+                    Row {
+                        AppTextButton("换封面", onClick = onEditCover)
+                        AppTextButton(onClick = onRename) {
+                            Icon(AppIcons.Edit, contentDescription = null, modifier = Modifier.size(Dimens.iconSm))
+                            Text("重命名", modifier = Modifier.padding(start = Dimens.gapXS), style = MiuixTheme.textStyles.body2)
+                        }
+                    }
                 }
             }
             val readLabel = when {

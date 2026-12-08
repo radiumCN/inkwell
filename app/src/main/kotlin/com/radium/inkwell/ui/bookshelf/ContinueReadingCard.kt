@@ -91,7 +91,7 @@ internal fun ContinueReadingCard(
     var artwork by remember(book.id, book.displayCoverPath) { mutableStateOf<Painter?>(null) }
     val coverStarted = remember(book.id, book.displayCoverPath) { SystemClock.elapsedRealtime() }
     CoverGlassCard(
-        coverTitle = book.title,
+        coverTitle = book.displayTitle,
         coverModel = book.displayCoverPath,
         modifier = modifier.fillMaxWidth().tiltOnPress(press),
         tiltHighlight = true,
@@ -125,7 +125,7 @@ internal fun ContinueReadingCard(
         ) {
             Box(Modifier.size(Dimens.coverDetailWidth, Dimens.coverDetailHeight)) {
                 BookCover(
-                    title = book.title,
+                    title = book.displayTitle,
                     coverModel = book.displayCoverPath,
                     modifier = Modifier
                         .matchParentSize()
@@ -168,7 +168,7 @@ internal fun ContinueReadingCard(
                     color = content,
                 )
                 Text(
-                    book.title,
+                    book.displayTitle,
                     style = MiuixTheme.textStyles.headline2,
                     fontWeight = FontWeight.Medium,
                     color = content,

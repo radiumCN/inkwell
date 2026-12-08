@@ -95,7 +95,10 @@ data class BookEntity(
     val nativeTextHash: String? = null,
     /** 用户选择并保存的本机封面。和从原文件或来源自动获取的封面分开。 */
     val customCoverPath: String? = null,
+    /** 本机显示书名。导入匹配、净化规则及换源仍使用 title。 */
+    val customTitle: String? = null,
 ) {
+    val displayTitle: String get() = customTitle ?: title
     val displayCoverPath: String? get() = customCoverPath ?: coverPath
 }
 

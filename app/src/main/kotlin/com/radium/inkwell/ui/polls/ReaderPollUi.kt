@@ -2,46 +2,38 @@ package com.radium.inkwell.ui.polls
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import com.radium.inkwell.data.repo.PollInvitation
-import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.TopAppBarDefaults
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.radium.inkwell.data.repo.PollInvitation
 import com.radium.inkwell.ui.components.*
-import top.yukonga.miuix.kmp.basic.RadioButton
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TopAppBarDefaults
+import top.yukonga.miuix.kmp.preference.RadioButtonLocation
+import top.yukonga.miuix.kmp.preference.RadioButtonPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-
-// A composed row may still be below the fold in About or in an outgoing navigation entry.
-@Composable
-internal fun Modifier.recordPollExposure(vm: ReaderPollViewModel, id: Long): Modifier {
-    var inViewport by remember(id) { mutableStateOf(false) }
-    val owner = LocalLifecycleOwner.current
-    LaunchedEffect(owner, id, inViewport) {
-        if (inViewport) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { vm.shown(id) }
-    }
-    return onGloballyPositioned { inViewport = !it.boundsInWindow().isEmpty }
-}
 
 @Composable
 internal fun ReaderPollToolbarButton(
@@ -65,7 +57,7 @@ internal fun ReaderPollToolbarButton(
     AppIconButton(
         onClick = { vm.open(id) },
         contentColor = if (invite.opened) Color.Unspecified else MiuixTheme.colorScheme.primary,
-        modifier = Modifier.recordPollExposure(vm, id).semantics {
+        modifier = Modifier.semantics {
             if (!invite.opened) stateDescription = "有一项新投票"
         },
     ) {
@@ -101,17 +93,36 @@ internal fun ReaderPollHost(vm: ReaderPollViewModel, visible: Boolean, snackbar:
         Column(Modifier.verticalScroll(rememberScrollState())) {
             val inset = Modifier.padding(horizontal = cardMargin())
             Text(poll.question, modifier = inset, style = MiuixTheme.textStyles.title3)
-            Text("请选择一项", modifier = inset.padding(top = Dimens.gapXS),
+            val canSelect = !vm.busy && !vm.pending
+            val selectionHint = if (vm.pending) "已保留本次选择" else "点选一项，提交前可更改"
+            Text(selectionHint, modifier = inset.padding(top = Dimens.gapXS),
                 style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             SettingGroup(Modifier.selectableGroup()) {
-                poll.options.forEach { item ->
+                poll.options.forEachIndexed { index, item ->
+                    if (index > 0) HorizontalDivider(Modifier.padding(horizontal = Dimens.listHorizontal))
                     val checked = vm.option == item.id
-                    Row(Modifier.fillMaxWidth().heightIn(min = Dimens.listItemMinHeight)
-                        .selectable(checked, enabled = !vm.busy && !vm.pending, role = Role.RadioButton) { vm.option = item.id }
-                        .padding(Dimens.gapL), verticalAlignment = Alignment.CenterVertically) {
-                        Text(item.label, Modifier.weight(1f), style = MiuixTheme.textStyles.body1)
-                        RadioButton(checked, null, Modifier.clearAndSetSemantics {})
-                    }
+                    val select = { vm.option = item.id }
+                    RadioButtonPreference(
+                        title = item.label,
+                        selected = checked,
+                        onClick = select,
+                        enabled = canSelect,
+                        radioButtonLocation = RadioButtonLocation.End,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = Dimens.listItemMinHeight)
+                            .clearAndSetSemantics {
+                                role = Role.RadioButton
+                                contentDescription = item.label
+                                selected = checked
+                                if (canSelect) {
+                                    onClick {
+                                        select()
+                                        true
+                                    }
+                                } else {
+                                    disabled()
+                                }
+                            },
+                    )
                 }
             }
             if (poll.allowNote) {

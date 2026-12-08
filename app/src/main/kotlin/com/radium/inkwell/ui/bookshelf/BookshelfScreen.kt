@@ -236,7 +236,7 @@ fun BookshelfScreen(
     if (showSeriesEditor && canCreateSeries) {
         SeriesEditorDialog(
             initialTitle = "",
-            initialVolumes = selectedVolumes.sortedBy { it.title }.map { SeriesEditorVolume(it.id, it.title) },
+            initialVolumes = selectedVolumes.sortedBy { it.displayTitle }.map { SeriesEditorVolume(it.id, it.displayTitle) },
             creating = true,
             saving = creatingSeries,
             onDismiss = { showSeriesEditor = false },
@@ -1110,7 +1110,7 @@ private fun BookShelfListRow(
         null
     }
     val headline: @Composable () -> Unit = {
-        Text(book.title, style = ContentListDefaults.titleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(book.displayTitle, style = ContentListDefaults.titleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 
     val colors = ContentListDefaults.plainColors()
@@ -1157,7 +1157,7 @@ private fun BookShelfListLeading(
             .height(Dimens.coverThumbHeight),
     ) {
         BookCover(
-            title = book.title,
+            title = book.displayTitle,
             coverModel = book.displayCoverPath,
             // 多选时勾没勾只看行尾的勾选框（HyperOS 编辑模式），书封不再另描一圈强调色
             modifier = Modifier
@@ -1248,7 +1248,7 @@ private fun BookCard(
                 .aspectRatio(3f / 4f),
         ) {
             BookCover(
-                title = book.title,
+                title = book.displayTitle,
                 coverModel = book.displayCoverPath,
                 modifier = Modifier
                     .fillMaxSize()
@@ -1310,7 +1310,7 @@ private fun BookCard(
             }
         }
         Text(
-            book.title,
+            book.displayTitle,
             style = MiuixTheme.textStyles.footnote1,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

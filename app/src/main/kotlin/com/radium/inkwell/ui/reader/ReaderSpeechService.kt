@@ -145,7 +145,9 @@ internal class ReaderSpeechService : Service() {
                 publishedMetadata = null
                 current.service = this
                 val savedRate = preferences.getFloat("rate", 1f)
-                current.update(current.state.value.copy(rate = savedRate.takeIf { it in availableRates } ?: 1f))
+                // 旧版的两个四分位档保留到用户主动调整语速。
+                val rate = savedRate.takeIf { it in availableRates || it == 0.75f || it == 1.25f } ?: 1f
+                current.update(current.state.value.copy(rate = rate))
                 media.isActive = true
                 if (enterForeground()) {
                     initializeEngine()
@@ -153,8 +155,9 @@ internal class ReaderSpeechService : Service() {
                     bookObserver = scope.launch {
                         book.observeBook().collect { latest ->
                             val wasHidden = book.hidden
+                            val previousTitle = book.title
                             if (!book.updateBook(latest)) finishPlayback(savePosition = false)
-                            else if (wasHidden != book.hidden) publish(current.state.value)
+                            else if (wasHidden != book.hidden || previousTitle != book.title) publish(current.state.value)
                         }
                     }
                 }

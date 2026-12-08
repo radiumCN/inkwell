@@ -268,7 +268,7 @@ private fun pickReadingDate(
 @Composable
 private fun TodayCard(s: ReadingSummary, latestRead: LatestRead?, modifier: Modifier) {
     CoverGlassCard(
-        coverTitle = latestRead?.book?.title,
+        coverTitle = latestRead?.book?.displayTitle,
         coverModel = latestRead?.book?.displayCoverPath,
         modifier = modifier.fillMaxWidth(),
         pending = latestRead == null,

@@ -992,7 +992,7 @@ internal fun ReaderScreen(
             ChangeSourceSheet(
                 overlay = overlay,
                 currentSourceName = session.currentSourceName,
-                bookTitle = session.bookTitle,
+                bookTitle = session.originalBookTitle,
                 bookAuthor = session.bookAuthor,
                 candidates = candidates,
                 onApplySource = { viewModel.applyChangeSource(it) },

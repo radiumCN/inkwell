@@ -13,6 +13,8 @@ import top.yukonga.miuix.kmp.icon.symbol.CloudFill
 import top.yukonga.miuix.kmp.icon.symbol.Copy
 import top.yukonga.miuix.kmp.icon.symbol.Delete
 import top.yukonga.miuix.kmp.icon.symbol.DigitalStatistics
+import top.yukonga.miuix.kmp.icon.symbol.Edit
+import top.yukonga.miuix.kmp.icon.symbol.PlaybackSpeed
 import top.yukonga.miuix.kmp.icon.symbol.ExpandLess
 import top.yukonga.miuix.kmp.icon.symbol.ExpandMore1
 import top.yukonga.miuix.kmp.icon.symbol.Folder
@@ -65,6 +67,8 @@ internal object AppIcons {
     val CloudFill by lazy { MiuixIcons.Symbol.CloudFill.toImageVector() }
     val Copy by lazy { MiuixIcons.Symbol.Copy.toImageVector() }
     val Delete by lazy { MiuixIcons.Symbol.Delete.toImageVector() }
+    val Edit by lazy { MiuixIcons.Symbol.Edit.toImageVector() }
+    val PlaybackSpeed by lazy { MiuixIcons.Symbol.PlaybackSpeed.toImageVector() }
     val ExpandLess by lazy { MiuixIcons.Symbol.ExpandLess.toImageVector() }
     val ExpandMore by lazy { MiuixIcons.Symbol.ExpandMore1.toImageVector() }
     val Folder by lazy { MiuixIcons.Symbol.Folder.toImageVector() }

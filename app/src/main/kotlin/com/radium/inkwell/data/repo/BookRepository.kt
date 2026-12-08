@@ -70,6 +70,12 @@ class BookRepository(
     /** 单本书的实时流。详情页追更后封面/章数/简介会变，订阅它 UI 才跟得上。 */
     fun observeBook(id: String): Flow<BookEntity?> = bookDao.observeById(id)
 
+    suspend fun renameBook(id: String, name: String?) {
+        val trimmed = name?.trim()
+        require(trimmed == null || trimmed.isNotEmpty()) { "请输入显示书名" }
+        check(bookDao.rename(id, trimmed) == 1) { "书籍已删除" }
+    }
+
     suspend fun saveSourceCover(bookId: String, coverUrl: String) {
         val url = coverHttpUrl(coverUrl) ?: error("封面地址无效")
         saveCustomCover(bookId, url)
