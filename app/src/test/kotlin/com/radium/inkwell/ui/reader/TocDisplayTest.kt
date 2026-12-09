@@ -74,6 +74,64 @@ class TocDisplayTest {
         assertEquals(listOf(duplicate, otherPage, otherVariable, otherTitle), currentMatch.map { it.item })
     }
 
+    @Test fun `online search merges a repeated numbered run and prefers the current then cached copy`() {
+        val firstIndex = 2
+        val repeatedIndex = repeatedChapterTitles.size + 1 + firstIndex
+        val toc = onlineTocOf(repeatedChapterTitles + "第2618章 风起" + repeatedChapterTitles)
+            .mapIndexed { index, item -> item.copy(cached = index == repeatedIndex) }
+
+        val matches = displayToc(toc, emptyList(), BookTocRule.ORIGINAL, query = "再上门")
+        val reversed = displayToc(toc, emptyList(), BookTocRule.ORIGINAL, reversed = true, query = "再上门")
+        val current = displayToc(
+            toc, emptyList(), BookTocRule.ORIGINAL, reversed = true, query = "再上门", currentKey = toc[firstIndex].key,
+        )
+
+        assertSame(toc[repeatedIndex], matches.single().item)
+        assertSame(toc[repeatedIndex], reversed.single().item)
+        assertSame(toc[firstIndex], current.single().item)
+        assertEquals(toc, displayToc(toc, emptyList(), BookTocRule.ORIGINAL).map { it.item })
+    }
+
+    @Test fun `online search keeps an isolated repeated numbered title with distinct URLs`() {
+        val toc = onlineTocOf(
+            listOf("第2614章 故人", "第2615章 再上门", "第2616章 相逢", "第8章 回程", "第2615章 再上门", "第9章 渡口"),
+        )
+
+        val matches = displayToc(toc, emptyList(), BookTocRule.ORIGINAL, query = "再上门")
+
+        assertEquals(listOf(toc[1], toc[4]), matches.map { it.item })
+    }
+
+    @Test fun `online search keeps numbered runs with different original volume titles`() {
+        val north = repeatedChapterTitles.map { "第一卷 北城 $it" }
+        val south = repeatedChapterTitles.map { "第二卷 南城 $it" }
+        val toc = onlineTocOf(north + south)
+        val volumes = tocVolumes(toc.map(TocItem::title))
+
+        val matches = displayToc(toc, volumes, BookTocRule.HIDE_VOLUME, query = "再上门")
+
+        assertEquals(List(2) { "第2615章 再上门" }, matches.map { it.title })
+        assertEquals(listOf(toc[2], toc[north.size + 2]), matches.map { it.item })
+    }
+
+    @Test fun `online search keeps repeated numbered runs with different URL directories or request options`() {
+        val toc = onlineTocOf(repeatedChapterTitles + repeatedChapterTitles)
+        val urlVariants: List<(String) -> String> = listOf(
+            { url -> url.replace("/340812/", "/649205/") },
+            { url -> url + """,{"method":"POST","body":"view=revision"}""" },
+        )
+
+        for (variant in urlVariants) {
+            val alternate = toc.mapIndexed { index, item ->
+                if (index < repeatedChapterTitles.size) item
+                else item.copy(chapterUrl = variant(checkNotNull(item.chapterUrl)))
+            }
+            val matches = displayToc(alternate, emptyList(), BookTocRule.ORIGINAL, query = "再上门")
+
+            assertEquals(listOf(alternate[2], alternate[repeatedChapterTitles.size + 2]), matches.map { it.item })
+        }
+    }
+
     @Test fun `skipping a repeated target keeps the next matching volume heading`() {
         val first = TocItem(3, "第一卷 北城 第1章 家宴", key = 10)
         val duplicate = first.copy(title = "第二卷 南城 第1章 家宴", key = 11)
@@ -111,6 +169,13 @@ class TocDisplayTest {
     }
 
     private fun tocOf(vararg titles: String) = titles.mapIndexed { index, title -> TocItem(index, title) }
+
+    private val repeatedChapterTitles =
+        listOf("第2613章 入城", "第2614章 故人", "第2615章 再上门", "第2616章 相逢", "第2617章 夜话")
+
+    private fun onlineTocOf(titles: List<String>) = titles.mapIndexed { index, title ->
+        TocItem(index, title, chapterUrl = "https://example.test/340812/${234500 + index}.html")
+    }
 
     @Test fun `simplified titles drive search and preview while navigation retains the original entry`() {
         val chapter = TocItem(4, "第一卷 風雲 第三章 燈臺", cached = true, anchor = "燈臺", depth = 1, key = 16)
