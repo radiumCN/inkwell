@@ -203,7 +203,7 @@ class ReaderPrefs internal constructor(
             paragraphSpacingEm = p[Keys.PARA_SPACING] ?: 0.6f,
             marginHorizontalDp = p[Keys.MARGIN_H] ?: 24f,
             marginVerticalDp = p[Keys.MARGIN_V] ?: 28f,
-            firstLineIndentEm = p[Keys.FIRST_LINE_INDENT] ?: 2f,
+            firstLineIndentEm = p[Keys.FIRST_LINE_INDENT] ?: ReaderSettings.DEFAULT_FIRST_LINE_INDENT_EM,
             justify = p[Keys.JUSTIFY] ?: true,
             letterSpacingEm = p[Keys.LETTER_SPACING] ?: 0f,
             theme = ReaderPaperPrefs.active(p, dark, customPaper, paperPresets),

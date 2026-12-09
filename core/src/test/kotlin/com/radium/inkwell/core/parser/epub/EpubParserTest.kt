@@ -91,6 +91,59 @@ class EpubParserTest {
     }
 
     @Test
+    fun `an empty introduction uses the body background relative to the linked stylesheet`() {
+        val f = temp()
+        EpubFixture.minimalEpub(
+            f,
+            withImages = true,
+            firstChapterBody = """<body class="intro"><h2 id="intro" style="display:none" title="内容介绍"></h2><p>&#160;</p></body>""",
+            stylesheet = """
+                body.intro { background-image: url(../images/a.png); }
+                body.intro { background-image: url('../images/b.jpg'); }
+                body { background: none; }
+            """.trimIndent(),
+        )
+        EpubParser().open(f).use { book ->
+            val image = ContentElement.Image("OEBPS/images/b.jpg", isPageArtwork = true)
+            val chapter = book.loadChapter(0)
+            assertEquals(listOf(image), chapter.elements)
+            assertEquals(0, chapter.anchors["intro"])
+            assertEquals("JPG-B", book.loadResource(image.resourceId)?.data?.decodeToString())
+        }
+    }
+
+    @Test
+    fun `inline backgrounds can supply empty pages while readable chapters keep their content`() {
+        val f = temp()
+        EpubFixture.minimalEpub(
+            f,
+            withImages = true,
+            firstChapterBody = """<body style="background: center / cover no-repeat url('../images/b.jpg')"><p> </p></body>""",
+            stylesheet = """body { background-image: url(../images/a.png); }""",
+        )
+        EpubParser().open(f).use { book ->
+            assertEquals(listOf(ContentElement.Image("OEBPS/images/b.jpg", isPageArtwork = true)), book.loadChapter(0).elements)
+            val prose = book.loadChapter(1).elements
+            assertTrue(prose.any { it is ContentElement.Paragraph })
+            assertTrue(prose.none { it is ContentElement.Image })
+        }
+    }
+
+    @Test
+    fun `a reset or an unpackaged background leaves the empty chapter unchanged`() {
+        for (background in listOf("none", "url(../images/missing.png)", "url(https://example.com/intro.jpg)")) {
+            val f = temp()
+            EpubFixture.minimalEpub(
+                f,
+                withImages = true,
+                firstChapterBody = """<body style="background-image: $background"></body>""",
+                stylesheet = """body { background-image: url(../images/a.png); }""",
+            )
+            EpubParser().open(f).use { book -> assertTrue(book.loadChapter(0).elements.isEmpty(), background) }
+        }
+    }
+
+    @Test
     fun `epub3 nav takes priority over ncx`() {
         val f = temp()
         EpubFixture.minimalEpub(f, withNav = true)

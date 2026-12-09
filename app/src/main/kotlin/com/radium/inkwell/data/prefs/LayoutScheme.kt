@@ -23,6 +23,7 @@ data class LayoutScheme(
     val lineSpacingMult: Float = 1.6f,
     val paragraphSpacingEm: Float = 0.6f,
     val letterSpacingEm: Float = 0f,
+    // 旧方案缺少这一字段时，沿用当时的两字缩进。
     val firstLineIndentEm: Float = 2f,
     val justify: Boolean = true,
     val titleScale: Float = 1.4f,

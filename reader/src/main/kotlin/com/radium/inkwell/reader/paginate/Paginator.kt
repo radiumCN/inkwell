@@ -59,8 +59,13 @@ class Paginator(private val measurer: TextMeasureFacade) {
         textOffsets: ChapterTextOffsets = ChapterTextOffsets.Identity,
         images: (ContentElement.Image) -> ImageInfo? = { null },
     ): Result {
+        val pageArtwork = (content.elements.singleOrNull() as? ContentElement.Image)
+            ?.takeIf { it.isPageArtwork && spec.showImages }
+        val artworkInfo = pageArtwork?.let(images)
+        val showArtwork = artworkInfo is ImageInfo.Sized && fitImage(artworkInfo, spec) != null
         val elements = buildList {
-            add(TitleElement(displayTitle))
+            // 简介图本身就是整页，别让大标题单占一页。标题字符仍计入已有的阅读偏移。
+            add(TitleElement(if (showArtwork) "" else displayTitle))
             // 列表和引用降为正文。保留下标，PageItem.elementIndex 仍指向同一块。
             addAll(content.elements.map { it.asParagraph() })
         }
@@ -103,7 +108,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
             if (!cursor.isEmpty) {
                 val page = cursor.seal(chapterIndex, pages.size, keepTrailingGap = !endOfChapter)
                 // 缩短后的标题第一行指向原文中的章序，章首页仍覆盖被隐藏的卷名前缀。
-                pages += if (pages.isEmpty() && displayTitle != title) page.copy(startCharOffset = 0) else page
+                pages += if (pages.isEmpty() && (displayTitle != title || showArtwork)) page.copy(startCharOffset = 0) else page
                 cursor = PageCursor(spec)
                 // 目标偏移已经落在已封页里 → 先让 UI 出这一屏，余下继续排
                 if (partialCb != null && !partialEmitted && notifyAfterChar < pages.last().endCharOffset) {
@@ -213,7 +218,12 @@ class Paginator(private val measurer: TextMeasureFacade) {
                     if (keepGrid && (nextCell == null || nextCell.startsTable)) cursor.addGap(spec.paragraphSpacingPx)
                 }
                 is ContentElement.Image -> {
-                    when (val info = if (spec.showImages) images(element) else null) {
+                    val info = when {
+                        !spec.showImages -> null
+                        element === pageArtwork -> artworkInfo
+                        else -> images(element)
+                    }
+                    when (info) {
                         is ImageInfo.Sized -> fitImage(info, spec)?.let { size ->
                             placeImage(idx, element, size, failed = false, spec, cursor, charOffset,
                                 onSeal = ::seal, currentCursor = { cursor })

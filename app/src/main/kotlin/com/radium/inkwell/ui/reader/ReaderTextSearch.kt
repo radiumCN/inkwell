@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -36,16 +37,15 @@ import com.radium.inkwell.reader.paginate.PageSpec
 import com.radium.inkwell.reader.render.TextSelection
 import com.radium.inkwell.ui.components.AppBottomSheet
 import com.radium.inkwell.ui.components.AppTextButton
+import com.radium.inkwell.ui.components.CardViewport
 import com.radium.inkwell.ui.components.ContentListItem
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.SearchField
 import com.radium.inkwell.ui.components.SegmentedChoice
-import com.radium.inkwell.ui.components.SquircleCorners
 import com.radium.inkwell.ui.components.cardMargin
-import com.radium.inkwell.ui.components.squircleSurface
-import com.radium.inkwell.ui.theme.AppShapes
+import com.radium.inkwell.ui.components.groupedCardItem
+import com.radium.inkwell.ui.components.pageScroll
 import kotlinx.coroutines.launch
-import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -155,11 +155,12 @@ internal fun ReaderTextSearchSheet(
         scope.launch { listState.scrollToItem(0) }
     }
     AppBottomSheet(onDismissRequest = onDismiss, title = "查找正文") {
+        val sidePadding = Modifier.padding(horizontal = cardMargin())
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = cardMargin(), vertical = Dimens.gapS),
+            Modifier.fillMaxWidth().padding(vertical = Dimens.gapS),
             verticalArrangement = Arrangement.spacedBy(Dimens.gapS),
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().then(sidePadding), verticalAlignment = Alignment.CenterVertically) {
                 SearchField(
                     value = query,
                     onValueChange = {
@@ -174,6 +175,7 @@ internal fun ReaderTextSearchSheet(
                 AppTextButton("查找", onClick = submit, enabled = query.isNotBlank())
             }
             SegmentedChoice(
+                modifier = sidePadding,
                 options = listOf("本章", if (isNetBook) "已缓存" else "整书"),
                 selectedIndex = if (wholeBook) 1 else 0,
                 onSelect = {
@@ -203,32 +205,37 @@ internal fun ReaderTextSearchSheet(
                 summary,
                 style = MiuixTheme.textStyles.footnote1,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.semantics { if (!result.active) liveRegion = LiveRegionMode.Polite },
+                modifier = sidePadding.semantics { if (!result.active) liveRegion = LiveRegionMode.Polite },
             )
             val scheme = MiuixTheme.colorScheme
-            LazyColumn(
-                Modifier.weight(1f, fill = false).heightIn(max = Dimens.sheetListMaxHeight)
-                    .squircleSurface(readerCardColor(), SquircleCorners.all(AppShapes.radiusLarge)),
-                state = listState,
+            val matches = result.matches
+            val highlight = SpanStyle(color = scheme.onPrimaryContainer, background = scheme.primaryContainer)
+            CardViewport(
+                modifier = Modifier.weight(1f, fill = false).heightIn(max = Dimens.sheetListMaxHeight),
+                clipBottom = true,
             ) {
-                itemsIndexed(
-                    result.matches,
-                    key = { _, match -> "${match.position.chapterIndex}:${match.position.charOffset}" },
-                ) { index, match ->
-                    if (index > 0) HorizontalDivider(Modifier.padding(horizontal = Dimens.listHorizontal))
-                    val excerpt = buildAnnotatedString {
-                        val start = match.excerptMatchStart
-                        val end = start + match.selection.text.length
-                        append(match.excerpt.substring(0, start))
-                        withStyle(SpanStyle(color = scheme.onPrimaryContainer, background = scheme.primaryContainer)) {
-                            append(match.excerpt.substring(start, end))
+                LazyColumn(modifier = Modifier.pageScroll(), state = listState, overscrollEffect = null) {
+                    itemsIndexed(
+                        matches,
+                        key = { _, match -> "${match.position.chapterIndex}:${match.position.charOffset}" },
+                    ) { index, match ->
+                        val excerpt = remember(match, highlight) {
+                            buildAnnotatedString {
+                                val start = match.excerptMatchStart
+                                val end = start + match.selection.text.length
+                                append(match.excerpt.substring(0, start))
+                                withStyle(highlight) { append(match.excerpt.substring(start, end)) }
+                                append(match.excerpt.substring(end))
+                            }
                         }
-                        append(match.excerpt.substring(end))
-                    }
-                    ContentListItem(onClick = { onOpenMatch(match) }) {
-                        Column {
-                            Text(match.chapterTitle, style = MiuixTheme.textStyles.footnote1, color = scheme.onSurfaceVariantSummary)
-                            Text(excerpt, style = MiuixTheme.textStyles.body2)
+                        ContentListItem(
+                            modifier = Modifier.groupedCardItem(index, matches.size),
+                            onClick = { onOpenMatch(match) },
+                        ) {
+                            Column {
+                                Text(match.chapterTitle, style = MiuixTheme.textStyles.footnote1, color = scheme.onSurfaceVariantSummary)
+                                Text(excerpt, style = MiuixTheme.textStyles.body2)
+                            }
                         }
                     }
                 }
@@ -236,7 +243,7 @@ internal fun ReaderTextSearchSheet(
             if (isNetBook && wholeBook) {
                 val task = download
                 if (task?.running == true) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().then(sidePadding), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "正在缓存 ${task.done} / ${task.total} 章" +
                                 if (task.failed > 0) " · ${task.failed} 章失败" else "",
@@ -249,13 +256,13 @@ internal fun ReaderTextSearchSheet(
                 } else if (!result.active && !result.limited && result.missing > 0) {
                     if (task?.textOnly == true) {
                         val status = task.stoppedBecause ?: if (task.failed > 0) "${task.failed} 章未缓存" else null
-                        if (status != null) Text(status, style = MiuixTheme.textStyles.footnote1)
+                        if (status != null) Text(status, modifier = sidePadding, style = MiuixTheme.textStyles.footnote1)
                     }
                     val resume = task?.textOnly == true && task.canResume
                     AppTextButton(
                         if (resume) "继续缓存正文" else "缓存剩余 ${result.missing} 章",
                         onClick = { viewModel.cacheTextSearchChapters(resume) },
-                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                        modifier = Modifier.align(Alignment.CenterHorizontally).then(sidePadding),
                     )
                 }
             }

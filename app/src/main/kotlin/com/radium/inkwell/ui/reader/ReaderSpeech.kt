@@ -17,9 +17,7 @@ import java.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal val speechRateSteps = 5..30
-internal val speechRates = speechRateSteps.map { it / 10f }
-internal val experimentalSpeechRates = listOf(4f, 5f)
+internal val speechRates = (5..60).map { it / 10f }
 private const val ESTIMATED_MS_PER_CHARACTER = 200.0
 
 internal fun Float.speechRateLabel(): String = "${this}×"
@@ -186,6 +184,8 @@ internal class ReaderSpeechListener(
 internal class ReaderSpeech(val bookId: String) {
     private val mutableState = MutableStateFlow(SpeechState())
     val state = mutableState.asStateFlow()
+    private val mutableChapterProgress = MutableStateFlow<Float?>(null)
+    val chapterProgress = mutableChapterProgress.asStateFlow()
     var service: ReaderSpeechService? = null
     var book: ReaderSpeechBook? = null
         private set
@@ -200,6 +200,10 @@ internal class ReaderSpeech(val bookId: String) {
 
     fun update(state: SpeechState) {
         mutableState.value = state
+    }
+
+    fun updateChapterProgress(progress: Float?) {
+        mutableChapterProgress.value = progress
     }
 
     fun attach(listener: ReaderSpeechListener) {
@@ -240,6 +244,7 @@ internal class ReaderSpeech(val bookId: String) {
     fun releaseBook(notifyReader: Boolean, preservePosition: Boolean = true) {
         book?.close()
         book = null
+        mutableChapterProgress.value = null
         releasePosition()
         if (notifyReader) listener?.onEnded?.invoke(preservePosition)
     }

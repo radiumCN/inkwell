@@ -17,7 +17,7 @@ data class LayoutSpec(
     val paragraphSpacingPx: Float,
     val titleFontScale: Float = 1.4f,
     val titleTopSpacingPx: Float = 0f,
-    val firstLineIndentEm: Float = 2f,
+    val firstLineIndentEm: Float = ReaderSettings.DEFAULT_FIRST_LINE_INDENT_EM,
     val fontId: String = "system",
     val justify: Boolean = true,
     val letterSpacingEm: Float = 0f,

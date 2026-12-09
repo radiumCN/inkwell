@@ -203,6 +203,31 @@ class PaginatorImageTest {
     // ---- 翻页模式的「整页一张图」居中，与命中测试 ----
 
     @Test
+    fun `whole-page artwork fits on the first page and keeps chapter offsets`() {
+        val title = "内容介绍"
+        val content = ChapterContent(listOf(pic.copy(isPageArtwork = true)), anchors = mapOf("intro" to 0))
+        val result = paginator.paginate(0, title, content, spec(), images = { ImageInfo.Sized(300, 1000) })
+        val page = result.chapter.pages.single()
+        val artwork = page.items.single() as PageItem.ImageBox
+        assertEquals(120f, artwork.width)
+        assertEquals(400f, artwork.height)
+        assertEquals(0, page.startCharOffset)
+        assertEquals(title.length, page.endCharOffset)
+        assertEquals(title.length, result.chapter.anchorOffsets["intro"])
+        assertEquals(title, result.chapter.title)
+    }
+
+    @Test
+    fun `whole-page artwork leaves the chapter title visible when images are disabled`() {
+        val title = "内容介绍"
+        val content = ChapterContent(listOf(pic.copy(isPageArtwork = true)))
+        val result = paginator.paginate(0, title, content, spec(showImages = false), images = { error("图片已隐藏") })
+        val page = result.chapter.pages.single()
+        assertTrue((page.items.single() as PageItem.TextSlice).isTitle)
+        assertEquals(title.length, page.endCharOffset)
+    }
+
+    @Test
     fun `页上只有一张图时上下居中，命中测试跟着画的位置走`() {
         val result = paginator.paginate(0, "", ChapterContent(listOf(pic)), spec(), images = { ImageInfo.Sized(600, 400) })
         val page = RenderablePage(result.chapter.pages.single(), result.measured)

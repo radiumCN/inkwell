@@ -43,7 +43,12 @@ sealed interface ContentElement {
     ) : ContentElement
     data class Heading(val level: Int, val text: String) : ContentElement
     /** resourceId 对本地书是解析器内部标识，对网络书是图片绝对 URL */
-    data class Image(val resourceId: String, val alt: String? = null) : ContentElement
+    data class Image(
+        val resourceId: String,
+        val alt: String? = null,
+        /** 以一张图承载整页内容，例如用 CSS 背景图排成的 EPUB 简介页。 */
+        val isPageArtwork: Boolean = false,
+    ) : ContentElement
     data object Divider : ContentElement
 
     /** 代码块：原样的换行与缩进。[language] 是网页上标的语言（bash、kotlin），没标为 null */

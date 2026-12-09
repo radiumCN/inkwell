@@ -370,9 +370,9 @@ fun BookListRow(
     subtitle: String?,
     caption: String?,
     coverModel: Any?,
-    trailingLabel: String,
-    trailingLoading: Boolean,
-    onTrailing: () -> Unit,
+    trailingLabel: String? = null,
+    trailingLoading: Boolean = false,
+    onTrailing: (() -> Unit)? = null,
     /** false 时尾部按钮置灰不可点（如"已加入"）—— 书已在架就不该再让人点"加入" */
     trailingEnabled: Boolean = true,
     modifier: Modifier = Modifier,
@@ -410,28 +410,30 @@ fun BookListRow(
             contentDescription = null,
         )
     }
-    val trailing: @Composable () -> Unit = {
-        // 转圈叠在按钮上，而不是替换它 —— 24dp 的转圈换掉 48dp 的按钮，整行高度会跳一下
-        Box(contentAlignment = Alignment.Center) {
-            AppTextButton(
-                onClick = onTrailing,
-                enabled = trailingEnabled && !trailingLoading,
-            ) {
-                Text(
-                    trailingLabel,
-                    style = MiuixTheme.textStyles.body2,
-                    fontWeight = FontWeight.Medium,
-                    color = if (trailingLoading) Color.Transparent else LocalContentColor.current,
-                )
-            }
-            if (trailingLoading) {
-                AppLoadingIndicator(
-                    color = MiuixTheme.colorScheme.primary,
-                    size = Dimens.buttonSpinner,
-                )
+    val trailing: (@Composable () -> Unit)? = if (trailingLabel != null && onTrailing != null) {
+        {
+            // 转圈叠在按钮上，而不是替换它 —— 24dp 的转圈换掉 48dp 的按钮，整行高度会跳一下
+            Box(contentAlignment = Alignment.Center) {
+                AppTextButton(
+                    onClick = onTrailing,
+                    enabled = trailingEnabled && !trailingLoading,
+                ) {
+                    Text(
+                        trailingLabel,
+                        style = MiuixTheme.textStyles.body2,
+                        fontWeight = FontWeight.Medium,
+                        color = if (trailingLoading) Color.Transparent else LocalContentColor.current,
+                    )
+                }
+                if (trailingLoading) {
+                    AppLoadingIndicator(
+                        color = MiuixTheme.colorScheme.primary,
+                        size = Dimens.buttonSpinner,
+                    )
+                }
             }
         }
-    }
+    } else null
     val titleContent: @Composable () -> Unit = {
         Text(title, style = ContentListDefaults.titleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }

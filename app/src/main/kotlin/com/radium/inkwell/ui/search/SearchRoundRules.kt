@@ -51,6 +51,8 @@ private val SEARCH_SEPARATORS = Regex("[\\s\\p{Z}《》·・･]")
 internal fun normalizeSearchMatch(text: String): String =
     Normalizer.normalize(text, Normalizer.Form.NFKC).replace(SEARCH_SEPARATORS, "").lowercase(Locale.ROOT)
 
+internal fun normalizeSearchAuthor(author: String): String = normalizeSearchMatch(author.withoutAuthorPrefix())
+
 internal enum class SearchMatch {
     EXACT_TITLE, EXACT_AUTHOR, PARTIAL_TITLE, PARTIAL_AUTHOR, NONE,
 }
@@ -59,7 +61,7 @@ internal fun SearchResult.matchSearch(normalizedKeyword: String): SearchMatch {
     if (normalizedKeyword.isEmpty()) return SearchMatch.NONE
     val normalizedTitle = normalizeSearchMatch(title)
     if (normalizedTitle == normalizedKeyword) return SearchMatch.EXACT_TITLE
-    val normalizedAuthor = normalizeSearchMatch(author.orEmpty().withoutAuthorPrefix())
+    val normalizedAuthor = normalizeSearchAuthor(author.orEmpty())
     return when {
         normalizedAuthor == normalizedKeyword -> SearchMatch.EXACT_AUTHOR
         normalizedKeyword in normalizedTitle -> SearchMatch.PARTIAL_TITLE

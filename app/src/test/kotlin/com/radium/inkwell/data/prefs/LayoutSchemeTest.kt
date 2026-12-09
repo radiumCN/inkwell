@@ -60,6 +60,7 @@ class LayoutSchemeTest {
         val decoded = LayoutSchemeCodec.decode("""[{"name":"旧方案","fontSizeSp":20.0}]""").single()
         assertEquals(20f, decoded.fontSizeSp)
         assertEquals(0f, decoded.letterSpacingEm)
+        assertEquals(2f, decoded.applyTo(ReaderSettings()).firstLineIndentEm)
         assertTrue(decoded.justify)
         assertEquals(ReaderSettings.FONT_WEIGHT_NORMAL, decoded.bodyFontWeight)
     }

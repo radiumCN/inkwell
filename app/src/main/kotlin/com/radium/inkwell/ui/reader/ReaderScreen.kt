@@ -64,6 +64,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.text.style.TextAlign
 import com.radium.inkwell.ui.components.ErrorState
+import com.radium.inkwell.ui.components.AppSurface
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.FloatingGlassBar
 import com.radium.inkwell.ui.components.LocalBarBackdrop
@@ -77,8 +78,10 @@ import com.radium.inkwell.ui.components.Motion
 import com.radium.inkwell.ui.components.animationsEnabled
 import com.radium.inkwell.ui.components.bottomBarEnter
 import com.radium.inkwell.ui.components.bottomBarExit
+import com.radium.inkwell.ui.components.blockTouchesBelow
 import com.radium.inkwell.ui.components.scrimEnter
 import com.radium.inkwell.ui.components.scrimExit
+import com.radium.inkwell.ui.components.sheetBottomInset
 import com.radium.inkwell.reader.api.FlipAnimation
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -98,6 +101,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.theme.AppShapes
 import androidx.compose.ui.unit.sp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -189,8 +193,10 @@ internal fun ReaderScreen(
     }
     val readerTranslation = rememberReaderTranslation(bilingual || translationModal || translationSelection != null, visibleTexts, nextTexts)
     var menuSheetOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(menuSheetOpen, showTextSearch, translationModal) {
-        viewModel.setReaderSheetOpen(menuSheetOpen || showTextSearch || translationModal)
+    val latestTranslationModal by rememberUpdatedState(translationModal)
+    LaunchedEffect(viewModel) {
+        snapshotFlow { menuSheetOpen || showTextSearch || latestTranslationModal }
+            .collect(viewModel::setReaderSheetOpen)
     }
     val showOverlayBars = overlay.menuVisible || showSpeechSheet || showTextSearch || translationModal
     val showRaisedHeader = !WindowInsets.areStatusBarsVisible
@@ -895,18 +901,6 @@ internal fun ReaderScreen(
                 viewModel.clearBookEnd()
             }
         }
-        AnimatedVisibility(
-            visible = pageUi.atBookEnd,
-            enter = scrimEnter(),
-            exit = scrimExit(),
-            modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
-            Text(
-                "已经是最后一页了",
-                color = Color(session.settings.theme.footerColor),
-                style = MiuixTheme.textStyles.body1,
-            )
-        }
 
         // 阅读页里所有浮层（菜单、目录、设置、换源、选字工具条）都跟着**阅读主题**走。
         // 从前它们读的是 App 主题 —— 正文是米色纸张，弹出来的面板却是另一套配色，两套硬拼在一起。
@@ -921,6 +915,33 @@ internal fun ReaderScreen(
             !overlay.changingSource && !overlay.autoChanging && overlay.autoChangedTo == null &&
             selection == null && !speechState.active &&
             viewingImage == null && !addShelfPrompt
+        AnimatedVisibility(
+            visible = pageUi.atBookEnd && !showOverlayBars && !overlay.readerSheetOpen &&
+                overlay.sourceCandidates == null && !overlay.autoChanging && !overlay.changingSource &&
+                overlay.autoChangedTo == null && selection == null && viewingImage == null &&
+                !addShelfPrompt && !showSearchReturn,
+            enter = bottomBarEnter(),
+            exit = bottomBarExit(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = Dimens.screenPadding)
+                .padding(bottom = maxOf(hintBottom, speechInset, sheetBottomInset()) + Dimens.gapS),
+        ) {
+            val scheme = MiuixTheme.colorScheme
+            AppSurface(
+                cornerRadius = AppShapes.radiusExtraLarge,
+                color = scheme.onSecondaryVariant,
+                contentColor = scheme.secondaryVariant,
+                modifier = Modifier.blockTouchesBelow().semantics { liveRegion = LiveRegionMode.Polite },
+            ) {
+                Text(
+                    "已经是最后一页了",
+                    style = MiuixTheme.textStyles.body2,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = Dimens.gapL, vertical = Dimens.gapM),
+                )
+            }
+        }
         val lastSearchPosition = remember { mutableStateOf("") }
         searchDestination?.let {
             lastSearchPosition.value = "第 ${it.matchNumber} / ${it.totalMatches} 处"

@@ -339,6 +339,7 @@ fun InkwellNavDisplay(
             entry<SearchRoute> { route ->
                 SearchScreen(
                     onBack = { nav.back() },
+                    onOpenBook = { nav.openBook(it, TransformOrigin.Center) },
                     onOpenPreview = { nav.go(BookPreviewRoute.of(it)) },
                     onOpenSourceManage = { nav.go(SourceManageRoute) },
                     viewModel = koinViewModel<SearchViewModel>(),

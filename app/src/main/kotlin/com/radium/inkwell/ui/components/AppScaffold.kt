@@ -64,7 +64,7 @@ internal fun Modifier.recordGlassBackdrop(backdrop: LayerBackdrop?): Modifier =
     if (backdrop != null) layerBackdrop(backdrop) else this
 
 /**
- * 页面骨架：Miuix [Scaffold] + HyperOS 的顶栏毛玻璃。页面一律用它，别再直接铺 Miuix `Scaffold`。
+ * 普通导航页面的骨架，统一提供 HyperOS 的顶栏毛玻璃。阅读设置实时预览使用阅读页的同窗口宿主。
  *
  * Miuix `Scaffold` 本来就把内容铺满整屏、顶栏叠在上面（[padding] 只是告诉内容「上面被顶栏盖住多少」）。
  * 这里把内容录进一个 [LayerBackdrop]（miuix-blur），顶栏改成透明 + 对这层取样做模糊 ——

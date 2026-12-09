@@ -184,8 +184,10 @@ private fun FolderBookList(
                 AppTextButton(if (all) "全不选" else "全选", onClick = { onSelectAll(!all) })
             }
         }
-        // 视口裁成卡的圆上角：一滚，顶上切过的是卡中间的行，不裁的话卡顶是一刀直线（见 CardViewport）
-        CardViewport(Modifier.padding(top = Dimens.gapS).heightIn(max = listMax)) {
+        CardViewport(
+            modifier = Modifier.weight(1f, fill = false).padding(top = Dimens.gapS).heightIn(max = listMax),
+            clipBottom = true,
+        ) {
             LazyColumn(modifier = Modifier.pageScroll(), overscrollEffect = null) {
                 groups.forEach { (folder, books) ->
                     item(key = "h:$folder") {
@@ -287,27 +289,38 @@ internal fun WatchedFoldersSheet(
     onDismiss: () -> Unit,
 ) {
     AppBottomSheet(onDismissRequest = onDismiss, title = "自动扫描目录") {
-        LazyColumn(Modifier.heightIn(max = Dimens.sheetListMaxHeight)) {
-            if (folders.isEmpty()) item {
-                SettingFootnote("还没有自动扫描目录。选择文件夹导入时开启「自动扫描此目录」。")
-            }
-            itemsIndexed(folders, key = { _, folder -> folder.uri }) { _, folder ->
-                SettingGroup {
-                    SwitchRow(
-                        title = folder.name,
-                        subtitle = folder.status,
-                        checked = folder.enabled,
-                        onCheckedChange = { onToggle(folder.uri, it) },
-                        position = SettingGroupPosition.Alone,
-                    )
-                    AppTextButton("移除目录（保留已导入的书）", onClick = { onRemove(folder.uri) })
+        Column(Modifier.fillMaxWidth()) {
+            CardViewport(
+                modifier = Modifier.weight(1f, fill = false).heightIn(max = Dimens.sheetListMaxHeight),
+                clipBottom = true,
+            ) {
+                LazyColumn(modifier = Modifier.pageScroll(), overscrollEffect = null) {
+                    if (folders.isEmpty()) item {
+                        SettingFootnote("还没有自动扫描目录。选择文件夹导入时开启「自动扫描此目录」。")
+                    }
+                    itemsIndexed(folders, key = { _, folder -> folder.uri }) { _, folder ->
+                        SettingGroup {
+                            SwitchRow(
+                                title = folder.name,
+                                subtitle = folder.status,
+                                checked = folder.enabled,
+                                onCheckedChange = { onToggle(folder.uri, it) },
+                                position = SettingGroupPosition.Alone,
+                            )
+                            AppTextButton("移除目录（保留已导入的书）", onClick = { onRemove(folder.uri) })
+                        }
+                    }
+                    item {
+                        SettingFootnote("只扫描授权目录，回到应用时查找新书。暂停或移除目录不删除书籍与阅读进度。")
+                    }
                 }
             }
-            item {
-                SettingFootnote("只扫描授权目录，回到应用时查找新书。暂停或移除目录不删除书籍与阅读进度。")
-            }
+            PrimaryButton(
+                text = if (scanning) "正在扫描…" else "立即扫描",
+                onClick = onScan,
+                enabled = !scanning && folders.any { it.enabled },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = cardMargin(), vertical = Dimens.gapM),
+            )
         }
-        PrimaryButton(text = if (scanning) "正在扫描…" else "立即扫描", onClick = onScan, enabled = !scanning && folders.any { it.enabled },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = cardMargin(), vertical = Dimens.gapM))
     }
 }

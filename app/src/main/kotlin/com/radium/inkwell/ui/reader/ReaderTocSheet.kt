@@ -1,6 +1,8 @@
 package com.radium.inkwell.ui.reader
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,17 +25,28 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -45,18 +58,23 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.prefs.BookTocRule
 import com.radium.inkwell.ui.components.AppIcons
-import com.radium.inkwell.ui.components.AppBottomSheet
 import com.radium.inkwell.ui.components.AppIconButton
+import com.radium.inkwell.ui.components.CardLayer
 import com.radium.inkwell.ui.components.CardViewport
 import com.radium.inkwell.ui.components.ChapterListItem
 import com.radium.inkwell.ui.components.ContentListDefaults
 import com.radium.inkwell.ui.components.ContentListItem
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.FastScroller
+import com.radium.inkwell.ui.components.LocalCardLayer
+import com.radium.inkwell.ui.components.POPUP_PANEL_ALPHA
 import com.radium.inkwell.ui.components.PrimaryButton
 import com.radium.inkwell.ui.components.SearchField
 import com.radium.inkwell.ui.components.SectionHeader
@@ -65,17 +83,21 @@ import com.radium.inkwell.ui.components.SettingGroup
 import com.radium.inkwell.ui.components.SheetPageHeader
 import com.radium.inkwell.ui.components.SheetPages
 import com.radium.inkwell.ui.components.TocOrderButton
-import com.radium.inkwell.ui.components.animationsEnabled
+import com.radium.inkwell.ui.components.blockTouchesBelow
 import com.radium.inkwell.ui.components.bottomBarEnter
 import com.radium.inkwell.ui.components.bottomBarExit
 import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.highlightMatches
 import com.radium.inkwell.ui.components.pageScroll
+import com.radium.inkwell.ui.components.rememberAnimatorDurationScale
 import com.radium.inkwell.ui.components.settingsCardColor
 import com.radium.inkwell.ui.components.sheetBottomInset
+import com.radium.inkwell.ui.components.sheetCardColor
 import com.radium.inkwell.data.source.IcuChineseConverter
+import com.radium.inkwell.ui.theme.AppShapes
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -83,7 +105,10 @@ import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
+import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.squircle.squircleSurface
+import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -94,6 +119,8 @@ internal fun ReaderTocSheet(
     current: Int,
     position: TocReadingPosition?,
     showCacheState: Boolean,
+    pageBackdrop: LayerBackdrop?,
+    menuBackdrop: LayerBackdrop?,
     onDismiss: () -> Unit,
     onSelect: (TocItem) -> Unit,
     onApplyRule: suspend (BookTocRule) -> Unit,
@@ -142,6 +169,21 @@ internal fun ReaderTocSheet(
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = (currentPos - TOC_ROWS_ABOVE_CURRENT).coerceAtLeast(0),
     )
+    val motionScale = rememberAnimatorDurationScale()
+    val stageOpening = motionScale >= 1f
+    val firstListLayout = remember { CompletableDeferred<Unit>() }
+    val openingRows = remember {
+        mutableIntStateOf(if (stageOpening && shown.size > TOC_OPEN_NEXT_ROWS) TOC_OPEN_INITIAL_ROWS else TOC_OPEN_ALL_ROWS)
+    }
+    LaunchedEffect(stageOpening) {
+        if (stageOpening && openingRows.intValue != TOC_OPEN_ALL_ROWS) {
+            firstListLayout.await()
+            withFrameNanos { }
+            openingRows.intValue = TOC_OPEN_NEXT_ROWS
+            withFrameNanos { }
+        }
+        openingRows.intValue = TOC_OPEN_ALL_ROWS
+    }
     var lastOrder by remember { mutableStateOf(reversed to matchQuery) }
     LaunchedEffect(reversed, matchQuery) {
         val order = reversed to matchQuery
@@ -153,7 +195,7 @@ internal fun ReaderTocSheet(
         )
     }
 
-    AppBottomSheet(onDismissRequest = onDismiss, padNavigationBar = false, allowDismiss = !saving) {
+    ReaderTocPanel(pageBackdrop, menuBackdrop, allowDismiss = !saving, onDismiss = onDismiss) {
         val focus = LocalFocusManager.current
         val keyboard = LocalSoftwareKeyboardController.current
         val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
@@ -254,9 +296,89 @@ internal fun ReaderTocSheet(
                         current = current,
                         currentKey = currentKey,
                         currentPos = currentPos,
+                        openingRows = openingRows,
+                        stageOpening = stageOpening && matchQuery.isEmpty(),
+                        animate = motionScale != 0f,
+                        onListMeasured = { firstListLayout.complete(Unit) },
                         showCacheState = showCacheState,
                         onSelect = onSelect,
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReaderTocPanel(
+    pageBackdrop: LayerBackdrop?,
+    menuBackdrop: LayerBackdrop?,
+    allowDismiss: Boolean,
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    var open by remember { mutableStateOf(true) }
+    var dismissRequested by remember { mutableStateOf(false) }
+    var retireBody by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val scheme = MiuixTheme.colorScheme
+    val textStyles = MiuixTheme.textStyles
+    val background = readerOverlayColor()
+    val sheetColor = if (pageBackdrop != null) background.copy(alpha = POPUP_PANEL_ALPHA) else background
+    val layer = remember(scheme, background) { CardLayer(sheetCardColor(scheme, background), Dimens.gapXL) }
+    val latestContent by rememberUpdatedState(content)
+    val latestDismiss by rememberUpdatedState(onDismiss)
+    val dimColor = scheme.windowDimming
+    val scrim = remember { mutableStateOf<State<Color>?>(null) }
+    val fallbackOpacity = if (pageBackdrop != null && dimColor.alpha == 0f) {
+        animateFloatAsState(if (open) 1f else 0f, label = "tocBackdrop")
+    } else null
+
+    ReaderTocBackdrop(
+        opacity = {
+            if (dimColor.alpha > 0f) ((scrim.value?.value?.alpha ?: 0f) / dimColor.alpha).coerceIn(0f, 1f)
+            else fallbackOpacity?.value ?: 0f
+        },
+        pageBackdrop = pageBackdrop,
+        menuBackdrop = menuBackdrop,
+    )
+    OverlayBottomSheet(
+        show = open,
+        modifier = Modifier.blockTouchesBelow(),
+        backgroundColor = sheetColor,
+        cornerRadius = AppShapes.radiusPopup,
+        insideMargin = DpSize.Zero,
+        enableWindowDim = true,
+        dimColor = dimColor,
+        allowDismiss = allowDismiss,
+        renderInRootScaffold = false,
+        surface = {
+            val currentScrim = scrimColor
+            SideEffect { scrim.value = currentScrim }
+            Modifier.squircleSurface(sheetColor, topStart = cornerRadius, topEnd = cornerRadius,
+                bottomStart = 0.dp, bottomEnd = 0.dp)
+        },
+        onDismissRequest = {
+            if (!dismissRequested) {
+                dismissRequested = true
+                if (dimColor.alpha > 0f && scrim.value?.value?.alpha == 0f) {
+                    // 返回和下滑已把面板送出屏幕。先卸列表，再拆浮层宿主，分开这两次释放。
+                    retireBody = true
+                    scope.launch {
+                        repeat(2) { withFrameNanos { } }
+                        latestDismiss()
+                    }
+                } else {
+                    open = false
+                }
+            }
+        },
+        onDismissFinished = { latestDismiss() },
+    ) {
+        if (!retireBody) {
+            MiuixTheme(colors = scheme, textStyles = textStyles) {
+                CompositionLocalProvider(LocalContentColor provides scheme.onSurface, LocalCardLayer provides layer) {
+                    latestContent()
                 }
             }
         }
@@ -372,6 +494,9 @@ private fun TocVolumeHeading(title: String, query: String = "") {
 }
 
 private const val TOC_MAX_HEIGHT_FRACTION = 0.78f
+private const val TOC_OPEN_INITIAL_ROWS = 3
+private const val TOC_OPEN_NEXT_ROWS = 5
+private const val TOC_OPEN_ALL_ROWS = Int.MAX_VALUE
 
 @Composable
 private fun TocList(
@@ -385,11 +510,14 @@ private fun TocList(
     current: Int,
     currentKey: Int?,
     currentPos: Int,
+    openingRows: IntState,
+    stageOpening: Boolean,
+    animate: Boolean,
+    onListMeasured: () -> Unit,
     showCacheState: Boolean,
     onSelect: (TocItem) -> Unit,
 ) {
     val cachedCount = remember(toc) { toc.count { it.cached } }
-    val animate = animationsEnabled()
     val scope = rememberCoroutineScope()
 
     fun highlightIn(title: String): String =
@@ -427,7 +555,24 @@ private fun TocList(
             // 导航栏高度垫在列表末尾、也加进高度上限：列表一直铺到屏幕底、滚到手势条下面，看得见的条数不变。
             // 章节拼成一张卡（同详情页的目录），不再一章一张小卡、行间留缝
             val bottomInset = sheetBottomInset()
-            val listPadding = PaddingValues(bottom = bottomInset)
+            val canStage = stageOpening && shown.size > TOC_OPEN_NEXT_ROWS
+            val opening by remember(openingRows) {
+                derivedStateOf(structuralEqualityPolicy()) { openingRows.intValue != TOC_OPEN_ALL_ROWS }
+            }
+            val currentOffscreen by remember(listState, currentPos) {
+                derivedStateOf(structuralEqualityPolicy()) {
+                    val visible = listState.layoutInfo.visibleItemsInfo
+                    visible.isNotEmpty() && visible.none { it.index == currentPos }
+                }
+            }
+            val locatorVisible = matchQuery.isEmpty() && currentPos >= 0 && currentOffscreen && (!canStage || !opening)
+            val locatorTransition = remember { MutableTransitionState(false) }
+            locatorTransition.targetState = locatorVisible
+            var locatorHeight by remember { mutableStateOf(Dimens.touchTarget) }
+            // 退场结束后再撤去末尾留白。滚动和动画期间只用胶囊的实际高度。
+            val listBottom = if (locatorVisible || locatorTransition.currentState || !locatorTransition.isIdle) {
+                bottomInset + locatorHeight + Dimens.gapM + Dimens.gapS
+            } else bottomInset
             val cachedDot = MiuixTheme.colorScheme.primary
             val readDot = MiuixTheme.colorScheme.onSurfaceVariantSummary
             Box(
@@ -443,20 +588,28 @@ private fun TocList(
                     LazyColumn(
                         state = listState,
                         // HyperOS 的回弹 + 到头轻震；主题自带的那份关掉，免得叠成双倍（见 pageScroll）
-                        modifier = Modifier.pageScroll(),
-                        contentPadding = listPadding,
+                        modifier = Modifier
+                            .then(if (canStage) Modifier.openingTocViewport(openingRows) else Modifier)
+                            .onSizeChanged { onListMeasured() }
+                            .pageScroll(),
+                        contentPadding = PaddingValues(bottom = listBottom),
                         overscrollEffect = null,
                     ) {
                         itemsIndexed(shown, key = { _, row -> row.item.key }) { i, row ->
                             val item = row.item
                             val read = item.index < current
                             // 卷标题附在首章的同一个列表项里，定位和快滚仍使用真实章节的位置。
-                            Column(Modifier.groupedCardItem(i, shown.size)) {
-                                row.volumeHeading?.let { TocVolumeHeading(it, highlightIn(it)) }
+                            val heading = row.volumeHeading
+                            TocChapterGroup(
+                                Modifier.groupedCardItem(i, shown.size),
+                                heading,
+                                heading?.let(::highlightIn).orEmpty(),
+                            ) { rowModifier ->
                                 ChapterListItem(
                                     title = row.title,
                                     selected = item.key == currentKey,
                                     read = read,
+                                    modifier = rowModifier,
                                     highlight = highlightIn(row.title),
                                     onClick = { onSelect(item) },
                                     titleIndent = Dimens.gapM * item.depth.coerceIn(0, 4),
@@ -485,25 +638,51 @@ private fun TocList(
                         val index = shown.getOrNull(row)?.item?.index ?: 0
                         "全书 ${(index + 1) * 100 / toc.size.coerceAtLeast(1)}%"
                     },
-                    contentPadding = listPadding,
+                    contentPadding = PaddingValues(bottom = bottomInset),
                     modifier = Modifier.matchParentSize(),
                 )
-                if (matchQuery.isEmpty() && currentPos >= 0) {
-                    CurrentChapterPill(
-                        listState = listState,
-                        currentPos = currentPos,
-                        onClick = {
-                            scope.launch {
-                                val target = (currentPos - TOC_ROWS_ABOVE_CURRENT).coerceAtLeast(0)
-                                if (animate) listState.animateScrollToItem(target) else listState.scrollToItem(target)
-                            }
-                        },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = bottomInset + Dimens.gapM),
-                    )
-                }
+                CurrentChapterPill(
+                    visibility = locatorTransition,
+                    listState = listState,
+                    currentPos = currentPos,
+                    onHeightChange = { locatorHeight = it },
+                    onClick = {
+                        scope.launch {
+                            val target = (currentPos - TOC_ROWS_ABOVE_CURRENT).coerceAtLeast(0)
+                            if (animate) listState.animateScrollToItem(target) else listState.scrollToItem(target)
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = bottomInset + Dimens.gapM),
+                )
             }
+        }
+    }
+}
+
+/** 面板总高由 SheetPages 固定。屏幕外的列表逐帧增加测量高度。 */
+private fun Modifier.openingTocViewport(openingRows: IntState): Modifier = layout { measurable, constraints ->
+    val rows = openingRows.intValue
+    val cap = if (rows == TOC_OPEN_ALL_ROWS) constraints.maxHeight else (Dimens.touchTarget * rows).roundToPx()
+    val maxHeight = cap.coerceIn(constraints.minHeight, constraints.maxHeight)
+    val list = measurable.measure(constraints.copy(maxHeight = maxHeight))
+    layout(list.width, list.height) { list.placeRelative(0, 0) }
+}
+
+@Composable
+private fun TocChapterGroup(
+    modifier: Modifier,
+    heading: String?,
+    highlight: String,
+    chapter: @Composable (Modifier) -> Unit,
+) {
+    if (heading == null) {
+        chapter(modifier)
+    } else {
+        Column(modifier) {
+            TocVolumeHeading(heading, highlight)
+            chapter(Modifier)
         }
     }
 }
@@ -541,29 +720,30 @@ private fun TocSummary(text: String, cachedCount: Int?) {
  */
 @Composable
 private fun CurrentChapterPill(
+    visibility: MutableTransitionState<Boolean>,
     listState: LazyListState,
     currentPos: Int,
+    onHeightChange: (Dp) -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val offscreen by remember(listState, currentPos) {
-        derivedStateOf { listState.layoutInfo.visibleItemsInfo.none { it.index == currentPos } }
-    }
-    val above by remember(listState, currentPos) {
-        derivedStateOf { currentPos < listState.firstVisibleItemIndex }
-    }
     AnimatedVisibility(
-        visible = offscreen,
+        visibleState = visibility,
         modifier = modifier,
         enter = bottomBarEnter(),
         exit = bottomBarExit(),
     ) {
         val scheme = MiuixTheme.colorScheme
+        val density = LocalDensity.current
+        val above by remember(listState, currentPos) {
+            derivedStateOf(structuralEqualityPolicy()) { currentPos < listState.firstVisibleItemIndex }
+        }
         Row(
             Modifier
+                .onSizeChanged { onHeightChange(with(density) { it.height.toDp() }) }
                 .heightIn(min = Dimens.touchTarget)
                 .squircleSurface(scheme.primary, Dimens.touchTarget / 2)
-                .clickable(role = Role.Button, onClick = onClick)
+                .clickable(enabled = visibility.targetState, role = Role.Button, onClick = onClick)
                 .padding(horizontal = Dimens.gapL),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Dimens.gapXS),

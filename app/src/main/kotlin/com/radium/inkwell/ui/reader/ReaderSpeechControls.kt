@@ -21,9 +21,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import kotlin.math.ceil
-import kotlin.math.floor
 import kotlin.math.roundToInt
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.contentDescription
@@ -34,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
@@ -50,6 +50,7 @@ import com.radium.inkwell.ui.components.EmptyState
 import com.radium.inkwell.ui.components.ErrorState
 import com.radium.inkwell.ui.components.FloatingGlassBar
 import com.radium.inkwell.ui.components.PickerOption
+import com.radium.inkwell.ui.components.SegmentedChoice
 import com.radium.inkwell.ui.components.SettingGroupPosition
 import com.radium.inkwell.ui.components.SettingRow
 import com.radium.inkwell.ui.components.SheetPageHeader
@@ -71,6 +72,7 @@ private const val MISSING_VOICE_HINT = "请切换语音引擎，或在系统语�
 private const val NETWORK_VOICE_HINT = "联网音色可能将朗读文字发送给语音引擎的服务。"
 
 private val sleepTimers = listOf(null, 15, 30, 45, 60, 0)
+private val speechRatePresets = listOf(4f, 5f, 6f)
 
 @Composable
 internal fun ReaderSpeechSheet(
@@ -216,15 +218,6 @@ internal fun ReaderSpeechSheet(
                                 enabled = state.engines.isNotEmpty(),
                                 position = SettingGroupPosition.First,
                             )
-                            if (speech.service?.availableRates?.containsAll(experimentalSpeechRates) == true) {
-                                SpinnerSettingRow(
-                                    title = "调试语速",
-                                    options = (listOf(1f) + experimentalSpeechRates).map { PickerOption(it.toString(), it.speechRateLabel()) },
-                                    selectedId = state.rate.toString(),
-                                    onSelect = { speech.service?.setRate(it.id.toFloat()) },
-                                    position = SettingGroupPosition.Middle,
-                                )
-                            }
                             SettingRow(
                                 title = "朗读音色",
                                 value = state.voice?.let { selected ->
@@ -336,8 +329,10 @@ internal fun ReaderSpeechSheet(
 private fun SpeechRateControl(rate: Float, onChange: (Float) -> Unit) {
     var preview by remember(rate) { mutableStateOf<Float?>(null) }
     val shown = preview ?: rate
-    val min = speechRateSteps.first
-    val max = speechRateSteps.last
+    val slower = speechRates.lastOrNull { it < shown }
+    val faster = speechRates.firstOrNull { it > shown }
+    val min = speechRates.first()
+    val max = speechRates.last()
     ReaderGroup {
         Column(
             Modifier.fillMaxWidth().padding(Dimens.gapL),
@@ -346,50 +341,80 @@ private fun SpeechRateControl(rate: Float, onChange: (Float) -> Unit) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically) {
                 AppIconButton(
-                    onClick = { onChange((ceil(shown * 10).toInt() - 1).coerceIn(min, max) / 10f) },
-                    enabled = shown > min / 10f,
+                    onClick = { slower?.let(onChange) },
+                    enabled = slower != null,
                     backgroundColor = MiuixTheme.colorScheme.secondaryContainer,
                     modifier = Modifier.semantics(mergeDescendants = true) {
                         contentDescription = "降低语速"
-                        if (shown <= min / 10f) disabled()
+                        if (slower == null) disabled()
                     },
                 ) { Text("−", style = MiuixTheme.textStyles.title3) }
                 Text(shown.speechRateLabel(), style = MiuixTheme.textStyles.title1, fontWeight = FontWeight.Bold)
                 AppIconButton(
-                    onClick = { onChange((floor(shown * 10).toInt() + 1).coerceIn(min, max) / 10f) },
-                    enabled = shown < max / 10f,
+                    onClick = { faster?.let(onChange) },
+                    enabled = faster != null,
                     backgroundColor = MiuixTheme.colorScheme.secondaryContainer,
                     modifier = Modifier.semantics(mergeDescendants = true) {
                         contentDescription = "提高语速"
-                        if (shown >= max / 10f) disabled()
+                        if (faster == null) disabled()
                     },
                 ) { Icon(AppIcons.Add, contentDescription = null) }
             }
-            AppSlider(
-                modifier = Modifier.semantics { stateDescription = shown.speechRateLabel() },
-                value = shown.coerceIn(min / 10f, max / 10f),
-                valueRange = (min / 10f)..(max / 10f),
-                showKeyPoints = true,
-                steps = max - min - 1,
-                onValueChange = { preview = (it * 10).roundToInt() / 10f },
-                onValueChangeFinished = {
-                    preview?.let(onChange)
-                    preview = null
-                },
-                label = "朗读语速滑杆",
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                for (tick in speechRateSteps step 5) {
-                    Text((tick / 10f).speechRateLabel(), style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(Dimens.gapXS)) {
+                AppSlider(
+                    modifier = Modifier.semantics { stateDescription = shown.speechRateLabel() },
+                    value = shown.coerceIn(min, max),
+                    valueRange = min..max,
+                    steps = speechRates.size - 2,
+                    onValueChange = { preview = (it * 10).roundToInt() / 10f },
+                    onValueChangeFinished = {
+                        preview?.let(onChange)
+                        preview = null
+                    },
+                    height = Dimens.sliderCompact,
+                    label = "朗读语速滑杆",
+                )
+                SpeechRateScale(min, max)
             }
+            SegmentedChoice(
+                options = speechRatePresets.map { "${it.toInt()}×" },
+                selectedIndex = speechRatePresets.indexOf(shown),
+                onSelect = { onChange(speechRatePresets[it]) },
+            )
         }
     }
-    Text("松手后应用，点按 − 或 + 可微调 0.1×。", style = MiuixTheme.textStyles.footnote1,
+    Text("点按 − 或 + 微调 0.1×。实际语速由引擎决定。", style = MiuixTheme.textStyles.footnote1,
         color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
     AppTextButton("恢复 1.0×", onClick = { onChange(1f) }, enabled = rate != 1f,
         modifier = Modifier.fillMaxWidth())
+}
+
+@Composable
+private fun SpeechRateScale(min: Float, max: Float) {
+    val marks = listOf(min, 2f, 4f, max)
+    Layout(
+        modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
+        content = {
+            for (mark in marks) {
+                Text(
+                    "${mark.toString().removeSuffix(".0")}×",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1,
+                )
+            }
+        },
+    ) { measurables, constraints ->
+        val labels = measurables.map { it.measure(constraints.copy(minWidth = 0)) }
+        val width = constraints.maxWidth
+        layout(width, labels.maxOf { it.height }) {
+            labels.forEachIndexed { index, label ->
+                val fraction = (marks[index] - min) / (max - min)
+                val left = (fraction * width - label.width / 2f).roundToInt()
+                label.placeRelative(left.coerceIn(0, width - label.width), 0)
+            }
+        }
+    }
 }
 
 private const val VOICE_SWITCH_INDICATOR_DELAY_MS = 180L
@@ -509,7 +534,7 @@ internal fun MiniSpeechPlayer(
     }
 }
 
-private fun SpeechState.description(): String = when (status) {
+internal fun SpeechState.description(): String = when (status) {
     SpeechStatus.IDLE -> "朗读"
     SpeechStatus.LOADING -> "正在准备朗读…"
     SpeechStatus.PLAYING -> "正在朗读"

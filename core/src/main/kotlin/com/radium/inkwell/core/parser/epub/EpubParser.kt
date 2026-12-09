@@ -83,21 +83,20 @@ private class EpubBookHandle(
                 else -> resolvePath(dir, src.substringBefore('#').substringBefore('?'))
             }
         }, keepInlineImages = true, blockImages = blockImages(doc, dir))
-        return converter.convertBook(doc.body(), trackAnchors = true)
+        val content = converter.convertBook(doc.body(), trackAnchors = true)
+        // 有些简介、分卷页的正文只有占位空格，整页内容画在 body 的背景图里。
+        // 只给这种空页补图，普通正文的底纹和插图继续按阅读器自己的版式处理。
+        if (content.elements.isNotEmpty()) return content
+        val background = pageBackground(doc, dir) ?: return content
+        return content.copy(elements = listOf(ContentElement.Image(background, isPageArtwork = true)))
     }
 
     /** 只读包内样式的块级图片声明，避免与图注同段的大图被压成字高。 */
     private fun blockImages(doc: Document, dir: String): Set<Element> {
         if (doc.getElementsByTag("img").isEmpty()) return emptySet()
         return buildSet {
-            for (style in doc.select("style, link[href]")) {
-                val css = if (style.normalName() == "style") style.data() else {
-                    if (!style.attr("rel").equals("stylesheet", ignoreCase = true)) continue
-                    val href = style.attr("href").trim().substringBefore('#').substringBefore('?')
-                    if (href.isEmpty() || EXTERNAL_STYLE.containsMatchIn(href)) continue
-                    readEntry(resolvePath(dir, href))?.decodeToString() ?: continue
-                }
-                for (rule in STYLE_RULE.findAll(CSS_COMMENT.replace(css, ""))) {
+            for (sheet in stylesheets(doc, dir)) {
+                for (rule in STYLE_RULE.findAll(sheet.css)) {
                     if (!hasBlockDisplay(rule.groupValues[2])) continue
                     rule.groupValues[1].split(',').forEach { raw ->
                         val selector = raw.trim()
@@ -111,6 +110,59 @@ private class EpubBookHandle(
                 }
             }
         }
+    }
+
+    private data class Stylesheet(val directory: String, val css: String)
+
+    private fun stylesheets(doc: Document, dir: String): Sequence<Stylesheet> = sequence {
+        for (style in doc.select("style, link[href]")) {
+            if (style.normalName() == "style") {
+                yield(Stylesheet(dir, CSS_COMMENT.replace(style.data(), "")))
+            } else if (style.attr("rel").equals("stylesheet", ignoreCase = true)) {
+                val href = style.attr("href").trim().substringBefore('#').substringBefore('?')
+                if (href.isEmpty() || EXTERNAL_STYLE.containsMatchIn(href)) continue
+                val path = resolvePath(dir, href)
+                val css = readEntry(path)?.decodeToString() ?: continue
+                yield(Stylesheet(path.substringBeforeLast('/', ""), CSS_COMMENT.replace(css, "")))
+            }
+        }
+    }
+
+    private data class Background(val directory: String, val value: String, val specificity: Int, val important: Boolean)
+
+    private fun pageBackground(doc: Document, dir: String): String? {
+        val body = doc.body()
+        var winner: Background? = null
+        fun consider(style: String, directory: String, specificity: Int) {
+            for (declaration in BACKGROUND_STYLE.findAll(style)) {
+                val value = declaration.groupValues[1].trim()
+                val candidate = Background(directory, value, specificity, CSS_IMPORTANT.containsMatchIn(value))
+                val previous = winner
+                if (previous == null || compareValuesBy(candidate, previous, Background::important, Background::specificity) >= 0) {
+                    winner = candidate
+                }
+            }
+        }
+
+        for (sheet in stylesheets(doc, dir)) {
+            for (rule in STYLE_RULE.findAll(sheet.css)) {
+                // 支持 body 及直接匹配它的类、ID。相同优先级时后写的背景覆盖前面的。
+                val specificity = rule.groupValues[1].split(',').asSequence().map(String::trim)
+                    .filter { it.isNotEmpty() && PAGE_SELECTOR.matches(it) && body.`is`(it) }
+                    .maxOfOrNull { selector ->
+                        selector.count { it == '#' } * 100 + selector.count { it == '.' } * 10 +
+                            if (selector.startsWith("body", ignoreCase = true)) 1 else 0
+                    } ?: continue
+                consider(rule.groupValues[2], sheet.directory, specificity)
+            }
+        }
+        consider(body.attr("style"), dir, INLINE_SPECIFICITY)
+        val background = winner ?: return null
+        val href = CSS_URL.find(background.value)?.groupValues?.drop(1)?.firstOrNull { it.isNotBlank() }
+            ?.trim()?.substringBefore('#')?.substringBefore('?') ?: return null
+        if (EXTERNAL_STYLE.containsMatchIn(href)) return null
+        val path = resolvePath(background.directory, href)
+        return path.takeIf { guessMime(it) != null && it.lowercase() in entryIndex }
     }
 
     override fun loadResource(resourceId: String): ImageBlob? {
@@ -132,6 +184,11 @@ private class EpubBookHandle(
         private val CSS_COMMENT = Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL)
         private val STYLE_RULE = Regex("(?<![^{};])([^{};]+)\\{([^{}]*)\\}")
         private val IMAGE_SELECTOR = Regex("[\\p{L}\\p{N}_#.*>+~\\s-]+")
+        private val PAGE_SELECTOR = Regex("""(?:body)?(?:[.#][\p{L}\p{N}_-]+)*""", RegexOption.IGNORE_CASE)
+        private val BACKGROUND_STYLE = Regex("""(?:^|;)\s*background(?:-image)?\s*:\s*([^;{}]+)""", RegexOption.IGNORE_CASE)
+        private val CSS_IMPORTANT = Regex("""!\s*important\s*$""", RegexOption.IGNORE_CASE)
+        private val CSS_URL = Regex("""\burl\(\s*(?:"([^"]+)"|'([^']+)'|([^"')]+))\s*\)""", RegexOption.IGNORE_CASE)
+        private const val INLINE_SPECIFICITY = 1_000
 
         fun create(zip: ZipFile): EpubBookHandle {
             // 大小写不敏感的 entry 索引（真实 EPUB 常见 href 大小写不匹配）

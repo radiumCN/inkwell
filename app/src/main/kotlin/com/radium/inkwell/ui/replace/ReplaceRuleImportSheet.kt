@@ -90,8 +90,10 @@ internal fun ReplaceRuleImportSheet(
                     AppTextButton(if (all) "全不选" else "全选", onClick = { onSelectAll(!all) })
                 }
             }
-            // 视口裁成卡的圆上角：一滚，顶上切过的是卡中间的行，不裁的话卡顶是一刀直线（见 CardViewport）
-            CardViewport(Modifier.padding(top = Dimens.gapS).heightIn(max = listMax)) {
+            CardViewport(
+                modifier = Modifier.weight(1f, fill = false).padding(top = Dimens.gapS).heightIn(max = listMax),
+                clipBottom = true,
+            ) {
                 LazyColumn(modifier = Modifier.pageScroll(), overscrollEffect = null) {
                     itemsIndexed(items, key = { _, it -> it.rule.id }) { i, item ->
                         ImportRuleRow(
