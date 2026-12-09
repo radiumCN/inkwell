@@ -7,6 +7,12 @@ internal data class TocVolume(val firstChapter: Int, val title: VolumeChapterTit
 
 internal data class TocDisplayRow(val item: TocItem, val title: String, val volumeHeading: String?)
 
+private sealed interface TocSearchTarget {
+    data class Local(val index: Int, val anchor: String?) : TocSearchTarget
+    // 完整地址可能带请求选项；标题和变量也可能参与书源正文规则。
+    data class Online(val url: String, val title: String, val variable: String) : TocSearchTarget
+}
+
 /** 先在原目录上划分相邻卷，搜索隐藏中间条目时也能区分隔开的同名卷。 */
 internal fun tocVolumes(titles: List<String>): List<TocVolume?> {
     var previous: String? = null
@@ -28,8 +34,10 @@ internal fun displayToc(
     query: String = "",
     titles: List<String>? = null,
     simplifiedQuery: String = query,
+    currentKey: Int? = null,
 ): List<TocDisplayRow> = buildList {
     val indices = if (reversed) toc.indices.reversed() else toc.indices
+    val matchedTargets = if (query.isNotEmpty()) HashMap<TocSearchTarget, Int>() else null
     var previousVolume: Int? = null
     for (index in indices) {
         val item = toc[index]
@@ -39,6 +47,18 @@ internal fun displayToc(
         if (query.isNotEmpty() && !fullTitle.contains(query, ignoreCase = true) &&
             (simplifiedQuery.isEmpty() || !fullTitle.contains(simplifiedQuery, ignoreCase = true))
         ) continue
+
+        if (matchedTargets != null) {
+            val url = item.chapterUrl
+            val target = if (url.isNullOrBlank()) {
+                TocSearchTarget.Local(item.index, item.anchor)
+            } else TocSearchTarget.Online(url, item.title, item.chapterVariable)
+            val previous = matchedTargets.putIfAbsent(target, size)
+            if (previous != null) {
+                if (item.key == currentKey) set(previous, get(previous).copy(item = item))
+                continue
+            }
+        }
 
         val heading = volume?.title?.volume.takeIf {
             rule == BookTocRule.GROUP_VOLUMES && volume?.firstChapter != previousVolume

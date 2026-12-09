@@ -106,6 +106,8 @@ data class TocItem(
     val anchor: String? = null,
     val depth: Int = 0,
     val key: Int = index,
+    val chapterUrl: String? = null,
+    val chapterVariable: String = "",
 )
 
 data class TocReadingPosition(
@@ -553,7 +555,9 @@ class ReaderViewModel(
                 .distinctUntilChanged()
                 .collect { rows ->
                     if (source is LocalReaderBookSource) return@collect
-                    _state.value = _state.value.copy(toc = rows.map { TocItem(it.index, it.title, it.isCached) })
+                    _state.value = _state.value.copy(toc = rows.map {
+                        TocItem(it.index, it.title, it.isCached, chapterUrl = it.url, chapterVariable = it.variable)
+                    })
                     // 目录结构变了（后台追更）才把整行读出来，交给会话去对齐。条件同 syncSessionToc 开头那几条，
                     // 先在这里挡掉，免得换源途中每一声都白读一遍整本目录
                     val src = source as? NetReaderBookSource
@@ -779,7 +783,9 @@ class ReaderViewModel(
                 chapterIndex = position.chapterIndex,
                 toc = (src as? LocalReaderBookSource)?.toc?.takeIf { it.isNotEmpty() }
                     ?.mapIndexed { key, entry -> TocItem(entry.chapterIndex, entry.title, anchor = entry.anchor, depth = entry.level, key = key) }
-                    ?: chapters.map { TocItem(it.index, it.title, it.isCached) },
+                    ?: chapters.map {
+                        TocItem(it.index, it.title, it.isCached, chapterUrl = it.url, chapterVariable = it.variable)
+                    },
                 isNetBook = b.type == BookType.NET,
                 currentSourceName = currentSourceName,
                 inShelf = b.inShelf && !b.deleted,

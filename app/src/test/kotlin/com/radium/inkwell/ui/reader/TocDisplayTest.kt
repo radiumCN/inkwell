@@ -35,6 +35,58 @@ class TocDisplayTest {
         assertEquals(listOf("第2章 渡口"), displayToc(toc, volumes, BookTocRule.HIDE_VOLUME, query = "渡口").map { it.title })
     }
 
+    @Test fun `search shows a repeated EPUB anchor once and keeps the original catalog`() {
+        val first = TocItem(3, "家宴", anchor = "dinner", key = 10)
+        val duplicate = first.copy(key = 11)
+        val toc = listOf(first, duplicate)
+
+        val matches = displayToc(toc, emptyList(), BookTocRule.ORIGINAL, query = "家宴")
+
+        assertSame(first, matches.single().item)
+        assertEquals(toc, displayToc(toc, emptyList(), BookTocRule.ORIGINAL).map { it.item })
+    }
+
+    @Test fun `search keeps identical titles for distinct chapters or anchors`() {
+        val first = TocItem(3, "家宴", key = 10)
+        val duplicate = first.copy(key = 11)
+        val section = first.copy(anchor = "dinner", key = 12)
+        val nextChapter = section.copy(index = 4, key = 13)
+        val toc = listOf(first, duplicate, section, nextChapter)
+
+        val matches = displayToc(toc, emptyList(), BookTocRule.ORIGINAL, query = "家宴")
+
+        assertEquals(listOf(first, section, nextChapter), matches.map { it.item })
+    }
+
+    @Test fun `online search merges exact duplicates and keeps distinct chapter requests`() {
+        val url = "https://example.test/read?id=2544"
+        val first = TocItem(3, "第2544章 家宴", chapterUrl = url, chapterVariable = "edition-a")
+        val duplicate = first.copy(index = 4, key = 4)
+        val otherPage = first.copy(index = 5, key = 5, chapterUrl = "$url&page=2")
+        val otherVariable = first.copy(index = 6, key = 6, chapterVariable = "edition-b")
+        val otherTitle = first.copy(index = 7, key = 7, title = "卷末 家宴")
+        val toc = listOf(first, duplicate, otherPage, otherVariable, otherTitle)
+
+        val matches = displayToc(toc, emptyList(), BookTocRule.ORIGINAL, query = "家宴")
+        val currentMatch = displayToc(toc, emptyList(), BookTocRule.ORIGINAL, query = "家宴", currentKey = duplicate.key)
+
+        assertEquals(listOf(first, otherPage, otherVariable, otherTitle), matches.map { it.item })
+        assertEquals(listOf(duplicate, otherPage, otherVariable, otherTitle), currentMatch.map { it.item })
+    }
+
+    @Test fun `skipping a repeated target keeps the next matching volume heading`() {
+        val first = TocItem(3, "第一卷 北城 第1章 家宴", key = 10)
+        val duplicate = first.copy(title = "第二卷 南城 第1章 家宴", key = 11)
+        val nextChapter = TocItem(4, "第二卷 南城 第2章 家宴", key = 12)
+        val toc = listOf(first, duplicate, nextChapter)
+        val volumes = tocVolumes(toc.map(TocItem::title))
+
+        val matches = displayToc(toc, volumes, BookTocRule.GROUP_VOLUMES, query = "家宴")
+
+        assertEquals(listOf(first, nextChapter), matches.map { it.item })
+        assertEquals(listOf("第一卷 北城", "第二卷 南城"), matches.map { it.volumeHeading })
+    }
+
     @Test fun `ambiguous titles and structured editions keep original text`() {
         val toc = tocOf("楔子", "第一卷 番外", "第一卷 卷名 第一章 原文提到 第二章", "第一卷 章名第一章 看不清分界")
         val volumes = tocVolumes(toc.map(TocItem::title))

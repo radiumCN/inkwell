@@ -162,8 +162,9 @@ internal fun ReaderTocSheet(
     val simplifiedQuery = remember(matchQuery, simplifiedTitles != null) {
         if (simplifiedTitles != null && matchQuery.isNotEmpty()) converter.toSimplified(matchQuery) else matchQuery
     }
-    val shown = remember(toc, volumes, rule, reversed, matchQuery, simplifiedTitles, simplifiedQuery) {
-        displayToc(toc, volumes, rule, reversed, matchQuery, simplifiedTitles, simplifiedQuery)
+    val searchCurrentKey = currentKey.takeIf { matchQuery.isNotEmpty() }
+    val shown = remember(toc, volumes, rule, reversed, matchQuery, simplifiedTitles, simplifiedQuery, searchCurrentKey) {
+        displayToc(toc, volumes, rule, reversed, matchQuery, simplifiedTitles, simplifiedQuery, searchCurrentKey)
     }
     val currentPos = remember(shown, currentKey) { shown.indexOfFirst { it.item.key == currentKey } }
     val listState = rememberLazyListState(
