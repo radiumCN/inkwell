@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.theme.AppShapes
+import com.radium.inkwell.ui.theme.AppThemes
 import top.yukonga.miuix.kmp.layout.BottomSheetDefaults
 import top.yukonga.miuix.kmp.theme.Colors
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -142,14 +143,14 @@ private val SHEET_MARGIN = Dimens.gapXL
 
 /**
  * 面板里分组卡的底色：要和面板底差一档，卡上的摘要小字还得 ≥ 4.5:1。
- * - App 里（面板底 `background` 与卡片色 `surfaceContainer` 同一个色）：取 `surfaceContainerHigh`，比面板底深 / 亮一档。
- *   Miuix 自己的深色配色把它设成和面板底同一个 #242424，那时退到 `surfaceContainerHighest`（#2D2D2D）。
+ * - App 里（面板底 `background` 与卡片色 `surfaceContainer` 同一个色）：优先取 `surfaceContainerHigh`。
+ *   与面板底的对比度低于 1.08:1 时，改用 `surfaceContainerHighest`，让深色面板里的卡片也有可见的边界。
  *   没照 Miuix 示例 App 用 `secondaryContainer`：深色下它是 #434343，摘要色（半透明白）压在上面只有约 3.8:1；
  *   也没一律用 `surfaceContainerHighest`：几套深色品牌预设上它亮得过头，摘要字掉到 4.4:1。每套预设都在 `SheetCardTest` 里过一遍。
  * - 阅读器里（`ReaderThemeScope` 把浮层底和卡片分成了两档）：照旧用卡片色，与阅读设置面板里的卡一致。
  */
 internal fun sheetCardColor(scheme: Colors, sheetBackground: Color): Color = when {
     sheetBackground != scheme.surfaceContainer -> scheme.surfaceContainer
-    scheme.surfaceContainerHigh != sheetBackground -> scheme.surfaceContainerHigh
+    AppThemes.contrast(scheme.surfaceContainerHigh, sheetBackground) >= 1.08f -> scheme.surfaceContainerHigh
     else -> scheme.surfaceContainerHighest
 }
