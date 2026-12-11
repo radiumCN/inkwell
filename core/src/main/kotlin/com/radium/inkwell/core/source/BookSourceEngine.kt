@@ -161,10 +161,11 @@ class BookSourceEngine(
     /** JS 渲染回退；未注入时行为与从前完全一致 */
     private val renderer: PageRenderer? = null,
     private val sessionStore: SourceSessionStore? = null,
+    private val projectSimplified: ((String) -> Purifier.TextProjection)? = null,
 ) {
 
     private val jsHttp = com.radium.inkwell.core.source.js.EngineJsHttp(http)
-    private val publicNative = NativeBookSourceRuntime(http)
+    private val publicNative = NativeBookSourceRuntime(http, projectSimplified)
     private val evaluator = RuleEvaluator(
         scriptRuntime,
         jsHttp = jsHttp,
@@ -786,7 +787,7 @@ class BookSourceEngine(
         // 净化超时（某条规则陷进灾难性回溯）就按未净化返回：净化只是清广告，
         // 不能让它把"这章有广告"升级成"这章打不开"。
         val purified = try {
-            userPurifier.apply(sourcePurifier.apply(elements))
+            userPurifier.apply(sourcePurifier.apply(elements), projectSimplified)
         } catch (_: PurifyTimeoutException) {
             elements
         }

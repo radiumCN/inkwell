@@ -937,16 +937,17 @@ internal fun ReaderCardSectionHeader(
  * 也不把分段按钮挤到文字截断。标签列定宽，同一张卡里各行的控件左边对齐。
  */
 @Composable
-private fun ReaderRow(
+internal fun ReaderRow(
     label: String,
     slots: Int,
     verticalPadding: Dp = Dimens.gapS,
+    horizontalPadding: Dp = Dimens.listHorizontal,
     content: @Composable () -> Unit,
 ) {
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = Dimens.listHorizontal, vertical = verticalPadding),
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
     ) {
         val fontScale = LocalDensity.current.fontScale
         val labelWidth = Dimens.settingLabelWidth * fontScale

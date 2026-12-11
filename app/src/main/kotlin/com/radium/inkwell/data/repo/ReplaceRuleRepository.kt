@@ -7,14 +7,15 @@ import com.radium.inkwell.core.source.PurifyScope
 import com.radium.inkwell.data.db.dao.ReplaceRuleDao
 import com.radium.inkwell.data.db.entity.ReplaceRuleEntity
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.launchIn
-import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 
 /** 导入面板上一条规则的状态（见 [ReplaceRuleRepository.classifyImport]） */
 enum class RuleImportStatus { NEW, UPDATE, SAME, UNSUPPORTED }
@@ -34,16 +35,12 @@ data class RuleImportResult(val added: Int, val updated: Int)
  */
 class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
 
-    private val snapshot = AtomicReference<List<ReplaceRuleEntity>>(emptyList())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // 抓取、阅读时净化和重新分页共用 Room 的同一份有序快照。
+    private val snapshots = dao.observeAll().shareIn(scope, SharingStarted.Eagerly, replay = 1)
+    private val currentRules get() = snapshots.replayCache.firstOrNull().orEmpty()
 
-    init {
-        dao.observeAll()
-            .onEach { snapshot.set(it) }
-            .launchIn(scope)
-    }
-
-    fun observeAll(): Flow<List<ReplaceRuleEntity>> = dao.observeAll()
+    fun observeAll(): Flow<List<ReplaceRuleEntity>> = snapshots
 
     /**
      * 引擎的取规则钩子（抓取时应用，结果进缓存）。只给**通用规则** ——
@@ -52,7 +49,7 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
      * 作用范围见 [PurifyScope]：空 = 所有来源；否则命中来源地址 / 名字的任一片段，或者就是这本书的书名。
      */
     fun purifyFor(source: BookSourceRule, bookTitle: String): List<PurifyRule> =
-        snapshot.get()
+        currentRules
             .filter {
                 it.enabled && it.pattern.isNotEmpty() && it.bookId.isEmpty() &&
                     PurifyScope.matches(it.scope, source.id, source.name, bookTitle)
@@ -66,7 +63,7 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
      * 本地书没有来源：作用范围空着的、或者写的就是这本书书名的才算（写来源的那些管的是网上抓的正文）。
      */
     fun purifyForLocalBook(bookTitle: String): List<PurifyRule> =
-        snapshot.get()
+        currentRules
             .filter {
                 it.enabled && it.pattern.isNotEmpty() && it.bookId.isEmpty() &&
                     PurifyScope.matches(it.scope, sourceId = null, sourceName = null, bookTitle = bookTitle)
@@ -81,12 +78,13 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
      * 抓取时的净化再也不会跑到它头上。渲染时应用则对已缓存的章节同样立刻生效。
      */
     fun purifyForBook(bookId: String): List<PurifyRule> =
-        snapshot.get()
+        currentRules
             .filter { it.enabled && it.pattern.isNotEmpty() && it.bookId == bookId }
             .map { it.toPurify() }
 
     /** 某本书的规则变了就重新分页；只关心影响这本书的那些 */
-    fun observeForBook(bookId: String): Flow<List<ReplaceRuleEntity>> = dao.observeForBook(bookId)
+    fun observeForBook(bookId: String): Flow<List<ReplaceRuleEntity>> =
+        snapshots.map { rules -> rules.filter { it.bookId.isEmpty() || it.bookId == bookId } }.distinctUntilChanged()
 
     private fun ReplaceRuleEntity.toPurify() =
         PurifyRule(pattern, replacement, isRegex, matchSimplified)
@@ -121,7 +119,7 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
     }
 
     /**
-     * 阅读页长按选中一段文字 → 一条只对这本书生效的净化规则。
+     * 阅读页选字生成净化规则。[bookId] 为空时应用于全部书籍。
      *
      * 匹配按字面量进行，保留选字时所用的文本形式。
      */
@@ -139,7 +137,11 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
             scope = "",
             bookId = bookId,
             matchSimplified = matchSimplified,
-        )
+        ).also { rule ->
+            // 等抓取钩子能看到新规则再给阅读页「重新获取本章」。若同步或删书抢先删除了它，
+            // Room 可能只发出删除后的列表，此时也可以结束等待。
+            snapshots.first { rows -> rows.any { it.id == rule.id } || dao.getById(rule.id)?.deleted != false }
+        }
 
     suspend fun setEnabled(id: String, enabled: Boolean) = dao.setEnabled(id, enabled, System.currentTimeMillis())
 

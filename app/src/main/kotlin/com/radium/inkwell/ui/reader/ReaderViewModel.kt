@@ -17,6 +17,7 @@ import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookSourceHitEntity
 import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.db.entity.ChapterEntity
+import com.radium.inkwell.data.db.entity.ReplaceRuleEntity
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.prefs.BookTocRule
 import com.radium.inkwell.data.prefs.ReaderPrefs
@@ -374,6 +375,10 @@ class ReaderViewModel(
     private val _tocRule = MutableStateFlow(BookTocRule.ORIGINAL)
     internal val tocRule = _tocRule.asStateFlow()
 
+    // 滚动阅读的选区可能在邻章。提示里的「本章」指选字的那章，不随当前页游标漂移。
+    private val _globalRuleRefreshChapter = MutableStateFlow<Int?>(null)
+    internal val globalRuleRefreshChapter = _globalRuleRefreshChapter.asStateFlow()
+
     /**
      * 一次性提示（建了净化规则、换源失败、本章未净化……），由阅读页按纸张主题浮在页顶。
      *
@@ -612,6 +617,7 @@ class ReaderViewModel(
         src.updateChapters(rows)
         // 序号整体错位了：此前开工、手里拿着旧序号的加载，结果一律作废（见 tocGeneration）
         tocGeneration++
+        dismissGlobalRuleRefresh()
         recentChapterCrossing = null
         position = remap.map(position)
         pendingTarget = pendingTarget?.let { remap.map(it) }
@@ -656,6 +662,7 @@ class ReaderViewModel(
         trace("session.load.start")
         try {
             sessionReady = false
+            dismissGlobalRuleRefresh()
             invalidateTextSearch()
             stopLegacyImageUpgrade()
             upgradedChapterUrl = null
@@ -1430,16 +1437,26 @@ class ReaderViewModel(
         }
     }
 
-    /** 保留现有页面直到新正文抓取、净化和完整排版均成功。手动刷新不触发自动换源。 */
-    fun refreshCurrentChapter() {
-        trace("chapter.refresh", "chapter" to _state.value.chapterIndex)
+    fun refreshCurrentChapter() = refreshChapter(_state.value.chapterIndex)
+
+    internal fun refreshAfterGlobalRule() {
+        _globalRuleRefreshChapter.value?.let(::refreshChapter)
+    }
+
+    internal fun dismissGlobalRuleRefresh() {
+        _globalRuleRefreshChapter.value = null
+    }
+
+    /** 菜单与选字提示共用这条刷新路径，保留现有页面直到新正文抓取、净化和完整排版均成功。 */
+    private fun refreshChapter(chapterIndex: Int) {
+        trace("chapter.refresh", "chapter" to chapterIndex)
         val src = source as? NetReaderBookSource ?: return
         val state = _state.value
         if (state.refreshingChapter || sourceChanging || state.loading || state.page == null) return
-        val chapterIndex = state.chapterIndex
         val url = src.chapters.getOrNull(chapterIndex)?.url ?: return
         val generation = tocGeneration
         val cacheEpoch = src.cacheEpoch()
+        val fromGlobalRule = _globalRuleRefreshChapter.compareAndSet(chapterIndex, null)
         stopSpeech(returnToText = false)
         stopAutoFlip()
         _state.update { it.copy(refreshingChapter = true, chapterRefreshFailed = false) }
@@ -1477,6 +1494,8 @@ class ReaderViewModel(
                             chapterIndex, result.chapter.pageIndexFor(result.textOffsets.toDisplay(latestOffset)),
                             keepOffset = latestOffset,
                         )
+                    } else {
+                        refreshNeighbors()
                     }
                     messageBus.emit("本章已更新，已尽量保留阅读位置")
                 }
@@ -1484,9 +1503,15 @@ class ReaderViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "重新获取本章失败", e)
-                if (source === src && _state.value.chapterIndex == chapterIndex) {
-                    _state.update { it.copy(chapterRefreshFailed = true) }
-                    messageBus.emit("获取失败，已保留原内容。可在右上角菜单重试")
+                if (source === src && tocGeneration == generation && !sourceChanging) {
+                    val onTarget = _state.value.chapterIndex == chapterIndex
+                    if (onTarget) _state.update { it.copy(chapterRefreshFailed = true) }
+                    if (fromGlobalRule && (onTarget || _state.value.chapterIndex == state.chapterIndex)) {
+                        _globalRuleRefreshChapter.compareAndSet(null, chapterIndex)
+                        messageBus.emit("获取失败，已保留原内容，可重新获取本章")
+                    } else if (onTarget) {
+                        messageBus.emit("获取失败，已保留原内容。可在右上角菜单重试")
+                    }
                 }
             } finally {
                 _state.update { it.copy(refreshingChapter = false) }
@@ -1501,13 +1526,18 @@ class ReaderViewModel(
         _state.value = _state.value.copy(atBookEnd = false)
     }
 
-    /** 本书的规则、通用规则变了 → 已分好的页全部作废，重排当前章（本地书的通用规则也是渲染时跑的，见 loadPurified） */
+    /** 仅重排阅读时应用的规则。网络书的通用规则在抓取时应用，保存后保留当前缓存页和滚动位置。 */
     private fun observeBookRules() {
         viewModelScope.launch {
-            var first = true
-            replaceRules.observeForBook(bookId).collect {
-                if (first) { first = false; return@collect } // 首帧是初始值，别白重排一次
+            var previous: List<ReplaceRuleEntity>? = null
+            replaceRules.observeForBook(bookId).collect { rules ->
+                val before = previous
+                previous = rules
+                if (before == null) return@collect
                 invalidateTextSearch()
+                if (source is NetReaderBookSource &&
+                    before.filter { it.bookId == bookId } == rules.filter { it.bookId == bookId }
+                ) return@collect
                 navigate(invalidate = true) { pendingTarget ?: position }
             }
         }
@@ -1707,18 +1737,44 @@ class ReaderViewModel(
         viewModelScope.launch { appPrefs.setTextSelectionEnabled(on) }
     }
 
-    /** 用选中的文字建一条只对本书生效的净化规则；[replacement] 为空就是删掉 */
-    fun purifySelection(selected: String, replacement: String = "") {
+    /** 选字默认建本书规则；全局规则在网络书重新获取正文时应用，本地书在阅读时应用。 */
+    fun purifySelection(
+        selected: String,
+        replacement: String = "",
+        allBooks: Boolean = false,
+        chapterIndex: Int = _state.value.chapterIndex,
+    ) {
         val text = selected.trim()
         if (text.isEmpty()) return
-        val simplify = _state.value.settings.simplifyChinese
+        val state = _state.value
+        val netSource = source as? NetReaderBookSource
+        val chapterUrl = netSource?.chapters?.getOrNull(chapterIndex)?.url
         stopSpeech(returnToText = false)
         viewModelScope.launch {
-            replaceRules.createFromSelection(bookId, text, replacement, matchSimplified = simplify)
-            _state.value = _state.value.copy(error = null)
-            messageBus.emit(
-                if (replacement.isEmpty()) "已删除「${text.take(12)}」" else "已替换「${text.take(12)}」",
-            )
+            try {
+                replaceRules.createFromSelection(
+                    bookId = if (allBooks) "" else bookId,
+                    selected = text,
+                    replacement = replacement,
+                    matchSimplified = state.settings.simplifyChinese,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "保存选字替换规则失败", e)
+                messageBus.emit("规则保存失败，请重试")
+                return@launch
+            }
+            if (!allBooks) {
+                messageBus.emit(if (replacement.isEmpty()) "已删除「${text.take(12)}」" else "已替换「${text.take(12)}」")
+            } else if (chapterUrl != null && netSource === source && sessionReady && !sourceChanging &&
+                netSource.chapters.getOrNull(chapterIndex)?.url == chapterUrl &&
+                (_state.value.chapterIndex == state.chapterIndex || _state.value.chapterIndex == chapterIndex)
+            ) {
+                _globalRuleRefreshChapter.value = chapterIndex
+            } else {
+                messageBus.emit("已保存全局规则")
+            }
         }
     }
 
@@ -2451,6 +2507,7 @@ class ReaderViewModel(
         if (pageIndex !in result.chapter.pages.indices) return
         val oldPage = _state.value
         if (oldPage.chapterIndex != chapterIndex) {
+            if (_globalRuleRefreshChapter.value != chapterIndex) dismissGlobalRuleRefresh()
             recentChapterCrossing = if (oldPage.page != null && kotlin.math.abs(oldPage.chapterIndex - chapterIndex) == 1) {
                 RecentChapterCrossing(oldPage.chapterIndex, chapterIndex, TimeSource.Monotonic.markNow())
             } else null

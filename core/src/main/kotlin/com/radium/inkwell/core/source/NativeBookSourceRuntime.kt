@@ -23,7 +23,10 @@ private const val MAX_TOC_PAGES = 200
 private const val MAX_CONTENT_PAGES = 16
 private val PORTABLE_LEGADO_ID = Regex("legado\\.[a-f0-9]{64}")
 
-internal class NativeBookSourceRuntime(private val http: SourceHttpClient) {
+internal class NativeBookSourceRuntime(
+    private val http: SourceHttpClient,
+    private val projectSimplified: ((String) -> Purifier.TextProjection)?,
+) {
     suspend fun search(source: BookSourceRule, keyword: String, page: Int): SearchPage {
         val rule = source.definition.search ?: throw SourceException("来源「${source.name}」未配置搜索规则")
         val catalog = rule.mode == "catalog"
@@ -219,7 +222,7 @@ internal class NativeBookSourceRuntime(private val http: SourceHttpClient) {
             }
             url = rule.next?.url(root, response.finalUrl)
         }
-        val result = Purifier.lenient(userRules).apply(rule.purifier.apply(elements))
+        val result = Purifier.lenient(userRules).apply(rule.purifier.apply(elements), projectSimplified)
         if (result.isEmpty()) throw SourceException("正文规则未匹配到内容: $chapterUrl")
         return RemoteChapterContent(result)
     }

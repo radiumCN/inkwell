@@ -50,7 +50,7 @@ import com.radium.inkwell.ui.components.smallGlassStroke
  * 留着两个按钮点了只会建出一条永远不生效的规则。
  *
  * @param replacePreview 原文 → 本章的命中数与预览，见 [ReplaceTextDialog]
- * @param onReplace (原文, 换成)；换成为空就是删掉
+ * @param onReplace (原文, 换成, 是否适用于全部书籍)；换成为空就是删掉
  */
 @Composable
 internal fun SelectionToolbar(
@@ -60,7 +60,7 @@ internal fun SelectionToolbar(
     onTranslate: () -> Unit,
     onStepBoundary: (SelectionEnd, Boolean) -> Boolean,
     onPurify: () -> Unit,
-    onReplace: (find: String, replacement: String) -> Unit,
+    onReplace: (find: String, replacement: String, allBooks: Boolean) -> Unit,
     replacePreview: (String) -> ReplacePreview?,
     modifier: Modifier = Modifier,
     /** 录着翻页区的图层（见 ReaderScreen）；null 时退回实色底 */
@@ -113,9 +113,9 @@ internal fun SelectionToolbar(
         ReplaceTextDialog(
             initial = selectedText,
             preview = replacePreview,
-            onConfirm = { find, to ->
+            onConfirm = { find, to, allBooks ->
                 replacing = false
-                onReplace(find, to)
+                onReplace(find, to, allBooks)
             },
             // 取消回到药丸，选区还在（还能复制、直接删）
             onDismiss = { replacing = false },

@@ -139,7 +139,10 @@ fun AppAlertDialog(
                             .fillMaxWidth()
                             .then(
                                 if (scrollable) {
-                                    Modifier.heightIn(max = Dimens.dialogBodyMaxHeight).verticalScroll(bodyScroll)
+                                    // 键盘展开或字号较大时，先给页脚留足高度，余下的正文在弹窗内滚动。
+                                    Modifier.weight(1f, fill = false)
+                                        .heightIn(max = Dimens.dialogBodyMaxHeight)
+                                        .verticalScroll(bodyScroll)
                                 } else {
                                     Modifier
                                 },

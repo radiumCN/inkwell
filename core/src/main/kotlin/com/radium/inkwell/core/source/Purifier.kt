@@ -27,11 +27,11 @@ class Purifier private constructor(
     val isEmpty: Boolean get() = compiled.isEmpty()
 
     /** 逐段落应用；替换后整段变空则丢弃该段 */
-    fun apply(elements: List<ContentElement>): List<ContentElement> {
+    fun apply(elements: List<ContentElement>, projectSimplified: ((String) -> TextProjection)? = null): List<ContentElement> {
         if (compiled.isEmpty()) return elements
         // 预算覆盖**整章**，而不是每段各发一份：否则一条病态规则会在每个段落上各烧满一次预算，
         // 总耗时 = 预算 × 段数，等于没有上限。
-        return guarded { apply(elements, it) }
+        return guarded(projectSimplified) { apply(elements, it) }
     }
 
     fun apply(text: String, projectSimplified: ((String) -> TextProjection)? = null): String =
@@ -69,7 +69,7 @@ class Purifier private constructor(
      *
      * 本进程内超时过的规则还在列表里，就不再跑 —— 再跑一次只会再钉死一条停不下来的线程。
      */
-    private fun <T> guarded(projectSimplified: ((String) -> TextProjection)? = null, block: (Run) -> T): T {
+    private fun <T> guarded(projectSimplified: ((String) -> TextProjection)?, block: (Run) -> T): T {
         if (compiled.none { it.isRegex }) return block(Run(Budget(), projectSimplified))
         if (compiled.any { it.isRegex && RegexWatchdog.isPoisoned(it.pattern) }) throw PurifyTimeoutException()
         val run = Run(Budget(), projectSimplified)

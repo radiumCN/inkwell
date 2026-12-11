@@ -11,6 +11,7 @@ import com.radium.inkwell.core.source.FetchTrace
 import com.radium.inkwell.core.source.RuleTrace
 import com.radium.inkwell.core.source.RuleTraceCollector
 import com.radium.inkwell.core.source.PageRenderer
+import com.radium.inkwell.core.source.Purifier
 import com.radium.inkwell.core.source.PurifyRule
 import com.radium.inkwell.core.source.js.ScriptRuntime
 import com.radium.inkwell.core.source.SearchResult
@@ -98,6 +99,7 @@ class SiteAnalyzer(
     private val renderer: PageRenderer? = null,
     private val scriptRuntime: ScriptRuntime? = null,
     private val globalPurify: (source: BookSourceRule, bookTitle: String) -> List<PurifyRule> = { _, _ -> emptyList() },
+    private val projectSimplified: ((String) -> Purifier.TextProjection)? = null,
 ) {
 
     /**
@@ -192,6 +194,7 @@ class SiteAnalyzer(
         val eng = BookSourceEngine(
             http,
             globalPurify = globalPurify,
+            projectSimplified = projectSimplified,
             trace = object : RuleTraceCollector {
                 override fun onFetch(trace: FetchTrace) = Unit
                 override fun onRule(trace: RuleTrace) {
