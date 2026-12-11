@@ -4,4 +4,6 @@
 
 制作 Inkwell 应用界面设计图时，按[界面设计图规范](docs/design/README.md)准备和校对图稿。
 
+新增、修改或评审 Inkwell 界面时，按[浮层与卡片规范](CLAUDE.md#浮层与卡片)核对组件、玻璃降级、触控与滚动边界。
+
 制作 Inkwell 推广图、横幅或渠道发布文案时，按[推广图与发布文案规范](docs/promo/README.md)准备物料并核对目标版本。

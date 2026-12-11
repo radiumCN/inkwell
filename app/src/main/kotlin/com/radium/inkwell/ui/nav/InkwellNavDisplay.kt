@@ -67,6 +67,7 @@ import com.radium.inkwell.ui.preview.BookPreviewViewModel
 import com.radium.inkwell.ui.reader.ReaderScreen
 import com.radium.inkwell.ui.reader.ReaderSpeechService
 import com.radium.inkwell.ui.reader.ReaderViewModel
+import com.radium.inkwell.ui.reader.rememberReaderOrientation
 import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.ui.replace.ReplaceRuleScreen
 import com.radium.inkwell.ui.replace.ReplaceRuleViewModel
@@ -113,12 +114,11 @@ fun InkwellNavDisplay(
     onExternalBookHandled: (Intent) -> Unit = {},
     externalSourceUrl: String? = null,
     onExternalSourceHandled: (String) -> Unit = {},
-    openReadingStats: Boolean = false,
-    onReadingStatsOpened: () -> Unit = {},
     openPlayingBook: Boolean = false,
     onPlayingBookOpened: () -> Unit = {},
 ) {
     val backStack = rememberNavBackStack(BookshelfRoute)
+    val readerOrientation = rememberReaderOrientation(reading = backStack.lastOrNull() is ReaderRoute)
     val nav = remember(backStack) {
         backStack.migrateExploreRoute()
         InkwellNavigator(backStack)
@@ -139,12 +139,6 @@ fun InkwellNavDisplay(
                 onConfirm = { acknowledged = true },
                 onDismissRequest = { onExternalSourceHandled(externalSourceUrl) },
             )
-        }
-    }
-    LaunchedEffect(openReadingStats) {
-        if (openReadingStats) {
-            if (backStack.lastOrNull() != ReadingStatsRoute) nav.go(ReadingStatsRoute)
-            onReadingStatsOpened()
         }
     }
     val bookRepo = koinInject<BookRepository>()
@@ -332,6 +326,7 @@ fun InkwellNavDisplay(
                 ReaderOpenCorners {
                     ReaderScreen(
                         bookId = route.bookId,
+                        orientation = readerOrientation,
                         onExit = { nav.back() },
                         onOpenTranslationModels = { nav.go(ReaderTranslationModelsRoute) },
                         viewModel = vm,
@@ -344,6 +339,7 @@ fun InkwellNavDisplay(
             entry<SearchRoute> { route ->
                 SearchScreen(
                     onBack = { nav.back() },
+                    onOpenBook = { nav.openBook(it, TransformOrigin.Center) },
                     onOpenPreview = { nav.go(BookPreviewRoute.of(it)) },
                     onOpenSourceManage = { nav.go(SourceManageRoute) },
                     viewModel = koinViewModel<SearchViewModel>(),

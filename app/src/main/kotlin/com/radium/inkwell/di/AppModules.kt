@@ -18,9 +18,11 @@ import com.radium.inkwell.data.repo.SourceReadHealth
 import com.radium.inkwell.data.repo.NetBookRepository
 import com.radium.inkwell.data.repo.ReplaceRuleRepository
 import com.radium.inkwell.data.repo.WebDavRepository
+import com.radium.inkwell.data.source.IcuChineseConverter
 import com.radium.inkwell.data.source.SourceLoginSessions
 import com.radium.inkwell.ui.bookshelf.BookshelfViewModel
 import com.radium.inkwell.ui.reader.ReaderViewModel
+import com.radium.inkwell.ui.reader.projectSimplifiedText
 import com.radium.inkwell.ui.search.SearchViewModel
 import com.radium.inkwell.ui.sourcedetail.SourceDetailViewModel
 import com.radium.inkwell.ui.sourcemanage.SourceManageViewModel
@@ -47,12 +49,7 @@ val appModule = module {
     single { get<InkwellDb>().rssSourceDao() }
     single { get<InkwellDb>().readingStatDao() }
     single { get<InkwellDb>().rssArticleDao() }
-    single {
-        val context = androidContext()
-        com.radium.inkwell.data.repo.ReadingStatsRepository(get(), get(), get()) {
-            com.radium.inkwell.ui.stats.ReadingWidgetProvider.refresh(context)
-        }
-    }
+    single { com.radium.inkwell.data.repo.ReadingStatsRepository(get(), get(), get()) }
 
     // EPUB/MOBI 的 sniff 靠魔数，txt 兜底放最后
     // txt 的解码结果与拆章表缓存在系统可清理的缓存目录：没了只是下次打开慢一次（见 TxtParser / TxtCache）
@@ -86,11 +83,11 @@ val appModule = module {
         )
     }
     // Rhino 解释执行 JS 规则（与 Legado 同引擎）；脚本里的繁简转换用系统 ICU，java.androidId() 给本机随机的设备号
-    single { com.radium.inkwell.data.source.IcuChineseConverter() }
+    single { IcuChineseConverter() }
     single<com.radium.inkwell.core.source.js.ScriptRuntime> {
         val deviceId = com.radium.inkwell.data.source.ScriptDeviceId(androidContext())
         com.radium.inkwell.core.source.js.RhinoScriptRuntime(
-            chineseConverter = get<com.radium.inkwell.data.source.IcuChineseConverter>(),
+            chineseConverter = get<IcuChineseConverter>(),
             deviceId = deviceId::get,
         )
     }
@@ -100,11 +97,13 @@ val appModule = module {
     }
     single {
         val replaceRules = get<ReplaceRuleRepository>()
+        val chinese = get<IcuChineseConverter>()
         BookSourceEngine(
             http = get(),
             scriptRuntime = get(),
             renderer = get(),
             globalPurify = { source, bookTitle -> replaceRules.purifyFor(source, bookTitle) },
+            projectSimplified = { projectSimplifiedText(it, chinese::toSimplified) },
             sessionStore = get<SourceLoginSessions>(),
         )
     }
@@ -113,11 +112,13 @@ val appModule = module {
     // 脚本运行时与全局净化 —— 「高级」页的试抓要和加书后的正式引擎一个样
     single {
         val replaceRules = get<ReplaceRuleRepository>()
+        val chinese = get<IcuChineseConverter>()
         com.radium.inkwell.core.source.detect.SiteAnalyzer(
             http = get(),
             renderer = get(),
             scriptRuntime = get(),
             globalPurify = { source, bookTitle -> replaceRules.purifyFor(source, bookTitle) },
+            projectSimplified = { projectSimplifiedText(it, chinese::toSimplified) },
         )
     }
     single { com.radium.inkwell.data.repo.RssRepository(get(), get()) }

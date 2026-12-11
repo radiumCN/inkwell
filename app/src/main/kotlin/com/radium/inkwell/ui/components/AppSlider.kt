@@ -37,6 +37,7 @@ fun AppSlider(
     label: String? = null,
     height: Dp = SliderDefaults.MinHeight,
     hapticEffect: SliderDefaults.SliderHapticEffect = SliderDefaults.DefaultHapticEffect,
+    showKeyPoints: Boolean = false,
 ) {
     val scheme = MiuixTheme.colorScheme
     val colors = if (activeColor == null && inactiveColor == null) {
@@ -58,5 +59,6 @@ fun AppSlider(
         height = height,
         colors = colors,
         hapticEffect = hapticEffect,
+        showKeyPoints = showKeyPoints,
     )
 }

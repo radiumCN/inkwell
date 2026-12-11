@@ -41,8 +41,6 @@ internal class ReaderPollViewModel(private val repo: ReaderPollRepository) : Vie
         }
     }
 
-    fun shown(id: Long) { viewModelScope.launch { repo.markShown(id) } }
-
     suspend fun notifyUnconfirmedVote() {
         try {
             if (repo.consumeUnconfirmedNotice()) messages.emit("本期投票已结束，提交结果未能确认")
@@ -78,7 +76,6 @@ internal class ReaderPollViewModel(private val repo: ReaderPollRepository) : Vie
                     note = it.note
                 }
                 pending = state.pending != null
-                repo.markShown(id)
                 repo.markOpened(id)
                 error = ""
                 panel = current

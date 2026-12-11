@@ -43,3 +43,6 @@ data class TocRow(
     val variable: String,
     val isCached: Boolean,
 )
+
+/** 书籍详情目录只展示章名、阅读位置和缓存数量。 */
+data class DetailChapter(val index: Int, val title: String, val isCached: Boolean)

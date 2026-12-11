@@ -1,11 +1,14 @@
 package com.radium.inkwell.ui.reader
 
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -51,11 +54,39 @@ internal fun AutoChangedSourceHint(
     pageBackdrop: LayerBackdrop?,
     modifier: Modifier = Modifier,
 ) {
+    ReaderActionHint("撤销", onUndo, pageBackdrop, modifier) {
+        val style = MiuixTheme.textStyles.body2
+        Text("已换到来源「", style = style, maxLines = 1)
+        Text(
+            sourceName, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Text("」", style = style, maxLines = 1)
+    }
+}
+
+@Composable
+internal fun GlobalRuleSavedHint(onRefresh: () -> Unit, pageBackdrop: LayerBackdrop?) {
+    ReaderActionHint("重新获取本章", onRefresh, pageBackdrop) {
+        Text("已保存全局规则", style = MiuixTheme.textStyles.body2)
+    }
+}
+
+@Composable
+private fun ReaderActionHint(
+    actionLabel: String,
+    onAction: () -> Unit,
+    pageBackdrop: LayerBackdrop?,
+    modifier: Modifier = Modifier,
+    message: @Composable RowScope.() -> Unit,
+) = BoxWithConstraints(modifier) {
+    // 窄屏或大字号下让长操作名自行换行，同时给消息留出显示宽度。
+    val actionWidth = maxWidth / 2
     val scheme = MiuixTheme.colorScheme
     val overlayColor = readerOverlayColor()
     val ink = scheme.onSurface
     val glass = pageBackdrop != null
-    // 「撤销」按玻璃最坏的底推（底下透上来的是正文）：纸上刚好够线的褐，压到深一档的玻璃上就不够了
+    // 操作文字按玻璃最坏的底推（底下透上来的是正文）。
     val action = remember(scheme.primary, overlayColor, ink, glass) {
         if (glass) readerGlassAction(scheme.primary, overlayColor, ink) else scheme.primary
     }
@@ -63,7 +94,7 @@ internal fun AutoChangedSourceHint(
     AppSurface(
         // 56dp 高的胶囊，28dp 的半径就是两头全圆
         cornerRadius = AppShapes.radiusExtraLarge,
-        modifier = modifier
+        modifier = Modifier
             .readerGlass(pageBackdrop, shape, overlayColor, smallGlassStroke(dark = overlayColor.luminance() < 0.5f))
             // 点在字上别漏给纸面（翻页、唤出菜单）
             .blockTouchesBelow(),
@@ -85,30 +116,23 @@ internal fun AutoChangedSourceHint(
                 modifier = Modifier.size(Dimens.iconSm),
             )
             Spacer(Modifier.width(Dimens.gapS))
-            // 三段字合成一个读屏节点；liveRegion：胶囊一出来 TalkBack 就念，看不见的人也知道书源被换了
+            // 内容变化时一次性播报消息，保留操作按钮自己的读屏焦点。
             Row(
                 Modifier
                     .weight(1f, fill = false)
                     .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
                 verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("已换到来源「", style = MiuixTheme.textStyles.body2, color = ink, maxLines = 1)
-                Text(
-                    sourceName,
-                    style = MiuixTheme.textStyles.body2,
-                    color = ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Text("」", style = MiuixTheme.textStyles.body2, color = ink, maxLines = 1)
-            }
+                content = message,
+            )
             VerticalDivider(
                 Modifier
                     .padding(start = Dimens.gapM)
                     .height(Dimens.iconSm),
             )
-            AppTextButton("撤销", onClick = onUndo, contentColor = action)
+            AppTextButton(
+                actionLabel, onClick = onAction,
+                modifier = Modifier.widthIn(max = actionWidth), contentColor = action,
+            )
         }
     }
 }

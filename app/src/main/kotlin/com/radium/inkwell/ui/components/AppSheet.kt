@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.theme.AppShapes
+import com.radium.inkwell.ui.theme.AppThemes
 import top.yukonga.miuix.kmp.layout.BottomSheetDefaults
 import top.yukonga.miuix.kmp.theme.Colors
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -45,9 +46,8 @@ interface AppSheetScope {
  * 这里自己持有可见状态 —— 下滑、点蒙层、返回键、[AppSheetScope.dismiss] 都先播退场动画，播完才回调
  * [onDismissRequest]，调用方据此把它摘掉。
  *
- * 底部边距：Miuix 的面板一直铺到屏幕底，**不**替内容让导航栏。所以默认（[padNavigationBar] = true）
- * 在内容末尾垫一份导航栏高度，几行选项的面板不必操心。会滚动的面板（目录、换源、选项列表）传 false，
- * 把 [sheetBottomInset] 垫进列表的 `contentPadding` 末尾 —— 列表才能滚到手势条下面、最后一行又露得出来。
+ * [padNavigationBar] 默认在内容末尾垫一份导航栏高度，适用于短面板或带独立固定页脚的面板。
+ * 列表需要滚到手势栏下面时传 false，把 [sheetBottomInset] 垫进列表的 `contentPadding` 末尾，确保最后一行能滚出来。
  * 键盘由 Miuix 自己 `imePadding()` 让开。
  *
  * **面板里怎么排**（照 Miuix 示例 App 的底部面板）：内容离面板两边 24dp（Miuix 面板默认的内边距）；列表、开关这类行
@@ -60,8 +60,7 @@ interface AppSheetScope {
  * @param title 居中标题（Miuix 面板自带的那一行）。要放自定义抬头（书名 + 副标题）就传 null，在内容里自己排
  * @param backgroundColor 面板底色。默认 Miuix 的 `background`（与卡片同色，浅色白、深色亮一档）；
  *   阅读器里传 readerOverlayColor()
- * @param enableWindowDim 是否压暗面板后面的内容。只有阅读设置面板传 false：上面露出来的正文就是排版的实时预览，
- *   隔着一层黑看，纸色和亮度根本没法判断
+ * @param enableWindowDim 控制窗口背后的遮罩与模糊。阅读设置的实时预览由阅读页的同窗口面板处理。
  * @param allowDismiss false 时下滑、点蒙层、返回键都关不掉（下滑会弹回原位），只有 [AppSheetScope.dismiss] 能关。
  *   给「有没保存的改动」的编辑面板用：Miuix 是先把面板动画移出屏幕、再回调关闭请求，回调里说「不」就晚了，
  *   只能事先把这条路关上。返回键要不要改成「问一句」由调用方在内容里另挂 NavigationBackHandler
@@ -121,7 +120,7 @@ fun AppBottomSheet(
                 pending = null
             },
         ) {
-            // 阅读设置面板不压暗（要看着正文调排版），同理也不糊
+            // 窗口遮罩同时控制背后的模糊。
             if (enableWindowDim) DialogWindowBlur(visible = show)
             val layer = CardLayer(
                 color = sheetCardColor(MiuixTheme.colorScheme, backgroundColor),
@@ -144,14 +143,14 @@ private val SHEET_MARGIN = Dimens.gapXL
 
 /**
  * 面板里分组卡的底色：要和面板底差一档，卡上的摘要小字还得 ≥ 4.5:1。
- * - App 里（面板底 `background` 与卡片色 `surfaceContainer` 同一个色）：取 `surfaceContainerHigh`，比面板底深 / 亮一档。
- *   Miuix 自己的深色配色把它设成和面板底同一个 #242424，那时退到 `surfaceContainerHighest`（#2D2D2D）。
+ * - App 里（面板底 `background` 与卡片色 `surfaceContainer` 同一个色）：优先取 `surfaceContainerHigh`。
+ *   与面板底的对比度低于 1.08:1 时，改用 `surfaceContainerHighest`，让深色面板里的卡片也有可见的边界。
  *   没照 Miuix 示例 App 用 `secondaryContainer`：深色下它是 #434343，摘要色（半透明白）压在上面只有约 3.8:1；
  *   也没一律用 `surfaceContainerHighest`：几套深色品牌预设上它亮得过头，摘要字掉到 4.4:1。每套预设都在 `SheetCardTest` 里过一遍。
  * - 阅读器里（`ReaderThemeScope` 把浮层底和卡片分成了两档）：照旧用卡片色，与阅读设置面板里的卡一致。
  */
 internal fun sheetCardColor(scheme: Colors, sheetBackground: Color): Color = when {
     sheetBackground != scheme.surfaceContainer -> scheme.surfaceContainer
-    scheme.surfaceContainerHigh != sheetBackground -> scheme.surfaceContainerHigh
+    AppThemes.contrast(scheme.surfaceContainerHigh, sheetBackground) >= 1.08f -> scheme.surfaceContainerHigh
     else -> scheme.surfaceContainerHighest
 }

@@ -91,7 +91,7 @@ internal fun DuplicateHintCard(
 ) {
     val press = remember { MutableInteractionSource() }
     val covers = remember(groups) {
-        groups.asSequence().flatMap { it.books }.take(HINT_COVERS).map { it.title to it.displayCoverPath }.toList()
+        groups.asSequence().flatMap { it.books }.take(HINT_COVERS).map { it.displayTitle to it.displayCoverPath }.toList()
     }
     CoverMosaicGlassCard(covers = covers, modifier = modifier.fillMaxWidth().sinkOnPress(press)) {
         val content = LocalContentColor.current
@@ -199,8 +199,10 @@ internal fun DuplicateBooksSheet(
                     modifier = Modifier.heightIn(max = listMax),
                 )
             } else {
-                // 视口裁成卡的圆上角：一滚，顶上切过的是卡中间的行，不裁的话卡顶是一刀直线（见 CardViewport）
-                CardViewport(Modifier.padding(top = Dimens.gapS).heightIn(max = listMax)) {
+                CardViewport(
+                    modifier = Modifier.weight(1f, fill = false).padding(top = Dimens.gapS).heightIn(max = listMax),
+                    clipBottom = true,
+                ) {
                     LazyColumn(
                         modifier = Modifier.pageScroll(),
                         overscrollEffect = null,
@@ -294,7 +296,7 @@ private fun DuplicateCopyRow(
         colors = ContentListDefaults.plainColors(),
         leadingContent = {
             BookCover(
-                title = book.title,
+                title = book.displayTitle,
                 coverModel = book.displayCoverPath,
                 modifier = Modifier
                     .size(Dimens.coverThumbWidth, Dimens.coverThumbHeight)

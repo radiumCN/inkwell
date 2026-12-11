@@ -301,8 +301,10 @@ class ChapterContentCache(private val root: File) {
                 } else "$HEAD_PREFIX${el.level}:${el.text}"
                 is ContentElement.Image -> IMG_PREFIX + el.resourceId
                 ContentElement.Divider -> DIVIDER
-                // 只有订阅文章有，书的章节里不会出现；兜底存成一段，缓存格式不用为它升级
-                is ContentElement.Code, is ContentElement.ListItem, is ContentElement.Quote ->
+                // 本地书的块不进网络缓存，作为文本兜底。
+                is ContentElement.Code -> RICH_PREFIX + Json.encodeToString(CachedText(el.text))
+                is ContentElement.TableCell -> RICH_PREFIX + Json.encodeToString(CachedText(el.text))
+                is ContentElement.ListItem, is ContentElement.Quote ->
                     escapeIfAmbiguous((el.asParagraph() as ContentElement.Paragraph).text)
             }
         }

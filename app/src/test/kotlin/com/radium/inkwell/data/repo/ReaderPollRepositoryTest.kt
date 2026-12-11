@@ -1,7 +1,11 @@
 package com.radium.inkwell.data.repo
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.PreferencesSerializer
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.core.okio.OkioStorage
 import okio.FileSystem
 import okio.Path.Companion.toOkioPath
@@ -24,6 +28,7 @@ import kotlin.test.*
 class ReaderPollRepositoryTest {
     @get:Rule val folder = TemporaryFolder()
     private lateinit var scope: CoroutineScope
+    private lateinit var prefs: DataStore<Preferences>
     private val server = MockWebServer()
     private var elapsed = 100L
     private var wallTime = 1_800_000_000_000L
@@ -39,7 +44,7 @@ class ReaderPollRepositoryTest {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val path = File(folder.root, "poll.preferences_pb").toOkioPath()
         val storage = OkioStorage(FileSystem.SYSTEM, PreferencesSerializer) { path }
-        val prefs = PreferenceDataStoreFactory.create(storage = storage, scope = scope)
+        prefs = PreferenceDataStoreFactory.create(storage = storage, scope = scope)
         return ReaderPollRepository(prefs, OkHttpClient(), server.url("/").toString().trimEnd('/'),
             { PollAudience("beta", 5) }, { elapsed }, { wallTime })
     }
@@ -49,12 +54,11 @@ class ReaderPollRepositoryTest {
             "allow_note":true,"ends_at":"2026-12-04T00:00:00Z","server_now":"2026-12-03T00:00:00Z"}"""
     )
 
-    @Test fun `same poll can reopen but skipping and the monthly cooldown survive restart`() = runBlocking {
+    @Test fun `only skipped or voted IDs stay hidden across campaigns and restarts`() = runBlocking {
         var repo = restart()
         server.enqueue(campaign(1))
         repo.refresh()
         assertEquals(1L, repo.invitation.first().poll?.id)
-        repo.markShown(1)
         repo.markOpened(1)
         assertTrue(repo.invitation.first().opened)
         repo.finish(1)
@@ -64,11 +68,39 @@ class ReaderPollRepositoryTest {
         assertNull(repo.invitation.first().poll)
         server.enqueue(campaign(2))
         repo.refresh(true)
-        assertNull(repo.invitation.first().poll)
-        wallTime += Duration.ofDays(30).toMillis()
-        server.enqueue(campaign(2))
-        repo.refresh(true)
         assertEquals(2L, repo.invitation.first().poll?.id)
+        assertFalse(repo.invitation.first().opened)
+        server.enqueue(MockResponse().setResponseCode(201))
+        assertEquals(201, repo.submit(2, 1, ""))
+        repo = restart()
+        for (completed in listOf(1L, 2L)) {
+            server.enqueue(campaign(completed))
+            repo.refresh(true)
+            assertNull(repo.invitation.first().poll)
+        }
+        server.enqueue(campaign(3))
+        repo.refresh(true)
+        assertEquals(3L, repo.invitation.first().poll?.id)
+    }
+
+    @Test fun `upgrade keeps last finished ID and ignores the old exposure timestamp`() = runBlocking {
+        var repo = restart()
+        prefs.edit {
+            it[longPreferencesKey("last_shown_id")] = 7
+            it[longPreferencesKey("last_shown_at")] = wallTime
+            it[longPreferencesKey("last_finished_id")] = 7
+        }
+        server.enqueue(campaign(7))
+        repo.refresh()
+        assertNull(repo.invitation.first().poll)
+        server.enqueue(campaign(8))
+        repo.refresh(true)
+        assertEquals(8L, repo.invitation.first().poll?.id)
+        repo.finish(8)
+        repo = restart()
+        server.enqueue(campaign(7))
+        repo.refresh()
+        assertNull(repo.invitation.first().poll)
     }
 
     @Test fun `disabled invitations make no request and expired invites disappear`() = runBlocking {

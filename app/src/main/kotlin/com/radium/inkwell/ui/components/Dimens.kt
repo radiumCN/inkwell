@@ -153,6 +153,8 @@ object Dimens {
     val bookshelfGridMin = 96.dp
     val bookshelfGridMin4 = 76.dp
     val bookshelfGridMin5 = 60.dp
+    /** 书架浮动播放条的最大宽度，较窄的书架栏按可用空间缩放。 */
+    val shelfSpeechPlayerMaxWidth = 288.dp
     /** 进书 splash 居中显示的书封。3:4，比列表缩略图大一档，但**远不到铺满**（铺满会被拉糊） */
     val readerSplashCoverWidth = 120.dp
     val readerSplashCoverHeight = 160.dp

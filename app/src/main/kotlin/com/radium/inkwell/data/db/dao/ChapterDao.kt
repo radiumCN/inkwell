@@ -6,6 +6,7 @@ import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
 import androidx.room3.Transaction
 import com.radium.inkwell.data.db.entity.ChapterEntity
+import com.radium.inkwell.data.db.entity.DetailChapter
 import com.radium.inkwell.data.db.entity.TocRow
 import kotlinx.coroutines.flow.Flow
 
@@ -19,8 +20,8 @@ interface ChapterDao {
      * 边读边预取、一直在变的 —— 拿快照渲染的话，预取跑起来了目录也不会亮，
      * 用户只会以为预加载坏了。
      */
-    @Query("SELECT * FROM chapter WHERE bookId = :bookId ORDER BY `index`")
-    fun observeByBook(bookId: String): Flow<List<ChapterEntity>>
+    @Query("SELECT `index`, title, isCached FROM chapter WHERE bookId = :bookId ORDER BY `index`")
+    fun observeDetailChapters(bookId: String): Flow<List<DetailChapter>>
 
     /** 目录的轻量投影（见 [TocRow]）：阅读页每次 chapter 表有写入后读它，而不是整行 */
     @Query("SELECT `index`, title, url, variable, isCached FROM chapter WHERE bookId = :bookId ORDER BY `index`")

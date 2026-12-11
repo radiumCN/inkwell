@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.radium.inkwell.data.net.InkwellServer
 import kotlinx.coroutines.Dispatchers
@@ -33,10 +34,9 @@ private val Context.pollStore by preferencesDataStore(name = "reader_poll")
 private val enabledKey = booleanPreferencesKey("enabled")
 private val emptyUntil = longPreferencesKey("empty_until")
 private val emptyVersion = longPreferencesKey("empty_version")
-private val shownId = longPreferencesKey("last_shown_id")
-private val shownAt = longPreferencesKey("last_shown_at")
 private val openedId = longPreferencesKey("last_opened_id")
-private val finishedId = longPreferencesKey("last_finished_id")
+private val legacyFinishedId = longPreferencesKey("last_finished_id")
+private val finishedIds = stringSetPreferencesKey("finished_ids")
 private val pendingId = longPreferencesKey("pending_id")
 private val pendingBody = stringPreferencesKey("pending_ballot")
 private val pendingNoticeShown = booleanPreferencesKey("pending_notice_shown")
@@ -100,13 +100,11 @@ internal class ReaderPollRepository(
         emit(null)
     }
     private var nextFetch = 0L
-    private val cooldown = Duration.ofDays(30).toMillis()
 
     val invitation = combine(store.data, poll) { prefs, active ->
         val enabled = prefs[enabledKey] != false
         val visible = active?.takeIf {
-            enabled && prefs[finishedId] != it.id && (prefs[shownId] == it.id ||
-                (prefs[shownAt] ?: 0L) <= wallTime() - cooldown)
+            enabled && prefs[legacyFinishedId] != it.id && it.id.toString() !in prefs[finishedIds].orEmpty()
         }
         val pending = if (visible != null && prefs[pendingId] == visible.id) {
             prefs[pendingBody]?.let { json.decodeFromString<PollBallot>(it) }
@@ -128,15 +126,6 @@ internal class ReaderPollRepository(
         }
     }
 
-    suspend fun markShown(id: Long) {
-        store.edit {
-            if (it[enabledKey] != false && it[shownId] != id) {
-                it[shownId] = id
-                it[shownAt] = wallTime()
-            }
-        }
-    }
-
     suspend fun markOpened(id: Long) { store.edit { it[openedId] = id } }
 
     suspend fun consumeUnconfirmedNotice(): Boolean {
@@ -149,12 +138,18 @@ internal class ReaderPollRepository(
     }
 
     suspend fun finish(id: Long) {
-        store.edit {
-            it[finishedId] = id
-            if (it[pendingId] == id) {
-                it.remove(pendingBody)
-                it.remove(pendingId)
-                it.remove(pendingNoticeShown)
+        store.edit { prefs ->
+            // 旧版只记最后完成的一期；首次写新记录时一起并入。
+            prefs[finishedIds] = buildSet {
+                addAll(prefs[finishedIds].orEmpty())
+                prefs[legacyFinishedId]?.let { add(it.toString()) }
+                add(id.toString())
+            }
+            prefs.remove(legacyFinishedId)
+            if (prefs[pendingId] == id) {
+                prefs.remove(pendingBody)
+                prefs.remove(pendingId)
+                prefs.remove(pendingNoticeShown)
             }
         }
     }

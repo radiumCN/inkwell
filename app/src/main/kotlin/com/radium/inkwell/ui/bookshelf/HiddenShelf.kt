@@ -84,5 +84,5 @@ internal fun revealsHiddenBook(
         // 空字段一定得先排除：任何字符串都 contains("")，一本没填作者的隐藏书会把所有词都拦下
         return f.isNotEmpty() && (f.contains(k) || k.contains(f))
     }
-    return books.any { it.hidden && (overlaps(it.title) || overlaps(it.author)) }
+    return books.any { it.hidden && (overlaps(it.title) || overlaps(it.displayTitle) || overlaps(it.author)) }
 }

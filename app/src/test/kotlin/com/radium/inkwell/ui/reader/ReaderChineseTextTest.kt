@@ -112,4 +112,20 @@ class ReaderChineseTextTest {
         assertEquals(3, sameTotal.offsets.toOriginal(2))
         assertEquals(4, sameTotal.offsets.toOriginal(4))
     }
+
+    @Test
+    fun `code conversion keeps its language whitespace and reading offsets`() {
+        val code = ContentElement.Code("    // 測試𠮷\n\n    return", language = "kotlin")
+        val ending = ContentElement.Paragraph("后文")
+        val chapter = ChapterContent(listOf(code, ending), anchors = mapOf("end" to 1))
+        val converted = simplifyReaderChapter("章", chapter, {
+            it.replace("測試", "测试").replace("𠮷", "吉")
+        })
+        val expected = code.copy(text = "    // 测试吉\n\n    return")
+
+        assertEquals(listOf(expected, ending), converted.content.elements)
+        assertEquals(chapter.anchors, converted.content.anchors)
+        assertEquals(1 + expected.text.indexOf("return"), converted.offsets.toDisplay(1 + code.text.indexOf("return")))
+        assertEquals(1 + code.text.length, converted.offsets.toOriginal(1 + expected.text.length))
+    }
 }

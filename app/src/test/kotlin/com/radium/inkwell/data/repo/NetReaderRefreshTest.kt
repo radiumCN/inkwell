@@ -4,6 +4,7 @@ import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.source.BookSourceEngine
 import com.radium.inkwell.core.source.BookSourceRule
+import com.radium.inkwell.core.source.PurifyRule
 import com.radium.inkwell.core.source.SourceHttpClient
 import com.radium.inkwell.data.db.dao.ChapterDao
 import com.radium.inkwell.data.db.entity.ChapterEntity
@@ -33,6 +34,7 @@ class NetReaderRefreshTest {
     private val server = MockWebServer().also { it.start() }
     private val url = server.url("/chapter").toString()
     private val old = ChapterContent(listOf(ContentElement.Paragraph("原来的正文")))
+    private var globalRules = emptyList<PurifyRule>()
     private val marked = mutableListOf<String>()
     private val healthScope = CoroutineScope(Dispatchers.Unconfined)
     private val dao = Proxy.newProxyInstance(
@@ -49,7 +51,10 @@ class NetReaderRefreshTest {
                 "bookSourceUrl":"${server.url("/")}","bookSourceName":"测试",
                 "ruleContent":{"content":"id.content@html"}
             }"""),
-            BookSourceEngine(SourceHttpClient(OkHttpClient(), retryBaseDelayMs = 1, allowPrivateNetwork = true)),
+            BookSourceEngine(
+                SourceHttpClient(OkHttpClient(), retryBaseDelayMs = 1, allowPrivateNetwork = true),
+                globalPurify = { _, _ -> globalRules },
+            ),
             cache, dao, SourceReadHealth(InMemorySourceReadHealthDao(), healthScope),
         )
     }
@@ -89,6 +94,24 @@ class NetReaderRefreshTest {
         assertEquals(old, cache.read("book", url))
         assertEquals(old, source.loadChapter(0))
         assertTrue(marked.isEmpty())
+    }
+
+    @Test
+    fun `全局规则在显式获取时应用且只更新选中的缓存章节`() = runBlocking {
+        val original = ChapterContent(listOf(ContentElement.Paragraph("一双草鞋能卖四块钱。")))
+        val otherUrl = server.url("/other").toString()
+        cache.write("book", url, original)
+        cache.write("book", otherUrl, original)
+        globalRules = listOf(PurifyRule("一双草鞋", "一双布鞋", isRegex = false))
+        assertEquals(original, source.loadChapter(0))
+        assertEquals(0, server.requestCount)
+
+        server.enqueue(MockResponse().setBody("<div id='content'><p>一双草鞋能卖四块钱。</p></div>"))
+        val fresh = source.fetchFreshChapter(0)
+        source.cacheFreshChapter(url, fresh, source.cacheEpoch())
+        assertEquals(listOf(ContentElement.Paragraph("一双布鞋能卖四块钱。")), source.loadChapter(0).elements)
+        assertEquals(original, cache.read("book", otherUrl))
+        assertEquals(1, server.requestCount)
     }
 
     @Test

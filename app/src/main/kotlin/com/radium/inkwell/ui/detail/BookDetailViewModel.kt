@@ -8,7 +8,7 @@ import com.radium.inkwell.core.source.BookSourceEngine
 import com.radium.inkwell.data.db.dao.ChapterDao
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
-import com.radium.inkwell.data.db.entity.ChapterEntity
+import com.radium.inkwell.data.db.entity.DetailChapter
 import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.data.repo.BookSourceRepository
 import com.radium.inkwell.data.repo.AutoSourceSwitcher
@@ -28,7 +28,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.onStart
@@ -43,7 +42,7 @@ data class BookDetailUiState(
     val book: BookEntity? = null,
     /** 区分"还在查库"和"查完了没这本书"：前者转圈，后者给空态 */
     val loaded: Boolean = false,
-    val chapters: List<ChapterEntity> = emptyList(),
+    val chapters: List<DetailChapter> = emptyList(),
     /**
      * 章节表读到了没有。书行是单行查询、通常先回来；几千章的目录要几十到几百毫秒 ——
      * 这段时间拿 emptyList 当真，页面就先闪「共 0 章 / 目录还没加载」，网络书还多一个「重新获取」。
@@ -110,7 +109,7 @@ class BookDetailViewModel(
     val state: StateFlow<BookDetailUiState> = combine(
         // 追更会改 totalChapters / coverPath / intro —— 订阅书行，刷新后 UI 自动跟上
         bookRepo.observeBook(bookId),
-        chapterDao.observeByBook(bookId).map<List<ChapterEntity>, List<ChapterEntity>?> { it }.onStart { emit(null) },
+        chapterDao.observeDetailChapters(bookId).map<List<DetailChapter>, List<DetailChapter>?> { it }.onStart { emit(null) },
         refreshing,
     ) { book, chapters, refreshing ->
         BookDetailUiState(
@@ -129,6 +128,18 @@ class BookDetailViewModel(
     internal val coverEditor = _coverEditor.asStateFlow()
     private var coverSearch: Job? = null
     private var coverSearchGeneration = 0
+
+    fun renameBook(name: String?) {
+        viewModelScope.launch {
+            try {
+                bookRepo.renameBook(bookId, name)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit(e.message ?: "无法保存书名")
+            }
+        }
+    }
 
     fun openCoverEditor() {
         val book = state.value.book?.takeUnless { it.deleted } ?: return
@@ -318,11 +329,9 @@ class BookDetailViewModel(
         // 以前要等进阅读器才补抓，详情页自己却装聋作哑（菜单还写着「目录」）。
         // 进页发现章节表为空就自动追更一次；失败不弹提示打扰，留给空态里的「重新获取」。
         viewModelScope.launch {
-            val book = bookRepo.observeBook(bookId).filterNotNull().first()
-            if (book.type != BookType.NET) return@launch
-            // 直接查库，避开 Flow 首帧还是 emptyList 时误触发
-            if (chapterDao.getByBook(bookId).isNotEmpty()) return@launch
-            refresh(quiet = true)
+            // 复用页面的首次查询，等真实目录到达后再判断是否需要补抓。
+            val initial = state.first { it.book != null && (it.book.type != BookType.NET || it.chaptersLoaded) }
+            if (initial.book?.type == BookType.NET && initial.chapters.isEmpty()) refresh(quiet = true)
         }
     }
 

@@ -45,6 +45,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -64,6 +65,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.text.style.TextAlign
 import com.radium.inkwell.ui.components.ErrorState
+import com.radium.inkwell.ui.components.AppSurface
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.FloatingGlassBar
 import com.radium.inkwell.ui.components.LocalBarBackdrop
@@ -77,8 +79,10 @@ import com.radium.inkwell.ui.components.Motion
 import com.radium.inkwell.ui.components.animationsEnabled
 import com.radium.inkwell.ui.components.bottomBarEnter
 import com.radium.inkwell.ui.components.bottomBarExit
+import com.radium.inkwell.ui.components.blockTouchesBelow
 import com.radium.inkwell.ui.components.scrimEnter
 import com.radium.inkwell.ui.components.scrimExit
+import com.radium.inkwell.ui.components.sheetBottomInset
 import com.radium.inkwell.reader.api.FlipAnimation
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -98,12 +102,14 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.theme.AppShapes
 import androidx.compose.ui.unit.sp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.reader.api.FlipDirection
@@ -129,8 +135,8 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.ui.graphics.luminance
 
-/** 自动换源提示胶囊的停留时长：够看清并有机会撤销，又不至于长期挡住正文 */
-private const val AUTO_CHANGED_HINT_MS = 8_000L
+/** 页脚操作提示的基础停留时长。 */
+private const val READER_ACTION_HINT_MS = 8_000L
 
 /** 纸面上一次性提示的停留时长 */
 private const val READER_TOAST_MS = 1_800L
@@ -147,8 +153,9 @@ private data class SelectionTranslation(val selection: TextSelection, val page: 
 /** 弹层宿主与正文共用窗口，供阅读设置局部取样。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ReaderScreen(
+internal fun ReaderScreen(
     bookId: String,
+    orientation: ReaderOrientationSetting,
     onExit: () -> Unit,
     onOpenTranslationModels: () -> Unit,
     viewModel: ReaderViewModel,
@@ -156,6 +163,7 @@ fun ReaderScreen(
     val pageUi by viewModel.page.collectAsStateWithLifecycle()
     val session by viewModel.session.collectAsStateWithLifecycle()
     val overlay by viewModel.overlay.collectAsStateWithLifecycle()
+    val refreshChapter by viewModel.globalRuleRefreshChapter.collectAsStateWithLifecycle()
     val speech = viewModel.speech
     val speechState by speech.state.collectAsStateWithLifecycle()
     val speechPosition by speech.position.collectAsStateWithLifecycle()
@@ -188,8 +196,10 @@ fun ReaderScreen(
     }
     val readerTranslation = rememberReaderTranslation(bilingual || translationModal || translationSelection != null, visibleTexts, nextTexts)
     var menuSheetOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(menuSheetOpen, showTextSearch, translationModal) {
-        viewModel.setReaderSheetOpen(menuSheetOpen || showTextSearch || translationModal)
+    val latestTranslationModal by rememberUpdatedState(translationModal)
+    LaunchedEffect(viewModel) {
+        snapshotFlow { menuSheetOpen || showTextSearch || latestTranslationModal }
+            .collect(viewModel::setReaderSheetOpen)
     }
     val showOverlayBars = overlay.menuVisible || showSpeechSheet || showTextSearch || translationModal
     val showRaisedHeader = !WindowInsets.areStatusBarsVisible
@@ -477,12 +487,24 @@ fun ReaderScreen(
 
     val paper = remember(session.settings.theme.background) { Color(session.settings.theme.background) }
     val pageBackdrop = if (session.settings.lightweightEffects) null else rememberGlassBackdrop(paper)
+    // 滚动时能选到同屏的相邻章。提示跟随所选章节，点击时由 ViewModel 校验原书源与章节。
+    val refreshTargetInView = when (refreshChapter) {
+        null -> false
+        pageUi.chapterIndex -> true
+        pageUi.prevPage?.spec?.chapterIndex, pageUi.nextPage?.spec?.chapterIndex,
+        pageUi.afterNextPage?.spec?.chapterIndex -> session.settings.flipAnimation == FlipAnimation.SCROLL
+        else -> false
+    }
+    val footerAvailable = !showOverlayBars && !overlay.readerSheetOpen && overlay.sourceCandidates == null &&
+        !overlay.changingSource && !overlay.autoChanging && selection == null && !speechState.active &&
+        viewingImage == null && !addShelfPrompt
+    val showRefreshHint = refreshTargetInView && footerAvailable && overlay.autoChangedTo == null &&
+        !pageUi.loading && pageUi.page != null && pageUi.error == null && !overlay.refreshingChapter
     // 毛玻璃出现时把纸色和正文录到同一层，供屏幕绘制和玻璃取样。收起后再录一小段给退场动画
     // （见 PAGE_GLASS_LINGER_MS）。lingering 在亮起时就置上 ——
     // 否则收起那一帧 needsGlass 已经是 false、lingering 还没被协程置上，录制会断一帧，栏闪一下透明。
-    // 自动换源的提示胶囊也是这块玻璃：它只亮 8 秒（AUTO_CHANGED_HINT_MS），这几秒录着不值一提
     val needsGlass = speechState.active || overlay.menuVisible || selection != null ||
-        overlay.autoChangedTo != null || onSearchResultPage
+        overlay.autoChangedTo != null || showRefreshHint || onSearchResultPage
     var glassLingering by remember { mutableStateOf(false) }
     LaunchedEffect(needsGlass) {
         if (needsGlass) {
@@ -722,7 +744,12 @@ fun ReaderScreen(
                             tapZones = session.settings.tapZones,
                             onFlip = { viewModel.flip(it) },
                             onCenterTap = { viewModel.toggleMenu() },
-                            onScroll = { if (overlay.menuVisible) viewModel.dismissMenu() },
+                            onScroll = {
+                                if (overlay.menuVisible) viewModel.dismissMenu()
+                                if (refreshChapter != null && refreshChapter != pageUi.chapterIndex) {
+                                    viewModel.dismissGlobalRuleRefresh()
+                                }
+                            },
                             onImageTap = onImageTap.takeUnless { overlay.menuVisible },
                             onImageLongPress = if (!session.settings.showImages || overlay.menuVisible) null else { box ->
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -836,16 +863,26 @@ fun ReaderScreen(
             }
         }
 
-        // 自动换源之后的提示胶囊。换到的可能是删减版/另一个译本，正文跟原来不是一回事 ——
-        // 不说的话用户只会觉得"这书怎么突然变了"，压根想不到是 App 换的源。
-        // 停留一段时间给用户留出撤销窗口，随后自动消失，不长期挡视线。
-        // 留住最后一次的源名：退场动画播放期间 state 已清空，也得有内容可显示。
-        val lastAutoChanged = remember { mutableStateOf("") }
+        // 两个带操作的提示共用页脚位置。保留最后显示的内容，直到退场动画播完。
+        var lastHintSource by remember { mutableStateOf<String?>(null) }
         overlay.autoChangedTo?.let { sourceName ->
-            lastAutoChanged.value = sourceName
+            lastHintSource = sourceName
             LaunchedEffect(sourceName) {
-                delay(AUTO_CHANGED_HINT_MS)
+                delay(READER_ACTION_HINT_MS)
                 viewModel.dismissAutoChanged()
+            }
+        }
+        if (showRefreshHint) {
+            lastHintSource = null
+            val accessibility = LocalAccessibilityManager.current
+            LaunchedEffect(refreshChapter, accessibility, lifecycleOwner) {
+                val timeout = accessibility?.calculateRecommendedTimeoutMillis(
+                    READER_ACTION_HINT_MS, containsIcons = true, containsText = true, containsControls = true,
+                ) ?: READER_ACTION_HINT_MS
+                lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    delay(timeout)
+                    viewModel.dismissGlobalRuleRefresh()
+                }
             }
         }
         // 落在页脚那行（页码 · 进度 · 时间）正上方：页脚照样露着，盖住的只是本页末尾一两行，糊在玻璃底下。
@@ -853,8 +890,7 @@ fun ReaderScreen(
         val hintBottom = layout?.let { with(density) { (it.marginBottomPx + it.footerHeightPx).toDp() } }
             ?: Dimens.touchTarget
         AnimatedVisibility(
-            // 阅读菜单、选字工具条也在底部：它们亮着时胶囊先让开（倒计时照走），免得两层玻璃叠在一起
-            visible = overlay.autoChangedTo != null && !overlay.menuVisible && selection == null && !speechState.active,
+            visible = (overlay.autoChangedTo != null && footerAvailable) || showRefreshHint,
             // 和别的底部悬浮胶囊同一套：从底下升起、降下去（均尊重系统"移除动画"）
             enter = bottomBarEnter(),
             exit = bottomBarExit(),
@@ -864,11 +900,12 @@ fun ReaderScreen(
                 .padding(horizontal = Dimens.screenPadding),
         ) {
             ReaderThemeScope(session.settings.theme) {
-                AutoChangedSourceHint(
-                    sourceName = lastAutoChanged.value,
-                    onUndo = { viewModel.undoAutoChange() },
-                    pageBackdrop = pageBackdrop,
-                )
+                val sourceName = lastHintSource
+                if (sourceName != null) {
+                    AutoChangedSourceHint(sourceName, viewModel::undoAutoChange, pageBackdrop)
+                } else {
+                    GlobalRuleSavedHint(viewModel::refreshAfterGlobalRule, pageBackdrop)
+                }
             }
         }
 
@@ -894,18 +931,6 @@ fun ReaderScreen(
                 viewModel.clearBookEnd()
             }
         }
-        AnimatedVisibility(
-            visible = pageUi.atBookEnd,
-            enter = scrimEnter(),
-            exit = scrimExit(),
-            modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
-            Text(
-                "已经是最后一页了",
-                color = Color(session.settings.theme.footerColor),
-                style = MiuixTheme.textStyles.body1,
-            )
-        }
 
         // 阅读页里所有浮层（菜单、目录、设置、换源、选字工具条）都跟着**阅读主题**走。
         // 从前它们读的是 App 主题 —— 正文是米色纸张，弹出来的面板却是另一套配色，两套硬拼在一起。
@@ -919,7 +944,34 @@ fun ReaderScreen(
             !showTextSearch && !overlay.readerSheetOpen && overlay.sourceCandidates == null &&
             !overlay.changingSource && !overlay.autoChanging && overlay.autoChangedTo == null &&
             selection == null && !speechState.active &&
-            viewingImage == null && !addShelfPrompt
+            viewingImage == null && !addShelfPrompt && !showRefreshHint
+        AnimatedVisibility(
+            visible = pageUi.atBookEnd && !showOverlayBars && !overlay.readerSheetOpen &&
+                overlay.sourceCandidates == null && !overlay.autoChanging && !overlay.changingSource &&
+                overlay.autoChangedTo == null && selection == null && viewingImage == null &&
+                !addShelfPrompt && !showSearchReturn && !showRefreshHint,
+            enter = bottomBarEnter(),
+            exit = bottomBarExit(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = Dimens.screenPadding)
+                .padding(bottom = maxOf(hintBottom, speechInset, sheetBottomInset()) + Dimens.gapS),
+        ) {
+            val scheme = MiuixTheme.colorScheme
+            AppSurface(
+                cornerRadius = AppShapes.radiusExtraLarge,
+                color = scheme.onSecondaryVariant,
+                contentColor = scheme.secondaryVariant,
+                modifier = Modifier.blockTouchesBelow().semantics { liveRegion = LiveRegionMode.Polite },
+            ) {
+                Text(
+                    "已经是最后一页了",
+                    style = MiuixTheme.textStyles.body2,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = Dimens.gapL, vertical = Dimens.gapM),
+                )
+            }
+        }
         val lastSearchPosition = remember { mutableStateOf("") }
         searchDestination?.let {
             lastSearchPosition.value = "第 ${it.matchNumber} / ${it.totalMatches} 处"
@@ -991,7 +1043,7 @@ fun ReaderScreen(
             ChangeSourceSheet(
                 overlay = overlay,
                 currentSourceName = session.currentSourceName,
-                bookTitle = session.bookTitle,
+                bookTitle = session.originalBookTitle,
                 bookAuthor = session.bookAuthor,
                 candidates = candidates,
                 onApplySource = { viewModel.applyChangeSource(it) },
@@ -1002,6 +1054,7 @@ fun ReaderScreen(
         }
 
         selection?.takeIf { translationSelection == null }?.let { sel ->
+            val chapterIndex = selectionPage?.spec?.chapterIndex ?: pageUi.chapterIndex
             SelectionToolbar(
                 selectedText = sel.text,
                 canPurify = sel.isSingleParagraph,
@@ -1027,14 +1080,13 @@ fun ReaderScreen(
                     viewModel.purifySelection(sel.text)
                     clearSelection()
                 },
-                onReplace = { find, to ->
-                    viewModel.purifySelection(find, to)
+                onReplace = { find, to, allBooks ->
+                    viewModel.purifySelection(find, to, allBooks = allBooks, chapterIndex = chapterIndex)
                     clearSelection()
                 },
                 // 原文每改一个字算一遍：本章各段从分页缓存现取（一串引用），数一遍是毫秒级。
                 // 锚点是选区所在，预览优先给用户选的那一处
                 replacePreview = { find ->
-                    val chapterIndex = selectionPage?.spec?.chapterIndex ?: pageUi.chapterIndex
                     replacePreview(viewModel.chapterParagraphs(chapterIndex), find, anchor = sel.elementIndex to sel.start)
                 },
                 modifier = Modifier.align(
@@ -1149,6 +1201,7 @@ fun ReaderScreen(
             onPaperColorChange = viewModel::updatePaperColor,
             onSetTextSelection = { viewModel.setTextSelectionEnabled(it) },
             onSetSimplifiedChinese = viewModel::setBookSimplifiedChinese,
+            orientation = orientation,
             typography = rememberTypographyActions(viewModel),
             onSearchSources = { viewModel.searchOtherSources() },
             onRefreshChapter = { viewModel.refreshCurrentChapter() },

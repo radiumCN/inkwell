@@ -25,10 +25,13 @@ class ReaderLayoutSpecTest {
         val base = ReaderSettings(fontId = "serif", raiseHeader = true, showImages = true)
         val edited = base.copy(
             fontSizeSp = 24f, bodyFontWeight = 700, lineSpacingMult = 2f, letterSpacingEm = 0.1f,
-            paragraphSpacingEm = 1f, firstLineIndentEm = 0f, justify = false, titleScale = 2f,
+            paragraphSpacingEm = 1f, firstLineIndentEm = 2f, justify = false, titleScale = 2f,
             titleTopSpacingDp = 32f, headerTopSpacingDp = -12f, marginHorizontalDp = 18f, marginVerticalDp = 16f,
         )
         assertEquals(base, edited.resetTypography())
+        assertEquals(0f, spec(base).firstLineIndentEm)
+        assertTrue(spec(base).justify)
+        assertEquals(2f, spec(edited).firstLineIndentEm)
     }
 
     @Test

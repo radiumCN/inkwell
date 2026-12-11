@@ -9,7 +9,7 @@ android {
 
     defaultConfig {
         applicationId = "com.radium.inkwell.translationengine"
-        minSdk = 31
+        minSdk = 30
         targetSdk = 37
         versionCode = 2
         versionName = "2"

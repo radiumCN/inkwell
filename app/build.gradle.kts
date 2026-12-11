@@ -15,7 +15,7 @@ android {
     defaultConfig {
         applicationId = "com.radium.inkwell"
         manifestPlaceholders["translationEnginePackage"] = "com.radium.inkwell.translationengine"
-        minSdk = 31
+        minSdk = 30
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 37
         // 版本号单点配置在 gradle/libs.versions.toml 的 [versions] inkwell
@@ -94,6 +94,10 @@ val sourceShareOrigin = providers.environmentVariable("INKWELL_SOURCE_ORIGIN")
     .orElse("").map { it.trim().trimEnd('/') }
 
 androidComponents {
+    onVariants(selector().withBuildType("release")) {
+        it.packaging.jniLibs.useLegacyPackaging.set(true)
+    }
+
     // AGP 9 起 resValues 默认关闭，关着时下面的 put 只换来一句警告、什么都不生成
     finalizeDsl { android -> android.buildFeatures.resValues = true }
     onVariants { variant ->
@@ -113,6 +117,11 @@ androidComponents {
             )
         }
     }
+}
+
+// 只筛选生成的 Baseline Profile，Startup Profile 仍保留完整的启动布局规则。
+baselineProfile {
+    filter { include("com.radium.inkwell.**") }
 }
 
 // Compose 编译器指标：哪些 composable 不可跳过（non-skippable）、哪些入参类型不稳定。

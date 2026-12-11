@@ -14,7 +14,7 @@ data class ReaderSettings(
     val paragraphSpacingEm: Float = 0.6f,
     val marginHorizontalDp: Float = 24f,
     val marginVerticalDp: Float = 28f,
-    val firstLineIndentEm: Float = 2f,
+    val firstLineIndentEm: Float = DEFAULT_FIRST_LINE_INDENT_EM,
     val justify: Boolean = true,
     /** 字距（em）。0 = 字体自带的间距；中文正文稍松一点（0.05）在大屏上更透气 */
     val letterSpacingEm: Float = 0f,
@@ -99,6 +99,8 @@ data class ReaderSettings(
         get() = titleTopSpacingDp ?: if (usesRaisedHeader) 0f else 12f
 
     companion object {
+        const val DEFAULT_FIRST_LINE_INDENT_EM = 0f
+
         /** 字号上下限（sp）。面板的滑轨、双指缩放都夹在这个范围里 */
         const val FONT_SIZE_MIN = 12f
         const val FONT_SIZE_MAX = 32f

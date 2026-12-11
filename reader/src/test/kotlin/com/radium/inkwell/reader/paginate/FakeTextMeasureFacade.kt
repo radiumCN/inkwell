@@ -18,6 +18,12 @@ class FakeTextMeasureFacade : TextMeasureFacade {
         var x = style.firstLineIndentEm * em
         var i = 0
         while (i < text.length) {
+            if (text[i] == '\n') {
+                lines += lineStart..i
+                lineStart = ++i
+                x = 0f
+                continue
+            }
             val w = if (text[i].code < 128) em * 0.5f else em
             if (x + w > width && i > lineStart) {
                 lines += lineStart until i

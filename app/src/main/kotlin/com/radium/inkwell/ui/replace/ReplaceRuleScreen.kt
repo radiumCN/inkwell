@@ -562,10 +562,13 @@ private fun Editor(
             label = "作用范围",
             modifier = field,
             placeholder = "留空 = 所有来源；否则填来源名或域名，逗号分隔",
-            supportingText = when {
-                draft.matchSimplified -> "本书按简体显示文本匹配，替换对应的原文。"
-                draft.bookId.isEmpty() -> "网络书已缓存的章节需在阅读菜单重新获取本章，才会应用通用规则的改动。"
-                else -> "本书专属规则会在阅读时应用，也对已缓存章节生效。"
+            supportingText = buildString {
+                if (draft.matchSimplified) append("按简体显示文本匹配，替换对应的原文。")
+                if (draft.bookId.isEmpty()) {
+                    append("网络书已缓存的章节需重新获取后才会应用通用规则的改动。")
+                } else {
+                    append("本书专属规则会在阅读时应用，也对已缓存章节生效。")
+                }
             },
             singleLine = true,
         )

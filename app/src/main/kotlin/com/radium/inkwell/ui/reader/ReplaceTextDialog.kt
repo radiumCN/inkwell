@@ -19,10 +19,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.CompactTextField
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.LocalDialogConfirm
+import com.radium.inkwell.ui.components.SegmentedChoice
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -40,24 +42,24 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * - **主按钮说清会发生什么**：「换成」空着是「删除」，填了是「替换」。
  * - **本章几处 + 改完的样子**（删的划线、换上的强调色）：正文被键盘和弹窗挡住了，上下文只能在这里给。
  *   原文太短、命中太多时那行变红（[isRiskyReplace]），照样能点。
- * - 规则只对这本书生效（同从前）。没给「所有书」这个选项：通用规则是抓正文时跑的、结果直接进缓存，
- *   已经缓存的章节 —— 包括眼前这一章 —— 都不会变，点完页面纹丝不动，只会让人以为没生效。
+ * - 每次打开默认「仅本书」。选「全部书籍」时提示网络章节的缓存行为，两种范围都预览当前章。
  *
  * 两个框的标签都是两个字（「原文」「换成」）：中文字等宽，输入起点天然对齐。
  *
  * @param preview 原文 → 本章的命中数与预览（[replacePreview]）；原文每改一个字算一遍，一章的字数算起来是毫秒级
- * @param onConfirm (原文, 换成)；收起动画播完才回调
+ * @param onConfirm (原文, 换成, 是否适用于全部书籍)；收起动画播完才回调
  * @param onDismiss 取消 / 点外面 / 返回键，退场动画播完才回调（回到选字药丸，选区还在）
  */
 @Composable
 internal fun ReplaceTextDialog(
     initial: String,
     preview: (String) -> ReplacePreview?,
-    onConfirm: (find: String, replacement: String) -> Unit,
+    onConfirm: (find: String, replacement: String, allBooks: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var find by remember { mutableStateOf(initial.trim()) }
     var replacement by remember { mutableStateOf("") }
+    var allBooks by remember { mutableStateOf(false) }
     val target = find.trim()
     val result = remember(target) { preview(target) }
 
@@ -65,7 +67,7 @@ internal fun ReplaceTextDialog(
         onDismissRequest = onDismiss,
         title = "替换文字",
         confirmText = if (replacement.isEmpty()) "删除" else "替换",
-        onConfirm = { onConfirm(target, replacement) },
+        onConfirm = { onConfirm(target, replacement, allBooks) },
         confirmEnabled = target.isNotEmpty(),
         closeOnConfirm = true,
     ) {
@@ -92,6 +94,23 @@ internal fun ReplaceTextDialog(
                 onDone = LocalDialogConfirm.current,
                 modifier = Modifier.focusRequester(focus),
             )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(Dimens.gapXS)) {
+            ReaderRow("生效范围", slots = 2, verticalPadding = 0.dp, horizontalPadding = 0.dp) {
+                SegmentedChoice(
+                    options = listOf("仅本书", "全部书籍"),
+                    selectedIndex = if (allBooks) 1 else 0,
+                    onSelect = { allBooks = it == 1 },
+                    compact = true,
+                )
+            }
+            if (allBooks) {
+                Text(
+                    "已缓存的网络章节需重新获取后生效。",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
         }
         Column(verticalArrangement = Arrangement.spacedBy(Dimens.gapXS)) {
             HitCount(target, replacement, result)

@@ -21,13 +21,16 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -36,12 +39,12 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -54,7 +57,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * - **只有行数够多才出现**（[minItems]）：几十行的列表甩两下就到，多一根滑块只是碍事。
  * - 滑块平时是一根细的说明色短条，按住变粗、换强调色；可按区域是 48dp 见方（触控下限），只在滑块露出来时才有 ——
  *   藏着的时候右边那一条照样点得到列表行。
- * - 拖动时滑块跟手，列表按比例 `scrollToItem`；松手后滑块回到由列表位置算出来的地方（两边同一个比例，不跳）。
+ * - 拖动时滑块跟手，目标行变化才请求列表在下一次测量时定位。松手后滑块回到由列表位置算出来的地方。
  * - 每拖过全列表的 1% 轻震一下（HyperOS 拖进度条的手感）。
  * - **读屏不念**：它只是滑动列表的快捷方式，读屏照常滑列表。
  *
@@ -76,7 +79,6 @@ fun FastScroller(
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var dragTarget by remember { mutableIntStateOf(0) }
     var shown by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val count by rememberUpdatedState(itemCount)
 
@@ -91,16 +93,18 @@ fun FastScroller(
             }
         }
     }
-    val alpha by animateFloatAsState(
+    val fade = animateFloatAsState(
         if (shown) 1f else 0f,
         AppTheme.motionScheme.defaultEffectsSpec(),
         label = "fastScrollAlpha",
     )
-    val thumbWidth by animateDpAsState(
+    val thumbWidth = animateDpAsState(
         if (dragging) Dimens.gapS else Dimens.gapXS,
         AppTheme.motionScheme.defaultSpatialSpec(),
         label = "fastScrollThumb",
     )
+    val thumbVisible by remember(fade) { derivedStateOf(structuralEqualityPolicy()) { fade.value > 0f } }
+    if (!thumbVisible) return
     // 列表现在滚到了哪：第一行（带滚出去的那一截）÷ 能滚的行数。只在 offset 的 lambda 里读，滚动时不重组
     val listFraction by remember(state) {
         derivedStateOf {
@@ -122,11 +126,12 @@ fun FastScroller(
             .padding(contentPadding)
             .clearAndSetSemantics { },
     ) {
-        if (alpha == 0f) return@BoxWithConstraints
         val density = LocalDensity.current
         val hit = Dimens.touchTarget
         val travel = with(density) { (maxHeight - hit).toPx() }.coerceAtLeast(1f)
         fun thumbY(): Int = ((if (dragging) dragFraction else listFraction) * travel).roundToInt()
+        val scheme = MiuixTheme.colorScheme
+        val thumbColor = if (dragging) scheme.primary else scheme.onSurfaceVariantSummary
 
         // 可按的那一块：48dp 见方，滑块画在它右边
         Box(
@@ -134,11 +139,23 @@ fun FastScroller(
                 .align(Alignment.TopEnd)
                 .offset { IntOffset(0, thumbY()) }
                 .size(hit)
-                .alpha(alpha)
+                .drawBehind {
+                    // 可点范围恒定，宽度与淡变只在绘制阶段变化。
+                    val width = thumbWidth.value.toPx()
+                    val inset = Dimens.gapS.toPx()
+                    val left = if (layoutDirection == LayoutDirection.Ltr) size.width - inset - width else inset
+                    drawRoundRect(
+                        color = thumbColor.copy(alpha = thumbColor.alpha * fade.value),
+                        topLeft = Offset(left, inset / 2),
+                        size = Size(width, size.height - inset),
+                        cornerRadius = CornerRadius(width / 2),
+                    )
+                }
                 .pointerInput(state, travel) {
                     detectVerticalDragGestures(
                         onDragStart = {
                             dragFraction = listFraction
+                            dragTarget = state.firstVisibleItemIndex
                             dragging = true
                             haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
                         },
@@ -154,26 +171,16 @@ fun FastScroller(
                         val visible = state.layoutInfo.visibleItemsInfo.size
                         val target = (dragFraction * scrollableRows(count, visible)).roundToInt()
                             .coerceIn(0, (count - 1).coerceAtLeast(0))
-                        dragTarget = target
-                        scope.launch { state.scrollToItem(target) }
+                        if (target != dragTarget) {
+                            dragTarget = target
+                            state.requestScrollToItem(target)
+                        }
                     }
                 },
-            contentAlignment = Alignment.CenterEnd,
-        ) {
-            Box(
-                Modifier
-                    .padding(end = Dimens.gapS)
-                    .size(width = thumbWidth, height = hit - Dimens.gapS)
-                    .squircleSurface(
-                        if (dragging) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        thumbWidth / 2,
-                    ),
-            )
-        }
+        )
 
         // 气泡：拖着时贴在滑块左边，写着拖到的那一行
         if (dragging) {
-            val scheme = MiuixTheme.colorScheme
             Column(
                 Modifier
                     .align(Alignment.TopEnd)

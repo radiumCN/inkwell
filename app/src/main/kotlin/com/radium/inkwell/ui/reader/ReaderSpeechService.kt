@@ -10,7 +10,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.media.AudioAttributes
@@ -39,6 +38,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
@@ -53,10 +54,6 @@ internal class ReaderSpeechService : Service() {
     private lateinit var notifications: NotificationManager
     private lateinit var focus: AudioFocusRequest
     private val preferences by lazy { getSharedPreferences(CHANNEL, MODE_PRIVATE) }
-    val availableRates by lazy {
-        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) speechRates + experimentalSpeechRates
-        else speechRates
-    }
     private var owner: ReaderSpeech? = null
     private var notificationIcon = AppIcon.DEFAULT.shape.notificationIcon
     private var notificationArt: Bitmap? = null
@@ -138,14 +135,16 @@ internal class ReaderSpeechService : Service() {
                     it.releaseBook(notifyReader = true)
                 }
                 owner = current
-                active = current
                 val icon = AppIconManager.current(this)
                 notificationIcon = icon.shape.notificationIcon
                 notificationArt = AppIconManager.drawable(this, icon).toBitmap(ART_SIZE_PX, ART_SIZE_PX, Bitmap.Config.ARGB_8888)
                 publishedMetadata = null
                 current.service = this
                 val savedRate = preferences.getFloat("rate", 1f)
-                current.update(current.state.value.copy(rate = savedRate.takeIf { it in availableRates } ?: 1f))
+                // 旧版的两个四分位档保留到用户主动调整语速。
+                val rate = savedRate.takeIf { it in speechRates || it == 0.75f || it == 1.25f } ?: 1f
+                current.update(current.state.value.copy(rate = rate))
+                mutableActiveSession.value = current
                 media.isActive = true
                 if (enterForeground()) {
                     initializeEngine()
@@ -153,8 +152,9 @@ internal class ReaderSpeechService : Service() {
                     bookObserver = scope.launch {
                         book.observeBook().collect { latest ->
                             val wasHidden = book.hidden
+                            val previousTitle = book.title
                             if (!book.updateBook(latest)) finishPlayback(savePosition = false)
-                            else if (wasHidden != book.hidden) publish(current.state.value)
+                            else if (wasHidden != book.hidden || previousTitle != book.title) publish(current.state.value)
                         }
                     }
                 }
@@ -379,7 +379,7 @@ internal class ReaderSpeechService : Service() {
 
     fun setRate(rate: Float) {
         val state = owner?.state?.value ?: return
-        if (rate == state.rate || rate !in availableRates) return
+        if (rate == state.rate || rate !in speechRates) return
         preferences.edit().putFloat("rate", rate).apply()
         publish(state.copy(rate = rate))
         val paragraph = state.paragraph
@@ -623,7 +623,7 @@ internal class ReaderSpeechService : Service() {
         current.recordPosition(chapter.index, chapter.textOffsets.toOriginal(offset), chapter.sourceChapter)
     }
 
-    private fun savePlaybackCheckpoint() {
+    fun savePlaybackCheckpoint() {
         val current = owner ?: return
         if (current.state.value.status != SpeechStatus.PLAYING) return
         val state = checkpoint(current)
@@ -708,7 +708,7 @@ internal class ReaderSpeechService : Service() {
         val current = owner ?: return
         if (savePosition) savePlaybackCheckpoint()
         owner = null
-        if (active === current) active = null
+        if (activeSession.value === current) mutableActiveSession.value = null
         current.service = null
         resetEngine()
         current.update(SpeechState())
@@ -788,6 +788,11 @@ internal class ReaderSpeechService : Service() {
     }
 
     private fun publishMediaState(state: SpeechState) {
+        val position = mediaPosition(state)
+        val duration = state.chapter?.estimatedDurationMs(state.rate)
+        owner?.updateChapterProgress(duration?.takeIf { it > 0 && position >= 0 }?.let {
+            (position.toFloat() / it).coerceIn(0f, 1f)
+        })
         val status = when (state.status) {
             SpeechStatus.PLAYING -> PlaybackState.STATE_PLAYING
             SpeechStatus.LOADING -> if (playWhenReady) PlaybackState.STATE_BUFFERING else PlaybackState.STATE_PAUSED
@@ -797,7 +802,7 @@ internal class ReaderSpeechService : Service() {
         media.setPlaybackState(
             PlaybackState.Builder()
                 // 引擎实时合成，时轴按正文估算。由应用更新位置，避免系统在合成、停顿或段尾自行走表。
-                .setState(status, mediaPosition(state), 0f)
+                .setState(status, position, 0f)
                 .setActions(
                     PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
                         PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_STOP,
@@ -902,7 +907,7 @@ internal class ReaderSpeechService : Service() {
             val interrupted = state.status != SpeechStatus.COMPLETE && state.status != SpeechStatus.ERROR
             if (interrupted) it.update(SpeechState())
             it.releaseBook(notifyReader = interrupted)
-            if (active === it) active = null
+            if (activeSession.value === it) mutableActiveSession.value = null
         }
         owner = null
         resetEngine()
@@ -929,12 +934,13 @@ internal class ReaderSpeechService : Service() {
         private const val PREVIOUS = "reader.tts.PREVIOUS"
         const val OPEN_PLAYING_BOOK = "reader.tts.OPEN_PLAYING_BOOK"
         private var pending: ReaderSpeech? = null
-        private var active: ReaderSpeech? = null
+        private val mutableActiveSession = MutableStateFlow<ReaderSpeech?>(null)
+        val activeSession = mutableActiveSession.asStateFlow()
 
         fun sessionFor(bookId: String): ReaderSpeech? =
-            pending?.takeIf { it.bookId == bookId } ?: active?.takeIf { it.bookId == bookId }
+            pending?.takeIf { it.bookId == bookId } ?: activeSession.value?.takeIf { it.bookId == bookId }
 
-        fun playingBookId(): String? = active?.takeIf { it.book?.hidden == false }?.bookId
+        fun playingBookId(): String? = activeSession.value?.takeIf { it.book?.hidden == false }?.bookId
 
         fun start(context: Context, owner: ReaderSpeech): Boolean {
             if (pending !== owner) pending?.let {

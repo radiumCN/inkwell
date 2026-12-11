@@ -2,6 +2,7 @@ package com.radium.inkwell.ui.components
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -381,33 +382,56 @@ fun ChapterListItem(
     titleIndent: Dp = 0.dp,
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
+    val scheme = MiuixTheme.colorScheme
     val dimmed = read && !selected
-    val accent = MiuixTheme.colorScheme.primary
-    val text = remember(title, highlight, accent) { highlightMatches(title, highlight, accent) }
-    ContentListItem(
-        selected = selected,
-        onClick = onClick,
-        modifier = if (dimmed) modifier.semantics { stateDescription = "已读" } else modifier,
-        enabled = enabled,
-        contentPadding = ContentListDefaults.CompactPadding,
-        minHeight = Dimens.touchTarget,
-        trailingContent = if (selected) {
-            { Text("在读", style = MiuixTheme.textStyles.footnote1, fontWeight = FontWeight.Medium) }
-        } else {
-            trailingContent
-        },
-        content = {
+    val alpha = if (enabled) 1f else DISABLED_ALPHA
+    val summary = if (selected) scheme.onTertiaryContainer else scheme.onSurfaceVariantSummary
+    val titleColor = when {
+        dimmed -> scheme.onSurfaceVariantSummary
+        selected -> scheme.onTertiaryContainer.copy(alpha = scheme.onTertiaryContainer.alpha * alpha)
+        else -> scheme.onSurfaceContainer.copy(alpha = scheme.onSurfaceContainer.alpha * alpha)
+    }
+    val weight = if (selected) FontWeight.Bold else FontWeight.Normal
+    val styles = MiuixTheme.textStyles
+    Row(
+        modifier
+            .fillMaxWidth()
+            .then(if (selected) Modifier.selectionBlock(scheme.tertiaryContainer) else Modifier)
+            .semantics {
+                this.selected = selected
+                if (dimmed) stateDescription = "已读"
+            }
+            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = Dimens.touchTarget)
+            .padding(ContentListDefaults.CompactPadding),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // 单行章名直接参与 Row 测量。无搜索时使用 String 文本节点，减少首屏逐行创建的工作。
+        val titleModifier = Modifier.weight(1f)
+            .then(if (titleIndent == 0.dp) Modifier else Modifier.padding(start = titleIndent))
+        if (highlight.isNullOrBlank()) {
             Text(
-                text,
-                modifier = Modifier.padding(start = titleIndent),
-                style = MiuixTheme.textStyles.body2,
-                color = if (dimmed) MiuixTheme.colorScheme.onSurfaceVariantSummary else LocalContentColor.current,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                title, titleModifier, color = titleColor, style = styles.body2, fontWeight = weight,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-        },
-    )
+        } else {
+            val text = remember(title, highlight, scheme.primary) { highlightMatches(title, highlight, scheme.primary) }
+            Text(
+                text, titleModifier, color = titleColor, style = styles.body2, fontWeight = weight,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (selected || trailingContent != null) {
+            val color = summary.copy(alpha = summary.alpha * alpha)
+            Box(Modifier.padding(start = Dimens.gapL), contentAlignment = Alignment.CenterEnd) {
+                if (selected) {
+                    Text("在读", color = color, style = styles.footnote1, fontWeight = FontWeight.Medium)
+                } else if (trailingContent != null) {
+                    CompositionLocalProvider(LocalContentColor provides color, content = trailingContent)
+                }
+            }
+        }
+    }
 }
 
 /** 章名里每一处 [query]（不分大小写）标成 [color]、加粗一档；[query] 为空就原样返回 */

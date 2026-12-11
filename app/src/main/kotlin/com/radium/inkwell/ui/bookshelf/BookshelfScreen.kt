@@ -18,6 +18,7 @@ import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.groupPosition
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.horizontalOnly
+import com.radium.inkwell.ui.components.onFloatingToolbarHeightChanged
 import com.radium.inkwell.ui.components.pageScroll
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -33,7 +34,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import com.radium.inkwell.ui.components.FloatingGlassBar
 import com.radium.inkwell.ui.theme.AppThemes
 import top.yukonga.miuix.kmp.basic.VerticalDivider
@@ -71,6 +71,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -122,6 +123,7 @@ import com.radium.inkwell.ui.components.BookCover
 import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.EmptyState
 import com.radium.inkwell.ui.components.CollectMessages
+import com.radium.inkwell.ui.reader.ReaderSpeechService
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
 import top.yukonga.miuix.kmp.basic.Badge
@@ -236,17 +238,14 @@ fun BookshelfScreen(
     if (showSeriesEditor && canCreateSeries) {
         SeriesEditorDialog(
             initialTitle = "",
-            initialVolumes = selectedVolumes.sortedBy { it.title }.map { SeriesEditorVolume(it.id, it.title) },
+            initialVolumes = selectedVolumes.sortedBy { it.displayTitle }.map { SeriesEditorVolume(it.id, it.displayTitle) },
             creating = true,
             saving = creatingSeries,
             onDismiss = { showSeriesEditor = false },
             onSave = { title, ids -> viewModel.createSeries(title, ids) { showSeriesEditor = false } },
         )
     }
-    // 多选态底部操作条占掉的高度（BatchActionBar 量好报上来），垫到书架末尾
-    var batchBarHeight by remember { mutableStateOf(0.dp) }
-    // 隐藏区展开时底部那颗状态胶囊的高度，同上
-    var hiddenBarHeight by remember { mutableStateOf(0.dp) }
+    var floatingToolbarHeight by remember { mutableStateOf(0.dp) }
     // 多选态下按系统返回：先退出多选，而不是直接退出整个页面
     BackHandler(selectionMode) { viewModel.clearSelection() }
     var actionTarget by remember { mutableStateOf<BookEntity?>(null) }
@@ -427,6 +426,13 @@ fun BookshelfScreen(
     val showWelcome = allBooks.isEmpty() && onboarded != true
     // 有书可摆：Room 第一帧到了、不是欢迎页也不是空态。隐藏区胶囊与分组筛选条只在这时出现
     val showShelf = shelfReady && !showWelcome && allBooks.isNotEmpty() && !allHidden
+    val activeSpeech by ReaderSpeechService.activeSession.collectAsStateWithLifecycle()
+    val speech = activeSpeech
+    val speechBook = remember(allBooks, speech, showHidden) {
+        // 依照整个书架判断，切分组也能控制朗读。隐藏区收起时立即移除封面和标题。
+        speech?.let { session -> allBooks.firstOrNull { it.id == session.bookId && (showHidden || !it.hidden) } }
+    }
+    val showSpeechPlayer = showShelf && speechBook != null && !selectionMode
     val polls: ReaderPollViewModel = koinViewModel()
     val invite by polls.invitation.collectAsStateWithLifecycle()
     val pollSurface = shelfReady && !showWelcome && !selectionMode && !readerOpen
@@ -643,39 +649,54 @@ fun BookshelfScreen(
         },
         snackbarHost = { AppSnackbarHost(snackbar) },
         floatingToolbar = {
-            // 同一个底部悬浮槽里两样，同一时刻只亮一个：平时（隐藏区展开着）是隐藏区胶囊，多选时让位给操作条。
-            // 底边居中对齐：一个滑出、一个滑入的那一下，两颗胶囊叠在同一个位置
-            Box(contentAlignment = Alignment.BottomCenter) {
-            HiddenCapsule(
-                visible = showHidden && showShelf && !selectionMode,
-                requireAuth = requireAuth,
-                biometricAvailable = biometricAvailable,
-                onToggleAuth = { viewModel.setHiddenRequireAuth(it) },
-                // ✕ = 退出整个隐藏区（胶囊收起 + 书藏回去），与长按标题一键收摊等价
-                onCollapse = { viewModel.collapseHiddenAll() },
-                onHeightChange = { hiddenBarHeight = it },
-            )
-            BatchActionBar(
-                visible = selectionMode,
-                actions = buildList {
-                    if (canCreateSeries) {
-                        add(BatchAction(AppIcons.Notes, "合订", onClick = { showSeriesEditor = true }))
+            Column(
+                modifier = Modifier.onFloatingToolbarHeightChanged { floatingToolbarHeight = it },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (speech != null && speechBook != null) {
+                    key(speech) {
+                        ShelfSpeechPlayer(
+                            book = speechBook,
+                            speech = speech,
+                            visible = showSpeechPlayer,
+                            onOpen = { bounds ->
+                                viewModel.freezeShelfOrder(books)
+                                onOpenBook(speechBook.id, originOf(bounds, windowSize))
+                            },
+                        )
                     }
-                    add(
-                        BatchAction(AppIcons.Folder, "分组", onClick = {
-                            groupInput = ""
-                            showGroupAssign = true
-                        }),
+                }
+                // 隐藏区胶囊和多选操作条共用底部位置，切换时从这里进出。
+                Box(contentAlignment = Alignment.BottomCenter) {
+                    HiddenCapsule(
+                        visible = showHidden && showShelf && !selectionMode,
+                        requireAuth = requireAuth,
+                        biometricAvailable = biometricAvailable,
+                        onToggleAuth = { viewModel.setHiddenRequireAuth(it) },
+                        // ✕ = 退出整个隐藏区（胶囊收起 + 书藏回去），与长按标题一键收摊等价
+                        onCollapse = { viewModel.collapseHiddenAll() },
                     )
-                    // 隐藏相关只在隐藏区露面 —— 平时这里出现「隐藏」等于把功能写在脸上
-                    if (showHidden) {
-                        add(BatchAction(AppIcons.Hide, "隐藏", onClick = { viewModel.setHiddenSelected(true) }))
-                        add(BatchAction(AppIcons.Show, "取消隐藏", onClick = { viewModel.setHiddenSelected(false) }))
-                    }
-                    add(BatchAction(AppIcons.Delete, "移出书架", onClick = { confirmBatchDelete = true }))
-                },
-                onHeightChange = { batchBarHeight = it },
-            )
+                    BatchActionBar(
+                        visible = selectionMode,
+                        actions = buildList {
+                            if (canCreateSeries) {
+                                add(BatchAction(AppIcons.Notes, "合订", onClick = { showSeriesEditor = true }))
+                            }
+                            add(
+                                BatchAction(AppIcons.Folder, "分组", onClick = {
+                                    groupInput = ""
+                                    showGroupAssign = true
+                                }),
+                            )
+                            // 隐藏相关只在隐藏区露面 —— 平时这里出现「隐藏」等于把功能写在脸上
+                            if (showHidden) {
+                                add(BatchAction(AppIcons.Hide, "隐藏", onClick = { viewModel.setHiddenSelected(true) }))
+                                add(BatchAction(AppIcons.Show, "取消隐藏", onClick = { viewModel.setHiddenSelected(false) }))
+                            }
+                            add(BatchAction(AppIcons.Delete, "移出书架", onClick = { confirmBatchDelete = true }))
+                        },
+                    )
+                }
             }
         },
     ) { padding ->
@@ -709,12 +730,8 @@ fun BookshelfScreen(
             // 垫在列表开头，导航栏的高度垫在末尾 —— 书封既能滚到顶栏下面透出来，也能滚到手势条下面，
             // 而第一排、最后一排仍能完整露出来（见 AppScaffold / horizontalOnly）
             val topInset = padding.calculateTopPadding()
-            // 底部还压着悬浮胶囊（多选的操作条 / 隐藏区胶囊）：最后一排要能滚到它上面
-            val bottomInset = padding.calculateBottomPadding() + when {
-                selectionMode -> batchBarHeight
-                showHidden -> hiddenBarHeight
-                else -> 0.dp
-            }
+            // 最后一排要能滚到书架底部的所有悬浮条上方。
+            val bottomInset = padding.calculateBottomPadding() + floatingToolbarHeight
             // Miuix 的下拉刷新（HyperOS 那种把内容往下拽、顶上冒出圆圈与一行状态字）。
             // 状态字默认是英文，这里换成中文 —— 书架下拉干的是「追更」，字也照这个说
             PullToRefresh(
@@ -1110,7 +1127,7 @@ private fun BookShelfListRow(
         null
     }
     val headline: @Composable () -> Unit = {
-        Text(book.title, style = ContentListDefaults.titleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(book.displayTitle, style = ContentListDefaults.titleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 
     val colors = ContentListDefaults.plainColors()
@@ -1157,7 +1174,7 @@ private fun BookShelfListLeading(
             .height(Dimens.coverThumbHeight),
     ) {
         BookCover(
-            title = book.title,
+            title = book.displayTitle,
             coverModel = book.displayCoverPath,
             // 多选时勾没勾只看行尾的勾选框（HyperOS 编辑模式），书封不再另描一圈强调色
             modifier = Modifier
@@ -1248,7 +1265,7 @@ private fun BookCard(
                 .aspectRatio(3f / 4f),
         ) {
             BookCover(
-                title = book.title,
+                title = book.displayTitle,
                 coverModel = book.displayCoverPath,
                 modifier = Modifier
                     .fillMaxSize()
@@ -1310,7 +1327,7 @@ private fun BookCard(
             }
         }
         Text(
-            book.title,
+            book.displayTitle,
             style = MiuixTheme.textStyles.footnote1,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1353,12 +1370,11 @@ private fun HiddenCapsule(
     biometricAvailable: Boolean,
     onToggleAuth: (Boolean) -> Unit,
     onCollapse: () -> Unit,
-    onHeightChange: (Dp) -> Unit,
 ) {
     val scheme = MiuixTheme.colorScheme
     // 开关显示的是偏好本身；能不能拨：能验证就能开关，不能验证则只许关
     val toggleEnabled = biometricAvailable || requireAuth
-    FloatingGlassBar(visible = visible, onHeightChange = onHeightChange) { floor ->
+    FloatingGlassBar(visible = visible) { floor ->
         // 「拨不了」时那行字用说明色：玻璃上按最坏的底推一档（见 FloatingGlassBar 的 floor）
         val summary = remember(scheme.onSurfaceVariantSummary, floor) {
             AppThemes.readableOn(scheme.onSurfaceVariantSummary, floor)

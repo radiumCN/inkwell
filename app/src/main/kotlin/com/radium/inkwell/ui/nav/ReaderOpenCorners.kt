@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.nav
 
+import android.os.Build
 import android.view.RoundedCorner
 import android.view.View
 import androidx.compose.animation.EnterExitState
@@ -72,7 +73,7 @@ internal fun ReaderOpenCorners(content: @Composable () -> Unit) {
 }
 
 /**
- * 屏幕圆角的半径；没有圆角（或系统不报）是 0。
+ * 屏幕圆角的半径；Android 11 或系统不报圆角时是 0。
  *
  * 跟着窗口尺寸重取：折叠屏内外屏的圆角不一样大。和 ReaderScreen 取挖孔一样同步问 window 要
  * （`rootWindowInsets`）—— 从书架点进来时 insets 早就派发过，进书第一帧就有。
@@ -92,6 +93,7 @@ private fun rememberScreenCornerRadius(): Dp {
  * 阅读页始终全屏，绝大多数时候四个一样大。
  */
 private fun screenCornerRadiusPx(view: View): Int {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return 0
     val insets = view.rootWindowInsets ?: return 0
     return SCREEN_CORNERS.maxOf { insets.getRoundedCorner(it)?.radius ?: 0 }
 }

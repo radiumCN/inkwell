@@ -65,7 +65,7 @@ private class MobiBookHandle(
         val doc = Jsoup.parse(html)
         // 插图照收（阅读页显示不显示是阅读设置的事，见 HtmlToElements）
         val converter = HtmlToElements(keepImages = true, keepBlocks = false, resolveImage = ::resolveImage)
-        return ChapterContent(converter.convert(doc.body()))
+        return converter.convertBook(doc.body())
     }
 
     /** img 的 recindex（MOBI7）或 kindle:embed 地址（KF8）→ `rec:<PDB 记录号>`，[loadResource] 认这个 */

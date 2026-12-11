@@ -33,17 +33,36 @@ data class ChapterRef(
 )
 
 sealed interface ContentElement {
-    data class Paragraph(val text: String, val inlineImages: List<InlineImage> = emptyList()) : ContentElement
+    data class Paragraph(
+        val text: String,
+        val inlineImages: List<InlineImage> = emptyList(),
+        /** 只在旧版字符流中记录新版隐藏的代码行号，范围按段内 UTF-16 偏移计。 */
+        val legacyLineNumbers: List<IntRange> = emptyList(),
+        /** 旧版不读取 HTML 表题，续读映射应将这段文字作为插入。 */
+        val isTableCaption: Boolean = false,
+    ) : ContentElement
     data class Heading(val level: Int, val text: String) : ContentElement
     /** resourceId 对本地书是解析器内部标识，对网络书是图片绝对 URL */
-    data class Image(val resourceId: String, val alt: String? = null) : ContentElement
+    data class Image(
+        val resourceId: String,
+        val alt: String? = null,
+        /** 以一张图承载整页内容，例如用 CSS 背景图排成的 EPUB 简介页。 */
+        val isPageArtwork: Boolean = false,
+    ) : ContentElement
     data object Divider : ContentElement
-
-    // 下面三种只有订阅文章有（HtmlToElements 的 keepBlocks）。书（EPUB、书源正文）不产出它们，
-    // 阅读器分页、章节缓存这些只认段落的地方经 [asParagraph] 退成一段字兜底，不至于整块丢掉。
 
     /** 代码块：原样的换行与缩进。[language] 是网页上标的语言（bash、kotlin），没标为 null */
     data class Code(val text: String, val language: String? = null) : ContentElement
+
+    /** 本地书的表格单元格，按行优先排列。每行从第 0 列开始。 */
+    data class TableCell(
+        val text: String,
+        val column: Int,
+        val columnCount: Int,
+        val columnSpan: Int = 1,
+        val isHeader: Boolean = false,
+        val startsTable: Boolean = false,
+    ) : ContentElement
 
     /** 列表的一项。[marker] 是「•」或「3.」；[depth] 是嵌套层数，0 起 */
     data class ListItem(val text: String, val marker: String, val depth: Int = 0) : ContentElement
@@ -71,6 +90,7 @@ val ContentElement.charLength: Int
         is ContentElement.Image -> 0
         ContentElement.Divider -> 1
         is ContentElement.Code -> text.length
+        is ContentElement.TableCell -> text.length
         is ContentElement.ListItem -> text.length
         is ContentElement.Quote -> text.length
     }
@@ -81,17 +101,16 @@ val ContentElement.textOrNull: String?
         is ContentElement.Paragraph -> text
         is ContentElement.Heading -> text
         is ContentElement.Code -> text
+        is ContentElement.TableCell -> text
         is ContentElement.ListItem -> text
         is ContentElement.Quote -> text
         is ContentElement.Image, ContentElement.Divider -> null
     }
 
 /**
- * 只认「段落、小标题、图、分隔线」的地方用：订阅文章才有的三种块退成一个普通段落（列表项带上圆点），其余原样。
- * 段落里不该有换行（阅读器按段排、章节缓存一行一段），一并换成空格。
+ * 阅读器尚未给列表与引用单独排版，转成正文（列表项带上圆点）。代码与表格单元格保留原有字符偏移。
  */
 fun ContentElement.asParagraph(): ContentElement = when (this) {
-    is ContentElement.Code -> ContentElement.Paragraph(text.replace(LINE_BREAKS, " ").trim())
     is ContentElement.ListItem -> ContentElement.Paragraph("$marker $text")
     is ContentElement.Quote -> ContentElement.Paragraph(text.replace(LINE_BREAKS, " ").trim())
     else -> this
@@ -103,6 +122,8 @@ data class ChapterContent(
     val elements: List<ContentElement>,
     /** EPUB 原书锚点对应的正文元素下标。 */
     val anchors: Map<String, Int> = emptyMap(),
+    /** 新排版改变了正文结构时，保留旧版解析结果，用于读写已保存的章内偏移。 */
+    val legacyElements: List<ContentElement>? = null,
 )
 
 /** 已打开的书；章节内容惰性加载 */

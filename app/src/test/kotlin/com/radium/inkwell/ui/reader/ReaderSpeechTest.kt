@@ -49,6 +49,7 @@ class ReaderSpeechTest {
         assertEquals(800L, chapter.estimatedTimeMs(1, 1, 1f))
         assertEquals(1_600L, chapter.estimatedDurationMs(1f))
         assertEquals(800L, chapter.estimatedDurationMs(2f))
+        assertEquals(266L, chapter.estimatedDurationMs(6f))
         assertEquals(1_600L, chapter.estimatedTimeMs(1, 999, 1f))
     }
 

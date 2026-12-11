@@ -5,7 +5,6 @@ import com.radium.inkwell.ui.components.SwitchRow
 import com.radium.inkwell.ui.polls.ReaderPollViewModel
 import com.radium.inkwell.ui.polls.ReaderPollHost
 import org.koin.compose.viewmodel.koinViewModel
-import com.radium.inkwell.ui.polls.recordPollExposure
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.SectionHeader
 import android.os.SystemClock
@@ -233,9 +232,7 @@ fun AboutSettingsScreen(
                     SwitchRow("接收读者投票邀请", checked = invite.enabled, onCheckedChange = polls::enable,
                         position = if (current == null) SettingGroupPosition.Alone else SettingGroupPosition.First)
                     if (current != null) {
-                        Box(Modifier.recordPollExposure(polls, current.id)) {
-                            SettingRow("参与本期读者投票", onClick = { polls.open(current.id) }, position = SettingGroupPosition.Last)
-                        }
+                        SettingRow("参与本期读者投票", onClick = { polls.open(current.id) }, position = SettingGroupPosition.Last)
                     }
                 }
                 SectionHeader("应用信息")

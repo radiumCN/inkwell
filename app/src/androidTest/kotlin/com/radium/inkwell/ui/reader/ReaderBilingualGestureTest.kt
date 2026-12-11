@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.reader
 
+import android.content.Intent
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -10,7 +11,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.radium.inkwell.MainActivity
@@ -39,8 +39,24 @@ class ReaderBilingualGestureTest {
         val dismissed = AtomicReference(CountDownLatch(1))
         val flips = AtomicInteger()
         var menuVisible by mutableStateOf(true)
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            scenario.onActivity { activity ->
+        val context = instrumentation.targetContext
+        val launcher = checkNotNull(context.packageManager.getLaunchIntentForPackage(context.packageName)?.component)
+        val monitor = instrumentation.addMonitor(MainActivity::class.java.name, null, false)
+        val activity = try {
+            // 由测试驱动发起桌面启动。HyperOS 会拦截刚启动的后台测试进程自己拉起 Activity。
+            val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            val command = "am start -a ${Intent.ACTION_MAIN} -c ${Intent.CATEGORY_LAUNCHER} " +
+                "-f $flags -n ${launcher.flattenToShortString()}"
+            instrumentation.uiAutomation.executeShellCommand(command).use {
+                checkNotNull(monitor.waitForActivityWithTimeout(10_000) as? MainActivity) {
+                    "The launcher ${launcher.flattenToShortString()} did not create MainActivity within 10 seconds."
+                }
+            }
+        } finally {
+            instrumentation.removeMonitor(monitor)
+        }
+        try {
+            instrumentation.runOnMainSync {
                 val page = RenderablePage(PageSpec(0, 0, emptyList(), 0, 0), emptyMap())
                 val body = BilingualPart.TextBlock("Short text", false, emptyList())
                 val spec = LayoutSpec(480, 720, 0f, 0f, 0f, 0f, 0f, 0f, 24f, 36f, 0f)
@@ -62,7 +78,7 @@ class ReaderBilingualGestureTest {
                 }
             }
             assertTrue("Reader is visible", ready.get().await(15, TimeUnit.SECONDS))
-            fun touch(drag: Boolean) = scenario.onActivity { activity ->
+            fun touch(drag: Boolean) = instrumentation.runOnMainSync {
                 val window = activity.window.decorView
                 val x = window.width / 2f
                 val y = window.height / 2f
@@ -81,12 +97,15 @@ class ReaderBilingualGestureTest {
             assertTrue("A tap dismisses the menu", dismissed.get().await(5, TimeUnit.SECONDS))
             dismissed.set(CountDownLatch(1))
             ready.set(CountDownLatch(1))
-            scenario.onActivity { menuVisible = true }
+            instrumentation.runOnMainSync { menuVisible = true }
             assertTrue("Menu is open again", ready.get().await(5, TimeUnit.SECONDS))
             touch(drag = true)
             assertTrue("A drag dismisses the menu", dismissed.get().await(5, TimeUnit.SECONDS))
             instrumentation.waitForIdleSync()
             assertEquals("The dismissing gesture does not turn the page", 0, flips.get())
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            instrumentation.waitForIdleSync()
         }
     }
 }

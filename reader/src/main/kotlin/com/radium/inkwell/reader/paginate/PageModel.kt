@@ -17,7 +17,7 @@ data class LayoutSpec(
     val paragraphSpacingPx: Float,
     val titleFontScale: Float = 1.4f,
     val titleTopSpacingPx: Float = 0f,
-    val firstLineIndentEm: Float = 2f,
+    val firstLineIndentEm: Float = ReaderSettings.DEFAULT_FIRST_LINE_INDENT_EM,
     val fontId: String = "system",
     val justify: Boolean = true,
     val letterSpacingEm: Float = 0f,
@@ -68,8 +68,10 @@ sealed interface PageItem {
         val yTopInPage: Float,
         val height: Float,
         val isTitle: Boolean,
+        val tableCell: TableCellBox? = null,
     ) : PageItem {
         val lineRange: IntRange get() = startLine..endLine
+        val textLeft: Float get() = tableCell?.let { it.left + it.padding } ?: 0f
     }
 
     /**
@@ -89,6 +91,14 @@ sealed interface PageItem {
         val bitmapKey: Int = elementIndex,
     ) : PageItem
 }
+
+data class TableCellBox(
+    val left: Float,
+    val width: Float,
+    val height: Float,
+    val padding: Float,
+    val isHeader: Boolean,
+)
 
 data class PaginatedChapter(
     val chapterIndex: Int,

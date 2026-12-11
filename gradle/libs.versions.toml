@@ -1,21 +1,21 @@
 [versions]
 # 应用版本唯一来源：versionCode 由它推导，Release tag 必须与之一致（vX.Y.Z）
-inkwell = "0.6.5"
+inkwell = "0.6.6-beta.9"
 agp = "9.5.3"
 kotlin = "2.5.0"
 # KSP 自 2.3.0 起改用独立版本号（不再是「Kotlin版本-KSP版本」）。
 # 2.3.10 起已兼容 Kotlin 2.4 的默认 module name（`${group}:${name}` 里的冒号）。
 # 2.3.14 修复并发执行时库符号丢失的回归，跳过有该问题的 2.3.13。
-ksp = "2.3.14"
+ksp = "2.3.15"
 coroutines = "1.11.0"
 # 1.13.0 撤回 1.12.0 对序列化异常的包装行为，并改善 JsonElement.toString 性能。
 serialization = "1.13.0"
-# Miuix 0.9.5-rc03 基于 Compose 1.13 RC。Android 侧统一用 1.13 稳定版。
-composeBom = "2026.11.01"
+# Android 侧的 Compose UI 和 Foundation 统一使用 1.13 稳定线。
+composeBom = "2026.12.00"
 # UI 组件库：Miuix（HyperOS 设计语言，Compose Multiplatform）。只依赖 foundation，不依赖 material3 组件。
 # 0.x 实验线，作者明说 API 可能不打招呼就改 —— 升级前先读 release notes 的 breaking change，
 # 跟 BOM 一样按上游的 Compose 版本线走。
-miuix = "0.9.5-rc04"
+miuix = "0.9.5-rc05"
 activityCompose = "1.13.0"
 webkit = "1.18.0"
 # Navigation 3（与 Nav2 navigation-compose 不兼容，整图迁移）
@@ -50,8 +50,8 @@ rhino = "1.9.2"
 juniversalchardet = "2.5.2"
 jsonPath = "3.0.0"
 xpath = "2.5.5"
-biometric = "1.4.0-rc01"
-coil = "3.6.3"
+biometric = "1.4.0"
+coil = "3.7.0"
 # Baseline Profile：把热方法在**安装时**就 AOT 编译好。没有它，全新安装后 ART 先解释执行、
 # 边跑边 JIT —— 实测同一台机器反复进书，卡顿从 65ms 一路降到 16ms，那条下降曲线就是 JIT
 # 在热身。而真实用户每次都是"第一次"，永远吃不到热身后的那个数。

@@ -1,6 +1,7 @@
 package com.radium.inkwell.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -13,9 +14,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
@@ -205,7 +212,7 @@ fun CoverMosaicGlassCard(
  * 起点就在最顶上（顶栏底下），往下只会更厚，字所在的地方都不比它薄。
  */
 @Composable
-fun CoverHeaderBackground(title: String, coverModel: Any?, modifier: Modifier = Modifier) {
+fun CoverHeaderBackground(title: String, artwork: Painter?, modifier: Modifier = Modifier) {
     val page = MiuixTheme.colorScheme.surface
     val backdrop = rememberGlassBackdrop(page)
     if (backdrop == null) {
@@ -215,26 +222,40 @@ fun CoverHeaderBackground(title: String, coverModel: Any?, modifier: Modifier = 
     val dark = page.luminance() < 0.5f
     val veil = coverHeaderVeil(page, dark)
     Box(modifier) {
-        Box(Modifier.matchParentSize().layerBackdrop(backdrop)) {
-            BookCover(
-                title = title,
-                coverModel = coverModel,
-                modifier = Modifier.fillMaxSize(),
-                placeholderChars = 0,
-                contentDescription = null,
-            )
+        Box(Modifier.matchParentSize().headerBlurLayer()) {
+            Box(Modifier.matchParentSize().layerBackdrop(backdrop)) {
+                // 模糊底和前景共用一份封面缩略图。
+                if (artwork == null) {
+                    BookCover(title, null, Modifier.fillMaxSize(), placeholderChars = 0, contentDescription = null)
+                } else {
+                    Image(artwork, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                }
+            }
+            Box(Modifier.matchParentSize().progressiveTextureBlur(
+                backdrop = backdrop,
+                shape = RectangleShape,
+                blurRadius = HEADER_BLUR_RADIUS / HEADER_BLUR_SCALE,
+                gradient = ProgressiveBlur.Top,
+            ))
         }
-        Box(
-            Modifier
-                .matchParentSize()
-                .progressiveTextureBlur(
-                    backdrop = backdrop,
-                    shape = RectangleShape,
-                    blurRadius = HEADER_BLUR_RADIUS,
-                    gradient = ProgressiveBlur.Top,
-                )
-                .background(Brush.verticalGradient(listOf(veil, page))),
-        )
+        Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(veil, page))))
+    }
+}
+
+/** 头图是静态模糊底。在小图层上取样后放大，正文、前景封面和顶栏仍按屏幕分辨率绘制。 */
+private fun Modifier.headerBlurLayer() = layout { measurable, constraints ->
+    val width = constraints.maxWidth
+    val height = constraints.maxHeight
+    val sampleWidth = ((width + HEADER_BLUR_SCALE - 1) / HEADER_BLUR_SCALE).coerceAtLeast(1)
+    val sampleHeight = ((height + HEADER_BLUR_SCALE - 1) / HEADER_BLUR_SCALE).coerceAtLeast(1)
+    val layer = measurable.measure(Constraints.fixed(sampleWidth, sampleHeight))
+    layout(width, height) {
+        layer.placeWithLayer(0, 0) {
+            transformOrigin = TransformOrigin(0f, 0f)
+            scaleX = width.toFloat() / sampleWidth
+            scaleY = height.toFloat() / sampleHeight
+            compositingStrategy = CompositingStrategy.Offscreen
+        }
     }
 }
 
@@ -273,6 +294,7 @@ private const val CARD_BLUR_RADIUS = 100f
  * 只剩大块的明暗；往下渐清时是「封面慢慢显出来」。
  */
 private const val HEADER_BLUR_RADIUS = 20f
+private const val HEADER_BLUR_SCALE = 4
 
 // 薄底的厚度：CoverGlassTest 对所有预设和几组极端自定义配色算「最难的那套最少要多厚」，这里是往上取整后的值，
 // 改薄了测试会直接报出要多少。深色主题的字是浅色、底是深色，同样压在最坏的（纯白）封面上要更厚一层才压得住；

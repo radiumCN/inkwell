@@ -111,6 +111,9 @@ import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.components.CardLayer
 import com.radium.inkwell.ui.components.ChipRow
 import com.radium.inkwell.ui.components.LocalCardLayer
+import com.radium.inkwell.ui.components.recordGlassBackdrop
+import com.radium.inkwell.ui.components.rememberCrossWindowBlurEnabled
+import com.radium.inkwell.ui.components.rememberGlassBackdrop
 import com.radium.inkwell.ui.components.IconLabelButton
 import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.Dimens
@@ -154,6 +157,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.radium.inkwell.ui.components.sinkOnPress
 import com.radium.inkwell.data.prefs.BookTocRule
+import com.radium.inkwell.data.prefs.ReaderOrientation
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 
@@ -179,6 +183,7 @@ internal fun ReaderMenu(
     onPaperColorChange: (ReaderTheme) -> Unit,
     onSetTextSelection: (Boolean) -> Unit,
     onSetSimplifiedChinese: (Boolean) -> Unit,
+    orientation: ReaderOrientationSetting,
     typography: TypographyActions,
     onSearchSources: () -> Unit,
     onRefreshChapter: () -> Unit,
@@ -193,6 +198,7 @@ internal fun ReaderMenu(
     pageBackdrop: LayerBackdrop? = null,
 ) {
     var showToc by remember { mutableStateOf(false) }
+    var tocBackdropStarted by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf<SettingsSlider?>(null) }
     var showMore by remember { mutableStateOf(false) }
@@ -210,6 +216,7 @@ internal fun ReaderMenu(
     LaunchedEffect(visible) {
         if (!visible) {
             showToc = false
+            tocBackdropStarted = false
             showSettings = false
             dragging = null
             showMore = false
@@ -234,6 +241,9 @@ internal fun ReaderMenu(
     val barColor = readerOverlayColor()
     // 毛玻璃时栏自己不铺底（底由 readerGlass 画），否则实色把模糊整个盖住
     val barFill = if (pageBackdrop != null) Color.Transparent else barColor
+    val tocMenuBackdrop = if (visible && pageBackdrop != null && rememberCrossWindowBlurEnabled()) {
+        rememberGlassBackdrop()
+    } else null
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     // 菜单从前是硬出硬消（直接 if (visible) 组合/移除）。现在顶栏从上滑入、底栏从下滑入、
@@ -246,7 +256,8 @@ internal fun ReaderMenu(
     ) {
         val density = LocalDensity.current
         val slopPx = with(density) { FLIP_SLOP_DP.dp.toPx() }
-        Box(Modifier.fillMaxSize()) {
+        // 目录关闭后菜单还在，录制节点随菜单释放，同一轮再开目录时可直接复用。
+        Box(Modifier.fillMaxSize().recordGlassBackdrop(tocMenuBackdrop.takeIf { tocBackdropStarted })) {
             // 翻页模式的透明底层：点一下关菜单，横划收起并翻页。连续滚动由正文直接处理。
             // 顶栏和底部面板挂了 blockTouchesBelow，落在它们身上的触摸到此为止，不会漏到这一层。
             // 无涟漪：这是块半屏的空白。目录/设置/换源开着时不拦截，否则跟面板里的列表抢手势。
@@ -408,7 +419,10 @@ internal fun ReaderMenu(
                         MenuActions(
                             session = session,
                             readAloudEnabled = speechActive || (!pageUi.loading && pageUi.page != null),
-                            onShowToc = { showToc = true },
+                            onShowToc = {
+                                tocBackdropStarted = true
+                                showToc = true
+                            },
                             onSearchSources = onSearchSources,
                             onReadAloud = onReadAloud,
                             onShowSettings = { showSettings = true },
@@ -429,6 +443,8 @@ internal fun ReaderMenu(
             current = pageUi.chapterIndex,
             position = pageUi.tocPosition,
             showCacheState = session.isNetBook,
+            pageBackdrop = pageBackdrop.takeIf { tocMenuBackdrop != null },
+            menuBackdrop = tocMenuBackdrop,
             onDismiss = { showToc = false },
             // 目录跳章立即关菜单，不等面板退场，以免延迟翻到目标章。
             onSelect = { showToc = false; onGotoTocEntry(it); onDismiss() },
@@ -492,6 +508,7 @@ internal fun ReaderMenu(
                         textSelectionEnabled = currentSession.textSelectionEnabled,
                         onTextSelectionChange = onSetTextSelection,
                         onSimplifiedChineseChange = onSetSimplifiedChinese,
+                        orientation = orientation,
                         typography = typography,
                         autoFlipping = overlay.autoFlipping,
                         canToggleAutoFlip = canToggleAutoFlip,
@@ -674,7 +691,7 @@ private val PARA_SPACING_OPTIONS = listOf(
     "宽松" to 1.0f,
 )
 
-/** 首行缩进（字）。有的书正文自带全角空格缩进，再叠两字就成了四字 —— 给个「无」让人关掉 */
+/** 首行缩进（字），「无」使正文段首顶格。 */
 private val INDENT_OPTIONS = listOf(
     "无" to 0f,
     "1 字" to 1f,
@@ -732,6 +749,7 @@ private fun TypographyPanel(
     textSelectionEnabled: Boolean,
     onTextSelectionChange: (Boolean) -> Unit,
     onSimplifiedChineseChange: (Boolean) -> Unit,
+    orientation: ReaderOrientationSetting,
     typography: TypographyActions,
     autoFlipping: Boolean,
     canToggleAutoFlip: Boolean,
@@ -825,7 +843,7 @@ private fun TypographyPanel(
                         SettingsPage.Flip -> FlipTab(settings, onUpdate, autoFlipping, canToggleAutoFlip, onToggleAutoFlip)
                         SettingsPage.More -> MoreTab(
                             settings, isNetBook, onUpdate, typography.onAdjust,
-                            textSelectionEnabled, onTextSelectionChange, onSimplifiedChineseChange,
+                            textSelectionEnabled, onTextSelectionChange, onSimplifiedChineseChange, orientation,
                         )
                     }
                 }
@@ -919,16 +937,17 @@ internal fun ReaderCardSectionHeader(
  * 也不把分段按钮挤到文字截断。标签列定宽，同一张卡里各行的控件左边对齐。
  */
 @Composable
-private fun ReaderRow(
+internal fun ReaderRow(
     label: String,
     slots: Int,
     verticalPadding: Dp = Dimens.gapS,
+    horizontalPadding: Dp = Dimens.listHorizontal,
     content: @Composable () -> Unit,
 ) {
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = Dimens.listHorizontal, vertical = verticalPadding),
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
     ) {
         val fontScale = LocalDensity.current.fontScale
         val labelWidth = Dimens.settingLabelWidth * fontScale
@@ -1654,6 +1673,7 @@ private fun MoreTab(
     textSelectionEnabled: Boolean,
     onTextSelectionChange: (Boolean) -> Unit,
     onSimplifiedChineseChange: (Boolean) -> Unit,
+    orientation: ReaderOrientationSetting,
 ) {
     ReaderGroup("文字") {
         SwitchRow(
@@ -1676,12 +1696,22 @@ private fun MoreTab(
         )
     }
     ReaderGroup("显示") {
+        SpinnerSettingRow(
+            title = "屏幕方向",
+            subtitle = if (orientation.systemManaged) "当前窗口由系统管理方向" else null,
+            options = ReaderOrientation.entries.map { PickerOption(it.name, it.label, it.summary) },
+            selectedId = orientation.selected.name,
+            onSelect = { orientation.onSelect(ReaderOrientation.valueOf(it.id)) },
+            position = SettingGroupPosition.First,
+            enabled = !orientation.systemManaged,
+            enablePopupBackdrop = false,
+        )
         SwitchRow(
             compact = true,
             title = "阅读时显示系统状态栏",
             checked = settings.showStatusBar,
             onCheckedChange = { onUpdate(settings.copy(showStatusBar = it)) },
-            position = SettingGroupPosition.First,
+            position = SettingGroupPosition.Middle,
         )
         SwitchRow(
             compact = true,

@@ -377,6 +377,7 @@ class WebDavRepository(
                     addedAt = book.addedAt, updatedAt = book.updatedAt)).copy(
                     title = book.title, author = book.author, intro = book.intro, coverPath = book.coverUrl,
                     customCoverPath = existing?.customCoverPath.takeUnless { book.deleted },
+                    customTitle = existing?.customTitle.takeUnless { book.deleted },
                     sourceId = book.sourceId, bookUrl = book.bookUrl, tocUrl = tocUrl,
                     totalChapters = book.totalChapters, readChapterIndex = book.readChapterIndex,
                     readCharOffset = book.readCharOffset, readAt = book.readAt, addedAt = book.addedAt,
@@ -727,6 +728,7 @@ internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
         // 而远端对本地书永远给 null —— 拿 null 盖上去等于把封面弄丢。
         coverPath = existing.coverPath ?: remoteCover(b),
         customCoverPath = existing.customCoverPath.takeUnless { meta.deleted },
+        customTitle = existing.customTitle.takeUnless { meta.deleted },
         localFileHash = existing.localFileHash ?: b.localFileHash?.takeIf { existing.type != BookType.NET },
         totalChapters = when {
             sameSource -> maxOf(existing.totalChapters, b.totalChapters)

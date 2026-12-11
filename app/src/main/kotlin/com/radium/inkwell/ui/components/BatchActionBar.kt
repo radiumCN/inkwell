@@ -88,7 +88,7 @@ data class BatchAction(
 fun BatchActionBar(
     visible: Boolean,
     actions: List<BatchAction>,
-    onHeightChange: (Dp) -> Unit,
+    onHeightChange: ((Dp) -> Unit)? = null,
     more: List<AppMenuItem> = emptyList(),
 ) {
     val scheme = MiuixTheme.colorScheme
@@ -125,7 +125,7 @@ fun BatchActionBar(
 /**
  * 屏幕底部悬浮的玻璃胶囊（Miuix [FloatingToolbar]）：多选态的 [BatchActionBar]、书架隐藏区展开后的状态胶囊都是它。
  * 放进 [AppScaffold] 的 `floatingToolbar`，出现 / 收起时从底部滑入滑出（[bottomBarEnter] / [bottomBarExit]）。
- * 几样同时放进那个槽时（书架：隐藏区胶囊 + 多选操作条），各自给 [visible]，同一时刻只亮一个。
+ * 使用同一位置的浮条按状态互斥。书架的朗读条和隐藏区胶囊可以垂直叠放。
  *
  * **玻璃**（在 AppScaffold 里才有可取样的页面图层）：对列表取样、糊开 [TOOLBAR_BLUR_RADIUS]，Small Container 那档边缘高光，
  * 上面只垫一层卡片色薄底（同封面玻璃卡：底下是一本黑封面时字照样读得清，厚度见 CoverGlassTest）—— 照 Miuix 示例 App 的悬浮导航栏。
@@ -135,19 +135,18 @@ fun BatchActionBar(
  * 深色下卡片色和列表的卡同一个色，只靠阴影 —— 黑底上看不见 —— 分不出条在哪）。
  *
  * **Miuix Scaffold 不把它算进给内容的 padding**：[onHeightChange] 报出它占掉的高度（连同 Scaffold 把它往上抬的那一截），
- * 调用方在它露着时把这段高度垫到列表末尾 —— 不垫的话最后一两行压在胶囊下面，点不到也看不见。
+ * 单条显示时把这段高度垫到列表末尾。叠放时用 [onFloatingToolbarHeightChanged] 测量整组。
  * 提示条（Snackbar）不用管：Miuix Scaffold 自己把它摆在悬浮工具条上面。
  *
  * @param content 胶囊里的内容。参数是玻璃最坏时的底色（[toolbarGlassFloor]；实色时就是卡片色）：
- *   说明色、红字这些不是 onSurface 的字拿它推对比度（`AppThemes.readableOn`），见 CLAUDE.md「玻璃上的字按最坏的底算」
+ *   说明和强调文字按这个底色用 `AppThemes.readableOn` 计算，见 CLAUDE.md「浮层与卡片」。
  */
 @Composable
 fun FloatingGlassBar(
     visible: Boolean,
-    onHeightChange: (Dp) -> Unit,
+    onHeightChange: ((Dp) -> Unit)? = null,
     content: @Composable (floor: Color) -> Unit,
 ) {
-    val density = LocalDensity.current
     val backdrop = LocalBarBackdrop.current
     val scheme = MiuixTheme.colorScheme
     val dark = scheme.surface.luminance() < 0.5f
@@ -174,7 +173,7 @@ fun FloatingGlassBar(
             // 量的是连同外边距在内的整块：Scaffold 就按这一块的高度往导航栏上面摆。
             // 外边距挪到玻璃外面来（玻璃只铺胶囊本身），所以 Miuix 那份外边距给 0
             modifier = Modifier
-                .onSizeChanged { onHeightChange(with(density) { it.height.toDp() } + TOOLBAR_LIFT) }
+                .onFloatingToolbarHeightChanged(onHeightChange)
                 .padding(FloatingToolbarDefaults.OutSidePadding)
                 .then(glass)
                 // 只挡胶囊本身（在外边距之后）：按钮之间的空隙别点到下面那本书 / 那一行
@@ -188,6 +187,16 @@ fun FloatingGlassBar(
         ) {
             content(floor)
         }
+    }
+}
+
+/** 量取浮条槽占用的高度，非空时计入一次 Scaffold 的上抬。 */
+@Composable
+internal fun Modifier.onFloatingToolbarHeightChanged(onHeightChange: ((Dp) -> Unit)?): Modifier {
+    if (onHeightChange == null) return this
+    val density = LocalDensity.current
+    return onSizeChanged { size ->
+        onHeightChange(if (size.height == 0) 0.dp else with(density) { size.height.toDp() } + TOOLBAR_LIFT)
     }
 }
 

@@ -349,7 +349,7 @@ object AppThemes {
         )
     }
 
-    private fun contrast(a: Color, b: Color): Float {
+    internal fun contrast(a: Color, b: Color): Float {
         val l1 = maxOf(a.luminance(), b.luminance()) + 0.05f
         val l2 = minOf(a.luminance(), b.luminance()) + 0.05f
         return l1 / l2

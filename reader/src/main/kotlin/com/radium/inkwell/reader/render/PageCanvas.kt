@@ -92,6 +92,13 @@ fun DrawScope.drawPageItems(
     page.spec.items.forEach { item ->
         when (item) {
             is PageItem.TextSlice -> {
+                val cell = item.tableCell
+                if (cell != null) {
+                    val topLeft = Offset(contentLeft + cell.left, originY + item.yTopInPage - cell.padding)
+                    val size = Size(cell.width, cell.height)
+                    if (cell.isHeader) drawRect(text.copy(alpha = 0.08f), topLeft, size)
+                    drawRect(text.copy(alpha = 0.24f), topLeft, size, style = Stroke())
+                }
                 val measured = page.measured[item.elementIndex] ?: return@forEach
                 val handle = measured.renderHandle as? TextLayoutResult
                     ?: return@forEach
@@ -99,13 +106,13 @@ fun DrawScope.drawPageItems(
                 if (selection != null && selection.covers(item.elementIndex)) {
                     drawSelection(
                         handle, measured, item, selection,
-                        left = contentLeft, top = originY,
+                        left = contentLeft + item.textLeft, top = originY,
                         color = text.copy(alpha = 0.25f),
                     )
                 }
                 drawTextSlice(
                     handle, item,
-                    left = contentLeft, top = originY,
+                    left = contentLeft + item.textLeft, top = originY,
                     color = if (item.isTitle) title else text,
                 )
             }
@@ -236,6 +243,7 @@ private fun DrawScope.drawSelection(
     translate(left = left, top = top + slice.yTopInPage - sliceTopInParagraph) {
         clipRect(
             top = sliceTopInParagraph,
+            right = if (slice.tableCell != null) layoutResult.size.width.toFloat() else size.width,
             bottom = layoutResult.getLineBottom(slice.endLine),
         ) {
             drawPath(highlight, color)
@@ -255,13 +263,14 @@ private fun DrawScope.drawTextSlice(
     val fullParagraph = slice.startLine == 0 && slice.endLine >= lastLine
     translate(left = left, top = top + slice.yTopInPage - sliceTopInParagraph) {
         // 整段落都在本页：clip 是空操作，paint 也不必被裁掉几百行
-        if (fullParagraph) {
+        if (fullParagraph && slice.tableCell == null) {
             drawIntoCanvas { canvas ->
                 layoutResult.multiParagraph.paint(canvas, color = color)
             }
         } else {
             clipRect(
                 top = sliceTopInParagraph,
+                right = if (slice.tableCell != null) layoutResult.size.width.toFloat() else size.width,
                 bottom = layoutResult.getLineBottom(slice.endLine),
             ) {
                 drawIntoCanvas { canvas ->

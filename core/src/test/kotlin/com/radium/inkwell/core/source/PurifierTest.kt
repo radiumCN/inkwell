@@ -2,6 +2,9 @@ package com.radium.inkwell.core.source
 
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.ChapterContent
+import com.radium.inkwell.core.model.textOrNull
+import com.radium.inkwell.core.parser.html.HtmlToElements
+import org.jsoup.Jsoup
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -24,6 +27,103 @@ import kotlin.test.assertTrue
  * 输入每加 4 个字符耗时约 ×8（n=22→282ms，n=26→2278ms）。
  */
 class PurifierTest {
+
+    @Test
+    fun multilineRulesCrossFromBodyIntoTableAndKeepAnchors() {
+        val book = parseBook("""<p>正文 START</p><table><tr><th id="end">END 保留</th></tr></table>""")
+        val cleaned = Purifier.strict(listOf(PurifyRule("(?s)START.*?END", ""))).apply(book)
+
+        assertEquals(listOf("正文", "保留"), cleaned.elements.map { it.textOrNull })
+        assertEquals(book.anchors, cleaned.anchors)
+        assertTrue(cleaned.elements[1] is ContentElement.TableCell)
+
+        val chained = Purifier.strict(listOf(
+            PurifyRule("(?s)START.*?END", "中继"),
+            PurifyRule("(?s)中继 保留", "续"),
+        )).apply(book)
+        assertEquals(listOf("正文 续", ""), chained.elements.map { it.textOrNull })
+        assertEquals(book.anchors, chained.anchors)
+    }
+
+    @Test
+    fun multilineRulesCrossFromBodyIntoCodeWithoutLosingCodeFormatting() {
+        val book = parseBook("""<p id="body">正文 START</p><pre id="code"><code class="language-kotlin">END 保留
+
+    next</code></pre><p id="after">后文</p>""")
+        val originalCode = book.elements.filterIsInstance<ContentElement.Code>().single()
+        val cleaned = Purifier.strict(listOf(PurifyRule("(?s)START.*?END", ""))).apply(book)
+
+        assertEquals(listOf(ContentElement.Paragraph("正文"), originalCode.copy(text = " 保留\n\n    next"),
+            ContentElement.Paragraph("后文")), cleaned.elements)
+        assertEquals(book.anchors, cleaned.anchors)
+    }
+
+    @Test
+    fun ordinaryParagraphsBesideTablesKeepTheContinuousBlockMatchScope() {
+        val book = parseBook("""<p>正文开头</p><p id="body">广告</p>
+            <table><tr><th>标签</th><td id="cell"><p>广告</p><p>保留</p></td></tr></table><p>后文</p>""")
+        val rules = listOf(PurifyRule("(?s)不存在", ""), PurifyRule("^广告$", ""), PurifyRule("标签", "标签+"))
+        val cleaned = Purifier.strict(rules).apply(book)
+
+        assertEquals(listOf("正文开头", "广告", "标签+", "保留", "后文"), cleaned.elements.map { it.textOrNull })
+        assertEquals(book.anchors, cleaned.anchors)
+    }
+
+    @Test
+    fun paddingCellsDoNotAddSeparatorsToMultilineRules() {
+        val book = parseBook("""<table><tr><th id="start">START</th></tr>
+            <tr><td id="end">END</td><td>保留</td></tr></table>""")
+        val cleaned = Purifier.strict(listOf(PurifyRule("START\\nEND", ""))).apply(book)
+
+        assertEquals(listOf("", "", "", "保留"), cleaned.elements.map { it.textOrNull })
+        assertEquals(book.anchors, cleaned.anchors)
+        assertEquals(4, cleaned.elements.filterIsInstance<ContentElement.TableCell>().size)
+    }
+
+    @Test
+    fun singleLineRuleMatchesIndividualParagraphsWithinCell() {
+        val book = parseBook("""<table><tr><th>标签</th><td id="cell"><p>AD</p><p>保留</p></td></tr></table>""")
+        val cleaned = Purifier.strict(listOf(PurifyRule("^AD$", ""))).apply(book)
+
+        assertEquals(listOf("标签", "保留"), cleaned.elements.map { it.textOrNull })
+        assertEquals(book.anchors, cleaned.anchors)
+        assertTrue(cleaned.elements[1] is ContentElement.TableCell)
+    }
+
+    private fun parseBook(html: String): ChapterContent =
+        HtmlToElements().convertBook(Jsoup.parse(html).body(), trackAnchors = true)
+
+    @Test
+    fun multilineRulesRemoveTextAcrossTableCellsWithoutChangingTheirPositions() {
+        val first = ContentElement.TableCell("正文前 附注开始", 0, 2, startsTable = true)
+        val second = ContentElement.TableCell("附注结束 正文后", 1, 2)
+        val after = ContentElement.Paragraph("表后")
+        val anchors = mapOf("first" to 0, "second" to 1, "after" to 2, "end" to 3)
+        val input = ChapterContent(
+            listOf(first, second, after),
+            anchors,
+            listOf(ContentElement.Paragraph(first.text), ContentElement.Paragraph(second.text), after),
+        )
+        val output = Purifier.strict(listOf(PurifyRule("(?s)附注开始.*?附注结束", ""))).apply(input)
+
+        assertEquals(listOf(first.copy(text = "正文前"), second.copy(text = "正文后"), after), output.elements)
+        assertEquals(listOf("正文前  正文后", after.text), output.legacyElements?.map { it.textOrNull })
+        assertEquals(anchors, output.anchors)
+    }
+
+    @Test
+    fun multilineTableReplacementKeepsItsStartCellAndSubsequentCellRules() {
+        val first = ContentElement.TableCell("保留 删除起点", 0, 2, startsTable = true)
+        val second = ContentElement.TableCell("删除终点", 1, 2)
+        val third = ContentElement.TableCell("单格", 0, 2)
+        val padding = ContentElement.TableCell("", 1, 2)
+        val rules = listOf(PurifyRule("(?s)删除起点.*?删除终点", "替换"), PurifyRule("^单格$", "已净化"))
+
+        assertEquals(
+            listOf(first.copy(text = "保留 替换"), second.copy(text = ""), third.copy(text = "已净化"), padding),
+            Purifier.strict(rules).apply(listOf(first, second, third, padding)),
+        )
+    }
 
     @Test
     fun multilineRulesRemapAnchorsAcrossRemovedAndInsertedParagraphs() {

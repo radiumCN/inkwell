@@ -27,6 +27,7 @@ object EpubFixture {
         firstChapterExtra: String = "",
         emptyNav: Boolean = false,
         stylesheet: String? = null,
+        firstChapterBody: String? = null,
     ) {
         ZipOutputStream(file.outputStream()).use { zip ->
             fun put(name: String, content: String) {
@@ -99,17 +100,19 @@ object EpubFixture {
                 } else {
                     ""
                 }
+                val defaultBody = """<body>
+                    <h2 id="c${i}">第${i}章 起承转合</h2>
+                    <p>　　这是第${i}章的第一段，讲述了一些故事。</p>
+                    $pictures
+                    ${if (i == 1) firstChapterExtra else ""}
+                    <p>　　这是第${i}章的<b>第二段</b>，有强调文本。</p>
+                    </body>"""
+                val body = if (i == 1) firstChapterBody ?: defaultBody else defaultBody
                 put(
                     "OEBPS/$chapterDir/ch$i.xhtml",
                     """<?xml version="1.0" encoding="utf-8"?>
                     <html xmlns="http://www.w3.org/1999/xhtml"><head><title>第${i}章</title>$stylesheetLink</head>
-                    <body>
-                      <h2 id="c${i}">第${i}章 起承转合</h2>
-                      <p>　　这是第${i}章的第一段，讲述了一些故事。</p>
-                      $pictures
-                      ${if (i == 1) firstChapterExtra else ""}
-                      <p>　　这是第${i}章的<b>第二段</b>，有强调文本。</p>
-                    </body></html>""",
+                    $body</html>""",
                 )
             }
 

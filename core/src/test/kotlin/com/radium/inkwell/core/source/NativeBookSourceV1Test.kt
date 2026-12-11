@@ -104,13 +104,36 @@ class NativeBookSourceV1Test {
         assertEquals(32, requests)
     }
 
-    private fun nativeEngine(body: (String) -> String): BookSourceEngine {
+    @Test fun globalSelectionMatchesSimplifiedTextOnBothSourceFormats() = runBlocking {
+        val origin = "https://library.example.test"
+        val native = BookSourceRule.fromJson(fixture("html").getValue("source").toString())
+        val legacy = BookSourceRule(bookSourceUrl = origin, ruleContent = ContentRuleSet(content = "main@html"))
+        val rule = PurifyRule("一双草鞋", "布鞋", isRegex = false, matchSimplified = true)
+        val engine = nativeEngine(
+            userRules = listOf(rule),
+            projectSimplified = { text -> Purifier.TextProjection(text.replace('雙', '双').replace('門', '门')) { it } },
+        ) { "<main><p>門前有一雙草鞋。</p></main>" }
+        for (source in listOf(legacy, native)) {
+            val elements = engine.getContent(source, "$origin/chapter/1").elements
+            assertEquals("門前有布鞋。", (elements.single() as ContentElement.Paragraph).text)
+        }
+    }
+
+    private fun nativeEngine(
+        userRules: List<PurifyRule> = emptyList(),
+        projectSimplified: ((String) -> Purifier.TextProjection)? = null,
+        body: (String) -> String,
+    ): BookSourceEngine {
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(body(request.url.toString()).toResponseBody()).build()
         }.build()
-        return BookSourceEngine(SourceHttpClient(http))
+        return BookSourceEngine(
+            SourceHttpClient(http),
+            globalPurify = { _, _ -> userRules },
+            projectSimplified = projectSimplified,
+        )
     }
 
     @Test fun portableLegadoImport() = assertPortable("portable-import")
