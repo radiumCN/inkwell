@@ -49,7 +49,6 @@ import com.radium.inkwell.ui.components.SettingGroup
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.rememberAppTopBarScroll
-import com.radium.inkwell.ui.components.rememberDeferredBarBlur
 import com.radium.inkwell.ui.components.settingsCardColor
 import com.radium.inkwell.ui.components.settingsPageColor
 import com.radium.inkwell.ui.components.topBarScroll
@@ -87,7 +86,7 @@ fun ThemeSettingsScreen(onBack: () -> Unit) {
         modifier = Modifier.topBarScroll(topBarScroll),
         topBar = { AppTopBar("主题外观", topBarScroll, onBack = onBack, containerColor = pageColor) },
         containerColor = pageColor,
-        blurBars = rememberDeferredBarBlur(),
+        deferBarBlur = true,
     ) { padding ->
         Column(
             Modifier

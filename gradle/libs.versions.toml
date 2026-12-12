@@ -1,6 +1,6 @@
 [versions]
 # 应用版本唯一来源：versionCode 由它推导，Release tag 必须与之一致（vX.Y.Z）
-inkwell = "0.6.6"
+inkwell = "0.6.7-beta.1"
 agp = "9.5.3"
 kotlin = "2.5.0"
 # KSP 自 2.3.0 起改用独立版本号（不再是「Kotlin版本-KSP版本」）。
@@ -15,7 +15,7 @@ composeBom = "2026.12.00"
 # UI 组件库：Miuix（HyperOS 设计语言，Compose Multiplatform）。只依赖 foundation，不依赖 material3 组件。
 # 0.x 实验线，作者明说 API 可能不打招呼就改 —— 升级前先读 release notes 的 breaking change，
 # 跟 BOM 一样按上游的 Compose 版本线走。
-miuix = "0.9.5-rc05"
+miuix = "0.9.5-rc06"
 activityCompose = "1.13.0"
 webkit = "1.18.0"
 # Navigation 3（与 Nav2 navigation-compose 不兼容，整图迁移）

@@ -32,7 +32,6 @@ import com.radium.inkwell.ui.components.AppSnackbarHost
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.MessageBus
 import com.radium.inkwell.ui.components.NO_BROWSER_MESSAGE
-import com.radium.inkwell.ui.components.rememberDeferredBarBlur
 import com.radium.inkwell.ui.components.rememberExternalLinkOpener
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.SettingGroup
@@ -163,7 +162,7 @@ fun AboutSettingsScreen(
     }
     AppScaffold(
         containerColor = pageColor,
-        blurBars = rememberDeferredBarBlur(),
+        deferBarBlur = true,
         topBar = {
             AppToolbar(
                 modifier = Modifier.onSizeChanged { barHeight = it.height },

@@ -57,6 +57,7 @@ class BookshelfViewModel(
     private val folderScanner: LocalFolderScanner,
     private val folderLibrary: com.radium.inkwell.data.repo.LocalFolderLibrary,
     private val rssRepo: com.radium.inkwell.data.repo.RssRepository,
+    private val shelfImporter: com.radium.inkwell.data.repo.LegadoShelfImporter,
 ) : ViewModel() {
 
     // ---------- 追更 ----------
@@ -489,17 +490,13 @@ class BookshelfViewModel(
         }
     }
 
-    fun assignGroupSelected(group: String) {
-        val ids = _selected.value
+    fun editGroups(bookId: String?, changes: Map<String, Boolean>) {
+        val ids = if (bookId == null) _selected.value else setOf(bookId)
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            val name = group.trim()
-            bookRepo.setGroupAll(ids, name)
-            clearSelection()
-            messages.emit(
-                if (name.isBlank()) "已移出分组 ${ids.size} 本"
-                else "已归入「$name」${ids.size} 本"
-            )
+            bookRepo.editGroups(ids, changes)
+            if (bookId == null) clearSelection()
+            messages.emit("已更新 ${ids.size} 本书的分组")
         }
     }
 
@@ -538,13 +535,6 @@ class BookshelfViewModel(
         viewModelScope.launch { bookRepo.deleteBook(id) }
     }
 
-    fun assignGroup(bookId: String, group: String) {
-        viewModelScope.launch {
-            bookRepo.setGroup(bookId, group.trim())
-            messages.emit(if (group.isBlank()) "已移出分组" else "已归入「${group.trim()}」")
-        }
-    }
-
     fun setHidden(bookId: String, hidden: Boolean) {
         viewModelScope.launch {
             bookRepo.setHidden(bookId, hidden)
@@ -559,6 +549,7 @@ class BookshelfViewModel(
 
     private val _importing = MutableStateFlow(false)
     val importing: StateFlow<Boolean> = _importing.asStateFlow()
+    internal val migration = ShelfMigration(viewModelScope, shelfImporter, _importing)
 
     fun importBooks(uris: List<Uri>) {
         UsageLog.event("bookshelf.import.request", "count" to uris.size)

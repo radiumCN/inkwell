@@ -7,14 +7,6 @@ import java.util.Base64
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-/** ListDetailSceneStrategy.sceneKey：书架、设置、订阅各用一组，避免宽屏下互相抢 pane。 */
-internal object NavPaneGroup {
-    const val BOOKSHELF = "bookshelf"
-    const val SETTINGS = "settings"
-    /** 订阅页 | 文章 | 文章的原网页：宽屏下左边文章列表、右边正文 */
-    const val RSS = "rss"
-}
-
 @Serializable
 data object BookshelfRoute : NavKey
 

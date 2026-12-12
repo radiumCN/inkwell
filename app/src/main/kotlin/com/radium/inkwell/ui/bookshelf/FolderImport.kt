@@ -52,7 +52,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 「导入本地书」的两条路：选文件（系统选文件页，可多选）、选文件夹（连同子文件夹找出所有的书，见 [FolderImportSheet]）。
+ * 选择文件、扫描目录或迁移「阅读」备份。
  *
  * 书架顶栏的「＋」、空书架的「导入本地书」、首次打开的欢迎页都弹这一份，和各自的按钮放进同一个 Box、从按钮上弹出来。
  */
@@ -62,6 +62,7 @@ internal fun ImportBooksMenu(
     onDismiss: () -> Unit,
     onPickFiles: () -> Unit,
     onPickFolder: () -> Unit,
+    onPickBackup: () -> Unit,
     onManageFolders: () -> Unit,
 ) {
     AppDropdownMenu(
@@ -85,6 +86,11 @@ internal fun ImportBooksMenu(
                 summary = "把文件夹里的书都找出来（含子文件夹）",
             ),
             AppMenuItem("自动扫描目录", onClick = { onDismiss(); onManageFolders() }, summary = "管理授权目录、暂停或立即扫描"),
+            AppMenuItem(
+                "从「阅读」迁移",
+                summary = "选择含书架、分组和进度的 ZIP 备份",
+                onClick = { onDismiss(); onPickBackup() },
+            ),
         ),
     )
 }

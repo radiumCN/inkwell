@@ -70,6 +70,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -77,9 +78,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.ChipRow
-import com.radium.inkwell.ui.components.CompactTextField
+import com.radium.inkwell.data.db.entity.ShelfGroups
 import com.radium.inkwell.ui.components.ContentListDefaults
 import com.radium.inkwell.ui.components.ContentListItem
 import com.radium.inkwell.ui.components.animationsEnabled
@@ -185,6 +185,8 @@ fun BookshelfScreen(
     viewModel: BookshelfViewModel,
     /** 返回栈里还有没有阅读页。从这里开的书，读完退回来、退出动画播完，书架才放开冻住的顺序 */
     readerOpen: Boolean = false,
+    /** 这次书架是侧滑返回时新建的预览页。 */
+    openedForPreview: Boolean = false,
 ) {
     val openedAt = remember { SystemClock.elapsedRealtime() }
     val snapshot by viewModel.content.collectAsStateWithLifecycle()
@@ -249,10 +251,12 @@ fun BookshelfScreen(
     // 多选态下按系统返回：先退出多选，而不是直接退出整个页面
     BackHandler(selectionMode) { viewModel.clearSelection() }
     var actionTarget by remember { mutableStateOf<BookEntity?>(null) }
-    var groupTarget by remember { mutableStateOf<BookEntity?>(null) }
     var deleteTarget by remember { mutableStateOf<BookEntity?>(null) }
-    var showGroupAssign by remember { mutableStateOf(false) }
-    var groupInput by remember { mutableStateOf("") }
+    // 切后台也接收隐藏区的收起。即使只编辑公开书，草稿也可能勾过私密组，
+    // 两种分组面板都要在收起的同一帧退出组合，连同草稿一起丢弃。
+    val showHidden by viewModel.showHidden.collectAsState()
+    var groupTarget by remember(showHidden) { mutableStateOf<BookEntity?>(null) }
+    var showGroupAssign by remember(showHidden) { mutableStateOf(false) }
     var confirmBatchDelete by remember { mutableStateOf(false) }
     val importing by viewModel.importing.collectAsStateWithLifecycle()
     val folderImport by viewModel.folderImport.collectAsStateWithLifecycle()
@@ -262,7 +266,6 @@ fun BookshelfScreen(
     val snackbar = remember { SnackbarHostState() }
     CollectMessages(viewModel.messages, snackbar)
     val rssEntryVisible by viewModel.rssEntryVisible.collectAsStateWithLifecycle()
-    val showHidden by viewModel.showHidden.collectAsStateWithLifecycle()
     val requireAuth by viewModel.hiddenRequireAuth.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val duplicateHint by viewModel.duplicateHint.collectAsStateWithLifecycle()
@@ -274,12 +277,6 @@ fun BookshelfScreen(
     val activity = LocalActivity.current as? androidx.fragment.app.FragmentActivity
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    // 不能进页记一次就完：用户可能切去系统设置删掉（或重新设上）锁屏再回来。
-    // 每回到前台重查一次，点开隐藏区时还会再现查一遍（见 revealHidden）
-    var biometricAvailable by remember { mutableStateOf(BiometricAuth.isAvailable(context)) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        biometricAvailable = BiometricAuth.isAvailable(context)
-    }
     val haptic = LocalHapticFeedback.current
     // 捏合手势的 pointerInput 不以本数为 key（换一档不该把正在捏的这一手拆掉），每次起手读最新的
     val currentColumns = rememberUpdatedState(columns)
@@ -343,9 +340,7 @@ fun BookshelfScreen(
             openHidden()
             return
         }
-        // 点下去这一刻现查，别信进页时记下的那份
-        biometricAvailable = BiometricAuth.isAvailable(context)
-        if (!biometricAvailable) {
+        if (!BiometricAuth.isAvailable(context)) {
             openHidden()
             viewModel.messages.emit("这台设备没有设置锁屏，已跳过验证。不需要这把锁的话，可以在下方关掉它")
             return
@@ -360,7 +355,7 @@ fun BookshelfScreen(
         }
     }
 
-    // 隐藏区收起时（✕、长按收摊、切后台自动收起），还开着的长按菜单 / 分组 / 删除弹窗若指着一本
+    // 隐藏区收起时（✕、长按收摊、切后台自动收起），还开着的长按菜单 / 删除弹窗若指着一本
     // 隐藏书，一并关掉 —— 否则切回来书架已经收好，菜单 / 弹窗上却还摊着那本隐藏书的书名。
     // 宽屏右栏的详情交给导航层（onHiddenCollapsed）。只认「开 → 收」这一下：进页时本来就是收着的，
     // 那时去动导航栈，正赶上侧滑返回的话会把栈多弹一层。
@@ -369,10 +364,6 @@ fun BookshelfScreen(
     LaunchedEffect(showHidden) {
         if (wasShowingHidden && !showHidden) {
             if (actionTarget?.hidden == true) actionTarget = null
-            if (groupTarget?.hidden == true) {
-                groupTarget = null
-                groupInput = ""
-            }
             if (deleteTarget?.hidden == true) deleteTarget = null
             // 整理面板开着时可能正摊着隐藏的书（「包含隐藏的书」）：同菜单、弹窗一起收
             showDedup = false
@@ -387,6 +378,15 @@ fun BookshelfScreen(
     val folderLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri -> uri?.let(viewModel::scanFolder) }
+
+    val migration = viewModel.migration
+    val migrationState by migration.state.collectAsStateWithLifecycle()
+    val backupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(migration::open)
+    }
+    val originalBooks = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri?.let(migration::folder)
+    }
 
     fun launchImport() {
         importLauncher.launch(
@@ -408,6 +408,7 @@ fun BookshelfScreen(
         onPickFiles = ::launchImport,
         onManageFolders = { showWatchedFolders = true },
         onPickFolder = { folderLauncher.launch(null) },
+        onPickBackup = { backupLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
     )
 
     // 指着隐藏书的菜单/弹窗，在隐藏区收起的那一帧就别画了（状态由上面的 LaunchedEffect 清，它晚一帧）
@@ -503,11 +504,8 @@ fun BookshelfScreen(
                 add(
                     AppMenuItem(
                         "设置分组",
-                        summary = book.groupName.ifBlank { "未分组" },
-                        onClick = {
-                            groupInput = book.groupName
-                            groupTarget = book
-                        },
+                        summary = ShelfGroups.names(book.groupName).joinToString("、").ifBlank { "未分组" },
+                        onClick = { groupTarget = book },
                     ),
                 )
                 // 「多选」不带说明：说明里若写「批量删除、分组或隐藏」，平时这一项就把藏书功能写在了脸上
@@ -536,11 +534,21 @@ fun BookshelfScreen(
     // 与设置页同一套画布：页面底 surface（见 settingsPageColor），进出设置不再闪色。
     // 顶栏与画布同色（在 AppScaffold 里是同色的毛玻璃），否则滚动时顶出一道色缝
     val pageColor = settingsPageColor()
+    // 顶部第一排自带顶栏留白，先让书架排好再建立取样层。滚过的列表和底部玻璃浮条
+    // 已经有内容透在下面，必须从首帧就取样。只看恢复时的位置，后续滚动不重启录制。
+    val deferBarBlur = remember {
+        openedForPreview && shelfReady && !showWelcome && !selectionMode && !showHidden &&
+            !showSpeechPlayer && !refreshing && when (layout) {
+                BookshelfLayout.GRID -> gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0
+                BookshelfLayout.LIST -> listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+            }
+    }
     AppScaffold(
         // 这两条顶栏刻意留窄栏（AppToolbar），不换 AppTopBar 的折叠大标题：一是进出多选会在两种
         // 栏之间切，高度不同就会跳；二是标题位是长按入口、副标题还要播追更进度，大标题那一行
         // 放不下这两样。下面还压着隐藏区与下拉刷新，再叠一层折叠手势也容易互相抢。
         containerColor = pageColor,
+        deferBarBlur = deferBarBlur,
         topBar = {
             if (selectionMode) {
                 SelectionToolbar(
@@ -671,7 +679,6 @@ fun BookshelfScreen(
                     HiddenCapsule(
                         visible = showHidden && showShelf && !selectionMode,
                         requireAuth = requireAuth,
-                        biometricAvailable = biometricAvailable,
                         onToggleAuth = { viewModel.setHiddenRequireAuth(it) },
                         // ✕ = 退出整个隐藏区（胶囊收起 + 书藏回去），与长按标题一键收摊等价
                         onCollapse = { viewModel.collapseHiddenAll() },
@@ -684,7 +691,6 @@ fun BookshelfScreen(
                             }
                             add(
                                 BatchAction(AppIcons.Folder, "分组", onClick = {
-                                    groupInput = ""
                                     showGroupAssign = true
                                 }),
                             )
@@ -745,8 +751,6 @@ fun BookshelfScreen(
                 contentPadding = PaddingValues(top = topInset),
                 refreshTexts = REFRESH_TEXTS,
             ) {
-                // 在 items 外面读一次：animationsEnabled() 内部会挂一个 ContentObserver，
-                // 写进 items 里就是每本书挂一个
                 val motionOn = animationsEnabled()
                 // 动效走主题令牌（全局唯一来源）：位移用 spatial、淡入淡出用 effects。
                 // 进出隐藏区时整批书凭空出现/消失，从前是硬闪 —— 看不出
@@ -954,6 +958,10 @@ fun BookshelfScreen(
         }
     }
 
+    migrationState?.let { state ->
+        ShelfMigrationSheet(state, migration, pickFolder = { originalBooks.launch(null) })
+    }
+
     if (showWatchedFolders) {
         WatchedFoldersSheet(watchedFolders, viewModel::setWatchedFolderEnabled, viewModel::removeWatchedFolder,
             onScan = { viewModel.scanWatchedFolders(manual = true) }, scanning = scanningFolders,
@@ -988,33 +996,17 @@ fun BookshelfScreen(
         )
     }
 
-    groupTarget?.takeIf { it.stillVisible() }?.let { book ->
-        fun dismissGroupTarget() {
-            groupTarget = null
-            groupInput = ""
+    val editing = groupTarget?.takeIf { it.stillVisible() }
+    if (editing != null || (showGroupAssign && selectionMode)) {
+        val targets = remember(editing, allBooks, selected, showHidden) {
+            if (editing != null) listOf(editing)
+            else allBooks.filter { it.id in selected && it.stillVisible() }
         }
-        AppAlertDialog(
-            onDismissRequest = { dismissGroupTarget() },
-            title = "设置分组",
-            confirmText = "确定",
-            onConfirm = {
-                viewModel.assignGroup(book.id, groupInput)
-                dismissGroupTarget()
-            },
-            content = {
-                CompactTextField(
-                    value = groupInput,
-                    onValueChange = { groupInput = it },
-                    placeholder = "分组名，留空则移出",
-                )
-                if (groups.isNotEmpty()) {
-                    ChipRow(
-                        options = groups,
-                        selectedIndex = groups.indexOf(groupInput),
-                        onSelect = { groupInput = groups[it] },
-                    )
-                }
-            },
+        ShelfGroupsSheet(
+            books = targets,
+            groups = groups,
+            onDismiss = { groupTarget = null; showGroupAssign = false },
+            onSave = { changes -> viewModel.editGroups(editing?.id, changes) },
         )
     }
 
@@ -1029,37 +1021,6 @@ fun BookshelfScreen(
         )
     }
 
-    if (showGroupAssign) {
-        fun dismissGroupAssign() {
-            showGroupAssign = false
-            groupInput = ""
-        }
-        AppAlertDialog(
-            onDismissRequest = { dismissGroupAssign() },
-            title = "设置分组",
-            confirmText = "确定",
-            onConfirm = {
-                val name = groupInput
-                dismissGroupAssign()
-                viewModel.assignGroupSelected(name)
-            },
-            content = {
-                CompactTextField(
-                    value = groupInput,
-                    onValueChange = { groupInput = it },
-                    placeholder = "分组名，留空则移出",
-                )
-                if (groups.isNotEmpty()) {
-                    // 已有分组一键选中，省得每次手打（还容易打错，打错就多出一个组）
-                    ChipRow(
-                        options = groups,
-                        selectedIndex = groups.indexOf(groupInput),
-                        onSelect = { groupInput = groups[it] },
-                    )
-                }
-            },
-        )
-    }
 
     if (confirmBatchDelete) {
         RemoveFromShelfDialog(
@@ -1367,14 +1328,19 @@ private fun BookCard(
 private fun HiddenCapsule(
     visible: Boolean,
     requireAuth: Boolean,
-    biometricAvailable: Boolean,
     onToggleAuth: (Boolean) -> Unit,
     onCollapse: () -> Unit,
 ) {
     val scheme = MiuixTheme.colorScheme
-    // 开关显示的是偏好本身；能不能拨：能验证就能开关，不能验证则只许关
-    val toggleEnabled = biometricAvailable || requireAuth
     FloatingGlassBar(visible = visible) { floor ->
+        // 只在胶囊显示时查询锁屏状态，避免侧滑露出普通书架时同步访问系统。
+        // 从系统设置回来时刷新。展开前的验证仍由 revealHidden 现查。
+        val context = LocalContext.current
+        var biometricAvailable by remember(context) { mutableStateOf(BiometricAuth.isAvailable(context)) }
+        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+            biometricAvailable = BiometricAuth.isAvailable(context)
+        }
+        val toggleEnabled = biometricAvailable || requireAuth
         // 「拨不了」时那行字用说明色：玻璃上按最坏的底推一档（见 FloatingGlassBar 的 floor）
         val summary = remember(scheme.onSurfaceVariantSummary, floor) {
             AppThemes.readableOn(scheme.onSurfaceVariantSummary, floor)

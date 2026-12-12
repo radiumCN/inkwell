@@ -36,7 +36,7 @@ import com.radium.inkwell.data.db.entity.SourceReadHealthEntity
         RssArticleEntity::class,
         SourceReadHealthEntity::class,
     ],
-    version = 28,
+    version = 29,
     exportSchema = true,
 )
 abstract class InkwellDb : RoomDatabase() {
@@ -51,6 +51,12 @@ abstract class InkwellDb : RoomDatabase() {
     abstract fun sourceReadHealthDao(): SourceReadHealthDao
 
     companion object {
+        val MIGRATION_28_29 = object : Migration(28, 29) {
+            override suspend fun migrate(connection: SQLiteConnection) {
+                connection.execSQL("ALTER TABLE book ADD COLUMN pendingChapterTitle TEXT")
+            }
+        }
+
         val MIGRATION_27_28 = object : Migration(27, 28) {
             override suspend fun migrate(connection: SQLiteConnection) {
                 connection.execSQL("ALTER TABLE book ADD COLUMN customTitle TEXT")
@@ -423,6 +429,7 @@ abstract class InkwellDb : RoomDatabase() {
             MIGRATION_25_26,
             MIGRATION_26_27,
             MIGRATION_27_28,
+            MIGRATION_28_29,
         )
     }
 }

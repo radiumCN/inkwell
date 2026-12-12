@@ -24,6 +24,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeToSequence
+import kotlinx.serialization.json.DecodeSequenceMode
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.lang.ref.SoftReference
 import java.util.concurrent.ConcurrentHashMap
@@ -141,6 +143,31 @@ class BookSourceRepository(
             }
             db?.withWriteTransaction { write() } ?: write()
         }
+
+    /** 迁移只取书架中真正用到的文本来源，不接受夹带的原生规则，也不替换已有来源。 */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    internal suspend fun previewShelfSources(text: String, missing: Set<String>): Map<String, BookSourceRule> {
+        if (missing.isEmpty()) return emptyMap()
+        val wanted = linkedMapOf<String, JsonObject>()
+        text.byteInputStream().use { input ->
+            json.decodeToSequence<kotlinx.serialization.json.JsonElement>(input, DecodeSequenceMode.ARRAY_WRAPPED)
+                .forEach { item ->
+                    val obj = item as? JsonObject ?: return@forEach
+                    val id = (obj["bookSourceUrl"] as? JsonPrimitive)?.content ?: return@forEach
+                    if (id in missing && "format" !in obj) wanted[id] = obj
+                }
+        }
+        val (rules, _, portable) = parseImport(JsonArray(wanted.values.toList()).toString())
+        val selected = selectImports(rules, portable).associateBy { it.id }
+        return rules.mapNotNull { rule ->
+            val candidate = selected[rule.id] ?: portable[rule.id]?.let { selected[it.id] }
+            candidate?.let { rule.id to it }
+        }.toMap()
+    }
+
+    /** 调用者在同一写事务内复查缺失来源、写规则并绑定书籍。 */
+    internal suspend fun addShelfSources(rules: List<BookSourceRule>): Int =
+        if (rules.isEmpty()) 0 else upsertRules(rules).added
 
     private suspend fun selectImports(
         rules: List<BookSourceRule>,

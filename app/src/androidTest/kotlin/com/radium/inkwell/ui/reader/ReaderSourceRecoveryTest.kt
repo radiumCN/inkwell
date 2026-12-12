@@ -1,0 +1,129 @@
+package com.radium.inkwell.ui.reader
+
+import androidx.compose.ui.text.font.createFontFamilyResolver
+import androidx.compose.ui.unit.Density
+import androidx.lifecycle.viewModelScope
+import androidx.room3.Room
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.radium.inkwell.core.source.BookSourceEngine
+import com.radium.inkwell.core.source.BookSourceRule
+import com.radium.inkwell.core.source.SourceHttpClient
+import com.radium.inkwell.data.db.InkwellDb
+import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.data.db.entity.BookType
+import com.radium.inkwell.data.prefs.AppPrefs
+import com.radium.inkwell.data.repo.AutoSourceSwitcher
+import com.radium.inkwell.data.repo.BookRepository
+import com.radium.inkwell.data.repo.BookSourceRepository
+import com.radium.inkwell.data.repo.ChapterContentCache
+import com.radium.inkwell.data.repo.NetBookRepository
+import com.radium.inkwell.data.repo.SourceReadHealth
+import com.radium.inkwell.reader.measure.ComposeTextMeasureFacade
+import com.radium.inkwell.reader.paginate.LayoutSpec
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.koin.core.context.GlobalContext
+
+@RunWith(AndroidJUnit4::class)
+class ReaderSourceRecoveryTest {
+    @Test fun missingSourceCanBeReplacedBeforeTheFirstChapterLoads() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val koin = GlobalContext.get()
+        val prefs = koin.get<AppPrefs>()
+        val book = BookEntity(
+            id = UUID.randomUUID().toString(), type = BookType.NET, title = "来信", author = "山川",
+            sourceId = "https://missing.invalid", bookUrl = "https://missing.invalid/book",
+            pendingChapterTitle = "归途", addedAt = 1L, updatedAt = 1L,
+        )
+        val root = File(context.cacheDir, book.id)
+        val db = Room.inMemoryDatabaseBuilder(context, InkwellDb::class.java).build()
+        val healthScope = CoroutineScope(Dispatchers.IO)
+        val health = SourceReadHealth(db.sourceReadHealthDao(), healthScope)
+        val cache = ChapterContentCache(root)
+        val books = BookRepository(
+            context, db, db.bookDao(), db.chapterDao(), db.bookSourceHitDao(), db.replaceRuleDao(), koin.get(), cache,
+        )
+        val sources = BookSourceRepository(db.bookSourceDao(), db.bookSourceHitDao(), db = db)
+        val engine = BookSourceEngine(SourceHttpClient(client))
+        val net = NetBookRepository(db, db.bookDao(), db.chapterDao(), engine, cache, health)
+        db.bookDao().upsert(book)
+        val vm = ReaderViewModel(
+            book.id, books, db.chapterDao(), db.bookSourceHitDao(), koin.get(), sources, net, engine, cache,
+            prefs, koin.get(), AutoSourceSwitcher(sources, engine), koin.get(), koin.get(), health,
+            koin.get(), koin.get(), koin.get(),
+        )
+        try {
+            withTimeout(15_000) {
+                // 初始库无来源。沿用设备的自动换源偏好，不改用户设置。
+                val failure = if (prefs.autoChangeSource.first()) "自动换源失败" else "来源不存在"
+                vm.page.first { it.error?.contains(failure) == true && !it.loading }
+                assertTrue(vm.session.first { it.originalBookTitle == book.title }.isNetBook)
+                assertTrue(!vm.overlay.value.autoChanging)
+                val rule = sources.addCreated(BookSourceRule.fromJson(sourceJson))
+                withContext(Dispatchers.Main) {
+                    vm.onLayoutReady(
+                        ComposeTextMeasureFacade(createFontFamilyResolver(context), Density(1f)),
+                        LayoutSpec(600, 900, 0f, 0f, 0f, 0f, 0f, 0f, 24f, 36f, 0f),
+                    )
+                    vm.searchOtherSources()
+                }
+                val panel = vm.overlay.first { it.sourceCandidates != null && !it.searchingSources }
+                val candidate = checkNotNull(panel.sourceCandidates).single()
+                assertEquals(rule.id, candidate.sourceId)
+                withContext(Dispatchers.Main) { vm.applyChangeSource(candidate) }
+                val page = vm.page.first { it.page != null && !it.loading }
+                assertNull(page.error)
+                assertEquals("归途", page.chapterTitle)
+                assertEquals(rule.id, db.bookDao().getById(book.id)?.sourceId)
+                assertEquals(rule.name, vm.session.value.currentSourceName)
+                assertNull(vm.overlay.value.sourceCandidates)
+                withContext(Dispatchers.Main) { vm.searchOtherSources() }
+                // 缺失的旧来源不能在换源后变成可点的候选。
+                assertTrue(vm.overlay.first { it.sourceCandidates != null }.sourceCandidates.orEmpty().isEmpty())
+            }
+        } finally {
+            vm.viewModelScope.cancel()
+            healthScope.cancel()
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
+    private val sourceJson = """{
+        "bookSourceUrl":"https://test.invalid","bookSourceName":"可用来源","searchUrl":"/search?q={{key}}",
+        "ruleSearch":{"bookList":"div.result","name":"a@text","author":"span@text","bookUrl":"a@href"},
+        "ruleBookInfo":{"name":"h1@text","tocUrl":"a.toc@href"},
+        "ruleToc":{"chapterList":"li a","chapterName":"text","chapterUrl":"href"},
+        "ruleContent":{"content":"div#content@html"}
+    }"""
+
+    private val client = OkHttpClient.Builder().addInterceptor { chain ->
+        val request = chain.request()
+        val html = when (request.url.encodedPath) {
+            "/search" -> "<div class='result'><a href='/book'>来信</a><span>山川</span></div>"
+            "/book" -> "<h1>来信</h1><a class='toc' href='/toc'>目录</a>"
+            "/toc" -> "<ul><li><a href='/chapter'>归途</a></li></ul>"
+            "/chapter" -> "<div id='content'><p>我把信放回口袋里。</p></div>"
+            else -> error("Unexpected test request")
+        }
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+            .body(html.toResponseBody()).build()
+    }.build()
+}

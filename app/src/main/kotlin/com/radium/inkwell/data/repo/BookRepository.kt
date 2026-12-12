@@ -20,6 +20,7 @@ import com.radium.inkwell.data.db.dao.BookSourceHitDao
 import com.radium.inkwell.data.db.dao.ChapterDao
 import com.radium.inkwell.data.db.dao.ReplaceRuleDao
 import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.data.db.entity.ShelfGroups
 import com.radium.inkwell.data.db.entity.hasSameReadingSource
 import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.db.entity.ChapterEntity
@@ -415,7 +416,7 @@ class BookRepository(
             // 目录归属只用于新书，与书行一起提交；补本地文件或恢复已有书时保留用户原分组。
             val entity = BookEntity(
                 id = bookId,
-                groupName = initialGroup.orEmpty(),
+                groupName = ShelfGroups.encode(listOfNotNull(initialGroup)),
                 type = type,
                 title = title,
                 author = author,
@@ -528,7 +529,7 @@ class BookRepository(
      * 整理重复的书：每组留 [DuplicateMerge.keepId]、删其余（书架「整理重复的书」面板）。返回删了几本。
      *
      * 删的走 [deleteBooks] 同一套（文件在事务外删、库里的几步成组提交、打墓碑同步出去），另外两件事和删除同一个事务：
-     * - **分组**：留下的那份自己没分组、被删的那份有，就接过来 —— 用户给其中一份分过组，整理完那本书不该掉回「未分组」；
+     * - **分组**：保留各份书所属分组的并集；
      * - **隐藏**：组里有隐藏的书，留下的那份也隐藏。宁可多藏一本：最常见的重复正是「藏着一本、上锁时又加了一本」，
      *   留下看得见的那份而不藏，整理完藏着的书就摆回了书架上。
      *
@@ -549,12 +550,12 @@ class BookRepository(
         db.withWriteTransaction {
             for ((keepId, remove) in live) {
                 val keep = bookDao.getById(keepId)?.takeIf { !it.deleted && it.inShelf } ?: continue
-                if (keep.groupName.isBlank()) {
-                    remove.firstOrNull { it.groupName.isNotBlank() }?.let { bookDao.setGroup(keep.id, it.groupName, now) }
-                }
-                if (!keep.hidden && remove.any { it.hidden }) bookDao.setHidden(keep.id, true, now)
-                for (book in remove) softDeleteRows(book.id, now)
-                removed += remove.size
+                val fresh = remove.mapNotNull { bookDao.getById(it.id) }.filter { !it.deleted && it.inShelf }
+                val groups = ShelfGroups.merge(listOf(keep.groupName) + fresh.map { it.groupName })
+                if (groups != keep.groupName) bookDao.setGroup(keep.id, groups, now)
+                if (!keep.hidden && fresh.any { it.hidden }) bookDao.setHidden(keep.id, true, now)
+                for (book in fresh) softDeleteRows(book.id, now)
+                removed += fresh.size
             }
         }
         removed
@@ -608,14 +609,16 @@ class BookRepository(
 
     internal fun deleteCustomCover(path: String?) = deleteOwnedFile(path, coversDir())
 
-    suspend fun setGroup(id: String, group: String) {
-        bookDao.setGroup(id, group, System.currentTimeMillis())
-    }
-
     /** 多选归组 / 隐藏：一个事务，书架流只重发一次（逐本写就是整架连着重排 N 遍） */
-    suspend fun setGroupAll(ids: Collection<String>, group: String) {
+    suspend fun editGroups(ids: Collection<String>, changes: Map<String, Boolean>) {
         val now = System.currentTimeMillis()
-        db.withWriteTransaction { for (id in ids) bookDao.setGroup(id, group, now) }
+        db.withWriteTransaction {
+            for (id in ids) {
+                val book = bookDao.getById(id)?.takeIf { it.inShelf && !it.deleted } ?: continue
+                val updated = ShelfGroups.edit(book.groupName, changes)
+                if (updated != book.groupName) bookDao.setGroup(id, updated, now)
+            }
+        }
     }
 
     suspend fun setHiddenAll(ids: Collection<String>, hidden: Boolean) {

@@ -19,7 +19,7 @@ import kotlin.test.assertTrue
 
 /** v1 夹具取自 be399b89 的三个实体，再核对 Room 导出的最新结构。 */
 class MigrationChainTest {
-    private val currentVersion = 28
+    private val currentVersion = 29
     private fun SQLiteConnection.seedV1() {
         execSQL("""CREATE TABLE book (
             id TEXT NOT NULL PRIMARY KEY, type INTEGER NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL,

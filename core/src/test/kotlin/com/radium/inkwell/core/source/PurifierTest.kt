@@ -29,6 +29,24 @@ import kotlin.test.assertTrue
 class PurifierTest {
 
     @Test
+    fun multilineRulesCleanEpubHeadingsIndividuallyAndKeepAnchorTargets() {
+        val book = parseBook(
+            """<p id="a">起</p><h1 id="b">删掉的标题</h1><p id="c">止</p><h2 id="d">标题【广告】</h2><p id="e">正文</p>""",
+        )
+        val cleaned = Purifier.strict(listOf(
+            PurifyRule("(?s)起.*?止", ""),
+            PurifyRule("^删掉的标题$", ""),
+            PurifyRule("【广告】", "", isRegex = false),
+        )).apply(book)
+
+        assertEquals(
+            listOf(ContentElement.Paragraph("起"), ContentElement.Paragraph("止"), ContentElement.Heading(2, "标题"), ContentElement.Paragraph("正文")),
+            cleaned.elements,
+        )
+        assertEquals(mapOf("a" to 0, "b" to 1, "c" to 1, "d" to 2, "e" to 3), cleaned.anchors)
+    }
+
+    @Test
     fun multilineRulesCrossFromBodyIntoTableAndKeepAnchors() {
         val book = parseBook("""<p>正文 START</p><table><tr><th id="end">END 保留</th></tr></table>""")
         val cleaned = Purifier.strict(listOf(PurifyRule("(?s)START.*?END", ""))).apply(book)

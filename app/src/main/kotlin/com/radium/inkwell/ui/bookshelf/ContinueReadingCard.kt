@@ -29,7 +29,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.DpSize
 import coil3.compose.AsyncImagePainter
@@ -43,10 +42,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.BookCover
+import com.radium.inkwell.ui.components.CoverDisplay
 import com.radium.inkwell.ui.components.CoverGlassCard
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.ReadingProgressMeter
 import com.radium.inkwell.ui.components.compactWhitespace
+import com.radium.inkwell.ui.components.coverDisplay
 import com.radium.inkwell.ui.components.formatRelativeTime
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -88,7 +89,7 @@ internal fun ContinueReadingCard(
         ?.takeIf { it.isNotEmpty() }
     // 按下时整张玻璃卡朝按住的那个角倾一下（见 tiltOnPress）：反馈挂在卡片外层，点击在里面那行，共用这一个源
     val press = remember { MutableInteractionSource() }
-    var artwork by remember(book.id, book.displayCoverPath) { mutableStateOf<Painter?>(null) }
+    var artwork by remember(book.id, book.displayCoverPath) { mutableStateOf<AsyncImagePainter.State.Success?>(null) }
     val coverStarted = remember(book.id, book.displayCoverPath) { SystemClock.elapsedRealtime() }
     CoverGlassCard(
         coverTitle = book.displayTitle,
@@ -97,12 +98,24 @@ internal fun ContinueReadingCard(
         tiltHighlight = true,
         coverBackdrop = {
             key(book.id, book.displayCoverPath) {
-                val alpha by animateFloatAsState(
-                    if (artwork == null) 0f else 1f,
-                    AppTheme.motionScheme.defaultEffectsSpec(), label = "shelfCoverBackdrop",
+                // 和前景缩略图共用显示策略，侧滑回书架命中缓存时不再逐帧淡入、重画整块玻璃。
+                val image = artwork
+                val display = coverDisplay(
+                    shelfThumbnail = true,
+                    hasModel = book.displayCoverPath != null,
+                    source = image?.result?.dataSource,
                 )
-                artwork?.let { painter ->
-                    Image(painter, null, Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha }, contentScale = ContentScale.Crop)
+                val background = if (display == CoverDisplay.DIRECT) {
+                    Modifier.fillMaxSize()
+                } else {
+                    val alpha by animateFloatAsState(
+                        if (image == null) 0f else 1f,
+                        AppTheme.motionScheme.defaultEffectsSpec(), label = "shelfCoverBackdrop",
+                    )
+                    Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha }
+                }
+                if (image != null) {
+                    Image(image.painter, null, background, contentScale = ContentScale.Crop)
                 }
             }
         },
@@ -135,7 +148,7 @@ internal fun ContinueReadingCard(
                     fixedSize = DpSize(Dimens.coverDetailWidth, Dimens.coverDetailHeight),
                     onCoverResult = { state ->
                         val success = state as? AsyncImagePainter.State.Success
-                        artwork = success?.painter
+                        artwork = success
                         UsageLog.event("bookshelf.continue.cover",
                             "result" to (success?.result?.dataSource?.name ?: "error"),
                             "duration_ms" to SystemClock.elapsedRealtime() - coverStarted)

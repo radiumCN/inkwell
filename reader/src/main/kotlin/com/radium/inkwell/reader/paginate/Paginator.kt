@@ -141,7 +141,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
                     cursor.noteCharEnd(charOffset)
                 }
                 is ContentElement.Paragraph -> {
-                    val inlineImages = inlineImageSpans(element, spec, images)
+                    val inlineImages = inlineImageSpans(element, spec, bodyStyle, images)
                     if (element.text.isNotBlank() || inlineImages.isNotEmpty()) {
                         val mp = measurer.measureParagraph(element.text, bodyStyle, spec.contentWidthPx, inlineImages)
                         measured[idx] = mp
@@ -274,11 +274,12 @@ class Paginator(private val measurer: TextMeasureFacade) {
     private fun inlineImageSpans(
         element: ContentElement.Paragraph,
         spec: LayoutSpec,
+        bodyStyle: ResolvedTextStyle,
         images: (ContentElement.Image) -> ImageInfo?,
     ): List<InlineImageSpan> = element.inlineImages.mapNotNull { inline ->
         val before = if (inline.spaceBefore) spec.fontSizePx / 4f else 0f
         val after = if (inline.spaceAfter) spec.fontSizePx / 4f else 0f
-        val availableWidth = (spec.contentWidthPx - spec.fontSizePx * spec.firstLineIndentEm -
+        val availableWidth = (spec.contentWidthPx - spec.fontSizePx * bodyStyle.indentWidthEm -
             before - after - 1f).coerceAtLeast(1f)
         val size = when (val info = if (spec.showImages) images(inline.image) else null) {
             is ImageInfo.Sized -> {

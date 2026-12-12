@@ -15,10 +15,10 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,14 +40,15 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 /**
  * 顶栏毛玻璃取样的内容层：[AppScaffold] 把页面内容录进这里，[AppTopBar] / [AppToolbar] 读它画毛玻璃。
  * null = 不模糊（不在 AppScaffold 里，或在被录制的内容里面 —— 自己糊自己会递归）。
+ * 延迟启用时只通知实际取样的栏，避免在侧滑途中让整页内容随之重组。
  */
-internal val LocalBarBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
+internal val LocalBarBackdrop = compositionLocalOf<LayerBackdrop?> { null }
 
 @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.TIRAMISU)
 internal fun supportsGlassEffects(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
 @Composable
-internal fun rememberDeferredBarBlur(): Boolean {
+private fun rememberDeferredBarBlur(): Boolean {
     if (!supportsGlassEffects()) return false
     return produceState(false) {
         // 先绘制顶栏和内容，再开始录制毛玻璃取样图层。
@@ -79,6 +80,7 @@ internal fun Modifier.recordGlassBackdrop(backdrop: LayerBackdrop?): Modifier =
  *
  * @param blurBars false 时退回实色顶栏：内容里有 WebView 这类不在 Compose 里画的东西时关掉 ——
  *   录不进图层，顶栏下面会是一片空白
+ * @param deferBarBlur 先画页面，再启用顶栏取样。延迟状态在骨架内读取，不触发外层页面重组。
  * @param avoidIme 页面带输入框时用实际遮挡量缩小整个 Scaffold，列表、浮动按钮和提示一起让开键盘。
  * @param floatingToolbar 底部居中的悬浮工具条（多选态的 [BatchActionBar]）。Miuix Scaffold **不**把它算进
  *   给内容的 padding，列表末尾要自己再垫它的高度（见 [BatchActionBar]）
@@ -93,11 +95,12 @@ fun AppScaffold(
     containerColor: Color = MiuixTheme.colorScheme.surface,
     blurBars: Boolean = true,
     avoidIme: Boolean = false,
+    deferBarBlur: Boolean = false,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     // 录下来的内容自己不带底色（页面底是 Scaffold 画的，不在这一层里）：透明处先垫页面底，
     // 否则模糊时四周会渗进黑边（miuix-blur 文档点名的坑）
-    val backdrop = if (blurBars) {
+    val backdrop = if (blurBars && (!deferBarBlur || rememberDeferredBarBlur())) {
         rememberGlassBackdrop(containerColor)
     } else {
         null

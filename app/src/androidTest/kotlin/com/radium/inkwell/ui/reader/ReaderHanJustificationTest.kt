@@ -16,10 +16,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.InlineImage
 import com.radium.inkwell.reader.api.ReaderSettings
 import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.reader.measure.ComposeTextMeasureFacade
 import com.radium.inkwell.reader.measure.ResolvedTextStyle
+import com.radium.inkwell.reader.paginate.ImageInfo
 import com.radium.inkwell.reader.paginate.LayoutSpec
 import com.radium.inkwell.reader.paginate.PageItem
 import com.radium.inkwell.reader.paginate.PageSpec
@@ -42,6 +44,60 @@ class ReaderHanJustificationTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val facade = ComposeTextMeasureFacade(createFontFamilyResolver(context), Density(1f))
     private val style = ResolvedTextStyle(32f, 48f, "system", 2f)
+
+    @Test
+    fun firstLineIndentCountsFullHanAdvancesIncludingLetterSpacing() {
+        val sample = "田".repeat(18)
+        val chapter = ChapterContent(listOf(ContentElement.Paragraph(sample)))
+        val paginator = Paginator(facade)
+        for (spacing in listOf(0.15f, 0.08f, 0f)) {
+            for (indent in 2 downTo 0) {
+                for (justify in listOf(true, false)) {
+                    val layout = LayoutSpec(
+                        640, 200, 0f, 0f, 0f, 0f, 0f, 0f, 46f, 88f, 0f,
+                        firstLineIndentEm = indent.toFloat(), letterSpacingEm = spacing, justify = justify,
+                    )
+                    val paginated = paginator.paginate(0, "", chapter, layout)
+                    val paragraph = paginated.measured.getValue(1)
+                    val result = paragraph.renderHandle as TextLayoutResult
+                    val label = "spacing=$spacing indent=$indent justify=$justify"
+                    assertEquals(2, result.lineCount)
+                    assertEquals(sample, paragraph.text)
+                    // 直接比较两行相同字形的左缘。末行没有两端对齐带来的额外拉伸。
+                    val page = RenderablePage(paginated.chapter.pages.single(), paginated.measured)
+                    val bitmap = renderPage(layout) { drawPage(page, layout, ReaderTheme.PAPER) }
+                    try {
+                        fun inkLeft(line: Int, fromX: Int): Int {
+                            val ys = result.getLineTop(line).roundToInt() until result.getLineBottom(line).roundToInt()
+                            return (fromX until bitmap.width).first { x ->
+                                ys.any { y -> bitmap.getPixel(x, y) != ReaderTheme.PAPER.background.toInt() }
+                            }
+                        }
+                        val column = result.getBoundingBox(result.getLineStart(1) + indent)
+                        val expected = inkLeft(1, column.left.roundToInt())
+                        assertEquals(label, expected.toFloat(), inkLeft(0, 0).toFloat(), 1f)
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun wideInlineImageFitsAfterSpacedIndent() {
+        val image = InlineImage(0, ContentElement.Image("wide"))
+        val chapter = ChapterContent(listOf(ContentElement.Paragraph("文", inlineImages = listOf(image))))
+        val layout = LayoutSpec(
+            640, 300, 0f, 0f, 0f, 0f, 0f, 0f, 46f, 88f, 0f,
+            firstLineIndentEm = 2f, letterSpacingEm = 0.15f, showImages = true,
+        )
+        val result = Paginator(facade).paginate(0, "", chapter, layout, images = { ImageInfo.Sized(1000, 20) })
+        val placement = result.measured.getValue(1).inlineImages.single()
+        assertEquals(0, placement.line)
+        assertEquals(106f, placement.left, 1f)
+        assertTrue(placement.left + placement.span.width <= layout.contentWidthPx)
+    }
 
     @Test
     fun justifiedHanKeepsOffsetsIndentAndLastLineWhileFillingTheRightMargin() {

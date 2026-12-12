@@ -71,27 +71,10 @@ internal fun GlassDropdownPopup(
     enableWindowBackdrop: Boolean = true,
     onDismissFinished: () -> Unit = {},
 ) {
+    // 先取宿主配色，窗口内部的 surfaceContainer 会被设为透明。
     val scheme = MiuixTheme.colorScheme
-    val glass = enableWindowBackdrop && rememberCrossWindowBlurEnabled()
-    val dark = scheme.surface.luminance() < 0.5f
-    val container = scheme.surfaceContainer
-    val floor = if (glass) popupGlassFloor(container, dark) else container
-    // readableOn 是一步步试出来的，别每次重组都试一遍；key 用具体槽位的值（MiuixTheme 的 Colors 对象原地改值，拿它当 key 永远不变）
-    val content = remember(scheme.onSurfaceContainer, floor) { AppThemes.readableOn(scheme.onSurfaceContainer, floor) }
-    val summary = remember(scheme.onSurfaceVariantSummary, floor) { AppThemes.readableOn(scheme.onSurfaceVariantSummary, floor) }
-    val accent = remember(scheme.primary, floor) { AppThemes.readableOn(scheme.primary, floor) }
-    val colors = DropdownDefaults.dropdownColors(
-        contentColor = content,
-        summaryColor = summary,
-        containerColor = Color.Transparent,
-        selectedContentColor = accent,
-        selectedSummaryColor = accent,
-        selectedContainerColor = Color.Transparent,
-        selectedIndicatorColor = accent,
-    )
     val haptic = LocalHapticFeedback.current
     val currentItems by rememberUpdatedState(items)
-    val cardColor = if (glass) container.copy(alpha = popupGlassAlpha(dark)) else container
     TransparentPopupBackground {
         WindowListPopup(
             show = show,
@@ -100,7 +83,26 @@ internal fun GlassDropdownPopup(
             onDismissRequest = onDismissRequest,
             onDismissFinished = onDismissFinished,
         ) {
-            // 这里已经在弹层自己的 Dialog 窗口里：只有在这儿拿得到那个窗口
+            // 锚点一直留在页面，只有窗口实际存在时才监听系统模糊开关、推算文字对比度。
+            // 侧滑露出书架和设置页时，关闭的菜单无需做这些工作。退场期间窗口仍在组合中。
+            val glass = enableWindowBackdrop && rememberCrossWindowBlurEnabled()
+            val dark = scheme.surface.luminance() < 0.5f
+            val container = scheme.surfaceContainer
+            val floor = if (glass) popupGlassFloor(container, dark) else container
+            // Miuix 的 Colors 原地改值，以具体槽位作 key。
+            val content = remember(scheme.onSurfaceContainer, floor) { AppThemes.readableOn(scheme.onSurfaceContainer, floor) }
+            val summary = remember(scheme.onSurfaceVariantSummary, floor) { AppThemes.readableOn(scheme.onSurfaceVariantSummary, floor) }
+            val accent = remember(scheme.primary, floor) { AppThemes.readableOn(scheme.primary, floor) }
+            val colors = DropdownDefaults.dropdownColors(
+                contentColor = content,
+                summaryColor = summary,
+                containerColor = Color.Transparent,
+                selectedContentColor = accent,
+                selectedSummaryColor = accent,
+                selectedContainerColor = Color.Transparent,
+                selectedIndicatorColor = accent,
+            )
+            val cardColor = if (glass) container.copy(alpha = popupGlassAlpha(dark)) else container
             if (glass) DialogWindowBlur(visible = show)
             if (!enableWindowBackdrop) FollowHostSystemBarAppearance()
             val dismiss = LocalDismissState.current

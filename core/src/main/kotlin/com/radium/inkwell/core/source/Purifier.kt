@@ -205,10 +205,8 @@ class Purifier private constructor(
             } else {
                 flush(index)
                 indices?.set(index, out.size)
-                when (el) {
-                    is ContentElement.Paragraph -> cleanElement(el, run)?.let(out::add)
-                    else -> out += el
-                }
+                // 标题仍隔开前后两个文本块，但自身也要应用规则，不能因另有跨段规则就漏掉。
+                cleanElement(el, run)?.let(out::add)
             }
         }
         flush(elements.size)

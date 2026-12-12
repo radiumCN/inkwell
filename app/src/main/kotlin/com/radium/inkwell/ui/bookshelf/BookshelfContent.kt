@@ -1,6 +1,7 @@
 package com.radium.inkwell.ui.bookshelf
 
 import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.data.db.entity.ShelfGroups
 
 /** 首屏用同一份书架数据决定筛选栏、书籍位置和继续阅读卡。 */
 internal data class BookshelfContent(
@@ -22,8 +23,7 @@ internal fun bookshelfContent(
 ): BookshelfContent {
     val accessible = if (showHidden) allBooks else allBooks.filterNot { it.hidden }
     val groups = accessible.asSequence()
-        .map { it.groupName.trim() }
-        .filter { it.isNotEmpty() }
+        .flatMap { ShelfGroups.names(it.groupName) }
         .distinct()
         .sorted()
         .toList()
@@ -49,5 +49,5 @@ internal fun bookshelfContent(
 internal fun BookEntity.inBookshelfGroup(group: String?): Boolean = when (group) {
     null -> true
     BookshelfViewModel.UNGROUPED -> groupName.isBlank()
-    else -> groupName.trim() == group
+    else -> group in ShelfGroups.names(groupName)
 }

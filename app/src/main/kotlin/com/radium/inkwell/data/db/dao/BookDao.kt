@@ -6,6 +6,7 @@ import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
 import androidx.room3.Update
 import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.db.entity.StatsBook
 import kotlinx.coroutines.flow.Flow
 
@@ -95,6 +96,10 @@ interface BookDao {
     /** 不含墓碑、不含试读未上架。与 [observeAll] 同一套过滤，供本地书备份枚举在架文件 */
     @Query("SELECT * FROM book WHERE deleted = 0 AND inShelf = 1")
     suspend fun getAllVisible(): List<BookEntity>
+
+    /** 迁移需要识别同一网络书的保留行，用户确认重新加入前不改动它。 */
+    @Query("SELECT * FROM book WHERE type = ${BookType.NET} OR (deleted = 0 AND inShelf = 1)")
+    suspend fun getShelfImportCandidates(): List<BookEntity>
 
     @Query(FIND_SHELF_BOOK_ID_SQL)
     suspend fun findShelfBookId(title: String, author: String, includeHidden: Boolean, whitespace: String): String?

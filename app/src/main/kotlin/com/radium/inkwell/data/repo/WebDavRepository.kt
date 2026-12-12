@@ -741,6 +741,7 @@ internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
         readCharOffset = if (takePosition) b.readCharOffset else existing.readCharOffset,
         readAt = if (takePosition) b.readAt else existing.readAt,
         nativeChapterUrl = existing.nativeChapterUrl.takeUnless { takePosition },
+        pendingChapterTitle = existing.pendingChapterTitle.takeUnless { takePosition || !sameSource },
         nativeTextHash = existing.nativeTextHash.takeUnless { takePosition },
     )
     return SyncedBook(entity, sourceChanged, deletedRemotely)

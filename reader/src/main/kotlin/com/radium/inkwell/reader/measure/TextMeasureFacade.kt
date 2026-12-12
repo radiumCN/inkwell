@@ -63,4 +63,8 @@ data class ResolvedTextStyle(
     val justify: Boolean = true,
     val letterSpacingEm: Float = 0f,
     val fontWeight: Int = ReaderSettings.FONT_WEIGHT_NORMAL,
-)
+) {
+    // 设置里的缩进按字数计。要和续行第 N+1 字对齐，要跨过 N 个全角字和 N 份字距。
+    // 两端对齐为填满单行额外分配的间距不计入段首，避免各段起点参差。
+    internal val indentWidthEm: Float get() = firstLineIndentEm * (1f + letterSpacingEm)
+}

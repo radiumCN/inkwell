@@ -28,6 +28,22 @@ import kotlin.test.assertTrue
 class BookSourceImportTest {
 
     @Test
+    fun `shelf preview selects only requested text rules without saving anything`() = runTest {
+        val dao = FakeDao()
+        val repo = BookSourceRepository(dao, FakeHitDao())
+        val text = """[
+            {"bookSourceUrl":"https://wanted.invalid","bookSourceName":"甲","bookSourceType":0},
+            {"bookSourceUrl":"https://other.invalid","bookSourceName":"乙","bookSourceType":0},
+            {"bookSourceUrl":"https://audio.invalid","bookSourceName":"丙","bookSourceType":1}
+        ]"""
+        val result = repo.previewShelfSources(text, setOf("https://wanted.invalid", "https://audio.invalid"))
+        assertEquals(setOf("https://wanted.invalid"), result.keys)
+        assertTrue(dao.store.isEmpty())
+        assertEquals(1, repo.addShelfSources(result.values.toList()))
+        assertEquals("甲", dao.store.values.single().name)
+    }
+
+    @Test
     fun `native imports keep raw format and reject conflicting revisions`() = runTest {
         fun source(revision: Int, name: String) = """
             {"format":"inkwell.book-source","schemaVersion":1,"id":"tests.source","revision":$revision,

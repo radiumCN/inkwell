@@ -18,7 +18,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.em
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.Font
 import com.radium.inkwell.core.model.inlineImageSpaceOffsets
 import com.radium.inkwell.reader.api.ReaderSettings
@@ -150,7 +149,6 @@ class ComposeTextMeasureFacade(
     private fun textStyleOf(style: ResolvedTextStyle): TextStyle = styleCache.getOrPut(style) {
         val fontSizeSp = with(density) { style.fontSizePx.toSp() }
         val lineHeightSp = with(density) { style.lineHeightPx.toSp() }
-        val indentSp = (fontSizeSp.value * style.firstLineIndentEm).sp
         TextStyle(
             fontSize = fontSizeSp,
             lineHeight = lineHeightSp,
@@ -161,7 +159,7 @@ class ComposeTextMeasureFacade(
                     FontWeight.Normal
                 else -> FontWeight(style.fontWeight)
             },
-            textIndent = TextIndent(firstLine = indentSp),
+            textIndent = TextIndent(firstLine = style.indentWidthEm.em),
             textAlign = if (style.justify) TextAlign.Justify else TextAlign.Start,
             letterSpacing = style.letterSpacingEm.em,
             lineBreak = LineBreak.Paragraph,

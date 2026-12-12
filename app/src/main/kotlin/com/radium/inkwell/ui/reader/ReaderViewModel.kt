@@ -690,6 +690,9 @@ class ReaderViewModel(
                 originalBookTitle = b.title,
                 bookAuthor = b.author,
                 coverPath = b.displayCoverPath,
+                // 来源缺失或取目录失败时，报错页也要能显示「换源」。
+                isNetBook = b.type == BookType.NET,
+                currentSourceName = "",
                 inShelf = b.inShelf && !b.deleted,
             )
             var chapters = chapterDao.getByBook(bookId)
@@ -793,7 +796,6 @@ class ReaderViewModel(
                     ?: chapters.map {
                         TocItem(it.index, it.title, it.isCached, chapterUrl = it.url, chapterVariable = it.variable)
                     },
-                isNetBook = b.type == BookType.NET,
                 currentSourceName = currentSourceName,
                 inShelf = b.inShelf && !b.deleted,
                 error = null,
@@ -2119,7 +2121,8 @@ class ReaderViewModel(
                         // 否则 complete 仍是 false，下次再开又会全量重搜 —— 白浪费刚搜到的那批。
                         synchronized(rawCandidates) {
                             if (rawCandidates.isNotEmpty()) sourceSearchComplete = true
-                            if (prevSourceId != null && prevBookUrl != null &&
+                            // 迁入的书可能只有旧来源地址，没有可用规则，不能把它当成搜到的候选。
+                            if (sessionReady && prevSourceId != null && prevBookUrl != null &&
                                 rawCandidates.none { it.sourceId == prevSourceId }
                             ) {
                                 rawCandidates += SearchResult(

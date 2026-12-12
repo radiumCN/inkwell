@@ -1,6 +1,8 @@
 package com.radium.inkwell.core.util
 
+import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.source.detect.ChapterTitles
 import java.text.Normalizer
 
 /**
@@ -17,7 +19,7 @@ import java.text.Normalizer
  * - **普通段落**：得和章节名（或「书名 + 章节名」）完全一样才算，拆成几段的拼起来一样也算；只是以章节名里的字开头的正文不动。
  *
  * 比较前去掉空白和标点、统一全半角与大小写（[key]）：「第一章　明道宫。」和「第一章 明道宫」是同一行。
- * 只看开头 [MAX_LEADING] 个元素，碰到第一段对不上的正文就停。
+ * 只看开头 [MAX_LEADING] 个元素，保留章首插图，碰到第一段对不上的正文就停。
  *
  * 在显示时做、不在解析时做：已经缓存的正文、已经导进来的书都不用重来。
  */
@@ -34,24 +36,48 @@ object RepeatedTitle {
      *
      * @param bookTitle 书名：有的站在正文第一行写「书名 第一章 明道宫」，那一行同样是重复的标题
      */
-    fun strip(elements: List<ContentElement>, chapterTitle: String, bookTitle: String = ""): List<ContentElement> {
-        val title = key(chapterTitle)
-        if (title.isEmpty() || elements.isEmpty()) return elements
+    fun strip(elements: List<ContentElement>, chapterTitle: String, bookTitle: String = ""): List<ContentElement> =
+        strip(ChapterContent(elements), chapterTitle, bookTitle).elements
+
+    /** EPUB 的锚点指向元素边界。插图前后的锚点不动，标题内部的锚点落在紧跟标题的正文上。 */
+    fun strip(content: ChapterContent, chapterTitle: String, bookTitle: String = ""): ChapterContent {
+        val title = titleKey(chapterTitle)
+        if (title.isEmpty()) return content
         val book = key(bookTitle)
         val withBook = if (book.isEmpty()) null else book + title
-        var cut = 0
+        val range = repeatedRange(content.elements, title, withBook)
+        val legacy = content.legacyElements?.let { it.without(repeatedRange(it, title, withBook)) }
+        if (range == null && legacy === content.legacyElements) return content
+        return content.copy(
+            elements = content.elements.without(range),
+            anchors = if (range == null) content.anchors else content.anchors.mapValues { (_, index) ->
+                index - (index - range.first).coerceIn(0, range.last - range.first + 1)
+            },
+            legacyElements = legacy,
+        )
+    }
+
+    private fun List<ContentElement>.without(range: IntRange?): List<ContentElement> =
+        if (range == null) this else take(range.first) + drop(range.last + 1)
+
+    private fun repeatedRange(elements: List<ContentElement>, title: String, withBook: String?): IntRange? {
+        val limit = minOf(elements.size, MAX_LEADING)
+        var first = 0
+        while (first < limit && elements[first] is ContentElement.Image) first++
+        var cut = first
         // 还没拼成整个标题的那几段（标题拆成两段写）。拼不成就整串作罢，cut 只记已经拼成的
         var pending = ""
-        for (i in 0 until minOf(elements.size, MAX_LEADING)) {
+        for (i in first until limit) {
             val el = elements[i]
             val text = when (el) {
                 is ContentElement.Heading -> el.text
-                is ContentElement.Paragraph -> if (el.inlineImages.isEmpty()) el.text else break
+                is ContentElement.Paragraph -> if (el.inlineImages.isEmpty() && !el.isTableCaption) el.text else break
                 else -> break
             }
-            val k = key(text)
+            val k = titleKey(text)
             if (k.isEmpty()) break
-            if (el is ContentElement.Heading && pending.isEmpty() && isTitleHeading(k, title, withBook)) {
+            // 插图后的短标题也可能是图注，只有完整匹配（含分行拼出的完整标题）才删。
+            if (first == 0 && el is ContentElement.Heading && pending.isEmpty() && isTitleHeading(k, title, withBook)) {
                 cut = i + 1
                 continue
             }
@@ -67,11 +93,19 @@ object RepeatedTitle {
             }
             break
         }
-        return if (cut == 0) elements else elements.subList(cut, elements.size).toList()
+        return if (cut == first) null else first until cut
     }
 
     private fun isTitleHeading(k: String, title: String, withBook: String?): Boolean =
         k == title || k == withBook || (k.length >= MIN_PARTIAL && title.contains(k))
+
+    // 只统一有「第…章」等明确标记的序号。书名作用范围仍使用原来的 key。
+    private val ordinal = Regex("第\\s*([${ChapterTitles.CN_DIGITS}]{1,16})\\s*([章节節回话話卷部篇])")
+
+    private fun titleKey(text: String): String = key(ordinal.replace(text) { match ->
+        val number = ChapterTitles.parseNumber(match.groupValues[1]) ?: return@replace match.value
+        "第$number${match.groupValues[2]}"
+    })
 
     /** 比较用的「骨架」：NFKC（全角数字字母 → 半角）、小写，只留字母和数字（汉字算字母） */
     internal fun key(text: String): String {

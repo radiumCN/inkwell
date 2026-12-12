@@ -56,7 +56,7 @@ data class BookEntity(
     val updatedAt: Long,
     /** 书源脚本在详情阶段存下的变量（JSON）；见 ChapterEntity.variable */
     val variable: String = "",
-    /** 书架分组；空 = 未分组 */
+    /** 书架分组，读写使用 [ShelfGroups]，空串表示未分组 */
     val groupName: String = "",
     /**
      * 从书架隐藏。**不是删除** —— 书、进度、缓存都还在，只是列表里不显示。
@@ -97,6 +97,8 @@ data class BookEntity(
     val customCoverPath: String? = null,
     /** 本机显示书名。导入匹配、净化规则及换源仍使用 title。 */
     val customTitle: String? = null,
+    /** 迁入书架时还没有目录。第一次取回目录时用原章名对齐位置，随后清空。 */
+    val pendingChapterTitle: String? = null,
 ) {
     val displayTitle: String get() = customTitle ?: title
     val displayCoverPath: String? get() = customCoverPath ?: coverPath

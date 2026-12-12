@@ -1,8 +1,11 @@
 package com.radium.inkwell.core.util
 
+import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.ContentElement.Heading
+import com.radium.inkwell.core.model.ContentElement.Image
 import com.radium.inkwell.core.model.ContentElement.Paragraph
+import com.radium.inkwell.core.model.InlineImage
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertSame
@@ -88,9 +91,52 @@ class RepeatedTitleTest {
     }
 
     @Test
-    fun `分隔线、图片挡在前面就不往下找`() {
+    fun `分隔线挡在前面就不往下找`() {
         val els = listOf(ContentElement.Divider, Paragraph("第一章 明道宫"), body)
         assertSame(els, RepeatedTitle.strip(els, "第一章 明道宫"))
+    }
+
+    @Test
+    fun `只统一明确标记的章号且标题文字和单位须一致`() {
+        assertEquals(listOf(body), strip(Heading(2, "第００１章 明道宫"), body))
+        assertEquals(listOf(body), strip(Paragraph("第一百零五回 山雨"), body, title = "第105回 山雨"))
+        assertEquals(listOf(body), strip(Paragraph("第一〇五章"), Paragraph("山雨"), body, title = "第105章 山雨"))
+        for (text in listOf("第十一章 明道宫", "第一回 明道宫", "第1章 明道宫外", "第1章 山雨")) {
+            val elements = listOf(Heading(1, text), body)
+            assertSame(elements, RepeatedTitle.strip(elements, "第一章 明道宫"))
+        }
+        val text = listOf(Paragraph("三个人"), body)
+        assertSame(text, RepeatedTitle.strip(text, "3个人"))
+    }
+
+    @Test
+    fun `图片后的完整标题可以拆行且移除后保留插图与锚点`() {
+        val image = Image("banner.png")
+        val second = Image("ornament.png")
+        val content = ChapterContent(
+            elements = listOf(image, second, Heading(1, "第1章"), Paragraph("明道宫"), body),
+            anchors = mapOf("first" to 0, "second" to 1, "heading" to 2, "subtitle" to 3, "body" to 4, "end" to 5),
+            legacyElements = listOf(image, Paragraph("第一章 明道宫"), body),
+        )
+        val result = RepeatedTitle.strip(content, "第一章 明道宫")
+        assertEquals(listOf(image, second, body), result.elements)
+        assertEquals(listOf(image, body), result.legacyElements)
+        assertEquals(mapOf("first" to 0, "second" to 1, "heading" to 2, "subtitle" to 2, "body" to 2, "end" to 3), result.anchors)
+    }
+
+    @Test
+    fun `插图后的半截图注、含图段落和表题都保留`() {
+        val image = Image("banner.png")
+        val title = "第一章 明道宫"
+        for (element in listOf(
+            Heading(2, "明道宫"),
+            Paragraph(title, inlineImages = listOf(InlineImage(0, image))),
+            Paragraph(title, isTableCaption = true),
+            body,
+        )) {
+            val content = ChapterContent(listOf(image, element, Paragraph(title)))
+            assertSame(content, RepeatedTitle.strip(content, title))
+        }
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.radium.inkwell.ui.nav
 
 import androidx.navigation3.runtime.NavBackStack
+import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.NavKey
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -17,6 +18,19 @@ import org.junit.Test
 class InkwellNavigatorTest {
 
     private fun stack(vararg keys: NavKey) = mutableListOf(*keys)
+
+    @Test
+    fun `侧滑预览和松手出栈后重新构建的分栏条目相等`() {
+        // NavDisplay 靠条目判等接续预览。固定内容，单独检查各组分栏元数据在重建时是否稳定。
+        fun entries(group: NavPaneGroup) = listOf(group.list, group.detail, group.extra).map { metadata ->
+            NavEntry(BookshelfRoute, metadata = metadata) {}
+        }
+        for (group in NavPaneGroup.entries) {
+            val preview = entries(group)
+            assertEquals(preview, entries(group), group.name)
+            assertEquals(3, preview.distinct().size, group.name)
+        }
+    }
 
     @Test fun `incoming source waits for the editor to finish without popping its entry`() {
         for (editor in listOf(SourceDetailRoute("draft"), SourceWizardRoute, BookPreviewRoute("saved"))) {
