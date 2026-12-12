@@ -41,7 +41,7 @@ class InkwellNavigator(private val backStack: NavBackStack<NavKey>) {
         if (!backStack.popIfBelow(key)) go(key) else UsageLog.event("navigation.pop_to", "to" to key.diagnosticName())
     }
 
-    /** 外部链接等待当前设置编辑页自行返回，保留草稿及原有的返回确认。 */
+    /** 外部来源链接和文件等待当前设置编辑页自行返回，保留草稿及原有的返回确认。 */
     internal fun openSharedSourceWhenReady(): Boolean {
         val top = backStack.lastOrNull()
         if (top == SourceManageRoute) return true

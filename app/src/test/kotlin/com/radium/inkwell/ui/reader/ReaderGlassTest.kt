@@ -21,7 +21,27 @@ class ReaderGlassTest {
         return hi / lo
     }
 
-    private val primaries = (AppThemes.lightPresets + AppThemes.darkPresets).map { it.label to it.scheme.primary }
+    private val presets = AppThemes.lightPresets + AppThemes.darkPresets
+
+    @Test
+    fun `顶底栏的主次文字在玻璃和实色上都可读，跨明暗分界时回退实色`() {
+        val gray = ReaderTheme.custom(0xFF606060, 0xFFFFFFFF)
+        for (theme in ReaderTheme.ALL + gray) {
+            val panel = readerColorScheme(theme, presets.first().scheme).readerControls(onCard = false)
+            val ink = Color(theme.textColor)
+            val glass = panel.readerBarGlassColors(ink)
+            if (theme == gray) {
+                assertTrue(glass == null)
+                continue
+            }
+            assertTrue(glass != null, theme.label)
+            val tint = panel.background
+            for (surface in listOf(tint, readerGlassFloor(tint, ink), readerGlassFloor(tint, panel.surface))) {
+                assertTrue(contrast(glass.onSurface, surface) >= 4.5f, theme.label)
+                assertTrue(contrast(glass.onSurfaceVariantSummary, surface) >= 4.5f, theme.label)
+            }
+        }
+    }
 
     @Test
     fun `每一款纸配每一个 App 主色，玻璃上的「撤销」都够 4_5 比 1`() {
@@ -29,8 +49,9 @@ class ReaderGlassTest {
             val bg = Color(paper.background)
             val ink = Color(paper.textColor)
             val tint = readerOverlayOf(bg)
-            for ((name, primary) in primaries) {
-                val accent = readableOn(paperAccent(bg, primary), bg)
+            for (preset in presets) {
+                val name = preset.label
+                val accent = readerColorScheme(paper, preset.scheme).primary
                 val action = readerGlassAction(accent, tint, ink)
                 val ratio = contrast(action, readerGlassFloor(tint, ink))
                 assertTrue(ratio >= 4.5f, "${paper.label} × $name：%.2f:1".format(ratio))
@@ -47,8 +68,9 @@ class ReaderGlassTest {
         for (paper in ReaderTheme.ALL) {
             val bg = Color(paper.background)
             val tint = readerOverlayOf(bg)
-            for ((name, primary) in primaries) {
-                val accent = readableOn(paperAccent(bg, primary), bg)
+            for (preset in presets) {
+                val name = preset.label
+                val accent = readerColorScheme(paper, preset.scheme).primary
                 val action = readerGlassAction(accent, tint, Color(paper.textColor))
                 if (paper.isDark) {
                     assertTrue(action.luminance() >= accent.luminance(), "${paper.label} × $name：深纸上被压暗了")

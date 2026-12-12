@@ -1,6 +1,7 @@
 package com.radium.inkwell.ui.nav
 
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -43,6 +44,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
@@ -110,8 +112,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
 fun InkwellNavDisplay(
-    externalBook: Intent? = null,
-    onExternalBookHandled: (Intent) -> Unit = {},
+    externalFile: Intent? = null,
+    onExternalFileHandled: (Intent) -> Unit = {},
     externalSourceUrl: String? = null,
     onExternalSourceHandled: (String) -> Unit = {},
     openPlayingBook: Boolean = false,
@@ -123,7 +125,14 @@ fun InkwellNavDisplay(
         backStack.migrateExploreRoute()
         InkwellNavigator(backStack)
     }
-    if (externalSourceUrl != null) key(externalSourceUrl) {
+    // 来源文件沿用分享链接的等待逻辑。管理页接手前，原始请求仍在 Activity 队列里。
+    var sourceFile by remember(externalFile) { mutableStateOf<Uri?>(null) }
+    val sharedSource = if (externalFile != null) sourceFile else externalSourceUrl?.toUri()
+    val onSharedSourceHandled: () -> Unit = {
+        if (externalFile != null) onExternalFileHandled(externalFile)
+        else if (externalSourceUrl != null) onExternalSourceHandled(externalSourceUrl)
+    }
+    if (sharedSource != null) key(sharedSource) {
         var waitingForEditor by remember { mutableStateOf(false) }
         var acknowledged by rememberSaveable { mutableStateOf(false) }
         LaunchedEffect(backStack.lastOrNull()) {
@@ -131,13 +140,13 @@ fun InkwellNavDisplay(
         }
         if (waitingForEditor && !acknowledged) {
             AppAlertDialog(
-                title = "收到来源链接",
+                title = if (externalFile != null) "收到来源文件" else "收到来源链接",
                 text = "退出当前页面后，将继续预览这份来源。",
                 confirmText = "稍后导入",
-                dismissText = "忽略链接",
+                dismissText = if (externalFile != null) "忽略文件" else "忽略链接",
                 closeOnConfirm = true,
                 onConfirm = { acknowledged = true },
-                onDismissRequest = { onExternalSourceHandled(externalSourceUrl) },
+                onDismissRequest = onSharedSourceHandled,
             )
         }
     }
@@ -177,15 +186,16 @@ fun InkwellNavDisplay(
         )
     }
 
-    if (externalBook != null) key(externalBook) {
-        ExternalBookImportDialog(
-            request = externalBook,
-            onDismiss = { onExternalBookHandled(externalBook) },
+    if (externalFile != null && sourceFile == null) key(externalFile) {
+        ExternalFileImport(
+            request = externalFile,
+            onSource = { sourceFile = it },
+            onDismiss = { onExternalFileHandled(externalFile) },
             onOpen = { id ->
                 nav.openOrigin.value = TransformOrigin.Center
                 if (backStack.lastOrNull() is ReaderRoute) nav.go(ReaderRoute(id))
                 else nav.openBook(id, TransformOrigin.Center)
-                onExternalBookHandled(externalBook)
+                onExternalFileHandled(externalFile)
             },
         )
     }
@@ -357,8 +367,8 @@ fun InkwellNavDisplay(
                     onOpen = { nav.go(SourceDetailRoute(it)) },
                     onCreate = { nav.go(SourceWizardRoute) },
                     viewModel = vm,
-                    sharedSourceUrl = externalSourceUrl.takeIf { backStack.lastOrNull() == SourceManageRoute },
-                    onSharedSourceHandled = onExternalSourceHandled,
+                    sharedSource = sharedSource.takeIf { backStack.lastOrNull() == SourceManageRoute },
+                    onSharedSourceHandled = onSharedSourceHandled,
                 )
             }
             entry<SourceWizardRoute>(metadata = NavPaneGroup.SETTINGS.extra) {

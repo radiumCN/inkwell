@@ -24,13 +24,12 @@ class ReaderAccentTest {
 
     @Test
     fun `每一款纸配每一个 App 主色，强调色都够 4_5 比 1`() {
-        val primaries = (AppThemes.lightPresets + AppThemes.darkPresets).map { it.label to it.scheme.primary }
         for (paper in ReaderTheme.ALL) {
             val bg = Color(paper.background)
-            for ((name, primary) in primaries) {
-                val accent = readableOn(primary, bg)
+            for (preset in AppThemes.lightPresets + AppThemes.darkPresets) {
+                val accent = readerColorScheme(paper, preset.scheme).primary
                 val ratio = contrast(accent, bg)
-                assertTrue(ratio >= 4.5f, "${paper.label} × $name：%.2f:1".format(ratio))
+                assertTrue(ratio >= 4.5f, "${paper.label} × ${preset.label}：%.2f:1".format(ratio))
             }
         }
     }
@@ -44,7 +43,7 @@ class ReaderAccentTest {
             val accent = paperAccent(bg, hyperOsBlue)
             assertNotEquals(hyperOsBlue, accent, paper.label)
             assertEquals(accent, paperAccent(bg, Color(0xFF92400E)), "${paper.label}：强调色不该再跟 App 主色走")
-            val ratio = contrast(readableOn(accent, bg), bg)
+            val ratio = contrast(readerColorScheme(paper, AppThemes.lightPresets.first().scheme).primary, bg)
             assertTrue(ratio >= 4.5f, "${paper.label}：%.2f:1".format(ratio))
         }
     }
@@ -71,6 +70,39 @@ class ReaderAccentTest {
     @Test
     fun `本来就够线的颜色原样不动`() {
         val dark = Color(0xFF2B3A55)
-        assertEquals(dark, readableOn(dark, Color(ReaderTheme.WHITE.background)))
+        val base = AppThemes.lightPresets.first().scheme.copy(primary = dark)
+        assertEquals(dark, readerColorScheme(ReaderTheme.WHITE, base).primary)
+    }
+
+    @Test
+    fun `自定义灰色纸的面板和卡片跨过明暗分界时文字仍清晰`() {
+        val theme = ReaderTheme.custom(0xFF606060, 0xFFFFFFFF)
+        val panel = readerColorScheme(theme, AppThemes.lightPresets.first().scheme).readerControls(onCard = false)
+        val card = panel.readerControls(onCard = true)
+        assertNotEquals(panel.onSurface, card.onSurface)
+        assertTrue(contrast(panel.onSurface, panel.background) >= 4.5f)
+        assertTrue(contrast(card.onSurface, card.surfaceContainer) >= 4.5f)
+    }
+
+    @Test
+    fun `阅读设置在内置和自定义纸色上按面板与卡片分层校正`() {
+        val custom = listOf(0xFF555555, 0xFF606060, 0xFF707070, 0xFF7B6281).map {
+            ReaderTheme.custom(it, 0xFFFFFFFF)
+        }
+        for (theme in ReaderTheme.ALL + custom) {
+            for (preset in AppThemes.lightPresets + AppThemes.darkPresets) {
+                val panel = readerColorScheme(theme, preset.scheme).readerControls(onCard = false)
+                val card = panel.readerControls(onCard = true)
+                for ((scheme, surface) in listOf(panel to panel.background, card to card.surfaceContainer)) {
+                    for (text in listOf(scheme.onSurface, scheme.onBackground, scheme.onSurfaceVariantSummary, scheme.primary)) {
+                        val ratio = contrast(text, surface)
+                        assertTrue(ratio >= 4.5f, "${theme.label} $text / $surface：%.2f:1".format(ratio))
+                    }
+                    assertTrue(contrast(scheme.onPrimary, scheme.primary) >= 4.5f)
+                }
+                assertTrue(contrast(panel.onTertiaryContainer, panel.background) >= 4.5f)
+                assertTrue(contrast(card.onTertiaryContainer, card.tertiaryContainer) >= 4.5f)
+            }
+        }
     }
 }

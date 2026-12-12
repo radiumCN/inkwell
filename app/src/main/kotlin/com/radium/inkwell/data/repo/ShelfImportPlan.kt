@@ -28,7 +28,7 @@ internal data class ShelfImportItem(
 ) {
     val conflict get() = status == ShelfImportStatus.AMBIGUOUS || status == ShelfImportStatus.FILE_CONFLICT
     val restore get() = !conflict && status != ShelfImportStatus.READY
-    val selectable get() = !conflict && (!book.isLocal || existingId != null || file != null)
+    val selectable get() = !conflict && (!book.isLocal || file != null || (existingId != null && !canMatchFile))
     val needsSource get() = selectable && !book.isLocal && sourceId == null
 }
 
@@ -79,7 +79,7 @@ internal fun planShelfImport(
         // 同一 ID 换源后仍指向原书。多本同名或隐藏时不猜测，也不在预览中泄露隐藏状态。
         val status = if (matches.size > 1) ShelfImportStatus.AMBIGUOUS
             else existing?.shelfImportStatus() ?: ShelfImportStatus.READY
-        val canMatchFile = book.isLocal && status == ShelfImportStatus.READY && existing?.localPath == null
+        val canMatchFile = book.isLocal && status == ShelfImportStatus.READY && existing?.hasLocalFile() != true
         val file = if (canMatchFile) {
             val name = book.fileName?.lowercase()
             if (name != null && FolderBooks.formatOf(name) != null) {

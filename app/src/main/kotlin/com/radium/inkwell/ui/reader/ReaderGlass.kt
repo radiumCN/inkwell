@@ -11,6 +11,7 @@ import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.material.EdgeStroke
 import top.yukonga.miuix.kmp.material.edgeStroke
+import top.yukonga.miuix.kmp.theme.Colors
 
 /**
  * 阅读菜单的毛玻璃底（HyperOS 的玻璃栏）：对正文取样模糊，再叠一层八成的 [tint]。
@@ -73,8 +74,20 @@ internal fun readerGlassFloor(tint: Color, ink: Color): Color {
  * 阅读玻璃上的强调色字：纸上够 4.5:1 的强调色（浅纸上的褐），叠到更深一档的玻璃上就不够了（象牙纸约 4.2:1），
  * 按 [readerGlassFloor] 再推一档。
  *
- * 推用 [AppThemes.readableOn]（黑白谁在这块底上对比更高就往谁推），**不是**本包按纸面亮度过不过 0.5 定方向的 readableOn：
- * 浅纸的玻璃底透进了字色，亮度掉到 0.3~0.46，按 0.5 判会把褐往白里推，越推越看不清
+ * 浅纸的玻璃底透进了字色，亮度可能掉到 0.5 以下。按实际叠色校正，避免把褐色错误地往白色推。
  */
 internal fun readerGlassAction(accent: Color, tint: Color, ink: Color): Color =
     AppThemes.readableOn(accent, readerGlassFloor(tint, ink))
+
+/** 顶栏、底栏既可能透出纸或正文，也可能只画实色。找不到兼顾三种底的字色时保留实色栏。 */
+internal fun Colors.readerBarGlassColors(ink: Color): Colors? {
+    val overInk = readerGlassFloor(background, ink)
+    val overPaper = readerGlassFloor(background, surface)
+    fun readable(color: Color): Color? = AppThemes.readableOn(color, overInk).takeIf {
+        AppThemes.contrast(it, background) >= 4.5f && AppThemes.contrast(it, overPaper) >= 4.5f
+    }
+    return copy(
+        onSurface = readable(onSurface) ?: return null,
+        onSurfaceVariantSummary = readable(onSurfaceVariantSummary) ?: return null,
+    )
+}

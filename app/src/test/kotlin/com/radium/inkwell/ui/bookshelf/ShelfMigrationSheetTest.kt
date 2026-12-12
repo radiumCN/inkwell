@@ -23,6 +23,13 @@ class ShelfMigrationSheetTest {
     }
 
     @Test
+    fun `本机没有原文件的占位书提示补文件`() {
+        val placeholder = ShelfImportItem(book, existingId = "id", canMatchFile = true)
+        assertEquals("缺少原文件", placeholder.description(matched = false))
+        assertEquals("已有书籍", placeholder.copy(canMatchFile = false).description(matched = false))
+    }
+
+    @Test
     fun `恢复项与试读项不显示为已有书籍`() {
         val removed = ShelfImportItem(book, existingId = "id", status = ShelfImportStatus.REMOVED)
         assertEquals("已移出，勾选后重新加入", removed.description(matched = false))

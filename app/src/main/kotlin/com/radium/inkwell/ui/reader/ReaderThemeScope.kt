@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.ui.theme.AppThemes
+import top.yukonga.miuix.kmp.theme.Colors
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -33,28 +34,38 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 fun ReaderThemeScope(theme: ReaderTheme, content: @Composable () -> Unit) {
     val base = MiuixTheme.colorScheme
-    val scheme = remember(theme, base.primary) {
-        val bg = Color(theme.background)
-        val fg = AppThemes.readableOn(Color(theme.textColor), bg)
-        val secondaryText = AppThemes.readableOn(Color(theme.secondaryTextColor), bg)
+    val scheme = remember(theme, base.primary) { readerColorScheme(theme, base) }
+    // colors 版的 MiuixTheme 不提供 LocalContentColor（见 InkwellTheme），这里也补上。
+    MiuixTheme(colors = scheme, textStyles = MiuixTheme.textStyles) {
+        CompositionLocalProvider(LocalContentColor provides scheme.onSurface, content = content)
+    }
+}
+
+internal fun readerColorScheme(theme: ReaderTheme, base: Colors): Colors =
+    with(theme) {
+        val bg = Color(background)
+        val fg = AppThemes.readableOn(Color(textColor), bg)
+        val secondaryText = AppThemes.readableOn(Color(secondaryTextColor), bg)
         val lightPaper = bg.luminance() > 0.5f
 
         // 强调色：有色的纸从纸的色相里取（见 paperAccent），无色的纸沿用 App 主色。无论哪种，在这张纸上都必须看得清 ——
         // 它也当文字色用（文字按钮、链接），按正文的 4.5:1 要求，不够就往远离纸色的方向一点点推（浅纸压深、深纸提亮）。
         // 从前深色纸上干脆拿正文色顶替：看是看得清了，可选中态、开关、滑块、小标题全成了正文那一种灰白，
         // 浮层里没有任何东西是「强调」的 —— 阅读设置面板「层次感差」，一半就差在这。
-        val accent = readableOn(paperAccent(bg, base.primary), bg)
+        val accent = AppThemes.readableOn(paperAccent(bg, base.primary), bg)
         // 实心强调色上的字直接用纸色：上面已保证两者对比 ≥ 4.5:1
         val onAccent = bg
 
         // 浅纸压深、深纸提亮；档位对齐 AppThemes.schemeFrom（深色抬得更狠，否则 OLED 纯黑上看不见卡片）
         fun step(amount: Float) = if (lightPaper) bg.darken(amount) else bg.lighten(amount)
         val containerMid = step(if (lightPaper) 0.07f else 0.14f)
-        val containerHigh = step(if (lightPaper) 0.10f else 0.18f)
         val containerHighest = step(if (lightPaper) 0.16f else 0.26f)
         // 浮层：浅纸和 containerHigh 同一档；深纸只提亮 0.10，比卡（深纸的 containerHigh）暗一档
         val overlay = readerOverlayOf(bg)
-        val card = if (lightPaper) bg else containerHigh
+        val card = readerCardOf(bg)
+        val cardText = AppThemes.readableOn(Color(textColor), card)
+        val cardSummary = AppThemes.readableOn(Color(secondaryTextColor), card)
+        val containerHigh = if (lightPaper) overlay else card
         fun mix(from: Color, to: Color, t: Float) = Color(
             red = from.red + (to.red - from.red) * t,
             green = from.green + (to.green - from.green) * t,
@@ -65,8 +76,9 @@ fun ReaderThemeScope(theme: ReaderTheme, content: @Composable () -> Unit) {
         // 压在深色纸上几乎看不见（自定义纸张的对比度警告就是这么糊掉的）
         val error = if (lightPaper) Color(0xFFDC2626) else Color(0xFFF87171)
         val onError = if (lightPaper) Color.White else Color(0xFF450A0A)
-        val switchOff = mix(card, fg, 0.20f)
+        val switchOff = mix(card, cardText, 0.20f)
         val disabledAccent = mix(card, accent, 0.38f)
+        val selection = mix(card, accent, 0.24f)
 
         base.copy(
             primary = accent,
@@ -82,44 +94,41 @@ fun ReaderThemeScope(theme: ReaderTheme, content: @Composable () -> Unit) {
             disabledPrimaryButton = disabledAccent,
             disabledOnPrimaryButton = mix(disabledAccent, onAccent, 0.6f),
             disabledPrimarySlider = disabledAccent,
-            // 0.24 是上限：强调色在深色纸上是提亮过的，叠得再浓，容器上的正文色就掉到 4.5:1 以下
-            primaryContainer = mix(card, accent, 0.24f),
-            onPrimaryContainer = fg,
+            primaryContainer = selection,
+            onPrimaryContainer = AppThemes.readableOn(fg, selection),
             secondary = switchOff,
             onSecondary = if (lightPaper) Color.White else fg,
             secondaryVariant = containerHighest,
-            onSecondaryVariant = fg,
+            onSecondaryVariant = AppThemes.readableOn(fg, containerHighest),
             disabledSecondary = mix(card, switchOff, 0.5f),
             disabledOnSecondary = mix(card, fg, 0.38f),
             disabledSecondaryVariant = mix(card, containerHighest, 0.6f),
             disabledOnSecondaryVariant = mix(card, fg, 0.38f),
             secondaryContainer = containerMid,
-            onSecondaryContainer = secondaryText,
+            onSecondaryContainer = AppThemes.readableOn(secondaryText, containerMid),
             secondaryContainerVariant = containerMid,
-            onSecondaryContainerVariant = secondaryText,
+            onSecondaryContainerVariant = AppThemes.readableOn(secondaryText, containerMid),
             tertiaryContainer = softAccent,
-            onTertiaryContainer = readableOn(accent, softAccent),
+            onTertiaryContainer = AppThemes.readableOn(accent, softAccent),
             tertiaryContainerVariant = softAccent,
             background = overlay,
-            onBackground = fg,
-            onBackgroundVariant = secondaryText,
+            onBackground = AppThemes.readableOn(Color(textColor), overlay),
+            onBackgroundVariant = AppThemes.readableOn(Color(secondaryTextColor), overlay),
             surface = bg,
             onSurface = fg,
             surfaceVariant = containerMid,
             onSurfaceSecondary = mix(fg, bg, 0.15f),
-            // 不再是 fg × 0.7 透明度：那在夜色/墨蓝/纯黑和宣纸/牛皮上只有 3.9~4.2:1，小字发虚。
-            // secondaryTextColor 仍从「退三成」出发，只在不够 4.5:1 的主题上少退一点（见 ReaderThemeContrastTest）
             onSurfaceVariantSummary = secondaryText,
-            onSurfaceVariantActions = mix(fg, bg, 0.55f),
+            onSurfaceVariantActions = secondaryText,
             disabledOnSurface = mix(fg, bg, 0.6f),
             surfaceContainer = card,
-            onSurfaceContainer = fg,
-            onSurfaceContainerVariant = secondaryText,
+            onSurfaceContainer = cardText,
+            onSurfaceContainerVariant = cardSummary,
             surfaceContainerHigh = containerHigh,
-            onSurfaceContainerHigh = secondaryText,
+            onSurfaceContainerHigh = AppThemes.readableOn(secondaryText, containerHigh),
             // 分段按钮未选中的那几段、进度条轨道：与卡在两种纸上都差得开
             surfaceContainerHighest = containerHighest,
-            onSurfaceContainerHighest = fg,
+            onSurfaceContainerHighest = AppThemes.readableOn(fg, containerHighest),
             outline = fg.copy(alpha = 0.35f),
             dividerLine = fg.copy(alpha = 0.18f),
             windowDimming = Color.Black.copy(alpha = 0.4f),
@@ -128,12 +137,27 @@ fun ReaderThemeScope(theme: ReaderTheme, content: @Composable () -> Unit) {
             sliderBackground = fg.copy(alpha = 0.12f),
         )
     }
-    // colors 版的 MiuixTheme 不提供 LocalContentColor（见 InkwellTheme），这里也补上：
-    // 浮层里没写颜色的 Text / Icon 跟纸上的字色走，而不是外层 App 主题的字色。
-    // 动效方案（AppTheme.motionScheme）不在 MiuixTheme 里，外层的照常透传进来，「移除动画」不会在阅读页失效
-    MiuixTheme(colors = scheme, textStyles = MiuixTheme.textStyles) {
-        CompositionLocalProvider(LocalContentColor provides scheme.onSurface, content = content)
-    }
+
+/** Miuix 的标题、摘要和文字按钮读取通用槽位。自定义纸色下，面板和卡片可能需要相反的字色。 */
+internal fun Colors.readerControls(onCard: Boolean): Colors {
+    val layer = if (onCard) surfaceContainer else background
+    val text = if (onCard) onSurfaceContainer else onBackground
+    val summary = if (onCard) onSurfaceContainerVariant else onBackgroundVariant
+    val accent = AppThemes.readableOn(primary, layer)
+    return copy(
+        // BasicComponent 的行标题读 onBackground，普通文字读 onSurface。
+        background = layer,
+        onBackground = text,
+        onBackgroundVariant = summary,
+        onSurface = text,
+        onSurfaceVariantSummary = summary,
+        onSurfaceVariantActions = summary,
+        primary = accent,
+        onPrimary = AppThemes.readableOn(onPrimary, accent),
+        error = AppThemes.readableOn(error, layer),
+        // 页签在面板上直接画字，卡内的选项则有自己的选中底。
+        onTertiaryContainer = if (onCard) AppThemes.readableOn(accent, tertiaryContainer) else accent,
+    )
 }
 
 /**
@@ -155,6 +179,9 @@ internal fun readerOverlayOf(paper: Color): Color =
 
 private const val READER_OVERLAY_STEP = 0.10f
 
+internal fun readerCardOf(paper: Color): Color =
+    if (paper.luminance() > 0.5f) paper else paper.lighten(0.18f)
+
 /**
  * 设置面板里的分组卡（[ReaderThemeScope] 里的 `surfaceContainer`）。与 App 设置页同一个思路：
  * 浅色是「灰底白卡」、深色是「暗底亮卡」。卡里未选中的分段按钮是 `surfaceContainerHighest`，在两种纸上都与卡差得开。
@@ -165,7 +192,7 @@ internal fun readerCardColor(): Color = MiuixTheme.colorScheme.surfaceContainer
 
 /**
  * 阅读浮层的强调色**跟着纸走**：有颜色的纸取纸的色相，压成一个够浓的强调色；无色的纸（净白、灰岩、夜色、纯黑……）
- * 才沿用 App 主色 [appAccent]。结果还要过一道 [readableOn]，这里只管色相。
+ * 才沿用 App 主色 [appAccent]。结果还要过一道 [AppThemes.readableOn]，这里只管色相。
  *
  * 从前一律用 App 主色。App 默认换成 HyperOS 蓝之后，象牙纸的设置面板上，选中的分段是一块深蓝、选中的 chip
  * 是蓝混米色的一层灰、滑块又是另一种淡蓝，三种蓝压在暖色纸上，被指出「主题颜色不一致」。
@@ -210,33 +237,6 @@ private const val LIGHT_PAPER_ACCENT_SATURATION = 0.6f
 private const val LIGHT_PAPER_ACCENT_VALUE = 0.5f
 private const val DARK_PAPER_ACCENT_SATURATION = 0.45f
 private const val DARK_PAPER_ACCENT_VALUE = 0.85f
-
-/**
- * [color] 放在 [paper] 上不够 4.5:1 时，往远离纸色的一端（浅纸往黑、深纸往白）一点点推，直到够为止。
- * 推的是 sRGB 线性混合，色相基本不变：强调色是褐，推完还是褐，只是深一点 / 亮一点。
- */
-internal fun readableOn(color: Color, paper: Color): Color {
-    val target = if (paper.luminance() > 0.5f) Color.Black else Color.White
-    var t = 0f
-    var c = color
-    while (contrast(c, paper) < MIN_TEXT_CONTRAST && t < 1f) {
-        t += 0.05f
-        c = Color(
-            red = color.red + (target.red - color.red) * t,
-            green = color.green + (target.green - color.green) * t,
-            blue = color.blue + (target.blue - color.blue) * t,
-        )
-    }
-    return c
-}
-
-private fun contrast(a: Color, b: Color): Float {
-    val hi = maxOf(a.luminance(), b.luminance()) + 0.05f
-    val lo = minOf(a.luminance(), b.luminance()) + 0.05f
-    return hi / lo
-}
-
-private const val MIN_TEXT_CONTRAST = 4.5f
 
 private fun Color.darken(amount: Float): Color =
     Color(

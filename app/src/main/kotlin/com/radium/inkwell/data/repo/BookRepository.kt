@@ -88,7 +88,7 @@ class BookRepository(
     }
 
     suspend fun localCoverDisplayName(uri: Uri): String? = withContext(Dispatchers.IO) {
-        runCatching { queryDisplayName(uri) }.getOrNull()?.takeIf(String::isNotBlank)
+        runCatching { context.contentResolver.queryDisplayName(uri) }.getOrNull()?.takeIf(String::isNotBlank)
     }
 
     private suspend fun saveCustomCover(bookId: String, model: Any) = withContext(Dispatchers.IO) {
@@ -162,9 +162,6 @@ class BookRepository(
             ?: matches.firstOrNull { it.hasLocalFile() } ?: matches.firstOrNull()
     }
 
-    /** 本机有这本书的文件。WebDAV 同步来的本地书只有书行（文件不进备份），localPath 为 null */
-    private fun BookEntity.hasLocalFile(): Boolean = localPath?.let { File(it).isFile } == true
-
     suspend fun needsLocalFile(book: BookEntity): Boolean =
         withContext(Dispatchers.IO) {
             book.type != BookType.NET && book.type != BookType.LOCAL_SERIES && !book.hasLocalFile()
@@ -184,11 +181,13 @@ class BookRepository(
         uri: Uri,
         initialGroup: String? = null,
         selectedDisplayName: String? = null,
+        expectedBookKey: Pair<String, String>? = null,
     ): Result<LocalImportResult> = withContext(Dispatchers.IO) {
         try {
-            val displayName = selectedDisplayName ?: queryDisplayName(uri) ?: "book_${System.currentTimeMillis()}.txt"
+            val displayName = selectedDisplayName ?: context.contentResolver.queryDisplayName(uri)
+                ?: "book_${System.currentTimeMillis()}.txt"
             Result.success(
-                importCopy(displayName, initialGroup) { dest ->
+                importCopy(displayName, initialGroup, expectedBookKey) { dest ->
                     context.contentResolver.openInputStream(uri)?.use { input ->
                         dest.outputStream().use { input.copyTo(it) }
                     } ?: error("无法读取所选文件")
@@ -200,23 +199,6 @@ class BookRepository(
         } catch (e: Exception) {
             Result.failure(e)
         }
-    }
-
-    suspend fun externalBookDisplayName(uri: Uri, mimeType: String?): String = withContext(Dispatchers.IO) {
-        require(uri.scheme == "content")
-        val name = queryDisplayName(uri)?.takeIf(String::isNotBlank)
-            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.substringAfterLast('.', "").lowercase() in BOOK_FILE_EXTENSIONS }
-        val extension = name?.substringAfterLast('.', "").orEmpty().lowercase()
-        if (extension in BOOK_FILE_EXTENSIONS) return@withContext checkNotNull(name)
-        val inferred = when (mimeType ?: context.contentResolver.getType(uri)) {
-            "text/plain" -> "txt"
-            "application/epub+zip" -> "epub"
-            "application/x-mobipocket-ebook" -> "mobi"
-            "application/vnd.amazon.ebook", "application/x-mobi8-ebook" -> "azw3"
-            else -> null
-        }
-        require(extension.isEmpty() && inferred != null) { "请选择 TXT、EPUB、MOBI 或 AZW3 书籍文件。" }
-        "${name ?: "导入书籍"}.$inferred"
     }
 
     /**
@@ -237,13 +219,18 @@ class BookRepository(
      * 复制进私有目录 → 解析 → 入库。中途任何一步失败（含取消）都回滚这次复制出来的书文件和封面 ——
      * 从前复制失败留半截文件、封面在哪条失败路径上都没删过，books/ covers/ 里越攒越多没人认领的文件。
      */
-    private suspend fun importCopy(displayName: String, initialGroup: String? = null, copy: (File) -> Unit): LocalImportResult = localImportMutex.withLock {
+    private suspend fun importCopy(
+        displayName: String,
+        initialGroup: String? = null,
+        expectedBookKey: Pair<String, String>? = null,
+        copy: (File) -> Unit,
+    ): LocalImportResult = localImportMutex.withLock {
         val bookId = UUID.randomUUID().toString()
         val ext = displayName.substringAfterLast('.', "txt").lowercase()
         val dest = File(booksDir(), "$bookId.$ext")
         try {
             copy(dest)
-            insertCopiedLocal(dest, displayName, bookId, ext, initialGroup)
+            insertCopiedLocal(dest, displayName, bookId, ext, initialGroup, expectedBookKey = expectedBookKey)
         } catch (e: Exception) {
             // 回滚本身要写库，取消之后的挂起调用会直接抛 —— 不顶住的话一样什么都没清
             withContext(NonCancellable) { rollbackImport(dest, bookId) }
@@ -273,7 +260,9 @@ class BookRepository(
     ): Unit = restoreLocalFile(bookId, extension, originalName = null, receive)
 
     suspend fun recoverLocalBook(bookId: String, uri: Uri) {
-        val name = externalBookDisplayName(uri, mimeType = null)
+        val file = context.contentResolver.resolveExternalFile(uri, mimeType = null)
+        require(file is ExternalFile.Book) { "请选择 TXT、EPUB、MOBI、AZW 或 AZW3 书籍文件。" }
+        val name = file.displayName
         val extension = name.substringAfterLast('.').lowercase()
         restoreLocalFile(bookId, extension, originalName = name) { part ->
             context.contentResolver.openInputStream(uri)?.use { input ->
@@ -320,16 +309,10 @@ class BookRepository(
         initialGroup: String? = null,
         restoreId: String? = null,
         verifyMetadata: Boolean = false,
+        expectedBookKey: Pair<String, String>? = null,
     ): LocalImportResult {
         val handle = parserRegistry.open(dest)
         return handle.use { book ->
-            var coverFile: File? = null
-            val coverPath = book.metadata.cover?.let { cover ->
-                val f = File(coversDir(), "$bookId.img")
-                f.writeBytes(cover.data)
-                coverFile = f
-                f.absolutePath
-            }
             val now = System.currentTimeMillis()
             val type = localBookTypeForExtension(ext) ?: BookType.LOCAL_TXT
             val fallbackTitle = displayName.substringBeforeLast('.').trim()
@@ -339,6 +322,17 @@ class BookRepository(
                 book.metadata.title.takeIf { it.isNotBlank() && it != "未命名" } ?: fallbackTitle
             }.ifBlank { "未命名" }
             val author = book.metadata.author.orEmpty()
+            // 目录扫描只能匹配文件名。写入或按书名复用其他书籍前，先核对备份中的身份。
+            require(expectedBookKey == null || bookKey(title, author) == expectedBookKey) {
+                "书名或作者与备份不同，请检查所选文件"
+            }
+            var coverFile: File? = null
+            val coverPath = book.metadata.cover?.let { cover ->
+                val f = File(coversDir(), "$bookId.img")
+                f.writeBytes(cover.data)
+                coverFile = f
+                f.absolutePath
+            }
             if (restoreId != null) {
                 val hash = dest.sha256()
                 val chapters = book.chapters.map { ChapterEntity(restoreId, it.index, it.title) }
@@ -804,12 +798,6 @@ class BookRepository(
         )
         return parserRegistry.open(file)
     }
-
-    private fun queryDisplayName(uri: Uri): String? =
-        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
-        }
 }
 
 /** 孤儿缓存目录至少多久没碰过才删（[BookRepository.sweepContentCache]）：刚加的书可能还没落库，别跟它抢 */
@@ -821,9 +809,11 @@ private val BOOK_FILE_TYPES = mapOf(
     "azw" to BookType.LOCAL_MOBI,
     "azw3" to BookType.LOCAL_MOBI,
 )
-private val BOOK_FILE_EXTENSIONS = BOOK_FILE_TYPES.keys
 
 internal fun localBookTypeForExtension(extension: String): Int? = BOOK_FILE_TYPES[extension]
+
+/** 同步来的占位书没有路径，曾经导入的原文件也可能已经丢失。 */
+internal fun BookEntity.hasLocalFile(): Boolean = localPath?.let { File(it).isFile } == true
 
 /** 「同一本书」的判定键：书名 + 作者（去空白）。与搜索结果的合并键（SearchViewModel.merge）一致 */
 fun bookKey(title: String, author: String?): Pair<String, String> =

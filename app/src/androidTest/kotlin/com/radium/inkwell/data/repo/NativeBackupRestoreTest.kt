@@ -105,7 +105,7 @@ class NativeBackupRestoreTest {
                     davServer.dispatcher = object : Dispatcher() {
                         override fun dispatch(request: RecordedRequest): MockResponse = when (request.method) {
                             "MKCOL" -> MockResponse().setResponseCode(201)
-                            "PROPFIND" -> MockResponse().setResponseCode(207).setBody("<multistatus/>")
+                            "PROPFIND" -> MockResponse().setResponseCode(207).setBody("""<multistatus xmlns="DAV:"/>""")
                             "GET" -> if (request.path == "/$NATIVE_BACKUP_PATH") MockResponse().setBody(Buffer().write(bytes))
                                 else MockResponse().setResponseCode(404)
                             "PUT" -> MockResponse().setResponseCode(507)
@@ -159,6 +159,7 @@ class NativeBackupRestoreTest {
                 val pending = checkNotNull(bookDao.getById(book.id))
                 assertNull(pending.tocUrl)
                 assertEquals(9, pending.readCharOffset)
+                assertEquals(NativeReadingAnchor(""), dav.nativeAnchor(pending))
                 server.enqueue(MockResponse().setBody("<a id='new' href='/new'>新目录</a>"))
                 server.enqueue(MockResponse().setBody("<li><a href='/chapter'>新目录中的章节</a></li>"))
                 netBooks.refreshToc(pending, BookSourceRule.fromJson(resolved.json)).getOrThrow()
@@ -175,6 +176,28 @@ class NativeBackupRestoreTest {
                 val readLocally = checkNotNull(bookDao.getById(book.id))
                 assertNull(readLocally.nativeChapterUrl)
                 assertNull(readLocally.nativeTextHash)
+
+                // 迁移后先同步再打开，基线里只有原章号，第一次抓目录应按迁入章名续读。
+                val imported = readLocally.copy(
+                    id = "migrated", title = "来信", bookUrl = server.url("/letter").toString(),
+                    pendingChapterTitle = "归途", readChapterIndex = 0, readCharOffset = 12, readAt = 600L,
+                )
+                bookDao.upsert(imported)
+                val firstSync = NativeBackupCodec.decode(dav.exportNativeBackup())
+                assertNull(firstSync.books.single { it.book.id == imported.id }.anchor)
+                restore(firstSync)
+                val firstOpen = checkNotNull(bookDao.getById(imported.id))
+                val syncedAnchor = dav.nativeAnchor(firstOpen)
+                server.enqueue(MockResponse().setBody("<li><a href='/intro'>序</a></li><li><a href='/return'>归途</a></li>"))
+                assertEquals(0, netBooks.refreshToc(firstOpen, BookSourceRule.fromJson(resolved.json), syncedAnchor).getOrThrow())
+                val aligned = checkNotNull(bookDao.getById(imported.id))
+                assertEquals(1, aligned.readChapterIndex)
+                assertEquals(12, aligned.readCharOffset)
+                assertNull(aligned.pendingChapterTitle)
+                assertNull(syncedAnchor)
+                assertNull(dav.nativeAnchor(aligned))
+                val nextSync = NativeBackupCodec.decode(dav.exportNativeBackup())
+                assertEquals(server.url("/return").toString(), nextSync.books.single { it.book.id == imported.id }.anchor?.chapterUrl)
             }
         } finally {
             scope.cancel()

@@ -2,14 +2,17 @@ package com.radium.inkwell.data.repo
 
 import android.content.ContextWrapper
 import android.net.Uri
+import androidx.core.content.FileProvider
 import androidx.room3.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.radium.inkwell.core.migration.LegadoBook
 import com.radium.inkwell.core.model.BookParserRegistry
+import com.radium.inkwell.core.parser.epub.EpubParser
 import com.radium.inkwell.core.parser.txt.TxtParser
 import com.radium.inkwell.core.source.PortableSourceImport
 import com.radium.inkwell.data.db.InkwellDb
+import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.db.entity.ShelfGroups
 import com.radium.inkwell.ui.bookshelf.MigrationState
@@ -19,6 +22,8 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -54,7 +59,7 @@ class LegadoShelfImportTest {
         try {
             val books = BookRepository(
                 context, db, db.bookDao(), db.chapterDao(), db.bookSourceHitDao(), db.replaceRuleDao(),
-                BookParserRegistry(listOf(TxtParser(cacheDir = File(root, "txt")))), ChapterContentCache(File(root, "cache")),
+                BookParserRegistry(listOf(TxtParser(cacheDir = File(root, "txt")), EpubParser())), ChapterContentCache(File(root, "cache")),
             )
             val sources = BookSourceRepository(db.bookSourceDao(), db.bookSourceHitDao(), db = db)
             val importer = LegadoShelfImporter(context, db, books, sources, LocalFolderScanner(context))
@@ -91,6 +96,86 @@ class LegadoShelfImportTest {
             db.close()
             root.deleteRecursively()
         }
+    }
+
+    @Test fun sameFileNameCannotImportOrMergeADifferentBook() = withBackup { db, books, importer, uri, file ->
+        val epub = File(File(checkNotNull(file.uri.path)).parentFile, "book.epub")
+        ZipOutputStream(epub.outputStream()).use { zip ->
+            fun put(name: String, content: String) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(content.toByteArray())
+                zip.closeEntry()
+            }
+            put("mimetype", "application/epub+zip")
+            put("META-INF/container.xml", """<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>""")
+            put("content.opf", """<package xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <metadata><dc:title>山间</dc:title><dc:creator>小林</dc:creator></metadata>
+                <manifest><item id="ch" href="ch.xhtml" media-type="application/xhtml+xml"/></manifest>
+                <spine><itemref idref="ch"/></spine></package>""")
+            put("ch.xhtml", "<html><body><h1>远山</h1><p>山间的风</p></body></html>")
+        }
+        val folder = FolderBook(Uri.fromFile(epub), epub.name, "", epub.length(), "EPUB")
+        val preview = importer.preview(uri)
+        val local = preview.items.first().book.copy(fileName = epub.name, author = "小林")
+        suspend fun verifyMismatch(book: LegadoBook) {
+            val before = db.bookDao().getAll()
+            val plan = planShelfImport(listOf(book), before, emptySet(), listOf(folder))
+            assertTrue(plan.single().selectable)
+            val summary = importer.import(preview.copy(items = plan), setOf(0)) {}
+            assertEquals(listOf(book.title), summary.failed)
+            assertEquals(0, summary.added + summary.merged)
+            assertEquals(before, db.bookDao().getAll())
+        }
+        verifyMismatch(local)
+        val added = books.importLocalFile(epub).getOrThrow()
+        val actual = db.bookDao().getAll().single()
+        assertEquals(added.bookId, actual.id)
+        assertEquals("山间", actual.title)
+        assertEquals("小林", actual.author)
+        verifyMismatch(local)
+        verifyMismatch(local.copy(title = actual.title, author = "另一位作者"))
+    }
+
+    @Test fun missingLocalFileMustBeReplacedBeforeMerging() = withBackup { db, _, importer, uri, file ->
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val original = File(checkNotNull(file.uri.path))
+        val export = File(context.cacheDir, "export").apply { mkdirs() }
+        val selected = File.createTempFile("shelf", ".txt", export)
+        try {
+            original.copyTo(selected, overwrite = true)
+            val contentUri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", selected, file.name)
+            val placeholder = BookEntity("placeholder", BookType.LOCAL_TXT, "河岸", addedAt = 1, updatedAt = 1)
+            db.bookDao().upsert(placeholder)
+            val preview = importer.preview(uri)
+            assertTrue(0 !in MigrationState.Preview(preview).selected)
+            val items = planShelfImport(preview.backup.books, listOf(placeholder), emptySet(), listOf(file.copy(uri = contentUri)))
+            assertEquals(1, importer.import(preview.copy(items = items), setOf(0)) {}.merged)
+            val restored = db.bookDao().getAll().single()
+            assertEquals(placeholder.id, restored.id)
+            assertEquals(12, restored.readCharOffset)
+            val stale = importer.preview(uri)
+            assertTrue(stale.items.first().selectable)
+            assertTrue(File(checkNotNull(restored.localPath)).delete())
+            assertEquals(listOf("河岸"), importer.import(stale, setOf(0)) {}.failed)
+        } finally {
+            selected.delete()
+        }
+    }
+
+    @Test fun deletedSourceStaysUnavailableUntilExplicitlyRestored() = withBackup { db, _, importer, uri, _ ->
+        val sources = BookSourceRepository(db.bookSourceDao(), db.bookSourceHitDao(), db = db)
+        val origin = "https://shelf.invalid"
+        importer.import(importer.preview(uri), setOf(1)) {}
+        importer.import(importer.withSources(importer.preview(uri)), setOf(1)) {}
+        assertNotNull(sources.getRule(origin))
+        db.bookSourceDao().softDeleteById(origin, System.currentTimeMillis())
+        assertEquals(1, importer.import(importer.preview(uri), setOf(1)) {}.missing)
+        val row = db.bookDao().getAll().single()
+        assertEquals(origin, row.sourceId)
+        assertNull(sources.getRule(origin))
+        importer.import(importer.withSources(importer.preview(uri)), setOf(1)) {}
+        assertNotNull(sources.getRule(origin))
+        assertEquals(row.id, db.bookDao().getAll().single().id)
     }
 
     @Test fun backupPreviewAndRepeatImportPreserveLocalProgressAndGroups() = withBackup { db, _, importer, uri, file ->

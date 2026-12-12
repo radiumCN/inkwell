@@ -380,7 +380,7 @@ class BookSourceRepository(
         if (ids.isNotEmpty()) dao.setEnabledForIds(ids.toList(), enabled, System.currentTimeMillis())
     }
 
-    suspend fun getRule(id: String): BookSourceRule? = loadEntity(id)?.let { entity ->
+    suspend fun getRule(id: String): BookSourceRule? = loadEntity(id)?.takeUnless { it.deleted }?.let { entity ->
         withContext(Dispatchers.Default) { decode(entity) }
     }
 

@@ -280,7 +280,9 @@ class WebDavRepository(
         } catch (_: Exception) {
             null
         }
-        if (synced == null) null else synced.anchor ?: NativeReadingAnchor("")
+        // 基线也包含本机刚迁入、从未取过目录的书，缺少 URL 时仍由迁入章名定位。
+        // 真正接收的无 URL 进度由 applyNativeBackup 在书行中显式记录空串。
+        synced?.anchor
     }
 
     private suspend fun localAnchorBase(): NativeBackup? {
@@ -311,7 +313,7 @@ class WebDavRepository(
                 book.readAt <= 0 -> null
                 entry.nativeChapterUrl != null -> entry.nativeChapterUrl.takeIf { it.isNotEmpty() }
                     ?.let { NativeReadingAnchor(it, entry.nativeTextHash) }
-                old != null -> old.anchor
+                old?.anchor != null -> old.anchor
                 else -> chapter?.url?.let {
                     val hash = if (replaceRules.purifyForBook(book.id).isEmpty()) {
                         cache.readEntry(book.id, it)?.takeIf { cached -> cached.lossless }?.content?.elements

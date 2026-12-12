@@ -87,6 +87,7 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- 同一份 JSON 可能被标成纯文本。文件共用一个入口，避免在「打开方式」里出现两个 Inkwell。 -->
         <activity-alias
             android:name=".OpenBook"
             android:targetActivity=".MainActivity"
@@ -95,28 +96,54 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="application/x-json" />
+                <data android:mimeType="text/json" />
                 <data android:mimeType="text/plain" />
+                <data android:mimeType="text/txt" />
+                <data android:mimeType="application/txt" />
                 <data android:mimeType="application/epub+zip" />
                 <data android:mimeType="application/x-mobipocket-ebook" />
                 <data android:mimeType="application/vnd.amazon.ebook" />
                 <data android:mimeType="application/x-mobi8-ebook" />
             </intent-filter>
-            <!-- 某些下载器只给通用 MIME；URI 保留文件后缀时仍可精确匹配。 -->
+            <!-- 有些文件提供方只给通用 MIME。Android 11 不识别 pathSuffix，
+                 同时声明 pathPattern，避免旧系统把任意文件都匹配进来。 -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" android:host="*" />
                 <data android:mimeType="*/*" />
-                <data android:pathSuffix=".txt" />
-                <data android:pathSuffix=".epub" />
-                <data android:pathSuffix=".mobi" />
-                <data android:pathSuffix=".azw" />
-                <data android:pathSuffix=".azw3" />
-                <data android:pathSuffix=".TXT" />
-                <data android:pathSuffix=".EPUB" />
-                <data android:pathSuffix=".MOBI" />
-                <data android:pathSuffix=".AZW" />
-                <data android:pathSuffix=".AZW3" />
+                <data android:pathSuffix=".json" android:pathPattern=".*\\.json" />
+                <data android:pathSuffix=".txt" android:pathPattern=".*\\.txt" />
+                <data android:pathSuffix=".epub" android:pathPattern=".*\\.epub" />
+                <data android:pathSuffix=".mobi" android:pathPattern=".*\\.mobi" />
+                <data android:pathSuffix=".azw" android:pathPattern=".*\\.azw" />
+                <data android:pathSuffix=".azw3" android:pathPattern=".*\\.azw3" />
+                <data android:pathSuffix=".JSON" android:pathPattern=".*\\.JSON" />
+                <data android:pathSuffix=".TXT" android:pathPattern=".*\\.TXT" />
+                <data android:pathSuffix=".EPUB" android:pathPattern=".*\\.EPUB" />
+                <data android:pathSuffix=".MOBI" android:pathPattern=".*\\.MOBI" />
+                <data android:pathSuffix=".AZW" android:pathPattern=".*\\.AZW" />
+                <data android:pathSuffix=".AZW3" android:pathPattern=".*\\.AZW3" />
+            </intent-filter>
+            <!-- 没有声明 MIME 且提供方也推断不出时，Android 只匹配不带 MIME 的过滤器。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:host="*" />
+                <data android:pathSuffix=".json" android:pathPattern=".*\\.json" />
+                <data android:pathSuffix=".txt" android:pathPattern=".*\\.txt" />
+                <data android:pathSuffix=".epub" android:pathPattern=".*\\.epub" />
+                <data android:pathSuffix=".mobi" android:pathPattern=".*\\.mobi" />
+                <data android:pathSuffix=".azw" android:pathPattern=".*\\.azw" />
+                <data android:pathSuffix=".azw3" android:pathPattern=".*\\.azw3" />
+                <data android:pathSuffix=".JSON" android:pathPattern=".*\\.JSON" />
+                <data android:pathSuffix=".TXT" android:pathPattern=".*\\.TXT" />
+                <data android:pathSuffix=".EPUB" android:pathPattern=".*\\.EPUB" />
+                <data android:pathSuffix=".MOBI" android:pathPattern=".*\\.MOBI" />
+                <data android:pathSuffix=".AZW" android:pathPattern=".*\\.AZW" />
+                <data android:pathSuffix=".AZW3" android:pathPattern=".*\\.AZW3" />
             </intent-filter>
         </activity-alias>
 

@@ -123,7 +123,10 @@ class LegadoShelfImporter(
                     if (item.existingId != null) {
                         books.recoverLocalBook(item.existingId, file.uri)
                         LocalImportResult.AlreadyOnShelf(item.existingId)
-                    } else books.importLocalBook(file.uri, selectedDisplayName = file.name).getOrThrow()
+                    } else books.importLocalBook(
+                        file.uri, selectedDisplayName = file.name,
+                        expectedBookKey = bookKey(item.book.title, item.book.author),
+                    ).getOrThrow()
                 }
                 val id = requireNotNull(result?.bookId ?: item.existingId)
                 val success = db.withWriteTransaction {
@@ -147,6 +150,10 @@ class LegadoShelfImporter(
     private suspend fun merge(old: BookEntity, item: ShelfImportItem, now: Long): Boolean {
         // 预览之后发生的移出、删除或隐藏不能被本次确认撤销。
         if (old.hidden || old.shelfImportStatus() != item.status) return false
+        if (item.book.isLocal) {
+            if (!old.hasLocalFile()) return false
+            if (bookKey(old.title, old.author) != bookKey(item.book.title, item.book.author)) return false
+        }
         val toc = if (old.readAt == 0L && old.readChapterIndex == 0 && old.readCharOffset == 0) {
             db.chapterDao().getTocRows(old.id)
         } else emptyList()

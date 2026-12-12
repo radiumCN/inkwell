@@ -14,6 +14,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BrightnessHigh
 import androidx.compose.material.icons.outlined.BrightnessLow
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -36,6 +37,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,12 +67,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import com.radium.inkwell.ui.components.AppFilterChip
 import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppDropdownMenu
@@ -80,6 +83,8 @@ import com.radium.inkwell.ui.components.AppTextButton
 import androidx.compose.animation.AnimatedVisibility
 import com.radium.inkwell.ui.components.SheetPageHeader
 import com.radium.inkwell.ui.components.SheetPages
+import com.radium.inkwell.ui.components.expandEnter
+import com.radium.inkwell.ui.components.expandExit
 import com.radium.inkwell.ui.components.bottomBarEnter
 import com.radium.inkwell.ui.components.bottomBarExit
 import com.radium.inkwell.ui.components.scrimEnter
@@ -151,6 +156,7 @@ import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import com.radium.inkwell.ui.components.pageScroll
+import top.yukonga.miuix.kmp.theme.Colors
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import androidx.compose.foundation.LocalIndication
@@ -237,10 +243,12 @@ internal fun ReaderMenu(
     // （进度、操作）四周露出纸色 —— 装上后被指出「图标外面套了个容器」：返回键、四个操作像是各装在一张卡片里；
     // 再加上悬浮条、顶栏、设置面板、面板里的卡片各是一种圆角，「弹出层的圆角不统一」。
     // 现在圆角只留给真正弹出来的那一层（目录、设置面板），两条常驻的栏是贴边的平条。
-    val scheme = MiuixTheme.colorScheme
-    val barColor = readerOverlayColor()
-    // 毛玻璃时栏自己不铺底（底由 readerGlass 画），否则实色把模糊整个盖住
-    val barFill = if (pageBackdrop != null) Color.Transparent else barColor
+    val scheme = rememberReaderControls(onCard = false)
+    val barColor = scheme.background
+    val glass = if (pageBackdrop == null) null else remember(scheme, session.settings.theme.textColor) {
+        scheme.readerBarGlassColors(Color(session.settings.theme.textColor))
+    }
+    val bars = glass ?: scheme
     val tocMenuBackdrop = if (visible && pageBackdrop != null && rememberCrossWindowBlurEnabled()) {
         rememberGlassBackdrop()
     } else null
@@ -256,6 +264,11 @@ internal fun ReaderMenu(
     ) {
         val density = LocalDensity.current
         val slopPx = with(density) { FLIP_SLOP_DP.dp.toPx() }
+        // 实色铺在玻璃下方。取样层还没就绪或设备没有画出模糊时，页眉页脚也不会透过栏与标题叠字。
+        val barBackground = if (glass == null) Modifier else {
+            Modifier.background(barColor).readerGlass(pageBackdrop, RectangleShape, barColor)
+        }
+        val surfaceColor = if (glass == null) barColor else Color.Transparent
         // 目录关闭后菜单还在，录制节点随菜单释放，同一轮再开目录时可直接复用。
         Box(Modifier.fillMaxSize().recordGlassBackdrop(tocMenuBackdrop.takeIf { tocBackdropStarted })) {
             // 翻页模式的透明底层：点一下关菜单，横划收起并翻页。连续滚动由正文直接处理。
@@ -283,10 +296,10 @@ internal fun ReaderMenu(
             } else Modifier
             Column(Modifier.fillMaxSize().graphicsLayer { alpha = settingsShown }) {
                 Surface(
-                    color = barFill,
-                    contentColor = scheme.onSurface,
+                    color = surfaceColor,
+                    contentColor = bars.onSurface,
                     modifier = topBarMotion
-                        .readerGlass(pageBackdrop, RectangleShape, barColor)
+                        .then(barBackground)
                         .blockTouchesBelow(),
                 ) {
                     Row(
@@ -321,7 +334,7 @@ internal fun ReaderMenu(
                                 },
                                 style = MiuixTheme.textStyles.footnote1,
                                 // 次要文字走纸张主题的摘要色（够 4.5:1），不再手写 0.65 透明度
-                                color = scheme.onSurfaceVariantSummary,
+                                color = bars.onSurfaceVariantSummary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -329,7 +342,7 @@ internal fun ReaderMenu(
                                 Text(
                                     if (overlay.refreshingChapter) "正在重新获取本章…" else "获取失败，原内容已保留 · 更多中重试",
                                     style = MiuixTheme.textStyles.footnote1,
-                                    color = scheme.onSurfaceVariantSummary,
+                                    color = bars.onSurfaceVariantSummary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -397,12 +410,12 @@ internal fun ReaderMenu(
 
                 // 底栏：一条通栏，进度在上、四个操作在下，一直铺到屏幕底（手势条那一截也是玻璃）
                 Surface(
-                    color = barFill,
-                    contentColor = scheme.onSurface,
+                    color = surfaceColor,
+                    contentColor = bars.onSurface,
                     modifier = Modifier
                         .animateEnterExit(bottomBarEnter(), bottomBarExit())
                         .fillMaxWidth()
-                        .readerGlass(pageBackdrop, RectangleShape, barColor)
+                        .then(barBackground)
                         .blockTouchesBelow(),
                 ) {
                     Column(
@@ -411,6 +424,7 @@ internal fun ReaderMenu(
                             .padding(horizontal = Dimens.gapS, vertical = Dimens.gapXS),
                     ) {
                         ChapterProgress(
+                            scheme = bars,
                             pageUi = pageUi,
                             chapterCount = session.chapterCount,
                             onGotoChapter = onGotoChapter,
@@ -455,7 +469,7 @@ internal fun ReaderMenu(
     if (showSettings) {
         // 不压暗正文：面板只占半屏，上面露出来的正文就是排版的实时预览；隔着一层黑看，行距字距勉强看得出，
         // 纸色和亮度根本没法判断。底与菜单的浮层同色（readerOverlayColor，与纸面差一档 —— 同色的话面板上沿等于不存在）。
-        // 导航栏高度由面板内容自己垫在滚动末尾（见 TypographyPanel），这里不垫。
+        // 导航栏高度由固定页签统一留出（见 TypographyPanel），这里不再垫。
         //
         // 手上正拖着哪条滑轨提到这一层：面板底色、拖动条都跟着它变。
         // 拖着字号 / 亮度时面板让开 —— 底色和拖动条淡掉，只剩手上那一条（见 TypographyPanel）。
@@ -552,13 +566,13 @@ private fun ChapterTextAction(
  */
 @Composable
 private fun ChapterProgress(
+    scheme: Colors,
     pageUi: ReaderPageUi,
     chapterCount: Int,
     onGotoChapter: (Int) -> Unit,
     onSeekPercent: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val scheme = MiuixTheme.colorScheme
     Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             ChapterTextAction(
@@ -669,6 +683,7 @@ private fun BarAction(
         icon = icon,
         label = label,
         onClick = onClick,
+        contentColor = LocalContentColor.current,
         modifier = modifier,
         enabled = enabled,
         contentPadding = PaddingValues(vertical = Dimens.gapXS),
@@ -756,8 +771,8 @@ private fun TypographyPanel(
     onToggleAutoFlip: () -> Unit,
 ) {
     val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
-    // 各页共用定高面板，切换时正文预览和底部页签留在原位。
-    val pageHeight = (windowHeight * PANEL_HEIGHT_FRACTION).coerceAtMost(Dimens.sheetListMaxHeight) + Dimens.touchTarget
+    // 字体和导入共用一行后，限高内就能放下常用项和页签。各页等高，切换时正文预览留在原位。
+    val pageHeight = (windowHeight * PANEL_HEIGHT_FRACTION + Dimens.touchTarget).coerceAtMost(Dimens.sheetListMaxHeight)
     val back = { onOpen(SettingsPage.Main) }
 
     val bottomInset = sheetBottomInset()
@@ -820,10 +835,10 @@ private fun TypographyPanel(
                         .verticalScroll(scroll, overscrollEffect = null)
                         .padding(horizontal = cardMargin())
                         .padding(
-                            top = if (current == SettingsPage.Main) 0.dp else Dimens.gapM,
-                            bottom = if (current == SettingsPage.Main) Dimens.gapS else Dimens.gapM,
+                            top = if (current == SettingsPage.Main) 0.dp else Dimens.gapS,
+                            bottom = if (current == SettingsPage.Main) Dimens.gapXS else Dimens.gapM,
                         ),
-                    verticalArrangement = Arrangement.spacedBy(if (current == SettingsPage.Main) Dimens.gapM else Dimens.gapL),
+                    verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
                 ) {
                     when (current) {
                         SettingsPage.Main -> MainPage(
@@ -866,9 +881,7 @@ private fun TypographyPanel(
  * 设置面板里的一张分组卡：标题在卡外，用次要文字色（不跟选中态抢强调色）；内容在卡里（底色见 [readerCardColor]）。
  * 卡内的行自己带内边距（[ReaderRow] / [ReaderBlock] / 分组 [SwitchRow]），首末行的按压反馈贴合 [SettingCard] 的边缘。
  *
- * @param trailing 标题行尾的文字按钮（字体的「导入」、排版方案的「存为方案」）。动作放这儿，卡里只剩选项：
- *   从前「导入字体」是 chip 条末尾的一个 chip，和「默认」「衬线」长得一模一样，看着像一款叫「导入字体」的字。
- *   有它时标题行垫到触控高度（同 SectionHeader），按钮的字右边对齐卡里的字
+ * @param trailing 标题行尾的文字按钮（如「存为方案」），按钮的字右边对齐卡里的字
  * @param color 卡片底色。只有一级页会换：拖着字号 / 亮度时卡片淡掉（见 [MainPage]）
  */
 @Composable
@@ -902,13 +915,25 @@ internal fun ReaderGroup(
                 trailing?.invoke(this)
             }
         }
-        SettingCard(color = color, content = content)
+        val card = rememberReaderControls(onCard = true)
+        MiuixTheme(colors = card, textStyles = MiuixTheme.textStyles) {
+            CompositionLocalProvider(LocalContentColor provides card.onSurface) {
+                SettingCard(color = color, content = content)
+            }
+        }
     }
 }
 
-/** 纸色、字体共用的卡内标题。行尾动作保留 48dp 触控高度，文字与两边的内容内缩对齐。 */
+/** Miuix 会原地更新 Colors，预览新纸色时还要跟踪各颜色槽位的变化。 */
 @Composable
-internal fun ReaderCardSectionHeader(
+private fun rememberReaderControls(onCard: Boolean): Colors {
+    val colors = MiuixTheme.colorScheme
+    return remember(colors, onCard) { derivedStateOf { colors.readerControls(onCard) } }.value
+}
+
+/** 纸色标题和调整配色同一行，行尾动作与下方的「导入字体」对齐。 */
+@Composable
+private fun ReaderCardSectionHeader(
     title: String,
     actions: @Composable RowScope.() -> Unit,
 ) {
@@ -922,6 +947,7 @@ internal fun ReaderCardSectionHeader(
         Text(
             title,
             style = MiuixTheme.textStyles.body2,
+            fontWeight = FontWeight.Medium,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             modifier = Modifier.weight(1f).semantics { heading() },
         )
@@ -933,8 +959,7 @@ internal fun ReaderCardSectionHeader(
  * 卡里一行：标签在左、控件在右；放不下就退成标签在上、控件在下。
  *
  * 从前每一项都是「一行小标题 + 一排 chip」上下摞着：高度翻倍，眼睛还得在标题和选项之间来回跳。
- * 放不放得下按 [slots] 估 —— 控件要几个触控目标宽，再按系统字号放大；大字号、窄屏时宁可摞起来，
- * 也不把分段按钮挤到文字截断。标签列定宽，同一张卡里各行的控件左边对齐。
+ * 分段按钮按 [slots] 个触控目标宽估算，随字号放大。给行距读数留足一列，切换预设时选项不会跳动。
  */
 @Composable
 internal fun ReaderRow(
@@ -942,6 +967,26 @@ internal fun ReaderRow(
     slots: Int,
     verticalPadding: Dp = Dimens.gapS,
     horizontalPadding: Dp = Dimens.listHorizontal,
+    labelValue: String? = null,
+    content: @Composable () -> Unit,
+) {
+    val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    ReaderControlRow(
+        label, labelValue, verticalPadding, horizontalPadding,
+        labelWidth = Dimens.settingLabelWidth * scale,
+        controlWidth = Dimens.touchTarget * slots * scale,
+        content = content,
+    )
+}
+
+@Composable
+private fun ReaderControlRow(
+    label: String,
+    labelValue: String?,
+    verticalPadding: Dp,
+    horizontalPadding: Dp,
+    labelWidth: Dp,
+    controlWidth: Dp,
     content: @Composable () -> Unit,
 ) {
     BoxWithConstraints(
@@ -949,18 +994,29 @@ internal fun ReaderRow(
             .fillMaxWidth()
             .padding(horizontal = horizontalPadding, vertical = verticalPadding),
     ) {
-        val fontScale = LocalDensity.current.fontScale
-        val labelWidth = Dimens.settingLabelWidth * fontScale
         val labelText: @Composable (Modifier) -> Unit = { m ->
-            Text(label, style = MiuixTheme.textStyles.body2, modifier = m)
+            Row(m.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(Dimens.gapS)) {
+                Text(label, style = MiuixTheme.textStyles.body2, modifier = Modifier.alignByBaseline())
+                if (labelValue != null) {
+                    Text(
+                        labelValue,
+                        modifier = Modifier.alignByBaseline(),
+                        style = MiuixTheme.textStyles.body2,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.primary,
+                    )
+                }
+            }
         }
-        if (maxWidth >= labelWidth + Dimens.touchTarget * slots * fontScale) {
+        val available = maxWidth - controlWidth
+        if (available >= labelWidth) {
+            val width = Dimens.settingLabelWidth.coerceIn(labelWidth, available)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                labelText(Modifier.width(labelWidth))
+                labelText(Modifier.width(width))
                 Box(Modifier.weight(1f)) { content() }
             }
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(Dimens.gapS)) {
+            Column(Modifier.padding(vertical = Dimens.gapXS), verticalArrangement = Arrangement.spacedBy(Dimens.gapXS)) {
                 labelText(Modifier)
                 content()
             }
@@ -986,24 +1042,29 @@ private fun SegmentRow(
     value: Float,
     tolerance: Float,
     verticalPadding: Dp = Dimens.gapS,
+    customValue: String? = null,
     onSelect: (Float) -> Unit,
 ) {
-    ReaderRow(label, slots = options.size, verticalPadding = verticalPadding) {
+    val selected = options.indexOfFirst { kotlin.math.abs(it.second - value) < tolerance }
+    ReaderRow(
+        label, slots = options.size, verticalPadding = verticalPadding,
+        labelValue = customValue.takeIf { selected < 0 },
+    ) {
         SegmentedChoice(
             compact = true,
             options = options.map { it.first },
-            selectedIndex = options.indexOfFirst { kotlin.math.abs(it.second - value) < tolerance },
+            selectedIndex = selected,
             onSelect = { onSelect(options[it].second) },
         )
     }
 }
 
 /**
- * 一级页：最常调、要边看边调的五样 + 进二级页的三个入口，一屏放下。
+ * 常用页：亮度、字号、行距和纸张、字体分成两组。
  *
  * - 第一张卡：亮度、字号两条**拉满宽的滑轨**（[BrightnessRow]、[FontSizeRow]）+ 行距。
  * - 第二张卡：纸张色板 + 字体条，都是一点就换（字体条见 [FontSection]）。
- * - 入口：排版 › 翻页 › 更多 ›（[PageLinks]）。
+ * - 页签固定在滚动区下方（[SettingsTabs]）。
  *
  * [dragging] 不为 null（手正拖着某条滑轨）时，别的一概淡掉、卡片底色也淡掉，只有那一行自己铺一块卡片底、浮在原位。
  * [onPreview] / [onCommit]：连续拖动的滑块拖着时只预览、松手才落库（见 ReaderViewModel.previewSettings）；点一下就定的项走 [onUpdate]。
@@ -1045,7 +1106,12 @@ private fun MainPage(
             )
         }
         Box(Modifier.alpha(shown)) {
-            SegmentRow("行距", LINE_SPACING_OPTIONS, settings.lineSpacingMult, 0.001f, verticalPadding = Dimens.gapXS) {
+            // 排版页能微调到预设之间。此时保留真实读数，不把最近的一档当成选中项。
+            SegmentRow(
+                "行距", LINE_SPACING_OPTIONS, settings.lineSpacingMult, 0.001f,
+                verticalPadding = Dimens.gapXS,
+                customValue = String.format(LocalLocale.current.platformLocale, "%.2f×", settings.lineSpacingMult),
+            ) {
                 typography.onAdjust { copy(lineSpacingMult = it) }
             }
         }
@@ -1054,7 +1120,7 @@ private fun MainPage(
     // 纸张和字体同一张卡：都是「点一下就换、当场看效果」的，不用两个小标题各占一行
     Box(Modifier.alpha(shown)) {
         ReaderGroup {
-            Column(Modifier.padding(bottom = Dimens.gapS)) {
+            Column(Modifier.padding(bottom = Dimens.gapXS)) {
                 val theme = settings.theme
                 val basePreset = theme.basePaperPreset
                 ReaderCardSectionHeader("纸色") {
@@ -1070,7 +1136,7 @@ private fun MainPage(
                 }
                 ThemeSwatches(settings, onSelectPaper)
                 HorizontalDivider(
-                    Modifier.padding(start = Dimens.listHorizontal, end = Dimens.listHorizontal, top = Dimens.gapM),
+                    Modifier.padding(start = Dimens.listHorizontal, end = Dimens.listHorizontal, top = Dimens.gapS),
                 )
                 FontSection(
                     settings = settings,
@@ -1081,6 +1147,27 @@ private fun MainPage(
         }
     }
 
+}
+
+/** 两条滑轨共用起止位置。太阳图标和字号按钮各占一格，行尾按「系统」胶囊的字宽预留。 */
+@Composable
+private fun SettingsSliderRow(
+    leading: @Composable () -> Unit,
+    trailing: @Composable () -> Unit,
+    readout: @Composable () -> Unit,
+    slider: @Composable RowScope.() -> Unit,
+) {
+    val labelSize = MiuixTheme.textStyles.body2.fontSize
+    val readoutWidth = with(LocalDensity.current) { labelSize.toDp() * 2 } + Dimens.gapM * 2
+    Row(
+        Modifier.fillMaxWidth().padding(start = Dimens.gapS, end = Dimens.listHorizontal, top = Dimens.gapXS),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(Dimens.touchTarget), contentAlignment = Alignment.Center) { leading() }
+        slider()
+        Box(Modifier.size(Dimens.touchTarget), contentAlignment = Alignment.Center) { trailing() }
+        Box(Modifier.widthIn(min = readoutWidth), contentAlignment = Alignment.Center) { readout() }
+    }
 }
 
 /**
@@ -1116,14 +1203,21 @@ private fun BrightnessRow(
     }
     var manual by remember { mutableFloatStateOf(settings.brightnessOverride ?: systemLevel) }
     val scheme = MiuixTheme.colorScheme
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = Dimens.listHorizontal, vertical = Dimens.gapXS),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
+    SettingsSliderRow(
+        leading = { Icon(Icons.Outlined.BrightnessLow, contentDescription = null, modifier = Modifier.size(Dimens.iconMd)) },
+        trailing = { Icon(Icons.Outlined.BrightnessHigh, contentDescription = null, modifier = Modifier.size(Dimens.iconMd)) },
+        readout = {
+            AppFilterChip(
+                selected = following,
+                onClick = {
+                    // 先解除窗口亮度覆盖，再保存，和拖动亮度走同一条预览路径。
+                    onPreview(settings.copy(brightnessOverride = if (following) manual else null))
+                    onCommit()
+                },
+                label = "系统",
+            )
+        },
     ) {
-        Icon(Icons.Outlined.BrightnessLow, contentDescription = null, modifier = Modifier.size(Dimens.iconMd))
         AppSlider(
             value = settings.brightnessOverride ?: systemLevel,
             onValueChange = { v ->
@@ -1138,23 +1232,13 @@ private fun BrightnessRow(
                 .weight(1f)
                 .reportDragging(onDragging),
         )
-        Icon(Icons.Outlined.BrightnessHigh, contentDescription = null, modifier = Modifier.size(Dimens.iconMd))
-        AppFilterChip(
-            selected = following,
-            onClick = {
-                // 先解除窗口亮度覆盖，再保存，和拖动亮度走同一条预览路径。
-                onPreview(settings.copy(brightnessOverride = if (following) manual else null))
-                onCommit()
-            },
-            label = "系统",
-        )
     }
 }
 
 /**
  * 字号：小 A · 分档滑轨 · 大 A · 当前字号。
  *
- * 从 16 调到 24 一拖就到（每过一档轻震一下，旁边的数字跟着变），不用连点八下；要微调就点两头的 A，一次 ±1，
+ * 从 16 调到 24 一拖就到（每过一档轻震一下，旁边的数字跟着变）。要微调就点两头的 A，一次一档，
  * 到头（[ReaderSettings.FONT_SIZE_MIN] / [ReaderSettings.FONT_SIZE_MAX]）的那一头变灰。
  * 拖着时每过一档预览一次（正文重排一次），松手落盘 —— 和亮度滑轨一样不在拖动中写 DataStore。
  * 「A」读屏只会念成「A」，两头补上说清用途的名字。
@@ -1182,20 +1266,34 @@ private fun FontSizeRow(
             delay(FONT_PREVIEW_INTERVAL_MS)
         }
     }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = Dimens.listHorizontal, vertical = Dimens.gapXS),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
+    SettingsSliderRow(
+        leading = {
+            FontSizeEnd(
+                text = "A",
+                style = MiuixTheme.textStyles.footnote1,
+                description = "字号减小",
+                enabled = size > min,
+                onClick = { onAdjust { copy(fontSizeSp = (fontSizeSp - step).coerceAtLeast(min)) } },
+            )
+        },
+        trailing = {
+            FontSizeEnd(
+                text = "A",
+                style = MiuixTheme.textStyles.title3,
+                description = "字号增大",
+                enabled = size < max,
+                onClick = { onAdjust { copy(fontSizeSp = (fontSizeSp + step).coerceAtMost(max)) } },
+            )
+        },
+        readout = {
+            Text(
+                size.toString().removeSuffix(".0"),
+                modifier = Modifier.clearAndSetSemantics {},
+                style = MiuixTheme.textStyles.body1.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.Medium,
+            )
+        },
     ) {
-        FontSizeEnd(
-            text = "A",
-            style = MiuixTheme.textStyles.footnote1,
-            description = "字号减小",
-            enabled = size > min,
-            onClick = { onAdjust { copy(fontSizeSp = (fontSizeSp - step).coerceAtLeast(min)) } },
-        )
         AppSlider(
             value = size,
             valueRange = min..max,
@@ -1214,19 +1312,6 @@ private fun FontSizeRow(
                 .weight(1f)
                 .reportDragging(onDragging),
         )
-        FontSizeEnd(
-            text = "A",
-            style = MiuixTheme.textStyles.title3,
-            description = "字号增大",
-            enabled = size < max,
-            onClick = { onAdjust { copy(fontSizeSp = (fontSizeSp + step).coerceAtMost(max)) } },
-        )
-        val numberStyle = MiuixTheme.textStyles.body1.copy(fontFeatureSettings = "tnum")
-        // 数字栏预留两位整数和一位小数，跨整数档时轨道宽度也保持稳定。
-        Box(Modifier.clearAndSetSemantics { }, contentAlignment = Alignment.CenterEnd) {
-            Text("00.0", modifier = Modifier.alpha(0f), style = numberStyle, fontWeight = FontWeight.Medium)
-            Text(size.toString().removeSuffix(".0"), style = numberStyle, fontWeight = FontWeight.Medium)
-        }
     }
 }
 
@@ -1312,8 +1397,7 @@ private fun Modifier.reportDragging(onDragging: (Boolean) -> Unit): Modifier {
 }
 
 /**
- * 排版页（二级）：段距、字距、缩进、对齐，以及标题与边距。都是「调一次就很少再动」的细节，
- * 从一级页挪出来，让一级页一屏就能放下字号、字体和纸色。排版方案在这页最上面（见 TypographyPanel）。
+ * 排版页（二级）：先确认作用范围和方案，再按正文、段落、页面边距和章标题微调。
  */
 @Composable
 private fun TypesetTab(
@@ -1329,25 +1413,50 @@ private fun TypesetTab(
             options = listOf(PickerOption("global", "通用"), PickerOption("book", "仅本书")),
             selectedId = if (typography.bookLayoutEnabled) "book" else "global",
             onSelect = { option -> typography.onSetBookLayoutEnabled(option.id == "book") },
-            position = SettingGroupPosition.Alone,
+            position = SettingGroupPosition.First,
             enablePopupBackdrop = false,
         )
-    }
-    ReaderGroup {
         SettingRow(
             title = "排版方案",
-            value = currentScheme?.name,
+            trailing = {
+                Row(
+                    Modifier.semantics { stateDescription = if (schemesExpanded) "已展开" else "已收起" },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
+                ) {
+                    val color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    Text(
+                        currentScheme?.name ?: "自定义",
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = MiuixTheme.textStyles.body2,
+                        color = color,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                        AppIcons.ArrowRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(Dimens.iconMd).graphicsLayer { rotationZ = if (schemesExpanded) -90f else 90f },
+                        tint = color,
+                    )
+                }
+            },
             onClick = { schemesExpanded = !schemesExpanded },
-            position = SettingGroupPosition.Alone,
+            position = SettingGroupPosition.Last,
         )
     }
-    if (schemesExpanded) LayoutSchemeSection(settings, typography)
+    AnimatedVisibility(visible = schemesExpanded, enter = expandEnter(), exit = expandExit()) {
+        LayoutSchemeSection(settings, typography)
+    }
 
     ReaderGroup("正文") {
         LayoutNumberRow(
-            "正文字号", settings, onAdjust, ReaderSettings::fontSizeSp,
+            "字号", settings, onAdjust, ReaderSettings::fontSizeSp,
             ReaderSettings.FONT_SIZE_MIN..ReaderSettings.FONT_SIZE_MAX, ReaderSettings.FONT_SIZE_STEP, "sp", 1,
         ) { copy(fontSizeSp = it) }
+        LayoutNumberRow("行距", settings, onAdjust, ReaderSettings::lineSpacingMult, 1.2f..2.2f, 0.05f, "倍", 2) {
+            copy(lineSpacingMult = it)
+        }
 
         val fileFont = ReaderSettings.isFileFont(settings.fontId)
         val weights = if (fileFont) {
@@ -1355,7 +1464,7 @@ private fun TypesetTab(
         } else {
             ReaderSettings.BODY_FONT_WEIGHTS.sorted()
         }
-        ReaderRow("正文字重", slots = weights.size) {
+        ReaderRow("字重", slots = weights.size, verticalPadding = Dimens.gapXS) {
             SegmentedChoice(
                 compact = true,
                 options = if (fileFont) listOf("常规", "偏粗") else listOf("偏细", "常规", "偏粗"),
@@ -1363,9 +1472,6 @@ private fun TypesetTab(
                     ?: weights.indexOf(ReaderSettings.FONT_WEIGHT_NORMAL),
                 onSelect = { index -> onAdjust { copy(bodyFontWeight = weights[index]) } },
             )
-        }
-        LayoutNumberRow("行距", settings, onAdjust, ReaderSettings::lineSpacingMult, 1.2f..2.2f, 0.05f, "倍", 2) {
-            copy(lineSpacingMult = it)
         }
         LayoutNumberRow("字距", settings, onAdjust, ReaderSettings::letterSpacingEm, 0f..0.15f, 0.01f, "em", 2) {
             copy(letterSpacingEm = it)
@@ -1454,9 +1560,16 @@ private fun LayoutNumberRow(
         val next = ((read(this) + delta) * 100).roundToInt() / 100f
         write(next.coerceIn(range.start, range.endInclusive))
     }
-    ReaderRow(label, slots = 4) {
+    // 加减键只占两个固定触控区。大字号下只放大标签和中间的数值，窄屏优先让出标签列的空白。
+    val style = MiuixTheme.textStyles.body1
+    val labelSize = MiuixTheme.textStyles.body2.fontSize
+    val density = LocalDensity.current
+    ReaderControlRow(
+        label, labelValue = null, verticalPadding = 0.dp, horizontalPadding = Dimens.listHorizontal,
+        labelWidth = with(density) { labelSize.toDp() * label.length } + Dimens.gapS,
+        controlWidth = Dimens.touchTarget * 2 + with(density) { style.fontSize.toDp() * 4 },
+    ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            val style = MiuixTheme.textStyles.body1
             FontSizeEnd("−", style, "减小$label", value > range.start) { adjust(-step) }
             Text(
                 text = String.format(LocalLocale.current.platformLocale, "%.${decimals}f %s", value, unit),
@@ -1851,7 +1964,7 @@ private fun MoreTab(
  *
  * 预设和末尾的自定义色块一起横向滚动。
  *
- * **色块底下带名字**：六款浅色纸缩成 48dp 的圆点后，「暖纸/宣纸/牛皮/灰岩」肉眼几乎分不出，
+ * **色块底下带名字**：浅色纸缩成圆点后，「暖纸/宣纸/牛皮/灰岩」肉眼几乎分不出，
  * 光靠颜色选主题等于抽奖。名字也顺带修好了读屏 —— 从前 contentDescription 是 id，
  * TalkBack 会念出英文的 "paper"。
  */
@@ -1860,29 +1973,25 @@ private fun ThemeSwatches(
     settings: ReaderSettings,
     onSelect: (String) -> Unit,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            // 色板前的留白和字体胶囊的触控余量对齐。左右内缩随内容滚动。
-            .padding(top = Dimens.gapS)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = Dimens.listHorizontal)
-            .selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(Dimens.gapM),
+    val custom = if (settings.theme.id == ReaderTheme.CUSTOM_ID) settings.theme else settings.customPaper
+    val themes = ReaderTheme.ALL.map { settings.paperPreset(it) } + custom
+    val selected = themes.indexOfFirst { it.id == settings.theme.id }
+    // 打开时让夜色、自定义等靠后的纸色直接可见。只定位横向列表，避免把窄屏上的整个面板拉到底部。
+    val scroll = rememberLazyListState(initialFirstVisibleItemIndex = (selected - 2).coerceAtLeast(0))
+    LazyRow(
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
+        state = scroll,
+        contentPadding = PaddingValues(horizontal = Dimens.listHorizontal),
+        horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
     ) {
-        ReaderTheme.ALL.forEach { theme ->
+        items(themes.size, key = { themes[it].id }) { index ->
+            val theme = themes[index]
             ThemeSwatch(
-                theme = settings.paperPreset(theme),
-                selected = theme.id == settings.theme.id,
+                theme = theme,
+                selected = index == selected,
                 onClick = { onSelect(theme.id) },
             )
         }
-        val custom = if (settings.theme.id == ReaderTheme.CUSTOM_ID) settings.theme else settings.customPaper
-        ThemeSwatch(
-            theme = custom,
-            selected = settings.theme.id == ReaderTheme.CUSTOM_ID,
-            onClick = { onSelect(ReaderTheme.CUSTOM_ID) },
-        )
     }
 }
 
@@ -1905,38 +2014,47 @@ private fun ThemeSwatch(theme: ReaderTheme, selected: Boolean, onClick: () -> Un
             Modifier
                 .size(Dimens.swatch)
                 .sinkOnPress(press)
-                .clip(CircleShape)
-                .background(Color(theme.background))
-                .indication(press, LocalIndication.current)
-                .border(
-                    width = if (selected) Dimens.strokeThick else Dimens.strokeThin,
-                    color = if (selected) MiuixTheme.colorScheme.primary
-                    else MiuixTheme.colorScheme.dividerLine,
-                    shape = CircleShape,
-                )
                 .clearAndSetSemantics {},
             contentAlignment = Alignment.Center,
         ) {
-            // 选中的打勾；没选中的放一个"文"字，直接把这款纸的正文对比度演示出来 ——
-            // 光看纸色选不出好不好读
-            if (selected) {
-                Icon(
-                    AppIcons.Ok,
-                    contentDescription = null,
-                    Modifier.size(Dimens.iconSm),
-                    tint = Color(theme.textColor),
-                )
-            } else {
+            val scheme = MiuixTheme.colorScheme
+            Box(
+                Modifier.matchParentSize()
+                    .clip(CircleShape)
+                    .background(Color(theme.background))
+                    .indication(press, LocalIndication.current)
+                    .border(
+                        width = if (selected) Dimens.strokeThick else Dimens.strokeThin,
+                        color = if (selected) scheme.primary else scheme.dividerLine,
+                        shape = CircleShape,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
                 Text(
                     "文",
                     color = Color(theme.textColor),
                     style = MiuixTheme.textStyles.body2,
                 )
             }
+            // 勾放在圆外沿，选中后仍能比较每款纸的字色和底色。
+            if (selected) {
+                Icon(
+                    AppIcons.Ok,
+                    contentDescription = null,
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                        .size(Dimens.iconSm + Dimens.strokeThick * 2)
+                        .background(readerCardColor(), CircleShape)
+                        .padding(Dimens.strokeThick)
+                        .background(scheme.primary, CircleShape)
+                        .padding(Dimens.strokeThick),
+                    tint = scheme.onPrimary,
+                )
+            }
         }
         Text(
             theme.label,
             style = MiuixTheme.textStyles.footnote2,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
             color = if (selected) MiuixTheme.colorScheme.primary
             else MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
@@ -1957,7 +2075,7 @@ private enum class SettingsSlider { Brightness, FontSize }
 /** 到头不可点的字号 A 的透明度，同 AppIconButton 等封装的禁用态 */
 private const val DISABLED_CONTENT_ALPHA = 0.38f
 
-/** 设置面板滚动区的窗口比例，给固定入口和字体标题行留出空间。 */
+/** 短屏按窗口高度限制内容区，固定页签另算。 */
 private const val PANEL_HEIGHT_FRACTION = 0.52f
 
 /** 自动翻页可选间隔（秒）。太快来不及读，太慢不如自己翻 */

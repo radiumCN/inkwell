@@ -53,6 +53,15 @@ class ShelfImportPlanTest {
         assertFalse(repeated.single().selectable)
     }
 
+    @Test fun placeholderAndLostFileBothNeedAReplacementBeforeMigration() {
+        for (row in listOf(existing, existing.copy(localPath = "missing/original.epub"))) {
+            val item = planShelfImport(listOf(local), listOf(row), emptySet(), emptyList()).single()
+            assertEquals(row.id, item.existingId)
+            assertTrue(item.canMatchFile)
+            assertFalse(item.selectable)
+        }
+    }
+
     @Test fun deletedPortableRuleDoesNotMakeTheExistingBookANewBook() {
         val id = PortableSourceImport.sourceId(origin)
         val converted = book.asShelfBook(id, 20)

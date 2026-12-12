@@ -128,10 +128,10 @@ internal fun ReaderSettingsSlider(
         if (active && glassAlpha > 0f) {
             val radius = AppShapes.radiusLarge
             val shape = remember(radius) { squircleShape(radius) }
-            val material = if (backdrop == null) {
-                Modifier.background(color, shape)
-            } else {
-                Modifier.textureBlur(
+            // 与阅读菜单的栏一样，先铺实色再取样。设备跳过模糊时，正文不会透到滑轨和读数上。
+            val base = Modifier.background(color, shape)
+            val material = if (backdrop == null) base else {
+                base.textureBlur(
                     backdrop = backdrop,
                     shape = shape,
                     blurRadius = SettingsBlurRadius,

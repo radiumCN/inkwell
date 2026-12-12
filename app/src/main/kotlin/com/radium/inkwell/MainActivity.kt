@@ -44,7 +44,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     private val keyEventBus: KeyEventBus by inject()
     private val appPrefs: AppPrefs by inject()
     private val updateNotifier: UpdateNotifier by inject()
-    private var externalBooks by mutableStateOf<List<Intent>>(emptyList())
+    private var externalFiles by mutableStateOf<List<Intent>>(emptyList())
     private val externalSources = PendingSourceLinks()
     private var openPlayingBook by mutableStateOf(false)
 
@@ -54,13 +54,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         openPlayingBook = savedInstanceState?.getBoolean(ReaderSpeechService.OPEN_PLAYING_BOOK)
             ?: (intent.action == ReaderSpeechService.OPEN_PLAYING_BOOK)
         if (savedInstanceState == null) {
-            receiveExternalBook(intent)
+            receiveExternalFile(intent)
             receiveExternalSource(intent)
         } else {
             val savedUrls = savedInstanceState.getStringArrayList(EXTERNAL_SOURCE_URLS)
                 ?: listOfNotNull(savedInstanceState.getString(EXTERNAL_SOURCE_URL))
             savedUrls.forEach(externalSources::add)
-            externalBooks = BundleCompat.getParcelableArrayList(savedInstanceState, EXTERNAL_BOOKS, Intent::class.java)
+            externalFiles = BundleCompat.getParcelableArrayList(savedInstanceState, EXTERNAL_FILES, Intent::class.java)
                 .orEmpty()
         }
         // 夹具开关先判：正式包里这个 extra 谁都能塞进来（桌面 alias 是 exported 的），见 ProfileSeed
@@ -95,8 +95,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             }
             InkwellTheme(config = themeConfig) {
                 InkwellNavDisplay(
-                    externalBook = externalBooks.firstOrNull(),
-                    onExternalBookHandled = { request -> externalBooks = externalBooks.filterNot { it === request } },
+                    externalFile = externalFiles.firstOrNull(),
+                    onExternalFileHandled = { request -> externalFiles = externalFiles.filterNot { it === request } },
                     externalSourceUrl = externalSources.first,
                     onExternalSourceHandled = externalSources::handled,
                     openPlayingBook = openPlayingBook,
@@ -108,23 +108,23 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        receiveExternalBook(intent)
+        receiveExternalFile(intent)
         receiveExternalSource(intent)
         if (intent.action == ReaderSpeechService.OPEN_PLAYING_BOOK) openPlayingBook = true
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putParcelableArrayList(EXTERNAL_BOOKS, ArrayList(externalBooks))
+        outState.putParcelableArrayList(EXTERNAL_FILES, ArrayList(externalFiles))
         outState.putStringArrayList(EXTERNAL_SOURCE_URLS, externalSources.snapshot())
         outState.putBoolean(ReaderSpeechService.OPEN_PLAYING_BOOK, openPlayingBook)
     }
 
-    private fun receiveExternalBook(intent: Intent) {
+    private fun receiveExternalFile(intent: Intent) {
         val uri = intent.data ?: return
         if (intent.action != Intent.ACTION_VIEW || uri.scheme != "content") return
-        if (externalBooks.any { it.data == uri }) return
-        externalBooks = externalBooks + Intent(Intent.ACTION_VIEW).setDataAndType(uri, intent.type)
+        if (externalFiles.any { it.data == uri }) return
+        externalFiles = externalFiles + Intent(Intent.ACTION_VIEW).setDataAndType(uri, intent.type)
     }
 
     private fun receiveExternalSource(intent: Intent) {
@@ -158,7 +158,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
     private companion object {
         const val THEME_WAIT_MS = 300L
-        const val EXTERNAL_BOOKS = "external_book_requests"
+        const val EXTERNAL_FILES = "external_book_requests" // 沿用旧版的状态键
         const val EXTERNAL_SOURCE_URL = "external_source_url"
         const val EXTERNAL_SOURCE_URLS = "external_source_urls"
     }

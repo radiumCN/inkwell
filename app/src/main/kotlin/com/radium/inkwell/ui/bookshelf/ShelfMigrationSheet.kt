@@ -80,7 +80,7 @@ private fun ShelfPreview(state: MigrationState.Preview, migration: ShelfMigratio
     val local = remember(items) { items.count { it.book.isLocal } }
     val available = remember(items) { items.count { it.selectable } }
     val missing = remember(plan) { items.count { it.needsSource && it.book.origin !in plan.rules } }
-    val duplicates = remember(items) { items.count { it.existingId != null && !it.conflict && !it.restore } }
+    val duplicates = remember(items) { items.count { it.existingId != null && it.selectable && !it.restore } }
     val showFolder = remember(items) { items.any { it.canMatchFile } }
     val showSources = plan.backup.hasSources && (missing > 0 || plan.includeSources)
     val settings = (if (showFolder) 1 else 0) + (if (showSources) 1 else 0)
@@ -171,8 +171,8 @@ internal fun ShelfImportItem.description(matched: Boolean) = buildList {
         status == ShelfImportStatus.REMOVED -> "已移出，勾选后重新加入"
         status == ShelfImportStatus.DELETED -> "已删除，勾选后重新加入"
         status == ShelfImportStatus.TRIAL -> "试读记录，勾选后加入书架"
+        book.isLocal && (canMatchFile || existingId == null) -> file?.name ?: "缺少原文件"
         existingId != null -> "已有书籍"
-        book.isLocal -> file?.name ?: "缺少原文件"
         needsSource && !matched -> "待换源"
         matched -> "将添加来源"
         else -> "已匹配来源"

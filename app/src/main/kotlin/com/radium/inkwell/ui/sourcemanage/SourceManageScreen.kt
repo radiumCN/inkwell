@@ -99,8 +99,8 @@ fun SourceManageScreen(
     /** 新建书源（按网址识别），见 SourceWizardScreen */
     onCreate: () -> Unit,
     viewModel: SourceManageViewModel,
-    sharedSourceUrl: String? = null,
-    onSharedSourceHandled: (String) -> Unit = {},
+    sharedSource: Uri? = null,
+    onSharedSourceHandled: () -> Unit = {},
 ) {
     val sources by viewModel.sources.collectAsStateWithLifecycle()
     val sourcesLoaded by viewModel.sourcesLoaded.collectAsStateWithLifecycle()
@@ -139,16 +139,21 @@ fun SourceManageScreen(
     var importUrl by rememberSaveable { mutableStateOf("") }
     var scannedSourceUrl by rememberSaveable { mutableStateOf<String?>(null) }
     val sourceShareOrigin = stringResource(R.string.source_share_origin)
-    LaunchedEffect(scannedSourceUrl, sharedSourceUrl, importing, importPreview, showUrlImport, sourceShareOrigin) {
-        val url = scannedSourceUrl ?: sharedSourceUrl ?: return@LaunchedEffect
+    LaunchedEffect(scannedSourceUrl, sharedSource, importing, importPreview, showUrlImport, sourceShareOrigin) {
+        val source = scannedSourceUrl?.let(Uri::parse) ?: sharedSource ?: return@LaunchedEffect
         if (viewModel.importing.value || viewModel.importPreview.value != null || showUrlImport) return@LaunchedEffect
-        if (isTrustedSourceImport(url, sourceShareOrigin)) {
-            viewModel.importFromUrl(url)
+        if (source.scheme == "content") {
+            viewModel.importFromFile(source)
         } else {
-            importUrl = url
-            showUrlImport = true
+            val url = source.toString()
+            if (isTrustedSourceImport(url, sourceShareOrigin)) {
+                viewModel.importFromUrl(url)
+            } else {
+                importUrl = url
+                showUrlImport = true
+            }
         }
-        if (scannedSourceUrl != null) scannedSourceUrl = null else onSharedSourceHandled(url)
+        if (scannedSourceUrl != null) scannedSourceUrl = null else onSharedSourceHandled()
     }
 
     val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
