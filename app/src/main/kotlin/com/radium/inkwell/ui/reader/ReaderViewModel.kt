@@ -12,6 +12,8 @@ import com.radium.inkwell.core.source.SourceVariables
 import com.radium.inkwell.core.webdav.nativeTextHash
 import com.radium.inkwell.core.util.VolumeChapterTitle
 import com.radium.inkwell.data.db.dao.BookSourceHitDao
+import com.radium.inkwell.data.db.dao.BookmarkDao
+import com.radium.inkwell.data.db.entity.BookmarkEntity
 import com.radium.inkwell.data.db.dao.ChapterDao
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookSourceHitEntity
@@ -53,6 +55,7 @@ import com.radium.inkwell.reader.paginate.PageItem
 import com.radium.inkwell.reader.paginate.PageSpec
 import com.radium.inkwell.reader.paginate.Paginator
 import com.radium.inkwell.reader.render.RenderablePage
+import com.radium.inkwell.reader.render.TextSelection
 import androidx.compose.ui.graphics.ImageBitmap
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.ui.components.MessageBus
@@ -347,6 +350,7 @@ class ReaderViewModel(
     private val offlineDownloader: OfflineDownloader,
     private val webDavRepo: com.radium.inkwell.data.repo.WebDavRepository,
     private val chineseConverter: IcuChineseConverter,
+    bookmarkDao: BookmarkDao,
 ) : ViewModel() {
 
     // 用已预热的真实设置播种首帧，避免进书先闪一帧浅色默认主题再切深色
@@ -374,6 +378,10 @@ class ReaderViewModel(
 
     private val _tocRule = MutableStateFlow(BookTocRule.ORIGINAL)
     internal val tocRule = _tocRule.asStateFlow()
+
+    internal val bookmarks = ReaderBookmarks(bookId, bookmarkDao, viewModelScope, toc, session)
+    private val _bookmarkLanding = MutableStateFlow<BookmarkLanding?>(null)
+    internal val bookmarkLanding = _bookmarkLanding.asStateFlow()
 
     // 滚动阅读的选区可能在邻章。提示里的「本章」指选字的那章，不随当前页游标漂移。
     private val _globalRuleRefreshChapter = MutableStateFlow<Int?>(null)
@@ -877,8 +885,14 @@ class ReaderViewModel(
      * [invalidate] 为 true 时**同步**清掉分页缓存（视口/净化规则/书源变了）：这一轮若还没拿到锁就被下一次
      * 跳转取代，锁里那句 clear 根本轮不到执行，新的那次就会捡到按旧排版/旧规则分好的页。
      */
-    private fun navigate(invalidate: Boolean = false, tocAnchor: String? = null, target: suspend () -> ReadPosition) {
+    private fun navigate(
+        invalidate: Boolean = false,
+        tocAnchor: String? = null,
+        bookmark: BookmarkEntity? = null,
+        target: suspend () -> ReadPosition,
+    ) {
         navJob?.cancel()
+        _bookmarkLanding.value = null
         navTarget = null
         if (invalidate) paginated.clear()
         navJob = viewModelScope.launch {
@@ -887,7 +901,7 @@ class ReaderViewModel(
                 if (invalidate) paginated.clear()
                 val destination = target()
                 if (destination.chapterIndex != position.chapterIndex) stopLegacyImageUpgrade()
-                showPosition(destination, tocAnchor)
+                showPosition(destination, tocAnchor, bookmark)
             }
         }
     }
@@ -1051,6 +1065,47 @@ class ReaderViewModel(
         progressHeld = false
         releaseSpeechPosition()
         navigate(tocAnchor = anchor) { ReadPosition(item.index, 0) }
+    }
+
+    /** 滚动选字可能落在下一章。用选区所在的页查排版和地址，切勿套用当前章的偏移。 */
+    internal fun addBookmark(page: RenderablePage, selection: TextSelection? = null, hiddenTopPx: Float = 0f) {
+        val index = page.spec.chapterIndex
+        val result = bookmarkLayout(page)
+        val chapter = (source as? NetReaderBookSource)?.chapters?.getOrNull(index)
+        val mark = result?.createBookmark(
+            bookId, page, chapterUrl = chapter?.url.orEmpty(), selection = selection,
+            displayOffset = if (hiddenTopPx > 0) result.firstVisibleDisplayOffset(page, hiddenTopPx) else null,
+            chapterTitle = chapter?.title ?: result.chapter.title,
+        )
+        bookmarks.add(mark)
+    }
+
+    internal fun bookmarkLayout(page: RenderablePage): Paginator.Result? {
+        if (sourceChanging || !sessionReady) return null
+        return paginated[page.spec.chapterIndex]?.takeIf {
+            it.complete && it.chapter.pages.getOrNull(page.spec.pageIndexInChapter) == page.spec
+        }
+    }
+
+    internal fun openBookmark(mark: BookmarkEntity) {
+        val state = _state.value
+        val target = bookmarks.items.value.firstOrNull { it.id == mark.id }
+        if (sourceChanging || target == null || target.chapterIndex !in 0 until state.chapterCount) {
+            messageBus.emit("找不到书签对应的章节")
+            return
+        }
+        stopAutoFlip()
+        progressHeld = false
+        bookmarks.notice.value?.let(bookmarks::dismiss)
+        _textMatch.value = null
+        _textSearchDestination.value = null
+        speechPosition = null
+        _state.value = _state.value.copy(loading = paginated[target.chapterIndex] == null, scrollTransitionLoading = false)
+        navigate(bookmark = target) { ReadPosition(target.chapterIndex, target.charOffset) }
+    }
+
+    internal fun clearBookmarkLanding(landing: BookmarkLanding) {
+        _bookmarkLanding.compareAndSet(landing, null)
     }
 
     internal suspend fun applyTocRule(rule: BookTocRule) {
@@ -2366,7 +2421,11 @@ class ReaderViewModel(
     // ---------- 内部 ----------
 
     /** 定位到指定位置：必要时加载+分页该章，并预取相邻章 */
-    private suspend fun showPosition(target: ReadPosition, tocAnchor: String? = null) {
+    private suspend fun showPosition(
+        target: ReadPosition,
+        tocAnchor: String? = null,
+        bookmark: BookmarkEntity? = null,
+    ) {
         // 这条永远是"用户在等的那一章"（进书、翻章、跳目录、重试都走这里），预取不走这里
         pendingTarget = target
         val src = source
@@ -2377,7 +2436,7 @@ class ReaderViewModel(
         val result = ensurePaginated(
             target.chapterIndex,
             userFacing = true,
-            notifyAfterChar = if (tocAnchor == null) target.charOffset else Int.MAX_VALUE,
+            notifyAfterChar = if (tocAnchor == null && bookmark == null) target.charOffset else Int.MAX_VALUE,
         ) ?: run {
             // ensurePaginated 的前置守卫是静默返回 null 的。其中"排版环境还没就绪"
             // （source/facade/spec 为 null）属于正常启动时序 —— loadSession/onLayoutReady
@@ -2402,7 +2461,8 @@ class ReaderViewModel(
             return
         }
         val anchorOffset = tocAnchor?.let(result.chapter.anchorOffsets::get)
-        val offset = anchorOffset?.let(result.textOffsets::toOriginal) ?: target.charOffset
+        val resolved = bookmark?.let { result.relocateBookmark(it) }
+        val offset = resolved?.charOffset ?: anchorOffset?.let(result.textOffsets::toOriginal) ?: target.charOffset
         val pageIdx = when {
             tocAnchor != null -> result.chapter.pageIndexForAnchor(tocAnchor) ?: 0
             offset == Int.MAX_VALUE -> result.chapter.pages.lastIndex
@@ -2413,6 +2473,11 @@ class ReaderViewModel(
             if (speech.state.value.active) speech.seek(target.chapterIndex, result.textOffsets.toDisplay(offset))
         }
         showPage(target.chapterIndex, pageIdx, keepOffset = offset, tocAnchor = tocAnchor?.takeIf { anchorOffset != null })
+        if (resolved != null) {
+            val page = _state.value.page ?: return
+            _bookmarkLanding.value = BookmarkLanding(page.spec, result.bookmarkHighlight(page, resolved))
+            if (speech.state.value.active) speech.seek(target.chapterIndex, result.textOffsets.toDisplay(offset))
+        }
         preloadNeighbors(target.chapterIndex)
     }
 
@@ -2527,6 +2592,7 @@ class ReaderViewModel(
             pendingDecodes.clear()
         }
         val page = renderable(result, pageIndex) ?: return
+        if (_bookmarkLanding.value?.page != page.spec) _bookmarkLanding.value = null
         val offset = keepOffset
             ?.takeIf { result.textOffsets.toDisplay(it) in page.spec.startCharOffset until page.spec.endCharOffset }
             ?: result.textOffsets.toOriginal(page.spec.startCharOffset)

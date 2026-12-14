@@ -47,6 +47,8 @@ interface MeasuredParagraph {
     fun wordBoundary(offset: Int): IntRange
     /** 渲染句柄：Android 实现持有 TextLayoutResult，Fake 为 null */
     val renderHandle: Any?
+    /** 段落内的对白范围（原文偏移，含引号）。按需识别，跨页共用，不参与断行。 */
+    val dialogueRanges: List<IntRange> get() = emptyList()
     val inlineImages: List<InlineImagePlacement> get() = emptyList()
     /** 包含隐藏或未加载的行内图，文本操作也需要保留原来的词边界。 */
     val inlineImageSpaceOffsets: List<Int> get() = emptyList()
@@ -63,6 +65,8 @@ data class ResolvedTextStyle(
     val justify: Boolean = true,
     val letterSpacingEm: Float = 0f,
     val fontWeight: Int = ReaderSettings.FONT_WEIGHT_NORMAL,
+    /** 只在普通正文中识别对白，跳过标题、代码和表格。 */
+    val isBodyText: Boolean = false,
 ) {
     // 设置里的缩进按字数计。要和续行第 N+1 字对齐，要跨过 N 个全角字和 N 份字距。
     // 两端对齐为填满单行额外分配的间距不计入段首，避免各段起点参差。

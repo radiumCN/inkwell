@@ -42,6 +42,7 @@ val appModule = module {
             .build()
     }
     single { get<InkwellDb>().bookDao() }
+    single { get<InkwellDb>().bookmarkDao() }
     single { get<InkwellDb>().chapterDao() }
     single { get<InkwellDb>().bookSourceDao() }
     single { get<InkwellDb>().bookSourceHitDao() }
@@ -170,7 +171,10 @@ val appModule = module {
 
     viewModel { BookshelfViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     viewModel { (bookId: String) ->
-        ReaderViewModel(bookId, get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get())
+        ReaderViewModel(
+            bookId, get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
+            get(), get(), get(), get(), get(), bookmarkDao = get(),
+        )
     }
     viewModel { SearchViewModel(get(), get(), get(), get()) }
     viewModel { (results: List<com.radium.inkwell.core.source.SearchResult>) ->

@@ -15,6 +15,7 @@ import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStore
 import com.radium.inkwell.reader.api.BatteryDisplayStyle
+import com.radium.inkwell.reader.api.DialogueHighlightStyle
 import com.radium.inkwell.reader.api.FlipAnimation
 import com.radium.inkwell.reader.api.ReaderSettings
 import com.radium.inkwell.reader.api.ReaderTheme
@@ -124,6 +125,8 @@ class ReaderPrefs internal constructor(
         val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
         val SHOW_BATTERY = booleanPreferencesKey("show_battery")
         val BATTERY_DISPLAY_STYLE = stringPreferencesKey("battery_display_style")
+        val DIALOGUE_HIGHLIGHT = booleanPreferencesKey("dialogue_highlight")
+        val DIALOGUE_HIGHLIGHT_STYLE = stringPreferencesKey("dialogue_highlight_style")
         val SHOW_HEADER = booleanPreferencesKey("show_header")
         val SHOW_STATUS_BAR = booleanPreferencesKey("show_status_bar")
         val RAISE_HEADER = booleanPreferencesKey("raise_header")
@@ -215,6 +218,9 @@ class ReaderPrefs internal constructor(
             keepScreenOn = p[Keys.KEEP_SCREEN_ON] ?: true,
             showBattery = p[Keys.SHOW_BATTERY] ?: true,
             batteryDisplayStyle = decodeBatteryDisplayStyle(p[Keys.BATTERY_DISPLAY_STYLE]) ?: BatteryDisplayStyle.ICON,
+            dialogueHighlight = p[Keys.DIALOGUE_HIGHLIGHT] ?: false,
+            dialogueHighlightStyle = decodeDialogueHighlightStyle(p[Keys.DIALOGUE_HIGHLIGHT_STYLE])
+                ?: DialogueHighlightStyle.COLOR,
             showHeader = p[Keys.SHOW_HEADER] ?: true,
             showStatusBar = p[Keys.SHOW_STATUS_BAR] ?: false,
             raiseHeader = p[Keys.RAISE_HEADER] ?: false,
@@ -243,6 +249,8 @@ class ReaderPrefs internal constructor(
             p[Keys.KEEP_SCREEN_ON] = settings.keepScreenOn
             p[Keys.SHOW_BATTERY] = settings.showBattery
             p[Keys.BATTERY_DISPLAY_STYLE] = settings.batteryDisplayStyle.name
+            p[Keys.DIALOGUE_HIGHLIGHT] = settings.dialogueHighlight
+            p[Keys.DIALOGUE_HIGHLIGHT_STYLE] = settings.dialogueHighlightStyle.name
             p[Keys.SHOW_HEADER] = settings.showHeader
             p[Keys.SHOW_STATUS_BAR] = settings.showStatusBar
             p[Keys.LIGHTWEIGHT_EFFECTS] = settings.lightweightEffects
@@ -433,6 +441,8 @@ class ReaderPrefs internal constructor(
                 "keep_screen_on" to s.keepScreenOn.toString(),
                 Keys.SHOW_BATTERY.name to s.showBattery.toString(),
                 Keys.BATTERY_DISPLAY_STYLE.name to s.batteryDisplayStyle.name,
+                Keys.DIALOGUE_HIGHLIGHT.name to s.dialogueHighlight.toString(),
+                Keys.DIALOGUE_HIGHLIGHT_STYLE.name to s.dialogueHighlightStyle.name,
                 "show_header" to s.showHeader.toString(),
                 Keys.SHOW_STATUS_BAR.name to s.showStatusBar.toString(),
                 Keys.RAISE_HEADER.name to s.raiseHeader.toString(),
@@ -468,6 +478,9 @@ class ReaderPrefs internal constructor(
 
 private fun decodeBatteryDisplayStyle(value: String?): BatteryDisplayStyle? =
     BatteryDisplayStyle.entries.firstOrNull { it.name == value }
+
+private fun decodeDialogueHighlightStyle(value: String?): DialogueHighlightStyle? =
+    DialogueHighlightStyle.entries.firstOrNull { it.name == value }
 
 /** 旧版直接把头部留白用于布局，因此旧键始终保存非负值。 */
 private fun writeHeaderTopSpacing(p: MutablePreferences, spacing: Float?) {
@@ -591,10 +604,11 @@ internal object ReaderBackupImport {
         }
         listOf(keys.JUSTIFY, keys.KEEP_SCREEN_ON, keys.SHOW_BATTERY, keys.SHOW_HEADER, keys.SHOW_STATUS_BAR, keys.RAISE_HEADER,
             keys.SHOW_FOOTER, keys.VOLUME_KEY_FLIP, keys.FLIP_HAPTIC, keys.SCROLL_CLICK_TO_FLIP, keys.PINCH_FONT_SIZE,
-            keys.EDGE_BRIGHTNESS, keys.SHOW_IMAGES, keys.LOCAL_SHOW_IMAGES).forEach { key ->
+            keys.EDGE_BRIGHTNESS, keys.SHOW_IMAGES, keys.LOCAL_SHOW_IMAGES, keys.DIALOGUE_HIGHLIGHT).forEach { key ->
             v[key.name]?.toBooleanStrictOrNull()?.let { p[key] = it }
         }
         decodeBatteryDisplayStyle(v[keys.BATTERY_DISPLAY_STYLE.name])?.let { p[keys.BATTERY_DISPLAY_STYLE] = it.name }
+        decodeDialogueHighlightStyle(v[keys.DIALOGUE_HIGHLIGHT_STYLE.name])?.let { p[keys.DIALOGUE_HIGHLIGHT_STYLE] = it.name }
         v["font_id"]?.takeIf(fontAvailable)?.let { p[keys.FONT_ID] = it }
         v[keys.BODY_FONT_WEIGHT.name]?.toIntOrNull()?.takeIf { it in ReaderSettings.BODY_FONT_WEIGHTS }
             ?.let { p[keys.BODY_FONT_WEIGHT] = it }

@@ -10,9 +10,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -22,10 +24,10 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.radium.inkwell.reader.api.DialogueHighlightStyle
 import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.reader.measure.MeasuredParagraph
 import com.radium.inkwell.reader.paginate.IMAGE_FAILED_LABEL
@@ -44,7 +46,23 @@ class RenderablePage(
     val header: String = "",
     val footer: String = "",
     val failedImages: Set<Int> = emptySet(),
-)
+) {
+    // 几何只随本页的测量结果变化。拖选、朗读和切换样式时复用，离开这页就可释放。
+    private var dialogueCache: MutableMap<Int, DialoguePaths?>? = null
+
+    internal fun dialoguePaths(
+        slice: PageItem.TextSlice,
+        paragraph: MeasuredParagraph,
+        result: TextLayoutResult,
+        fontSizePx: Float,
+    ): DialoguePaths? {
+        if (paragraph.dialogueRanges.isEmpty()) return null
+        val cache = dialogueCache ?: mutableMapOf<Int, DialoguePaths?>().also { dialogueCache = it }
+        val index = slice.elementIndex
+        if (index !in cache) cache[index] = result.dialoguePaths(paragraph, slice, fontSizePx)
+        return cache[index]
+    }
+}
 
 /**
  * 自绘一页的内容。跨页段落的行子集用 translate + clipRect 露出属于本页的行，
@@ -58,11 +76,12 @@ fun DrawScope.drawPage(
     layout: LayoutSpec,
     theme: ReaderTheme,
     selection: TextSelection? = null,
+    dialogue: DialogueHighlight? = null,
 ) {
     val bg = Color(theme.background)
     drawRect(bg)
     if (page == null) return
-    drawPageContent(page, layout, theme, selection)
+    drawPageContent(page, layout, theme, selection, dialogue)
 }
 
 internal fun DrawScope.drawPageContent(
@@ -70,9 +89,11 @@ internal fun DrawScope.drawPageContent(
     layout: LayoutSpec,
     theme: ReaderTheme,
     selection: TextSelection? = null,
+    dialogue: DialogueHighlight? = null,
 ) {
     val contentTop = layout.marginTopPx + layout.headerHeightPx
-    drawPageItems(page, layout, theme, originY = contentTop + page.loneImageShift(layout), selection = selection)
+    drawPageItems(page, layout, theme, originY = contentTop + page.loneImageShift(layout),
+        selection = selection, dialogue = dialogue)
 }
 
 /**
@@ -85,6 +106,7 @@ fun DrawScope.drawPageItems(
     theme: ReaderTheme,
     originY: Float,
     selection: TextSelection? = null,
+    dialogue: DialogueHighlight? = null,
 ) {
     val text = Color(theme.textColor)
     val title = Color(theme.titleColor)
@@ -102,18 +124,20 @@ fun DrawScope.drawPageItems(
                 val measured = page.measured[item.elementIndex] ?: return@forEach
                 val handle = measured.renderHandle as? TextLayoutResult
                     ?: return@forEach
-                // 高亮先画，文字后画 —— 否则半透明的色块会盖在字上
-                if (selection != null && selection.covers(item.elementIndex)) {
-                    drawSelection(
-                        handle, measured, item, selection,
-                        left = contentLeft + item.textLeft, top = originY,
-                        color = text.copy(alpha = 0.25f),
-                    )
-                }
+                val selected = if (selection != null && selection.covers(item.elementIndex)) {
+                    selectionPath(handle, measured, item, selection)
+                } else null
+                val paths = if (dialogue != null) {
+                    page.dialoguePaths(item, measured, handle, layout.fontSizePx)
+                } else null
                 drawTextSlice(
                     handle, item,
                     left = contentLeft + item.textLeft, top = originY,
                     color = if (item.isTitle) title else text,
+                    selection = selected,
+                    selectionColor = selection?.highlightTint?.invoke() ?: text.copy(alpha = .25f),
+                    keepDialogueInk = selection?.highlightTint != null,
+                    dialogue = dialogue, paths = paths,
                 )
             }
             is PageItem.ImageBox -> {
@@ -210,24 +234,21 @@ fun PageCanvas(
     theme: ReaderTheme,
     modifier: Modifier = Modifier,
     selection: TextSelection? = null,
+    dialogue: DialogueHighlight? = null,
 ) {
-    Spacer(modifier.fillMaxSize().drawBehind { drawPage(page, layout, theme, selection) })
+    Spacer(modifier.fillMaxSize().drawBehind { drawPage(page, layout, theme, selection, dialogue) })
 }
 
 /**
- * 选区高亮。用与 drawTextSlice 完全相同的 translate + clipRect ——
- * 差一点点，色块就会飘到字的上方或糊到相邻页去。
+ * 按段落坐标生成选区。与文字和对白共用切片的平移与裁切。
  * 跨段选区：起点那段从起点亮到段尾、终点那段从段首亮到终点，中间的段整段亮（clip 只留本页的行）。
  */
-private fun DrawScope.drawSelection(
+private fun selectionPath(
     layoutResult: TextLayoutResult,
     measured: MeasuredParagraph,
     slice: PageItem.TextSlice,
     selection: TextSelection,
-    left: Float,
-    top: Float,
-    color: Color,
-) {
+): Path? {
     val visibleStart = layoutResult.getLineStart(slice.startLine)
     val visibleEnd = layoutResult.getLineEnd(slice.endLine)
     val start = if (slice.elementIndex == selection.elementIndex) {
@@ -236,19 +257,10 @@ private fun DrawScope.drawSelection(
     val end = if (slice.elementIndex == selection.endElementIndex) {
         minOf(measured.layoutOffset(selection.end, afterImages = false), visibleEnd)
     } else visibleEnd
-    if (end <= start) return
+    if (end <= start) return null
     val highlight = Path()
     layoutResult.forEachSelectionBox(start, end) { highlight.addRect(it) }
-    val sliceTopInParagraph = layoutResult.getLineTop(slice.startLine)
-    translate(left = left, top = top + slice.yTopInPage - sliceTopInParagraph) {
-        clipRect(
-            top = sliceTopInParagraph,
-            right = if (slice.tableCell != null) layoutResult.size.width.toFloat() else size.width,
-            bottom = layoutResult.getLineBottom(slice.endLine),
-        ) {
-            drawPath(highlight, color)
-        }
-    }
+    return highlight
 }
 
 private fun DrawScope.drawTextSlice(
@@ -257,6 +269,11 @@ private fun DrawScope.drawTextSlice(
     left: Float,
     top: Float,
     color: Color,
+    selection: Path?,
+    selectionColor: Color,
+    keepDialogueInk: Boolean,
+    dialogue: DialogueHighlight?,
+    paths: DialoguePaths?,
 ) {
     val sliceTopInParagraph = layoutResult.getLineTop(slice.startLine)
     val lastLine = layoutResult.lineCount - 1
@@ -264,20 +281,39 @@ private fun DrawScope.drawTextSlice(
     translate(left = left, top = top + slice.yTopInPage - sliceTopInParagraph) {
         // 整段落都在本页：clip 是空操作，paint 也不必被裁掉几百行
         if (fullParagraph && slice.tableCell == null) {
-            drawIntoCanvas { canvas ->
-                layoutResult.multiParagraph.paint(canvas, color = color)
-            }
+            paintParagraph(layoutResult, color, selection, selectionColor, keepDialogueInk, dialogue, paths)
         } else {
             clipRect(
                 top = sliceTopInParagraph,
                 right = if (slice.tableCell != null) layoutResult.size.width.toFloat() else size.width,
                 bottom = layoutResult.getLineBottom(slice.endLine),
             ) {
-                drawIntoCanvas { canvas ->
-                    layoutResult.multiParagraph.paint(canvas, color = color)
-                }
+                paintParagraph(layoutResult, color, selection, selectionColor, keepDialogueInk, dialogue, paths)
             }
         }
+    }
+}
+
+private fun DrawScope.paintParagraph(
+    layout: TextLayoutResult,
+    color: Color,
+    selection: Path?,
+    selectionColor: Color,
+    keepDialogueInk: Boolean,
+    dialogue: DialogueHighlight?,
+    paths: DialoguePaths?,
+) {
+    if (selection != null) drawPath(selection, selectionColor)
+    if (paths != null && dialogue != null && dialogue.style != DialogueHighlightStyle.WAVE) {
+        // 两块互补裁切共用原始排版，每个字只着墨一次。临时选区沿用原字色，避免降低对比度。
+        val ink = if (selection == null || keepDialogueInk) paths.ink else Path.combine(PathOperation.Difference, paths.ink, selection)
+        clipPath(ink, ClipOp.Difference) { drawIntoCanvas { layout.multiParagraph.paint(it, color = color) } }
+        clipPath(ink) { drawIntoCanvas { layout.multiParagraph.paint(it, color = dialogue.color) } }
+    } else {
+        drawIntoCanvas { layout.multiParagraph.paint(it, color = color) }
+    }
+    if (paths != null && dialogue != null && dialogue.style != DialogueHighlightStyle.COLOR) {
+        drawPath(paths.wave(), dialogue.color, style = paths.stroke)
     }
 }
 

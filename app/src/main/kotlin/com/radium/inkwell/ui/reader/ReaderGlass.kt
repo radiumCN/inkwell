@@ -87,6 +87,7 @@ internal fun Colors.readerBarGlassColors(ink: Color): Colors? {
         AppThemes.contrast(it, background) >= 4.5f && AppThemes.contrast(it, overPaper) >= 4.5f
     }
     return copy(
+        primary = readable(primary) ?: return null,
         onSurface = readable(onSurface) ?: return null,
         onSurfaceVariantSummary = readable(onSurfaceVariantSummary) ?: return null,
     )

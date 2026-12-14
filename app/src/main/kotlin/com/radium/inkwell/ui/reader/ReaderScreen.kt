@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import com.radium.inkwell.reader.render.DialogueHighlight
 import com.radium.inkwell.reader.render.TextSelection
 import com.radium.inkwell.reader.render.RenderablePage
 import com.radium.inkwell.reader.render.SelectionEnd
@@ -117,6 +118,7 @@ import com.radium.inkwell.reader.api.ReaderSettings
 import com.radium.inkwell.reader.flip.FlipController
 import com.radium.inkwell.reader.flip.PageFlipContainer
 import com.radium.inkwell.reader.flip.ScrollPageReader
+import com.radium.inkwell.reader.flip.ScrollPageState
 import com.radium.inkwell.reader.flip.scrollContentBottom
 import com.radium.inkwell.reader.flip.scrollContentTop
 import com.radium.inkwell.reader.measure.ComposeTextMeasureFacade
@@ -230,8 +232,20 @@ internal fun ReaderScreen(
     val textMatch by viewModel.textMatch.collectAsStateWithLifecycle()
     val searchDestination by viewModel.textSearchDestination.collectAsStateWithLifecycle()
     val onSearchResultPage = searchDestination?.isOnPage(pageUi.page?.spec) == true
-    val readingHighlight = textMatch?.takeIf { it.position.chapterIndex == pageUi.chapterIndex }?.selection
+    val scrollState = remember(bookId, session.settings.flipAnimation, bilingual) { ScrollPageState() }
+    val bookmarks = rememberReaderBookmarks(viewModel, pageUi, overlay, scrollState)
+    val landing = bookmarkHighlight(
+        viewModel, pageUi.page?.spec, scrollState,
+        paperAccent(Color(session.settings.theme.background), MiuixTheme.colorScheme.primary),
+    )
+    val readingHighlight = landing ?: textMatch?.takeIf { it.position.chapterIndex == pageUi.chapterIndex }?.selection
         ?: speechSelection
+    val dialogue = if (session.settings.dialogueHighlight) {
+        val paper = Color(session.settings.theme.background)
+        val appAccent = MiuixTheme.colorScheme.primary
+        val style = session.settings.dialogueHighlightStyle
+        remember(paper, appAccent, style) { DialogueHighlight(style, dialogueInk(paper, appAccent)) }
+    } else null
     val density = LocalDensity.current
     val fontFamilyResolver = LocalFontFamilyResolver.current
     val keyBus = koinInject<KeyEventBus>()
@@ -495,7 +509,7 @@ internal fun ReaderScreen(
         pageUi.afterNextPage?.spec?.chapterIndex -> session.settings.flipAnimation == FlipAnimation.SCROLL
         else -> false
     }
-    val footerAvailable = !showOverlayBars && !overlay.readerSheetOpen && overlay.sourceCandidates == null &&
+    val footerAvailable = bookmarks.notice == null && !showOverlayBars && !overlay.readerSheetOpen && overlay.sourceCandidates == null &&
         !overlay.changingSource && !overlay.autoChanging && selection == null && !speechState.active &&
         viewingImage == null && !addShelfPrompt
     val showRefreshHint = refreshTargetInView && footerAvailable && overlay.autoChangedTo == null &&
@@ -504,7 +518,7 @@ internal fun ReaderScreen(
     // （见 PAGE_GLASS_LINGER_MS）。lingering 在亮起时就置上 ——
     // 否则收起那一帧 needsGlass 已经是 false、lingering 还没被协程置上，录制会断一帧，栏闪一下透明。
     val needsGlass = speechState.active || overlay.menuVisible || selection != null ||
-        overlay.autoChangedTo != null || showRefreshHint || onSearchResultPage
+        overlay.autoChangedTo != null || showRefreshHint || onSearchResultPage || bookmarks.notice != null
     var glassLingering by remember { mutableStateOf(false) }
     LaunchedEffect(needsGlass) {
         if (needsGlass) {
@@ -716,8 +730,10 @@ internal fun ReaderScreen(
                         },
                     ) {
                         ScrollPageReader(
+                            scrollState = scrollState,
                             onTrace = viewModel::traceInteraction,
                             highlight = readingHighlight,
+                            dialogue = dialogue,
                             selectedPage = scrollPageSpec,
                             textSelection = selection,
                             onTextSelection = if (!session.textSelectionEnabled || overlay.menuVisible) null else { page, offsetY, selected ->
@@ -851,6 +867,7 @@ internal fun ReaderScreen(
                             selection = selection,
                             // 朗读到的那一段只画不拦：传进 selection 会被当成在选字，菜单上滑动翻页没反应
                             highlight = readingHighlight,
+                            dialogue = dialogue,
                             onImageTap = onImageTap,
                         )
                         PageInfoBar(pageUi, session, layout, showRaisedHeader, menuProgress)
@@ -940,13 +957,13 @@ internal fun ReaderScreen(
 
         QuickAdjustOverlay(quickAdjust)
 
-        val showSearchReturn = onSearchResultPage && !pageUi.loading && !overlay.menuVisible &&
+        val showSearchReturn = bookmarks.notice == null && onSearchResultPage && !pageUi.loading && !overlay.menuVisible &&
             !showTextSearch && !overlay.readerSheetOpen && overlay.sourceCandidates == null &&
             !overlay.changingSource && !overlay.autoChanging && overlay.autoChangedTo == null &&
             selection == null && !speechState.active &&
             viewingImage == null && !addShelfPrompt && !showRefreshHint
         AnimatedVisibility(
-            visible = pageUi.atBookEnd && !showOverlayBars && !overlay.readerSheetOpen &&
+            visible = bookmarks.notice == null && pageUi.atBookEnd && !showOverlayBars && !overlay.readerSheetOpen &&
                 overlay.sourceCandidates == null && !overlay.autoChanging && !overlay.changingSource &&
                 overlay.autoChangedTo == null && selection == null && viewingImage == null &&
                 !addShelfPrompt && !showSearchReturn && !showRefreshHint,
@@ -1053,9 +1070,24 @@ internal fun ReaderScreen(
             )
         }
 
+        if (!overlay.menuVisible && !overlay.readerSheetOpen && selection == null && !showSpeechSheet &&
+            !showTextSearch && viewingImage == null && !addShelfPrompt && overlay.sourceCandidates == null
+        ) {
+            CompositionLocalProvider(LocalBarBackdrop provides pageBackdrop) {
+                ReaderBookmarkSnackbar(
+                    bookmarks,
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = maxOf(hintBottom, speechInset, sheetBottomInset())),
+                )
+            }
+        }
+
         selection?.takeIf { translationSelection == null }?.let { sel ->
             val chapterIndex = selectionPage?.spec?.chapterIndex ?: pageUi.chapterIndex
             SelectionToolbar(
+                onBookmark = {
+                    selectionPage?.let { viewModel.addBookmark(it, sel) }
+                    clearSelection()
+                },
                 selectedText = sel.text,
                 canPurify = sel.isSingleParagraph,
                 onStepBoundary = step@{ edge, forward ->
@@ -1178,6 +1210,7 @@ internal fun ReaderScreen(
 
         // 常驻组合，可见性交给 AnimatedVisibility，保留退场动画。
         ReaderMenu(
+            bookmarks = bookmarks,
             visible = overlay.menuVisible,
             chapterHandoff = menuProgress.takeIf { layout?.raisedHeader != null },
             session = session,

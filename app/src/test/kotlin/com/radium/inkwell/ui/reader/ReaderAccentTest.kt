@@ -23,10 +23,14 @@ class ReaderAccentTest {
     }
 
     @Test
-    fun `每一款纸配每一个 App 主色，强调色都够 4_5 比 1`() {
-        for (paper in ReaderTheme.ALL) {
+    fun `内置纸色对白够 7 比 1 自定义中灰纸和控件至少够 4_5 比 1`() {
+        val custom = listOf(ReaderTheme.custom(0xFF777777, 0xFF000000), ReaderTheme.custom(0xFF7B6281, 0xFFFFFFFF))
+        for (paper in ReaderTheme.ALL + custom) {
             val bg = Color(paper.background)
             for (preset in AppThemes.lightPresets + AppThemes.darkPresets) {
+                val ink = dialogueInk(bg, preset.scheme.primary)
+                val minRatio = if (paper in custom) 4.5f else 7f
+                assertTrue(contrast(ink, bg) >= minRatio, "${paper.label} × ${preset.label} 对白")
                 val accent = readerColorScheme(paper, preset.scheme).primary
                 val ratio = contrast(accent, bg)
                 assertTrue(ratio >= 4.5f, "${paper.label} × ${preset.label}：%.2f:1".format(ratio))

@@ -104,7 +104,7 @@ class ComposeTextMeasureFacade(
         } else {
             measurer.measure(annotated, composeStyle, constraints = Constraints(maxWidth = width))
         }
-        return ComposeMeasuredParagraph(result)
+        return ComposeMeasuredParagraph(result, style.isBodyText)
     }
 
     override fun measureParagraph(
@@ -143,7 +143,7 @@ class ComposeTextMeasureFacade(
         } else {
             measurer.measure(input, composeStyle, constraints = Constraints(maxWidth = width), placeholders = placeholders)
         }
-        return ComposeMeasuredParagraph(result, text, positions, inlineImages)
+        return ComposeMeasuredParagraph(result, style.isBodyText, text, positions, inlineImages)
     }
 
     private fun textStyleOf(style: ResolvedTextStyle): TextStyle = styleCache.getOrPut(style) {
@@ -173,10 +173,16 @@ class ComposeTextMeasureFacade(
 
     private class ComposeMeasuredParagraph(
         private val result: TextLayoutResult,
+        isBodyText: Boolean,
         override val text: String = result.layoutInput.text.text,
         private val imagePositions: IntArray = NO_IMAGES,
         spans: List<InlineImageSpan> = emptyList(),
     ) : MeasuredParagraph {
+        // 同一段可横跨数页。关闭时不扫描正文，打开后只在第一次绘制时配对。
+        private var dialogue: List<IntRange>? = if (isBodyText) null else emptyList()
+        override val dialogueRanges: List<IntRange>
+            get() = dialogue ?: dialogueRanges(text).also { dialogue = it }
+
         // 行高/偏移抽成连续数组：分页装箱只扫这些，不再每次虚调用进 TextLayoutResult 对象图
         private val lineTops: FloatArray
         private val lineBottoms: FloatArray

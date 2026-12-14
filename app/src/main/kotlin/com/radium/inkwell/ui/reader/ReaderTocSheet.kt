@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -45,6 +46,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -66,6 +68,8 @@ import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.prefs.BookTocRule
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppIconButton
+import com.radium.inkwell.ui.components.AppTabContent
+import com.radium.inkwell.ui.components.AppTextTabs
 import com.radium.inkwell.ui.components.CardLayer
 import com.radium.inkwell.ui.components.CardViewport
 import com.radium.inkwell.ui.components.ChapterListItem
@@ -96,6 +100,7 @@ import com.radium.inkwell.ui.components.sheetBottomInset
 import com.radium.inkwell.ui.components.sheetCardColor
 import com.radium.inkwell.data.source.IcuChineseConverter
 import com.radium.inkwell.ui.theme.AppShapes
+import com.radium.inkwell.ui.theme.AppThemes
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -108,6 +113,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.squircle.squircleSurface
+import top.yukonga.miuix.kmp.theme.Colors
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -119,6 +125,8 @@ internal fun ReaderTocSheet(
     current: Int,
     position: TocReadingPosition?,
     showCacheState: Boolean,
+    bookmarks: ReaderBookmarksUi,
+    openBookmarks: Boolean,
     pageBackdrop: LayerBackdrop?,
     menuBackdrop: LayerBackdrop?,
     onDismiss: () -> Unit,
@@ -128,6 +136,8 @@ internal fun ReaderTocSheet(
     val appPrefs = koinInject<AppPrefs>()
     val reversed = appPrefs.tocReversedState.collectAsStateWithLifecycle().value ?: false
     val scope = rememberCoroutineScope()
+    var tab by remember { mutableIntStateOf(if (openBookmarks) 1 else 0) }
+    val bookmarkState = remember { BookmarkListState() }
     var editing by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf(rule) }
     var saving by remember { mutableStateOf(false) }
@@ -171,7 +181,7 @@ internal fun ReaderTocSheet(
         initialFirstVisibleItemIndex = (currentPos - TOC_ROWS_ABOVE_CURRENT).coerceAtLeast(0),
     )
     val motionScale = rememberAnimatorDurationScale()
-    val stageOpening = motionScale >= 1f
+    val stageOpening = !openBookmarks && motionScale >= 1f
     val firstListLayout = remember { CompletableDeferred<Unit>() }
     val openingRows = remember {
         mutableIntStateOf(if (stageOpening && shown.size > TOC_OPEN_NEXT_ROWS) TOC_OPEN_INITIAL_ROWS else TOC_OPEN_ALL_ROWS)
@@ -196,7 +206,16 @@ internal fun ReaderTocSheet(
         )
     }
 
-    ReaderTocPanel(pageBackdrop, menuBackdrop, allowDismiss = !saving, onDismiss = onDismiss) {
+    val colors = MiuixTheme.colorScheme
+    val controls = remember(colors, pageBackdrop != null) {
+        derivedStateOf { colors.tocHeaderColors(pageBackdrop != null) }
+    }.value
+    val glass = pageBackdrop != null && controls != null
+    val header = controls ?: colors.readerControls(onCard = false)
+    ReaderTocPanel(
+        pageBackdrop.takeIf { glass }, menuBackdrop.takeIf { glass },
+        allowDismiss = !saving, onDismiss = onDismiss,
+    ) {
         val focus = LocalFocusManager.current
         val keyboard = LocalSoftwareKeyboardController.current
         val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
@@ -258,56 +277,95 @@ internal fun ReaderTocSheet(
                 )
             } else {
                 Column {
-                    Box(Modifier.fillMaxWidth().height(Dimens.touchTarget)) {
-                        Text(
-                            "目录",
-                            modifier = Modifier.align(Alignment.Center).semantics { heading() },
-                            style = MiuixTheme.textStyles.title4,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        val colors = MiuixTheme.colorScheme
-                        AppIconButton(
-                            onClick = {
-                                focus.clearFocus()
-                                keyboard?.hide()
-                                draft = rule
-                                saveFailed = false
-                                editing = true
-                            },
-                            modifier = Modifier.align(Alignment.CenterStart).semantics { stateDescription = rule.label },
-                            enabled = toc.isNotEmpty(),
-                            contentColor = if (rule == BookTocRule.ORIGINAL) colors.onSurface else colors.primary,
-                        ) {
-                            Icon(AppIcons.Tune, contentDescription = "目录规则")
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = cardMargin()),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MiuixTheme(colors = header, textStyles = MiuixTheme.textStyles) {
+                            AppTextTabs(
+                                labels = listOf("目录", "书签"),
+                                selectedIndex = tab,
+                                onSelect = {
+                                    focus.clearFocus()
+                                    keyboard?.hide()
+                                    tab = it
+                                },
+                            )
                         }
-                        TocOrderButton(
-                            reversed = reversed,
-                            onToggle = { scope.launch { appPrefs.setTocReversed(!reversed) } },
-                            modifier = Modifier.align(Alignment.CenterEnd),
-                        )
+                        if (tab == 0) {
+                            Spacer(Modifier.weight(1f))
+                            AppIconButton(
+                                onClick = {
+                                    focus.clearFocus()
+                                    keyboard?.hide()
+                                    draft = rule
+                                    saveFailed = false
+                                    editing = true
+                                },
+                                modifier = Modifier.semantics { stateDescription = rule.label },
+                                enabled = toc.isNotEmpty(),
+                                contentColor = if (rule == BookTocRule.ORIGINAL) header.onSurface else header.primary,
+                            ) {
+                                Icon(AppIcons.Tune, contentDescription = "目录规则")
+                            }
+                            TocOrderButton(
+                                reversed = reversed,
+                                onToggle = { scope.launch { appPrefs.setTocReversed(!reversed) } },
+                            )
+                        } else {
+                            BookmarkAddAction(bookmarks, header.primary, Modifier.weight(1f))
+                        }
                     }
-                    TocList(
-                        toc = toc,
-                        shown = shown,
-                        listState = listState,
-                        query = query,
-                        matchQuery = matchQuery,
-                        simplifiedQuery = simplifiedQuery,
-                        onQueryChange = { query = it },
-                        current = current,
-                        currentKey = currentKey,
-                        currentPos = currentPos,
-                        openingRows = openingRows,
-                        stageOpening = stageOpening && matchQuery.isEmpty(),
-                        animate = motionScale != 0f,
-                        onListMeasured = { firstListLayout.complete(Unit) },
-                        showCacheState = showCacheState,
-                        onSelect = onSelect,
-                    )
+                    AppTabContent(tab, Modifier.weight(1f), label = "readerTocTab") { page ->
+                        if (page == 1) {
+                            ReaderBookmarkList(bookmarks, bookmarkState, glass, header.onSurfaceVariantSummary)
+                        } else {
+                            TocList(
+                                toc = toc,
+                                shown = shown,
+                                listState = listState,
+                                query = query,
+                                matchQuery = matchQuery,
+                                simplifiedQuery = simplifiedQuery,
+                                onQueryChange = { query = it },
+                                current = current,
+                                currentKey = currentKey,
+                                currentPos = currentPos,
+                                openingRows = openingRows,
+                                stageOpening = stageOpening && matchQuery.isEmpty(),
+                                animate = motionScale != 0f,
+                                onListMeasured = { firstListLayout.complete(Unit) },
+                                showCacheState = showCacheState,
+                                onSelect = onSelect,
+                            )
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+/** 页签与书签概况落在面板上。按黑白两种最差底色验证，跨明暗边界时整张面板回退实色。 */
+internal fun Colors.tocHeaderColors(glass: Boolean): Colors? {
+    val solid = readerControls(onCard = false)
+    if (!glass) return solid
+    val tint = background.copy(alpha = POPUP_PANEL_ALPHA)
+    val dark = tint.compositeOver(Color.Black)
+    val light = tint.compositeOver(Color.White)
+    fun adjust(color: Color): Color? {
+        val floor = if (AppThemes.contrast(color, dark) < AppThemes.contrast(color, light)) dark else light
+        return AppThemes.readableOn(color, floor).takeIf {
+            AppThemes.contrast(it, dark) >= 4.5f && AppThemes.contrast(it, light) >= 4.5f
+        }
+    }
+    val accent = adjust(solid.primary) ?: return null
+    return solid.copy(
+        primary = accent,
+        onTertiaryContainer = accent,
+        onSurface = adjust(solid.onSurface) ?: return null,
+        onSurfaceVariantSummary = adjust(solid.onSurfaceVariantSummary) ?: return null,
+    )
 }
 
 @Composable

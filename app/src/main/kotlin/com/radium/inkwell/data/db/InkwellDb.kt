@@ -6,6 +6,7 @@ import androidx.room3.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 import com.radium.inkwell.data.db.dao.BookDao
+import com.radium.inkwell.data.db.dao.BookmarkDao
 import com.radium.inkwell.data.db.dao.BookSourceDao
 import com.radium.inkwell.data.db.dao.BookSourceHitDao
 import com.radium.inkwell.data.db.dao.ChapterDao
@@ -15,6 +16,7 @@ import com.radium.inkwell.data.db.dao.RssSourceDao
 import com.radium.inkwell.data.db.dao.ReadingStatDao
 import com.radium.inkwell.data.db.dao.SourceReadHealthDao
 import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.data.db.entity.BookmarkEntity
 import com.radium.inkwell.data.db.entity.BookSourceEntity
 import com.radium.inkwell.data.db.entity.BookSourceHitEntity
 import com.radium.inkwell.data.db.entity.ChapterEntity
@@ -35,12 +37,14 @@ import com.radium.inkwell.data.db.entity.SourceReadHealthEntity
         ReadingStatEntity::class,
         RssArticleEntity::class,
         SourceReadHealthEntity::class,
+        BookmarkEntity::class,
     ],
-    version = 29,
+    version = 30,
     exportSchema = true,
 )
 abstract class InkwellDb : RoomDatabase() {
     abstract fun bookDao(): BookDao
+    abstract fun bookmarkDao(): BookmarkDao
     abstract fun chapterDao(): ChapterDao
     abstract fun bookSourceDao(): BookSourceDao
     abstract fun bookSourceHitDao(): BookSourceHitDao
@@ -51,6 +55,31 @@ abstract class InkwellDb : RoomDatabase() {
     abstract fun sourceReadHealthDao(): SourceReadHealthDao
 
     companion object {
+        val MIGRATION_29_30 = object : Migration(29, 30) {
+            override suspend fun migrate(connection: SQLiteConnection) {
+                connection.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS bookmark (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        bookId TEXT NOT NULL,
+                        chapterIndex INTEGER NOT NULL,
+                        chapterUrl TEXT NOT NULL,
+                        chapterTitle TEXT NOT NULL,
+                        charOffset INTEGER NOT NULL,
+                        endOffset INTEGER NOT NULL,
+                        excerpt TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                connection.execSQL("CREATE INDEX IF NOT EXISTS index_bookmark_bookId_createdAt ON bookmark(bookId, createdAt)")
+                connection.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS index_bookmark_anchor " +
+                        "ON bookmark(bookId, chapterIndex, chapterUrl, charOffset, endOffset)",
+                )
+            }
+        }
+
         val MIGRATION_28_29 = object : Migration(28, 29) {
             override suspend fun migrate(connection: SQLiteConnection) {
                 connection.execSQL("ALTER TABLE book ADD COLUMN pendingChapterTitle TEXT")
@@ -430,6 +459,7 @@ abstract class InkwellDb : RoomDatabase() {
             MIGRATION_26_27,
             MIGRATION_27_28,
             MIGRATION_28_29,
+            MIGRATION_29_30,
         )
     }
 }

@@ -19,7 +19,28 @@ import kotlin.test.assertTrue
 
 /** v1 夹具取自 be399b89 的三个实体，再核对 Room 导出的最新结构。 */
 class MigrationChainTest {
-    private val currentVersion = 29
+    private val currentVersion = 30
+
+    @Test fun `upgraded bookmarks deduplicate ranges independently per book and chapter`() = runBlocking {
+        BundledSQLiteDriver().open(":memory:").use { db ->
+            InkwellDb.MIGRATION_29_30.migrate(db)
+            db.execSQL("""
+                INSERT OR IGNORE INTO bookmark
+                (id, bookId, chapterIndex, chapterUrl, chapterTitle, charOffset, endOffset, excerpt, createdAt)
+                VALUES
+                    ('page', 'a', 1, '', '渡口', 3, 3, '春水', 10),
+                    ('duplicate', 'a', 1, '', '渡口', 3, 3, '春水一涨', 20),
+                    ('quote', 'a', 1, '', '渡口', 3, 5, '春水', 30),
+                    ('next', 'a', 2, '', '归途', 3, 3, '归途', 40),
+                    ('other', 'b', 1, '', '渡口', 3, 3, '春水', 50)
+            """.trimIndent())
+            val ids = db.prepare("SELECT id FROM bookmark ORDER BY createdAt").use { st ->
+                buildList { while (st.step()) add(st.getText(0)) }
+            }
+            assertEquals(listOf("page", "quote", "next", "other"), ids)
+        }
+    }
+
     private fun SQLiteConnection.seedV1() {
         execSQL("""CREATE TABLE book (
             id TEXT NOT NULL PRIMARY KEY, type INTEGER NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL,
@@ -59,6 +80,11 @@ class MigrationChainTest {
                     """.trimIndent())
                 }
                 migration.migrate(db)
+                if (migration.endVersion == 8) {
+                    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bookmark'").use {
+                        assertFalse(it.step())
+                    }
+                }
                 if (migration.endVersion == 9) {
                     db.execSQL("INSERT INTO rss_source (id, name, json, groupName, icon, sortOrder) VALUES ('rss', '订阅', '{}', '技术', 'icon.png', 7)")
                 }
@@ -128,7 +154,7 @@ class MigrationChainTest {
             buildSet { while (st.step()) add(st.getText(0)) }
         }
         assertEquals(expectedTables, actualTables)
-        assertFalse("bookmark" in actualTables)
+        assertTrue("bookmark" in actualTables)
         entities.forEach { entity ->
             val table = entity.string("tableName")
             val pk = entity.getValue("primaryKey").jsonObject.getValue("columnNames").jsonArray.map { it.jsonPrimitive.content }

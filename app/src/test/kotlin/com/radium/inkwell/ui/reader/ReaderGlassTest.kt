@@ -3,6 +3,7 @@ package com.radium.inkwell.ui.reader
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import com.radium.inkwell.reader.api.ReaderTheme
+import com.radium.inkwell.ui.components.snackbarGlassFloor
 import com.radium.inkwell.ui.theme.AppThemes
 import kotlin.test.Test
 import kotlin.test.assertTrue
@@ -24,6 +25,22 @@ class ReaderGlassTest {
     private val presets = AppThemes.lightPresets + AppThemes.darkPresets
 
     @Test
+    fun `书签提示与撤销键在纸张主题和实色降级中保持对比度`() {
+        for (paper in ReaderTheme.ALL) {
+            for (preset in presets) {
+                val scheme = readerColorScheme(paper, preset.scheme)
+                val solid = scheme.onSecondaryVariant
+                val floor = snackbarGlassFloor(solid)
+                for (color in listOf(scheme.primary, scheme.secondaryVariant)) {
+                    val ink = AppThemes.readableOn(color, floor)
+                    assertTrue(contrast(ink, floor) >= 4.5f, paper.label)
+                    assertTrue(contrast(ink, solid) >= 4.5f, paper.label)
+                }
+            }
+        }
+    }
+
+    @Test
     fun `顶底栏的主次文字在玻璃和实色上都可读，跨明暗分界时回退实色`() {
         val gray = ReaderTheme.custom(0xFF606060, 0xFFFFFFFF)
         for (theme in ReaderTheme.ALL + gray) {
@@ -39,6 +56,7 @@ class ReaderGlassTest {
             for (surface in listOf(tint, readerGlassFloor(tint, ink), readerGlassFloor(tint, panel.surface))) {
                 assertTrue(contrast(glass.onSurface, surface) >= 4.5f, theme.label)
                 assertTrue(contrast(glass.onSurfaceVariantSummary, surface) >= 4.5f, theme.label)
+                assertTrue(contrast(glass.primary, surface) >= 4.5f, theme.label)
             }
         }
     }

@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import com.radium.inkwell.ui.components.AppIcons
+import com.radium.inkwell.ui.components.LocalBarBackdrop
 import com.radium.inkwell.ui.components.blockTouchesBelow
 import com.radium.inkwell.ui.components.sheetBottomInset
 import com.radium.inkwell.util.UsageLog
@@ -130,6 +131,7 @@ import com.radium.inkwell.ui.components.PrimaryButton
 import com.radium.inkwell.ui.components.PickerOption
 import com.radium.inkwell.ui.components.SpinnerSettingRow
 import com.radium.inkwell.reader.api.BatteryDisplayStyle
+import com.radium.inkwell.reader.api.DialogueHighlightStyle
 import com.radium.inkwell.reader.api.FlipAnimation
 import com.radium.inkwell.reader.api.FlipDirection
 import com.radium.inkwell.reader.api.ReaderSettings
@@ -174,6 +176,7 @@ internal fun ReaderMenu(
     session: ReaderSessionUi,
     overlay: ReaderOverlayUi,
     pageUi: ReaderPageUi,
+    bookmarks: ReaderBookmarksUi,
     toc: StateFlow<List<TocItem>>,
     tocRule: StateFlow<BookTocRule>,
     onApplyTocRule: suspend (BookTocRule) -> Unit,
@@ -205,6 +208,12 @@ internal fun ReaderMenu(
 ) {
     var showToc by remember { mutableStateOf(false) }
     var tocBackdropStarted by remember { mutableStateOf(false) }
+    var openBookmarks by remember { mutableStateOf(false) }
+    fun openToc(bookmarkTab: Boolean) {
+        openBookmarks = bookmarkTab
+        tocBackdropStarted = true
+        showToc = true
+    }
     var showSettings by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf<SettingsSlider?>(null) }
     var showMore by remember { mutableStateOf(false) }
@@ -349,6 +358,16 @@ internal fun ReaderMenu(
                             }
                         }
                         AppIconButton(
+                            onClick = { if (bookmarks.hasBookmark) openToc(true) else bookmarks.onAdd() },
+                            enabled = bookmarks.hasBookmark || bookmarks.canAdd,
+                            contentColor = if (bookmarks.hasBookmark) bars.primary else bars.onSurface,
+                        ) {
+                            Icon(
+                                if (bookmarks.hasBookmark) AppIcons.BookmarkSelected else AppIcons.Bookmark,
+                                contentDescription = if (bookmarks.hasBookmark) "查看书签" else "添加书签",
+                            )
+                        }
+                        AppIconButton(
                             onClick = onShowTextSearch,
                             enabled = pageUi.page != null && !overlay.changingSource && !overlay.autoChanging,
                         ) {
@@ -408,6 +427,12 @@ internal fun ReaderMenu(
 
                 Spacer(Modifier.weight(1f))
 
+                if (!showToc && !showSettings && !showMore) {
+                    CompositionLocalProvider(LocalBarBackdrop provides pageBackdrop) {
+                        ReaderBookmarkSnackbar(bookmarks)
+                    }
+                }
+
                 // 底栏：一条通栏，进度在上、四个操作在下，一直铺到屏幕底（手势条那一截也是玻璃）
                 Surface(
                     color = surfaceColor,
@@ -433,10 +458,7 @@ internal fun ReaderMenu(
                         MenuActions(
                             session = session,
                             readAloudEnabled = speechActive || (!pageUi.loading && pageUi.page != null),
-                            onShowToc = {
-                                tocBackdropStarted = true
-                                showToc = true
-                            },
+                            onShowToc = { openToc(false) },
                             onSearchSources = onSearchSources,
                             onReadAloud = onReadAloud,
                             onShowSettings = { showSettings = true },
@@ -451,6 +473,8 @@ internal fun ReaderMenu(
         val tocItems by toc.collectAsStateWithLifecycle()
         val rule by tocRule.collectAsStateWithLifecycle()
         ReaderTocSheet(
+            bookmarks = bookmarks.copy(onOpen = { showToc = false; bookmarks.onOpen(it); onDismiss() }),
+            openBookmarks = openBookmarks,
             rule = rule,
             toc = tocItems,
             simplifyChinese = session.settings.simplifyChinese,
@@ -1795,8 +1819,47 @@ private fun MoreTab(
             subtitle = "将本书正文和章标题显示为简体中文",
             checked = settings.simplifyChinese,
             onCheckedChange = onSimplifiedChineseChange,
-            position = SettingGroupPosition.Alone,
+            position = SettingGroupPosition.First,
         )
+        SwitchRow(
+            compact = true,
+            title = "对白高亮",
+            subtitle = "突出显示引号内的文字",
+            checked = settings.dialogueHighlight,
+            onCheckedChange = { onUpdate(settings.copy(dialogueHighlight = it)) },
+            position = if (settings.dialogueHighlight) SettingGroupPosition.Middle else SettingGroupPosition.Last,
+        )
+        AnimatedVisibility(visible = settings.dialogueHighlight, enter = expandEnter(), exit = expandExit()) {
+            val styles = DialogueHighlightStyle.entries
+            val selected = settings.dialogueHighlightStyle
+            val onStyle = { style: DialogueHighlightStyle -> onUpdate(settings.copy(dialogueHighlightStyle = style)) }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                // 标签移到上方仍放不下三个等宽选项时，避免把「波浪线」拆成两行。
+                val labelSize = MiuixTheme.textStyles.body2.fontSize
+                val optionWidth = with(LocalDensity.current) { labelSize.toDp() * 3 } + Dimens.gapS * 2
+                if (maxWidth - Dimens.listHorizontal * 2 < maxOf(optionWidth, Dimens.touchTarget) * styles.size) {
+                    SpinnerSettingRow(
+                        title = "样式",
+                        options = styles.map { PickerOption(it.name, it.label) },
+                        selectedId = selected.name,
+                        onSelect = { onStyle(DialogueHighlightStyle.valueOf(it.id)) },
+                        position = SettingGroupPosition.Last,
+                        enabled = settings.dialogueHighlight,
+                        enablePopupBackdrop = false,
+                    )
+                } else {
+                    ReaderRow("样式", slots = 4, verticalPadding = Dimens.gapXS) {
+                        SegmentedChoice(
+                            compact = true,
+                            options = styles.map { it.label },
+                            selectedIndex = styles.indexOf(selected),
+                            onSelect = { onStyle(styles[it]) },
+                            enabled = settings.dialogueHighlight,
+                        )
+                    }
+                }
+            }
+        }
     }
     ReaderGroup("性能") {
         SwitchRow(

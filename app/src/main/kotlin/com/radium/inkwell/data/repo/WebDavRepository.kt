@@ -371,7 +371,10 @@ class WebDavRepository(
                     existing.readAt == book.readAt && existing.readChapterIndex == book.readChapterIndex &&
                     existing.readCharOffset == book.readCharOffset
                 if (existing != null && !sameBinding) invalidate += book.id
-                if (book.deleted) existing?.customCoverPath?.let(deletedCovers::add)
+                if (book.deleted) {
+                    existing?.customCoverPath?.let(deletedCovers::add)
+                    if (existing?.deleted == false) db.bookmarkDao().deleteByBook(book.id)
+                }
                 // The directory address is derived locally for an existing binding. A later sync must not
                 // restore an obsolete remote address while refresh is pending or after it has succeeded.
                 val tocUrl = if (sameBinding) existing.tocUrl else book.tocUrl
@@ -584,7 +587,10 @@ class WebDavRepository(
             if (existing != null) {
                 // 拿事务里的最新行裁决：本地在拍快照之后又改过（时间戳已经比合并结果新），那一块就保留本地的
                 val synced = applySyncedBook(existing, b)
-                if (synced.deletedRemotely) remotelyDeleted += existing
+                if (synced.deletedRemotely) {
+                    remotelyDeleted += existing
+                    db.bookmarkDao().deleteByBook(b.id)
+                }
                 if (synced.sourceChanged || synced.deletedRemotely) chapterDao.deleteByBook(b.id)
                 // 一个字段都没变就别写：整表 Flow 白重发一轮，还会把这条算进「合并了 N 项」
                 if (synced.entity != existing) {

@@ -75,6 +75,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
         var cursor = PageCursor(spec)
         var charOffset = 0
         val bodyStyle = spec.bodyStyle()
+        val paragraphStyle = bodyStyle.copy(isBodyText = true)
         val titleStyle = spec.titleStyle()
         val headingStyle = spec.headingStyle()
         val codeStyle = bodyStyle.copy(fontId = "mono", firstLineIndentEm = 0f, justify = false, letterSpacingEm = 0f)
@@ -143,7 +144,8 @@ class Paginator(private val measurer: TextMeasureFacade) {
                 is ContentElement.Paragraph -> {
                     val inlineImages = inlineImageSpans(element, spec, bodyStyle, images)
                     if (element.text.isNotBlank() || inlineImages.isNotEmpty()) {
-                        val mp = measurer.measureParagraph(element.text, bodyStyle, spec.contentWidthPx, inlineImages)
+                        val style = if (element.isTableCaption) bodyStyle else paragraphStyle
+                        val mp = measurer.measureParagraph(element.text, style, spec.contentWidthPx, inlineImages)
                         measured[idx] = mp
                         placeParagraph(idx, element.text.length, mp, spec, cursor, charOffset,
                             isTitle = false, onSeal = ::seal, currentCursor = { cursor })

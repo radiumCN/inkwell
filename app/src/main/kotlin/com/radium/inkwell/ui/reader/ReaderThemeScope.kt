@@ -182,6 +182,12 @@ private const val READER_OVERLAY_STEP = 0.10f
 internal fun readerCardOf(paper: Color): Color =
     if (paper.luminance() > 0.5f) paper else paper.lighten(0.18f)
 
+/** 白天、夜间沿用当前纸张的强调色相。对白按正文的 7:1 校正，中灰自定义纸达不到时沿用 4.5:1。 */
+internal fun dialogueInk(paper: Color, appAccent: Color): Color {
+    val best = maxOf(AppThemes.contrast(paper, Color.Black), AppThemes.contrast(paper, Color.White))
+    return AppThemes.readableOn(paperAccent(paper, appAccent), paper, minRatio = if (best >= 7f) 7f else 4.5f)
+}
+
 /**
  * 设置面板里的分组卡（[ReaderThemeScope] 里的 `surfaceContainer`）。与 App 设置页同一个思路：
  * 浅色是「灰底白卡」、深色是「暗底亮卡」。卡里未选中的分段按钮是 `surfaceContainerHighest`，在两种纸上都与卡差得开。

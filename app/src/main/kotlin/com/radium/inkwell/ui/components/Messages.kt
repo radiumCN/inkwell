@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -95,16 +96,24 @@ fun AppSnackbar(
     val scheme = MiuixTheme.colorScheme
     val scope = rememberCoroutineScope()
     val container = scheme.onSecondaryVariant
-    val backdrop = LocalBarBackdrop.current
+    val candidate = LocalBarBackdrop.current
+    val floor = snackbarGlassFloor(container)
+    // 自定义纸色可能使玻璃横跨深浅两边。无法兼顾两端时，用同色实底。
+    val backdrop = candidate?.takeIf {
+        val content = AppThemes.readableOn(scheme.secondaryVariant, floor)
+        val action = AppThemes.readableOn(scheme.primary, floor)
+        AppThemes.contrast(content, container) >= 4.5f && AppThemes.contrast(action, container) >= 4.5f
+    }
     // 玻璃胶囊的操作键按「最坏的页面透上来」那种底推：实色胶囊上刚好够 4.5:1 的颜色，胶囊一透就不够了
-    val actionOn = if (backdrop != null) snackbarGlassFloor(container) else container
+    val actionOn = if (backdrop != null) floor else container
     val action = remember(scheme.primary, actionOn) { AppThemes.readableOn(scheme.primary, actionOn) }
     val glass = if (backdrop != null) {
         val shape = remember { squircleShape(AppShapes.radiusExtraLarge) }
         val colors = BlurDefaults.blurColors(
             blendColors = listOf(BlendColorEntry(color = container.copy(alpha = SNACKBAR_GLASS_ALPHA))),
         )
-        Modifier.textureBlur(
+        // 设备跳过模糊或图层还没有首帧时，同一轮廓内的实色底仍保证提示和撤销键可读。
+        Modifier.background(container, shape).textureBlur(
             backdrop = backdrop,
             shape = shape,
             blurRadius = SNACKBAR_GLASS_BLUR_RADIUS,
@@ -118,7 +127,7 @@ fun AppSnackbar(
         // 点在提示字上别漏给下面那一行
         modifier = modifier.then(glass).blockTouchesBelow(),
         color = if (backdrop != null) Color.Transparent else container,
-        contentColor = scheme.secondaryVariant,
+        contentColor = AppThemes.readableOn(scheme.secondaryVariant, actionOn),
     ) {
         Row(
             Modifier.padding(
@@ -158,7 +167,10 @@ internal const val SNACKBAR_GLASS_ALPHA = 0.85f
  * 浅色胶囊下面纯黑）。操作键的颜色按它推，正文的对比度也按它测
  */
 internal fun snackbarGlassFloor(container: Color): Color {
-    val under = if (container.luminance() < 0.5f) Color.White else Color.Black
+    // 纯黑纸的提示底是中灰，亮度不到 0.5 但仍用深色字。按文字对比度选择最坏背景。
+    val under = if (AppThemes.contrast(container, Color.Black) >= AppThemes.contrast(container, Color.White)) {
+        Color.Black
+    } else Color.White
     val a = SNACKBAR_GLASS_ALPHA
     return Color(
         red = container.red * a + under.red * (1 - a),

@@ -457,6 +457,7 @@ class BookRepository(
         val now = System.currentTimeMillis()
         db.withWriteTransaction {
             chapterDao.deleteByBook(id)
+            db.bookmarkDao().deleteByBook(id)
             hitDao.deleteByBook(id)
             replaceRuleDao.softDeleteByBook(id, now)
             if (!book.deleted) bookDao.hardDelete(id)
@@ -510,6 +511,7 @@ class BookRepository(
     /** 删一本书在库里的几样东西。只在写事务里调（见 [deleteBooks]） */
     private suspend fun softDeleteRows(id: String, now: Long) {
         chapterDao.deleteByBook(id)
+        db.bookmarkDao().deleteByBook(id)
         // 换源记忆是按 bookId 存的，书没了就是孤儿行，越攒越多
         hitDao.deleteByBook(id)
         // 本书专属净化规则同样挂 bookId；软删打墓碑，WebDAV 合并才能把删除同步出去

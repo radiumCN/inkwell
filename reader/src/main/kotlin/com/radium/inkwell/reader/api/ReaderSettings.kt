@@ -86,6 +86,9 @@ data class ReaderSettings(
     val paperPresets: Map<String, ReaderTheme> = emptyMap(),
     /** 本书在阅读器里的繁体转简体开关。 */
     val simplifyChinese: Boolean = false,
+    /** 全局对白高亮。关闭时保留上次选择的样式。 */
+    val dialogueHighlight: Boolean = false,
+    val dialogueHighlightStyle: DialogueHighlightStyle = DialogueHighlightStyle.COLOR,
 ) {
     fun paperPreset(preset: ReaderTheme): ReaderTheme = paperPresets[preset.id] ?: preset
 
@@ -132,6 +135,12 @@ data class ReaderSettings(
             FONT_MONO to "等宽",
         )
     }
+}
+
+enum class DialogueHighlightStyle(val label: String) {
+    COLOR("变色"),
+    WAVE("波浪线"),
+    BOTH("叠加"),
 }
 
 enum class BatteryDisplayStyle(val label: String) {

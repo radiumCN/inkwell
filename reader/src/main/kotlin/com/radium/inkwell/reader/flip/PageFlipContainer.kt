@@ -55,6 +55,7 @@ import com.radium.inkwell.reader.measure.MeasuredParagraph
 import com.radium.inkwell.reader.paginate.LayoutSpec
 import com.radium.inkwell.reader.paginate.PageItem
 import com.radium.inkwell.reader.paginate.PageSpec
+import com.radium.inkwell.reader.render.DialogueHighlight
 import com.radium.inkwell.reader.render.PageCanvas
 import com.radium.inkwell.reader.render.TextSelection
 import com.radium.inkwell.reader.render.RenderablePage
@@ -118,6 +119,8 @@ fun PageFlipContainer(
      * 被当成「正在选字」，菜单上滑动翻页、音量键这些程序化翻页全被拦下
      */
     highlight: TextSelection? = null,
+    /** 对白样式随正文一起绘制，翻动中的两页也保留。 */
+    dialogue: DialogueHighlight? = null,
     /**
      * 点在当前页的一张图上（含没取到的那条提示）。返回 true = 这一下处理掉了（点提示条重试），不再翻页 / 开菜单；
      * 点在真图上照旧按点击分区走，由调用方返回 false。
@@ -570,15 +573,18 @@ fun PageFlipContainer(
             // 滚动模式根本不该走到这里 —— 它是另一条渲染路径，由 ReaderScreen 分流。
             // 万一走到了（比如设置迁移遗漏），静态画当前页，总好过崩溃或白屏。
             FlipAnimation.NONE, FlipAnimation.SCROLL ->
-                PageCanvas(shownCurrent, layout, theme, selection = painted)
+                PageCanvas(shownCurrent, layout, theme, selection = painted, dialogue = dialogue)
             FlipAnimation.SLIDE -> SlideLayers(
                 painted, shownCurrent, shownPrev, shownNext, layout, theme, direction, offset, size.width.toFloat(),
+                dialogue = dialogue,
             )
             FlipAnimation.COVER -> CoverLayers(
                 painted, shownCurrent, shownPrev, shownNext, layout, theme, direction, offset, size.width.toFloat(),
+                dialogue = dialogue,
             )
             FlipAnimation.CURL -> CurlLayer(
                 selection = painted,
+                dialogue = dialogue,
                 current = shownCurrent, prev = shownPrev, next = shownNext,
                 layout = layout, theme = theme, direction = direction,
                 gesturesEnabled = gesturesEnabled,
@@ -605,16 +611,17 @@ private fun SlideLayers(
     direction: FlipDirection?,
     offset: MutableFloatState,
     width: Float,
+    dialogue: DialogueHighlight? = null,
 ) {
     when (direction) {
-        null -> PageCanvas(current, layout, theme, selection = selection)
+        null -> PageCanvas(current, layout, theme, selection = selection, dialogue = dialogue)
         FlipDirection.FORWARD -> {
-            PageCanvas(current, layout, theme, Modifier.graphicsLayer { translationX = offset.floatValue })
-            PageCanvas(next, layout, theme, Modifier.graphicsLayer { translationX = offset.floatValue + width })
+            PageCanvas(current, layout, theme, Modifier.graphicsLayer { translationX = offset.floatValue }, dialogue = dialogue)
+            PageCanvas(next, layout, theme, Modifier.graphicsLayer { translationX = offset.floatValue + width }, dialogue = dialogue)
         }
         FlipDirection.BACKWARD -> {
-            PageCanvas(current, layout, theme, Modifier.graphicsLayer { translationX = offset.floatValue })
-            PageCanvas(prev, layout, theme, Modifier.graphicsLayer { translationX = offset.floatValue - width })
+            PageCanvas(current, layout, theme, Modifier.graphicsLayer { translationX = offset.floatValue }, dialogue = dialogue)
+            PageCanvas(prev, layout, theme, Modifier.graphicsLayer { translationX = offset.floatValue - width }, dialogue = dialogue)
         }
     }
 }
@@ -630,23 +637,26 @@ private fun CoverLayers(
     direction: FlipDirection?,
     offset: MutableFloatState,
     width: Float,
+    dialogue: DialogueHighlight? = null,
 ) {
     when (direction) {
-        null -> PageCanvas(current, layout, theme, selection = selection)
+        null -> PageCanvas(current, layout, theme, selection = selection, dialogue = dialogue)
         FlipDirection.FORWARD -> {
             // 下页静止在底，当前页被拖走并带右缘阴影
-            PageCanvas(next, layout, theme)
+            PageCanvas(next, layout, theme, dialogue = dialogue)
             PageCanvas(
                 current, layout, theme,
                 Modifier.graphicsLayer { translationX = offset.floatValue }.edgeShadow(),
+                dialogue = dialogue,
             )
         }
         FlipDirection.BACKWARD -> {
             // 上一页从左滑入盖住当前页
-            PageCanvas(current, layout, theme)
+            PageCanvas(current, layout, theme, dialogue = dialogue)
             PageCanvas(
                 prev, layout, theme,
                 Modifier.graphicsLayer { translationX = offset.floatValue - width }.edgeShadow(),
+                dialogue = dialogue,
             )
         }
     }
@@ -686,10 +696,11 @@ private fun CurlLayer(
     flipId: Int,
     onTrace: (ReaderTrace) -> Unit,
     selection: TextSelection? = null,
+    dialogue: DialogueHighlight? = null,
 ) {
     // 设置面板和选区遮住手势时，只用静态正文预览。
     if (size.width <= 1 || size.height <= 1 || (!gesturesEnabled && direction == null)) {
-        PageCanvas(current, layout, theme, selection = selection)
+        PageCanvas(current, layout, theme, selection = selection, dialogue = dialogue)
         return
     }
     // 跨手势复用路径和阴影。
@@ -699,11 +710,11 @@ private fun CurlLayer(
     // 同一页在当前页和邻页之间挪动时也能复用记录。离开这个范围就由 Compose 释放。
     val pages = listOfNotNull(current, prev, next).associateBy { it.curlKey() }
     val recordings = pages.mapValues { (pageKey, page) ->
-        key(pageKey, layout, theme, size, density, layoutDirection) {
+        key(pageKey, layout, theme, dialogue, size, density, layoutDirection) {
             val layer = rememberGraphicsLayer()
             remember(layer) {
                 CurlPageRecording(layer) {
-                    layer.record(density, layoutDirection, size) { drawCurlPage(page, layout, theme) }
+                    layer.record(density, layoutDirection, size) { drawCurlPage(page, layout, theme, dialogue) }
                 }
             }
         }
@@ -715,7 +726,7 @@ private fun CurlLayer(
                 if (!recording.isPrepared) withFrameNanos { recording.prepare() }
             }
         }
-        PageCanvas(current, layout, theme, selection = selection)
+        PageCanvas(current, layout, theme, selection = selection, dialogue = dialogue)
         return
     }
     val frontPage = if (direction == FlipDirection.FORWARD) current else prev
@@ -738,7 +749,7 @@ private fun CurlLayer(
                 ),
             )
         }
-        PageCanvas(current, layout, theme, selection = selection)
+        PageCanvas(current, layout, theme, selection = selection, dialogue = dialogue)
         return
     }
     val front = checkNotNull(frontPage)
@@ -769,8 +780,8 @@ private fun CurlLayer(
                     renderer.draw(
                         native, tx, touchY.floatValue, cornerBottom,
                         paperColor = theme.background.toInt(),
-                        drawFront = { if (hardware) drawLayer(frontLayer) else drawCurlPage(front, layout, theme) },
-                        drawUnder = { if (hardware) drawLayer(underLayer) else drawCurlPage(under, layout, theme) },
+                        drawFront = { if (hardware) drawLayer(frontLayer) else drawCurlPage(front, layout, theme, dialogue) },
+                        drawUnder = { if (hardware) drawLayer(underLayer) else drawCurlPage(under, layout, theme, dialogue) },
                         drawBack = if (hardware) ({ drawLayer(backLayer) }) else null,
                     )
                 }
@@ -796,9 +807,18 @@ private class CurlPageRecording(
     }
 }
 
-private fun DrawScope.drawCurlPage(page: RenderablePage, layout: LayoutSpec, theme: ReaderTheme) {
+private fun DrawScope.drawCurlPage(
+    page: RenderablePage,
+    layout: LayoutSpec,
+    theme: ReaderTheme,
+    dialogue: DialogueHighlight?,
+) {
     // 渲染器已铺纸色。透明的正文层合成到同一纸色，淡墨和插图保留原有透明度。
-    if (Color(theme.background).alpha == 1f) drawPageContent(page, layout, theme) else drawPage(page, layout, theme)
+    if (Color(theme.background).alpha == 1f) {
+        drawPageContent(page, layout, theme, dialogue = dialogue)
+    } else {
+        drawPage(page, layout, theme, dialogue = dialogue)
+    }
 }
 
 /**
