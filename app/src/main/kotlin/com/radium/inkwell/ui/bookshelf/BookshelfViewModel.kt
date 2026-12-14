@@ -56,7 +56,6 @@ class BookshelfViewModel(
     private val chapterDao: com.radium.inkwell.data.db.dao.ChapterDao,
     private val folderScanner: LocalFolderScanner,
     private val folderLibrary: com.radium.inkwell.data.repo.LocalFolderLibrary,
-    private val rssRepo: com.radium.inkwell.data.repo.RssRepository,
     private val shelfImporter: com.radium.inkwell.data.repo.LegadoShelfImporter,
 ) : ViewModel() {
 
@@ -202,21 +201,6 @@ class BookshelfViewModel(
 
         private const val REFRESH_CONCURRENCY = 4
     }
-
-    /**
-     * 书架顶栏是否显示「订阅」入口：设置里开着（默认开），**且**至少有一个开着的订阅源 ——
-     * 两样都取预热版并用此刻的值作为初值，避免首帧按钮移位。
-     * 订阅源还没从库里读回来（null）先当没有，宁可晚出现，也别先画出来再消失。
-     */
-    val rssEntryVisible: StateFlow<Boolean> = combine(
-        appPrefs.rssEntryEnabledState,
-        rssRepo.hasEnabledSourceState,
-    ) { on, has -> (on ?: true) && has == true }
-        .stateIn(
-            viewModelScope,
-            SharingStarted.WhileSubscribed(5_000),
-            (appPrefs.rssEntryEnabledState.value ?: true) && rssRepo.hasEnabledSourceState.value == true,
-        )
 
     /** 和首批书一起就绪后再排内容，避免先出现一次默认网格。 */
     val layout = appPrefs.bookshelfLayoutState

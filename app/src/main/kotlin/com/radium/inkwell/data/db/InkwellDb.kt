@@ -11,8 +11,6 @@ import com.radium.inkwell.data.db.dao.BookSourceDao
 import com.radium.inkwell.data.db.dao.BookSourceHitDao
 import com.radium.inkwell.data.db.dao.ChapterDao
 import com.radium.inkwell.data.db.dao.ReplaceRuleDao
-import com.radium.inkwell.data.db.dao.RssArticleDao
-import com.radium.inkwell.data.db.dao.RssSourceDao
 import com.radium.inkwell.data.db.dao.ReadingStatDao
 import com.radium.inkwell.data.db.dao.SourceReadHealthDao
 import com.radium.inkwell.data.db.entity.BookEntity
@@ -49,9 +47,7 @@ abstract class InkwellDb : RoomDatabase() {
     abstract fun bookSourceDao(): BookSourceDao
     abstract fun bookSourceHitDao(): BookSourceHitDao
     abstract fun replaceRuleDao(): ReplaceRuleDao
-    abstract fun rssSourceDao(): RssSourceDao
     abstract fun readingStatDao(): ReadingStatDao
-    abstract fun rssArticleDao(): RssArticleDao
     abstract fun sourceReadHealthDao(): SourceReadHealthDao
 
     companion object {

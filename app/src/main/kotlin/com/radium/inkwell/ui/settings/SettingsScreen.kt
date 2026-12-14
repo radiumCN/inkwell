@@ -6,8 +6,6 @@ import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.SwitchRow
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.RssFeed
 import com.radium.inkwell.ui.components.SpinnerSettingRow
 import com.radium.inkwell.data.repo.WebDavRepository
 import com.radium.inkwell.data.repo.describeSyncError
@@ -24,7 +22,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.platform.LocalContext
+import com.radium.inkwell.core.cache.ReaderFileCaches
+import com.radium.inkwell.data.repo.BookRepository
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,11 +78,11 @@ fun SettingsScreen(
     onOpenAppearance: () -> Unit,
     onOpenReading: () -> Unit,
     onOpenTranslationModels: () -> Unit,
-    onOpenRss: () -> Unit,
     onOpenWebDav: () -> Unit,
     onOpenAbout: () -> Unit,
 ) {
-    val cache = koinInject<ChapterContentCache>()
+    val books = koinInject<BookRepository>()
+    val context = LocalContext.current
     val readingStats = koinInject<ReadingStatsRepository>()
     val webDavPrefs = koinInject<WebDavPrefs>()
     val syncConfig by webDavPrefs.config.collectAsStateWithLifecycle(initialValue = null)
@@ -127,16 +127,20 @@ fun SettingsScreen(
         }
     }
     var confirmClearCache by remember { mutableStateOf(false) }
-    var cacheBytes by remember { mutableLongStateOf(-1L) }
+    var storage by remember { mutableStateOf<ChapterContentCache.Storage?>(null) }
+    var derived by remember { mutableStateOf<ReaderFileCaches.Snapshot?>(null) }
+    val cacheBytes = storage?.total?.bytes ?: -1L
     /** 正在删缓存：几千个文件要删一会儿，期间行上说一声、不许再点 */
     var clearingCache by remember { mutableStateOf(false) }
+    var checkingCache by remember { mutableStateOf(false) }
     val pruneDays = appPrefs.cacheAutoPruneDaysState.collectAsStateWithLifecycle().value
         ?: AppPrefs.DEFAULT_CACHE_AUTO_PRUNE_DAYS
     val autoCheckUpdate = appPrefs.autoCheckUpdateState.collectAsStateWithLifecycle().value ?: true
     var showDuplicates by remember { mutableStateOf(false) }
 
     suspend fun refreshCacheSize() {
-        cacheBytes = withContext(Dispatchers.IO) { cache.sizeBytes() }
+        storage = books.contentStorage()
+        derived = withContext(Dispatchers.IO) { ReaderFileCaches.stats(context.cacheDir) }
     }
 
     val pageColor = settingsPageColor()
@@ -188,12 +192,6 @@ fun SettingsScreen(
                             title = "翻译模型",
                             icon = AppIcons.Translate,
                             onClick = onOpenTranslationModels,
-                            position = SettingGroupPosition.Middle,
-                        )
-                        SettingRow(
-                            title = "订阅源",
-                            icon = Icons.Outlined.RssFeed,
-                            onClick = onOpenRss,
                             position = SettingGroupPosition.Last,
                         )
                     }
@@ -232,14 +230,34 @@ fun SettingsScreen(
                             icon = AppIcons.Delete,
                             value = when {
                                 clearingCache -> "正在清除…"
-                                cacheBytes < 0 -> "正在统计…"
+                                checkingCache || cacheBytes < 0 -> "正在统计…"
                                 cacheBytes == 0L -> "暂无缓存"
                                 else -> formatSize(cacheBytes)
                             },
                             // 没东西可清、或正在清时不给点：从前「暂无缓存」照样能点，点了什么都不发生
-                            onClick = if (cacheBytes > 0 && !clearingCache) ({ confirmClearCache = true }) else null,
+                            onClick = if (cacheBytes > 0 && !clearingCache && !checkingCache) ({
+                                checkingCache = true
+                                scope.launch {
+                                    try {
+                                        storage = books.contentStorage()
+                                        confirmClearCache = true
+                                    } finally {
+                                        checkingCache = false
+                                    }
+                                }
+                            }) else null,
                             position = SettingGroupPosition.Middle,
                         )
+                        derived?.let { usage ->
+                            val bytes = usage.translations.bytes + usage.text.bytes
+                            if (bytes > 0) SettingRow(
+                                title = "自动管理的缓存",
+                                icon = AppIcons.Folder,
+                                value = formatSize(bytes),
+                                subtitle = "译文 ${formatSize(usage.translations.bytes)} · TXT 索引和副本 ${formatSize(usage.text.bytes)}",
+                                position = SettingGroupPosition.Middle,
+                            )
+                        }
                         // 书架上那张提示卡点了 ✕、或在外观里关了提示之后，从这里还能进去整理。
                         // 设置页一个字不提隐藏：只数、只整理没隐藏的书（见 rememberVisibleDuplicateCount）
                         SettingRow(
@@ -335,27 +353,52 @@ fun SettingsScreen(
         StandaloneDuplicateBooksSheet(messages = messages, onDismiss = { showDuplicates = false })
     }
 
-    if (confirmClearCache) {
+    if (confirmClearCache) storage?.let { snapshot ->
+        var includeProtected by remember { mutableStateOf(false) }
+        val selected = if (includeProtected) snapshot.temporary + snapshot.protected else snapshot.temporary
         AppAlertDialog(
             onDismissRequest = { confirmClearCache = false },
             title = "清除正文缓存",
-            text = "将删除已下载的 ${formatSize(cacheBytes)} 章节正文。" +
-                "书架、阅读进度和来源都不受影响，下次阅读时如需正文会重新加载。",
+            text = buildString {
+                if (selected.books > 0) {
+                    append("将清除 ${selected.books} 本书的正文 ${formatSize(selected.text)} 和插图 ${formatSize(selected.images)}。")
+                    append("书架和阅读进度会保留，再次阅读可能需要联网。")
+                } else append("暂无可清除的临时正文。")
+                if (snapshot.unfinished.books > 0) {
+                    append("\n已跳过 ${snapshot.unfinished.books} 本有未完成任务的书。")
+                }
+            },
             confirmText = "清除",
+            confirmEnabled = selected.bytes > 0,
             onConfirm = {
                 confirmClearCache = false
                 clearingCache = true
                 scope.launch {
                     try {
-                        withContext(Dispatchers.IO) { cache.clearAll() }
+                        val cleared = books.clearContentCache(includeProtected, snapshot)
                         refreshCacheSize()
+                        messages.emit(if (cleared == selected.books) "已清除所选缓存" else "已清理 $cleared 本，跳过了有变化的书")
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        messages.emit("部分缓存未能清除，请稍后重试")
                     } finally {
                         clearingCache = false
                     }
-                    messages.emit("已清除正文缓存")
                 }
             },
-        )
+        ) {
+            if (snapshot.protected.books > 0) {
+                SwitchRow(
+                    title = "同时清除离线和旧版缓存",
+                    subtitle = "${snapshot.protected.books} 本，共 ${formatSize(snapshot.protected.bytes)}",
+                    checked = includeProtected,
+                    onCheckedChange = { includeProtected = it },
+                    position = SettingGroupPosition.Middle,
+                    compact = true,
+                )
+            }
+        }
     }
 }
 
@@ -376,21 +419,21 @@ private val PRUNE_OPTIONS = listOf(
     PickerOption(
         id = "0",
         label = "关闭",
-        subtitle = "已读章节正文和订阅文章一直保留，章节可手动清除",
+        subtitle = "保留已读章节的正文缓存，可手动清除",
     ),
     PickerOption(
         id = "7",
         label = "7 天",
-        subtitle = "进度之前且超过 7 天未回看的章节、订阅里 7 天没再出现的文章会删掉缓存",
+        subtitle = "清理当前进度之前、超过 7 天未回看的章节缓存",
     ),
     PickerOption(
         id = "14",
         label = "14 天",
-        subtitle = "进度之前且超过 14 天未回看的章节、订阅里 14 天没再出现的文章会删掉缓存",
+        subtitle = "清理当前进度之前、超过 14 天未回看的章节缓存",
     ),
     PickerOption(
         id = "30",
         label = "30 天",
-        subtitle = "进度之前且超过 30 天未回看的章节、订阅里 30 天没再出现的文章会删掉缓存",
+        subtitle = "清理当前进度之前、超过 30 天未回看的章节缓存",
     ),
 )

@@ -4,8 +4,7 @@ import java.net.URLDecoder
 
 /**
  * 阅读（Legado）的一键导入链接：源仓库、阅读里「分享」出来的都是这种，
- * `legado://import/rssSource?src=<真正的地址>`、`legado://import/replaceRule?src=…`，
- * 更早的版本是 `yuedu://rsssource/importonline?src=…`、`yuedu://replace/importonline?src=…`。
+ * 例如 `legado://import/replaceRule?src=…`，更早的版本是 `yuedu://replace/importonline?src=…`。
  *
  * 我们不注册这两个 scheme（不跟阅读抢链接），但用户会把它们复制下来粘进导入框：拆出 `src` 去下载就行。
  */

@@ -5,6 +5,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.graphics.luminance
 import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.ui.theme.AppThemes
@@ -182,11 +183,40 @@ private const val READER_OVERLAY_STEP = 0.10f
 internal fun readerCardOf(paper: Color): Color =
     if (paper.luminance() > 0.5f) paper else paper.lighten(0.18f)
 
-/** 白天、夜间沿用当前纸张的强调色相。对白按正文的 7:1 校正，中灰自定义纸达不到时沿用 4.5:1。 */
-internal fun dialogueInk(paper: Color, appAccent: Color): Color {
-    val best = maxOf(AppThemes.contrast(paper, Color.Black), AppThemes.contrast(paper, Color.White))
-    return AppThemes.readableOn(paperAccent(paper, appAccent), paper, minRatio = if (best >= 7f) 7f else 4.5f)
+/**
+ * 浮层强调色会跟随纸张的色相，用在正文里容易与旁白混在一起（尤其是墨蓝纸）。
+ * 自动优先蓝色，和正文太近就选色差更大的暖色。用户原色单独保存，只在纸上难读时修正明暗。
+ */
+internal fun dialogueInk(theme: ReaderTheme, custom: Int?): Color {
+    val paper = Color(theme.background)
+    if (custom != null) return AppThemes.readableOn(Color(custom), paper)
+
+    val black = AppThemes.contrast(paper, Color.Black)
+    val white = AppThemes.contrast(paper, Color.White)
+    val darkInk = black >= white
+    val minimum = if (maxOf(black, white) >= 7f) 7f else 4.5f
+    val blue = AppThemes.readableOn(if (darkInk) Color(0xFF0055EF) else Color(0xFF42C9FF), paper, minimum)
+    val body = Color(theme.textColor)
+    val distance = inkDistance(blue, body)
+    if (distance >= MIN_INK_DISTANCE) return blue
+    val warm = AppThemes.readableOn(if (darkInk) Color(0xFFBB0053) else Color(0xFFFFC04A), paper, minimum)
+    return if (inkDistance(warm, body) > distance) warm else blue
 }
+
+/** 等亮度的蓝字和红字也能辨认。用 Oklab 色差评估与旁白的区别，独立于纸面明暗对比度。 */
+private fun inkDistance(a: Color, b: Color): Float {
+    val first = a.convert(ColorSpaces.Oklab)
+    val second = b.convert(ColorSpaces.Oklab)
+    val dl = first.red - second.red
+    val da = first.green - second.green
+    val db = first.blue - second.blue
+    return dl * dl + da * da + db * db
+}
+
+private const val MIN_INK_DISTANCE = 0.15f * 0.15f
+
+internal fun similarDialogueInk(ink: Color, theme: ReaderTheme): Boolean =
+    inkDistance(ink, Color(theme.textColor)) < MIN_INK_DISTANCE
 
 /**
  * 设置面板里的分组卡（[ReaderThemeScope] 里的 `surfaceContainer`）。与 App 设置页同一个思路：

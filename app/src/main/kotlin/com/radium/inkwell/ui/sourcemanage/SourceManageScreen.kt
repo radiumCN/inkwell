@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,6 +31,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -85,6 +85,7 @@ import com.radium.inkwell.ui.components.settingsPageColor
 import com.radium.inkwell.util.isTrustedSourceImport
 import com.radium.inkwell.util.parseSourceImportUrl
 import com.radium.inkwell.util.sourceUrlFromDeepLink
+import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
@@ -679,7 +680,7 @@ private fun SourceListRow(
     checkState: RowCheck,
     selected: Boolean,
     selectionMode: Boolean,
-    /** 搜索词：名称、网址里命中的字标强调色（同净化替换、订阅源） */
+    /** 搜索词：名称、网址里命中的字标强调色（同净化替换） */
     query: String,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -826,22 +827,19 @@ private fun CheckStatusLine(source: BookSourceListItem, state: RowCheck, searchl
     }
 }
 
-/**
- * 校验选项里的开关行。整行就是一个开关：toggleable(role = Switch)，行内 Switch 只做展示 ——
- * 从前是 `clickable {}` 套一个能单独拨的 Switch，读屏上一行出两个焦点，行那个还念不出开关状态。
- */
+/** 对话框已提供外边距。整行承接点击并报告开关状态，行尾开关只做展示。 */
 @Composable
 private fun CheckItemRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            // Switch 只展示时不再自带 48dp 触控区，行自己撑够
+    BasicComponent(
+        modifier = Modifier
             .heightIn(min = Dimens.touchTarget)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
-        verticalAlignment = Alignment.CenterVertically,
+            .semantics { toggleableState = ToggleableState(checked) },
+        insideMargin = PaddingValues(0.dp),
+        endActions = { Switch(checked = checked, onCheckedChange = null) },
+        onClick = { onChange(!checked) },
+        role = Role.Switch,
     ) {
-        Text(label, Modifier.weight(1f), style = MiuixTheme.textStyles.body2)
-        Switch(checked = checked, onCheckedChange = null)
+        Text(label, style = MiuixTheme.textStyles.body2)
     }
 }
 

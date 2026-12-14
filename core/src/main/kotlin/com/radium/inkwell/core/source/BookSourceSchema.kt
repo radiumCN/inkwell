@@ -491,7 +491,7 @@ internal fun parseExplore(raw: String?, enabled: Boolean): List<ExploreItem> {
 }
 
 /**
- * Legado 分类列表（发现页 exploreUrl、订阅源 sortUrl）的项分隔符：换行或 `&&`，连续的算一个。
+ * Legado 发现页分类列表（exploreUrl）的项分隔符：换行或 `&&`，连续的算一个。
  * 换行含单独的 `\r`：从前按 `lines()` 拆的 exploreUrl 认它，别在这里丢了。
  */
 internal val LEGADO_ITEM_SEPARATOR = Regex("(&&|\\r\\n?|\\n)+")

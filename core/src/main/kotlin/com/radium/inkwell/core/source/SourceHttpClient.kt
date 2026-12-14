@@ -49,7 +49,7 @@ fun interface SourceHttpLogger {
 
 /**
  * 阅读（Legado）的 `data:` 地址：不发请求，「响应体」是解码后字节的**十六进制**（AnalyzeUrl.getStrResponseAwait 就这么做），
- * 源里用 `java.hexDecodeToString(result)` 还原。订阅源常拿它当分类、当翻页参数：
+ * 源里用 `java.hexDecodeToString(result)` 还原。可用作分类或翻页参数：
  * `路线列表::data:;base64,MA==,{"type":0}`、`data:;base64,{{java.base64Encode("/zh/list/"+page)}},{"type":"x"}`。
  *
  * 从前当网址去请求，一律「非法 URL: data:;base64,…」。只认 base64 形式（Legado 同样只认它）；
@@ -70,7 +70,7 @@ internal fun dataUriPage(url: String): FetchedPage? {
 
 /**
  * 阅读自己用的请求头，不发给站点：`proxy` 是阅读给这个来源设的代理（AnalyzeUrl 把它拿走），我们不做代理。
- * 翻译类订阅源的 header 脚本一律带着 `'proxy': ''`，原样发出去，IEEE 的防火墙直接回「Request Rejected」。
+ * header 脚本里的 `'proxy': ''` 原样发出去，可能被站点拒绝。
  * 静态抓取在这里滤掉；交给 WebView 渲染的，引擎用 [withoutLegadoOnlyHeaders] 先滤
  */
 internal fun isLegadoOnlyHeader(name: String): Boolean = name.equals("proxy", ignoreCase = true)
@@ -501,8 +501,7 @@ class SourceHttpClient(
                 }
             }
         }
-        // 前 8KB 按 latin1 解码后嗅探：HTML 的 <meta charset=...>，以及 RSS/XML 的 <?xml encoding="…"?>
-        // （GBK/GB2312 的 RSS 源只在 prolog 里声明编码，不嗅 prolog 就整篇乱码）
+        // 前 8KB 按 latin1 解码后嗅探：HTML 的 <meta charset=...>，以及 XML 的 <?xml encoding="…"?>
         val head = String(bytes, 0, minOf(bytes.size, 8192), Charsets.ISO_8859_1)
         (META_CHARSET.find(head) ?: XML_ENCODING.find(head))?.groupValues?.get(1)?.let { name ->
             try {

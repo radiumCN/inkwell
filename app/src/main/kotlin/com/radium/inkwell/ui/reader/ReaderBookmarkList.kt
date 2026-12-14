@@ -63,6 +63,7 @@ import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.verticalScrollBar
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** 和目录的查询、排序、列表位置分开保存。切换页签会卸下当前页。 */
@@ -179,7 +180,12 @@ internal fun ReaderBookmarkList(bookmarks: ReaderBookmarksUi, state: BookmarkLis
                     LazyColumn(
                         state = state.list,
                         contentPadding = PaddingValues(bottom = bottom),
-                        modifier = Modifier.pageScroll(),
+                        // 只提示滚动位置，避免右侧滑轨与书签菜单争抢触摸。
+                        modifier = Modifier.pageScroll().verticalScrollBar(
+                            state = state.list,
+                            trackPadding = PaddingValues(bottom = bottom),
+                            interactive = false,
+                        ),
                         overscrollEffect = null,
                     ) {
                         itemsIndexed(shown, key = { _, item -> item.id }) { index, item ->

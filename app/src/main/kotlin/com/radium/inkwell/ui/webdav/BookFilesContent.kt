@@ -19,13 +19,13 @@ import androidx.compose.ui.state.ToggleableState
 import com.radium.inkwell.data.repo.BookFileBackupItem
 import com.radium.inkwell.data.repo.LocalBookBackupRepository
 import com.radium.inkwell.ui.components.AppLoadingIndicator
+import com.radium.inkwell.ui.components.AppPageTabs
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.ContentListDefaults
 import com.radium.inkwell.ui.components.ContentListItem
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.PrimaryButton
 import com.radium.inkwell.ui.components.SectionHeader
-import com.radium.inkwell.ui.components.SegmentedChoice
 import com.radium.inkwell.ui.components.SettingBlock
 import com.radium.inkwell.ui.components.SettingFootnote
 import com.radium.inkwell.ui.components.SettingGroup
@@ -53,7 +53,7 @@ internal fun BookFilesContent(page: BookFilesUiState, viewModel: WebDavViewModel
     // 从前整块 padding(padding) 抬上去，列表在顶栏下面、手势条上面各截断一刀
     Column(Modifier.fillMaxSize().padding(padding.horizontalOnly())) {
         val hasActions = page.items.isNotEmpty()
-        // 切「备份 / 恢复」回到顶上。不用 key() 重建整个列表：分段控件也在列表里，重建了它的滑块就没有动画
+        // 切「备份 / 恢复」回到顶上，保留列表内页签的选中块动画。
         val listState = remember(page.restore) { LazyListState() }
         LazyColumn(
             Modifier.weight(1f).pageScroll(),
@@ -67,10 +67,11 @@ internal fun BookFilesContent(page: BookFilesUiState, viewModel: WebDavViewModel
             item(key = "mode") {
                 SettingGroup {
                     SettingBlock {
-                        SegmentedChoice(
-                            options = listOf("备份到云端", "恢复到本机"),
+                        AppPageTabs(
+                            labels = listOf("备份到云端", "恢复到本机"),
                             selectedIndex = if (page.restore) 1 else 0,
-                            onSelect = { if (!page.transferring && (it == 1) != page.restore) viewModel.loadBookFiles(it == 1) },
+                            enabled = !page.transferring,
+                            onSelect = { viewModel.loadBookFiles(restore = it == 1) },
                         )
                     }
                 }

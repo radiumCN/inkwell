@@ -98,6 +98,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
@@ -471,7 +472,7 @@ class ReaderViewModel(
     private val readerImages = ReaderImages()
 
     /** 等着解码的图（按要的先后：当前页先、前后页后），见 [imagesFor]。只在主线程上碰 */
-    private val pendingDecodes = LinkedHashMap<String, PageItem.ImageBox>()
+    private val pendingDecodes = LinkedHashSet<ReaderImageKey>()
     private var decodeJob: Job? = null
 
     /** 正在重试的图：连点几下「点按重试」只算一次 */
@@ -810,14 +811,16 @@ class ReaderViewModel(
             )
             trace("session.load.ready", "chapters" to src.chapterCount, "type" to b.type)
             sessionReady = true
-            // 网络书：首章加载别等清理。进度之前且超龄的正文缓存顺手清掉，目录 isCached 一并 sync。
-            // 先让开进书动画（同预取的 PREFETCH_LEAD_IN_MS）：清理要给全书每章算一遍文件名摘要、
-            // 进度之前每章 stat 一次，几千章就是几千次系统调用加一大坨分配，正好砸在入场动画中间
+            // 先让开进书动画。目录查询、文件清理和缓存标记修复都在 IO 线程执行。
             if (b.type == BookType.NET) {
                 val readIndex = position.chapterIndex
                 viewModelScope.launch(Dispatchers.IO) {
                     delay(PREFETCH_LEAD_IN_MS)
-                    pruneStaleChapterCache(readIndex, chapters)
+                    try {
+                        bookRepo.pruneContentCache(bookId, readIndex, appPrefs.cacheAutoPruneDays.first())
+                    } catch (_: java.io.IOException) {
+                        // 留下的标记由下一次维护处理，不中断阅读。
+                    }
                 }
             }
             // 排版环境已就绪（换源重载场景）→ 立即重新分页。分页缓存在这里清（navigate 同步清一次、
@@ -836,29 +839,6 @@ class ReaderViewModel(
         }
     }
 
-    /**
-     * 按设置清掉「进度之前」且超龄的正文缓存，并 sync 目录 isCached。
-     * 偏好为 0（关闭）时直接返回。不挡首章加载。
-     * 同一本书隔一阵才清一次（[ChapterContentCache.claimPrune]）：一天里反复进出同一本书，不必每次都把全书过一遍。
-     */
-    private suspend fun pruneStaleChapterCache(
-        readChapterIndex: Int,
-        chapters: List<ChapterEntity>,
-    ) {
-        val days = appPrefs.cacheAutoPruneDays.first()
-        if (days <= 0) return
-        if (!contentCache.claimPrune(bookId)) return
-        val maxAgeMs = days * 86_400_000L
-        val urls = com.radium.inkwell.data.repo.chapterUrlsByIndex(chapters).ifEmpty { return }
-        val pruned = contentCache.pruneBehindProgress(
-            bookId = bookId,
-            readChapterIndex = readChapterIndex,
-            chapterUrls = urls,
-            maxAgeMs = maxAgeMs,
-        )
-        if (pruned.isNotEmpty()) chapterDao.markUncached(bookId, pruned)
-    }
-
     /** 视口/设置变化时由 UI 调用；重建排版环境并按 charOffset 恢复位置 */
     fun onLayoutReady(facade: TextMeasureFacade, spec: LayoutSpec) {
         if (this.spec == spec && this.facade != null) return
@@ -867,7 +847,10 @@ class ReaderViewModel(
         this.facade = facade
         this.spec = spec
         // 「正文显示图片」也在排版指纹里：开关一拨走到这里，按同一个字符偏移重排。
-        if (!spec.showImages) stopLegacyImageUpgrade()
+        if (!spec.showImages) {
+            stopLegacyImageUpgrade()
+            readerImages.stopCaching()
+        }
         // 加载途中旋转/改字号：用户点的那一章还没出来，重排要接着去那一章，别退回旧章
         navigate(invalidate = true) { pendingTarget ?: speechPosition ?: position }
     }
@@ -1863,8 +1846,11 @@ class ReaderViewModel(
         val src = source ?: return
         val resourceId = box.resourceId
         if (src is NetReaderBookSource) {
-            readerImages.allowRetry(resourceId, box.width.toInt().coerceAtLeast(1), box.height.toInt().coerceAtLeast(1))
-            refreshImages()
+            val key = box.imageKey()
+            readerImages.allowRetry(key)
+            updateImage(key, null, failed = false)
+            pendingDecodes.add(key)
+            startDecoding()
             return
         }
         if (!retryingImages.add(resourceId)) return
@@ -1889,55 +1875,62 @@ class ReaderViewModel(
     }
 
     /**
-     * 这一页上的图里已经解好的那些；没解好的排进队列，解好一张就刷新一次眼前这几页（[refreshImages]）。
+     * 复用活跃页仍在绘制的图，即使 LRU 已被系统清空。没解好的排进队列，完成时只更新对应的框。
      * 框的大小分页时就定了，图晚到不挪字，先画一块淡底占着（见 PageCanvas）。
      */
-    private fun imagesFor(page: PageSpec): Map<Int, ImageBitmap> {
+    private fun imagesFor(page: PageSpec, failed: MutableSet<Int>?): Map<Int, ImageBitmap> {
+        val s = _state.value
+        val retained = when {
+            s.page?.spec === page -> s.page
+            s.prevPage?.spec === page -> s.prevPage
+            s.nextPage?.spec === page -> s.nextPage
+            s.afterNextPage?.spec === page -> s.afterNextPage
+            else -> null
+        }
         var out: HashMap<Int, ImageBitmap>? = null
         for (item in page.items) {
             if (item !is PageItem.ImageBox || item.failed) continue
-            val w = item.width.toInt().coerceAtLeast(1)
-            val h = item.height.toInt().coerceAtLeast(1)
-            val bmp = readerImages.bitmap(item.resourceId, w, h)
+            val key = item.imageKey()
+            val bmp = retained?.images?.get(item.bitmapKey) ?: readerImages.bitmap(key)
             if (bmp != null) {
                 (out ?: HashMap<Int, ImageBitmap>().also { out = it })[item.bitmapKey] = bmp
-            } else if (!readerImages.isUndecodable(item.resourceId, w, h)) {
-                pendingDecodes.putIfAbsent("${item.resourceId}\u0000$w\u0000$h", item)
+            } else if (readerImages.isUndecodable(key)) {
+                failed?.add(item.bitmapKey)
+            } else {
+                pendingDecodes.add(key)
             }
         }
-        if (pendingDecodes.isNotEmpty() && decodeJob?.isActive != true) startDecoding()
+        startDecoding()
         return out ?: emptyMap()
     }
 
     private fun startDecoding() {
+        if (!readerImages.visible || pendingDecodes.isEmpty() || decodeJob?.isActive == true) return
         decodeJob = viewModelScope.launch {
+            // 先让当前调用把页面写入状态。即便读取同步失败，也能把重试标记交给新页。
+            yield()
             while (true) {
                 val src = source ?: break
-                val (key, box) = pendingDecodes.entries.firstOrNull()?.toPair() ?: break
+                val key = pendingDecodes.firstOrNull() ?: break
+                val bitmap = readerImages.decode(src, key, fit = src is NetReaderBookSource)
+                ensureActive()
+                if (src !== source) break
                 pendingDecodes.remove(key)
-                readerImages.decode(
-                    src, box.resourceId, box.width.toInt().coerceAtLeast(1), box.height.toInt().coerceAtLeast(1),
-                    fit = src is NetReaderBookSource,
-                )
-                refreshImages()
+                updateImage(key, bitmap, failed = bitmap == null && src is NetReaderBookSource)
             }
         }
     }
 
-    /**
-     * 图解好了：眼前这一页和前后两页按同一份分页结果重建一遍，把新到的图挂上去。不动游标、不存进度。
-     * 没变就不写（[samePage] 连图一起比），免得整棵阅读树白重组。
-     */
-    private fun refreshImages() {
-        val s = _state.value
-        if (s.page == null) return
-        val result = paginated[s.chapterIndex] ?: return
-        val page = renderable(result, s.pageInChapter) ?: return
-        val (prev, next, afterNext) = neighborPages(s.chapterIndex, s.pageInChapter)
-        if (samePage(page, s.page) && samePage(prev, s.prevPage) &&
-            samePage(next, s.nextPage) && samePage(afterNext, s.afterNextPage)
-        ) return
-        _state.value = s.copy(page = page, prevPage = prev, nextPage = next, afterNextPage = afterNext)
+    /** 解码完成时不能重新扫描 LRU 并排队，否则单图超预算或系统回收会让几张图互相挤掉、反复解码。 */
+    private fun updateImage(key: ReaderImageKey, bitmap: ImageBitmap?, failed: Boolean) {
+        _state.update { s ->
+            s.copy(
+                page = s.page?.withImage(key, bitmap, failed),
+                prevPage = s.prevPage?.withImage(key, bitmap, failed),
+                nextPage = s.nextPage?.withImage(key, bitmap, failed),
+                afterNextPage = s.afterNextPage?.withImage(key, bitmap, failed),
+            )
+        }
     }
 
     // ---------- 换源 ----------
@@ -2512,20 +2505,14 @@ class ReaderViewModel(
 
     private fun renderable(result: Paginator.Result, pageIndex: Int): RenderablePage? {
         val page = result.chapter.pages.getOrNull(pageIndex) ?: return null
-        val failedImages = if (source is NetReaderBookSource) {
-            page.items.filterIsInstance<PageItem.ImageBox>().mapNotNullTo(mutableSetOf()) { box ->
-                box.bitmapKey.takeIf {
-                    readerImages.isUndecodable(box.resourceId, box.width.toInt().coerceAtLeast(1), box.height.toInt().coerceAtLeast(1))
-                }
-            }
-        } else emptySet()
+        val failedImages = if (source is NetReaderBookSource) mutableSetOf<Int>() else null
         return RenderablePage(
             spec = page,
             measured = result.measured,
-            images = imagesFor(page),
+            images = imagesFor(page, failedImages),
             header = result.chapter.title,
             footer = "${pageIndex + 1}/${result.chapter.pages.size}",
-            failedImages = failedImages,
+            failedImages = failedImages.orEmpty(),
         )
     }
 
@@ -2722,9 +2709,9 @@ class ReaderViewModel(
             val displayTitle = if (shortenTitle) VolumeChapterTitle.parse(text.title)?.chapter ?: text.title else text.title
             val displayTarget = text.offsets.toDisplay(notifyAfterChar)
             // 本地包可以同步取得尺寸；网络插图先留框，交给可见页的解码队列。
-            if (spec.showImages && src !is NetReaderBookSource) {
+            val imageSizes = if (spec.showImages && src !is NetReaderBookSource) {
                 measureChapterStage({ imageMeasureMs = it }) { readerImages.measure(src, content) }
-            }
+            } else emptyMap()
             val reservedImage = if (spec.showImages && src is NetReaderBookSource) {
                 ImageInfo.Reserved(content.elements.all { it is ContentElement.Image })
             } else null
@@ -2751,7 +2738,7 @@ class ReaderViewModel(
                                 displayTitle = displayTitle,
                                 textOffsets = text.offsets,
                                 notifyAfterChar = displayTarget,
-                                images = { reservedImage ?: readerImages.info(it.resourceId) },
+                                images = { reservedImage ?: imageSizes[it.resourceId] },
                                 // 半截结果不会进缓存：取消会在 withContext 收尾时抛出，stale 由下面的检查丢掉
                                 isAbandoned = { job?.isActive == false || stale() },
                                 onPartial = { partial ->
@@ -3018,12 +3005,16 @@ class ReaderViewModel(
     /** 阅读页回到前台（含刚打开）。之前在后台的时间不算 */
     fun onReaderStarted() {
         trace("started")
+        readerImages.visible = true
+        startDecoding()
         readingClock.start()
     }
 
     /** 进后台 / 离开阅读页：收尾这一段并落库 */
     fun onReaderStopped() {
         trace("stopped", "chapter" to _state.value.chapterIndex, "page" to _state.value.pageInChapter)
+        decodeJob?.cancel()
+        readerImages.visible = false
         readingClock.stop()
         flushReadingTime()
     }

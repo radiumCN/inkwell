@@ -4,6 +4,8 @@ import com.radium.inkwell.core.source.BookSourceRule
 import com.radium.inkwell.core.source.ContentRuleSet
 import com.radium.inkwell.core.source.TocRuleSet
 import com.radium.inkwell.data.db.dao.BookSourceDao
+import com.radium.inkwell.data.db.dao.WarmupSource
+import com.radium.inkwell.data.db.dao.SourcePayload
 import com.radium.inkwell.data.db.dao.BookSourceHitDao
 import com.radium.inkwell.data.db.entity.BookSourceEntity
 import com.radium.inkwell.data.db.entity.BookSourceHitEntity
@@ -165,6 +167,49 @@ class BookSourceImportTest {
     }
 
     @Test
+    fun `warmup bounds reads and yields to the complete foreground search`() = runTest {
+        val dao = FakeDao()
+        val repo = BookSourceRepository(dao, FakeHitDao())
+        repeat(2000) { index ->
+            val rule = BookSourceRule("https://example.invalid/$index")
+            dao.store[rule.id] = BookSourceEntity(
+                id = rule.id, name = "$index", json = rule.toJson(), updatedAt = 1,
+                enabled = index < 200, searchAt = index.toLong(),
+            )
+        }
+        repo.prepareExistingNativeRules()
+        assertEquals(32, dao.getByIdCalls)
+        repo.prepareExistingNativeRules()
+        assertEquals(32, dao.getByIdCalls)
+        assertEquals(200, repo.getEnabledRules().size)
+        repo.trimRules()
+        val reads = dao.getByIdCalls
+        repo.prepareExistingNativeRules()
+        assertEquals(reads, dao.getByIdCalls)
+        val batches = dao.batchCalls
+        assertEquals(200, repo.getEnabledRules().size)
+        assertEquals(reads, dao.getByIdCalls)
+        assertEquals(batches + 13, dao.batchCalls)
+    }
+
+    @Test
+    fun `batch order and single large rule fallback survive a failed query`() = runTest {
+        val dao = FakeDao()
+        val repo = BookSourceRepository(dao, FakeHitDao())
+        repeat(4) { i ->
+            val rule = BookSourceRule("https://example.invalid/$i", bookSourceComment = if (i == 1) "长".repeat(12000) else "")
+            dao.store[rule.id] = BookSourceEntity(rule.id, name = "$i", json = rule.toJson(), updatedAt = 1L)
+        }
+        assertEquals(dao.store.keys.toList(), repo.getEnabledRules().map { it.id })
+        assertEquals(1, dao.getByIdCalls)
+        assertEquals(1, dao.batchCalls)
+        repo.trimRules()
+        dao.failBatch = true
+        assertEquals(dao.store.keys.toList(), repo.getEnabledForSwitch().map { it.rule.id })
+        assertEquals(5, dao.getByIdCalls)
+    }
+
+    @Test
     fun `startup preparation warms current rows without writing source data`() = runTest {
         val dao = FakeDao()
         val repo = BookSourceRepository(dao, FakeHitDao())
@@ -202,6 +247,8 @@ class BookSourceImportTest {
         var upsertAllCalls = 0
         var singleUpsertCalls = 0
         var getByIdCalls = 0
+        var batchCalls = 0
+        var failBatch = false
 
         private fun BookSourceEntity.toListItem() = BookSourceListItem(
             id = id, name = name, enabled = enabled, sortOrder = sortOrder,
@@ -212,6 +259,10 @@ class BookSourceImportTest {
 
         override fun observeAll(): Flow<List<BookSourceListItem>> =
             flowOf(store.values.filter { !it.deleted }.map { it.toListItem() })
+        override suspend fun getWarmupSources(count: Int) =
+            store.values.filter { it.enabled && !it.deleted }.sortedByDescending { it.searchAt }
+                .take(count).map { WarmupSource(it.id, it.updatedAt) }
+
         override suspend fun getEnabledMeta() =
             store.values.filter { it.enabled && !it.deleted }.map {
                 EnabledSourceMeta(
@@ -221,7 +272,15 @@ class BookSourceImportTest {
                     searchAt = it.searchAt, searchRetryAt = it.searchRetryAt,
                 )
             }
-        override suspend fun getById(id: String) = store[id].also { getByIdCalls++ }
+        override suspend fun getSmallRules(ids: List<String>): List<SourcePayload> = synchronized(store) {
+            check(ids.size <= 16)
+            batchCalls++
+            check(!failBatch)
+            ids.mapNotNull { store[it] }.filter { (it.id + it.json).encodeToByteArray().size <= 32768 }
+                .reversed().map { SourcePayload(it.id, it.updatedAt, it.json) }
+        }
+
+        override suspend fun getById(id: String) = synchronized(store) { store[id].also { getByIdCalls++ } }
         override suspend fun upsert(source: BookSourceEntity) {
             singleUpsertCalls++; store[source.id] = source
         }
@@ -591,9 +650,11 @@ class BookSourceImportTest {
 
         val first = repo.getEnabledRules().associateBy { it.bookSourceUrl }
         val reads = dao.getByIdCalls
+        val batches = dao.batchCalls
         val second = repo.getEnabledRules().associateBy { it.bookSourceUrl }
         // 没有任何一行变过：不读库，拿到的就是同一批实例
         assertEquals(reads, dao.getByIdCalls)
+        assertEquals(batches, dao.batchCalls)
         first.forEach { (id, rule) -> assertSame(rule, second[id]) }
 
         val a = dao.store["https://a.com"]!!

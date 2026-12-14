@@ -110,7 +110,7 @@ class LegadoBridgeExtrasTest {
                 mapOf("java" to java),
             ),
         )
-        // 选项整块带上：翻译类订阅源每一格都是 POST
+        // 选项整块带上，每个请求都应使用 POST。
         assertEquals(JsHttpRequest("https://a.com/3", "POST", "q=1", mapOf("referer" to "x")), seen.single { it.url == "https://a.com/3" })
         assertEquals(JsHttpRequest("https://a.com/1"), seen.first())
         // 不带第二个参数的写法（图集正文）
@@ -170,9 +170,9 @@ class LegadoBridgeExtrasTest {
 
     @Test
     fun `没登录过：登录信息是空的，脚本自己存进去的读得回来`() {
-        val source = SourceBridge("https://a.com", facts = SourceFacts(name = "订阅"))
+        val source = SourceBridge("https://a.com", facts = SourceFacts(name = "书源"))
         fun js(script: String) = eval(script, mapOf("source" to source))
-        // 学术订阅源的 header 脚本、霹雳书屋的 jsLib：先读一下登录信息
+        // 霹雳书屋的 jsLib：先读一下登录信息
         assertEquals("null|null", js("String(source.getLoginInfoMap()) + '|' + String(source.getLoginInfo())"))
         js("source.putLoginInfo(JSON.stringify({proxyUrl: 'http://p:1'}))")
         assertEquals("http://p:1|http://p:1", js("var i = source.getLoginInfoMap(); i.get('proxyUrl') + '|' + i.proxyUrl"))
@@ -180,8 +180,8 @@ class LegadoBridgeExtrasTest {
         assertEquals("t=1", js("source.getLoginHeaderMap().Cookie"))
         js("source.removeLoginHeader()")
         assertEquals("null", js("String(source.getLoginHeader())"))
-        // 订阅源的字段名（阅读的 RssSource）
-        assertEquals("https://a.com|订阅", js("source.sourceUrl + '|' + source.sourceName"))
+        // 兼容不带 book 前缀的字段名。
+        assertEquals("https://a.com|书源", js("source.sourceUrl + '|' + source.sourceName"))
     }
 
     /**

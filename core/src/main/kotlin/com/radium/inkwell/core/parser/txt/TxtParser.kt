@@ -1,5 +1,7 @@
 package com.radium.inkwell.core.parser.txt
 
+import com.radium.inkwell.core.cache.FileBudget
+import com.radium.inkwell.core.cache.ReaderFileCaches
 import com.radium.inkwell.core.model.BookHandle
 import com.radium.inkwell.core.model.BookMetadata
 import com.radium.inkwell.core.model.BookParseException
@@ -39,9 +41,27 @@ class TxtParser(
      */
     override fun open(file: File): BookHandle {
         val title = file.nameWithoutExtension
-        val cache = cacheDir?.let { TxtCache(it, file, splitConfig) }
-        cache?.load()?.let { (textFile, splits) -> return CachedTxtBookHandle(title, textFile, splits) }
+        val dir = cacheDir ?: return decode(file).let { (text, splits) -> TxtBookHandle(title, text, splits) }
+        val cache = TxtCache(dir, file, splitConfig)
+        val pin = ReaderFileCaches.text.pin(cache.keyFile)
+        var cached: CachedTxtBookHandle? = null
+        try {
+            // 只串行化同一本书的建索引和打开操作。成功打开后，由 handle 持有到 close。
+            synchronized(pin.lock) {
+                val hit = cache.load()
+                if (hit != null) {
+                    return CachedTxtBookHandle(title, hit.first, hit.second, pin).also { cached = it }
+                }
+                val (text, splits) = decode(file)
+                val body = cache.save(text, splits) ?: return TxtBookHandle(title, text, splits)
+                return CachedTxtBookHandle(title, body, splits, pin).also { cached = it }
+            }
+        } finally {
+            if (cached == null) pin.close()
+        }
+    }
 
+    private fun decode(file: File): Pair<String, List<TxtChapterSplitter.Split>> {
         val text = try {
             readText(file)
         } catch (e: Exception) {
@@ -49,12 +69,14 @@ class TxtParser(
         }
         val splits = TxtChapterSplitter.split(text, splitConfig)
         if (splits.isEmpty()) throw BookParseException.Corrupted("空文件: ${file.name}")
-        cache?.save(text, splits)?.let { textFile -> return CachedTxtBookHandle(title, textFile, splits) }
-        return TxtBookHandle(title, text, splits)
+        return text to splits
     }
 
     override fun evictCache(file: File) {
-        cacheDir?.let { TxtCache(it, file, splitConfig).evict() }
+        val cache = TxtCache(cacheDir ?: return, file, splitConfig)
+        ReaderFileCaches.text.pin(cache.keyFile).use { pin ->
+            synchronized(pin.lock) { cache.evict() }
+        }
     }
 
     /**
@@ -156,6 +178,7 @@ private class CachedTxtBookHandle(
     title: String,
     textFile: File,
     private val splits: List<TxtChapterSplitter.Split>,
+    private val pin: FileBudget.Pin,
 ) : BookHandle {
 
     private val channel: FileChannel = FileChannel.open(textFile.toPath(), StandardOpenOption.READ)
@@ -184,7 +207,13 @@ private class CachedTxtBookHandle(
 
     override fun loadResource(resourceId: String): ImageBlob? = null
 
-    override fun close() = channel.close()
+    override fun close() {
+        try {
+            channel.close()
+        } finally {
+            pin.close()
+        }
+    }
 }
 
 /**
@@ -205,6 +234,7 @@ internal class TxtCache(
     config: TxtChapterSplitter.Config,
 ) {
     private val key = md5(source.absolutePath)
+    val keyFile = File(dir, key)
     private val textFile = File(dir, "$key.u16")
     private val indexFile = File(dir, "$key.idx")
 
@@ -242,6 +272,7 @@ internal class TxtCache(
             )
         }
         if (splits.isEmpty() || splits.any { it.start < 0 || it.end > chars || it.start > it.end }) return null
+        ReaderFileCaches.touch(indexFile)
         return textFile to splits
     }
 
@@ -268,6 +299,7 @@ internal class TxtCache(
             }
         }
         writeAtomically(indexFile) { out -> out.write(index.toByteArray(Charsets.UTF_8)) }
+        ReaderFileCaches.text.written(textFile.length() + indexFile.length())
         textFile
     } catch (_: Exception) {
         evict()

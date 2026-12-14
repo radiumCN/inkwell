@@ -18,20 +18,20 @@ internal fun hasBlockDisplay(declarations: String): Boolean = blockDisplay.conta
  *
  * [keepImages] 关着（默认）时 `<img>` / `<image>` / svg 内嵌图直接抹掉。
  *
- * 开着时收成 [ContentElement.Image]：订阅文章（滚动着看，图是文章的一部分）、书（EPUB、MOBI、来源正文）都开。
+ * 开着时收成 [ContentElement.Image]，EPUB、MOBI 和来源正文都开。
  * 书里的图收不收和「阅读页显示不显示」是两件事：解析一律收下，显示与否是阅读设置里的开关，由阅读页在排版时决定 ——
  * 解析结果要进正文缓存，开关一拨就得重抓一遍的话，离线缓存的书就看不了了。
  * 0.2.9 到 0.5.8 之间书一律不收图：那时阅读页不画图，分页却按整栏宽 4:3 给图留框，滚动时半页空白。
  *
  * [resolveImage] 只给 EPUB、MOBI：图的地址不是网址，是包里的路径（`../Images/1.jpg`）或记录号（`recindex`、
  * `kindle:embed`），交给解析器自己换成它认得的资源 id。有它时 svg 里包着的 `<image>` 也收 —— 那是 EPUB 整页插画
- * 的标准写法（svg 只是为了按页面等比缩放）；网页上的 svg 多是图标，订阅照旧整块丢掉。
+ * 的标准写法（svg 只是为了按页面等比缩放）；网页上的 svg 多是图标，整块丢掉。
  * 没有它时按网页的规矩取地址（懒加载属性、相对地址按页面地址补全，见 [imageOf]）。
  *
  * 表情图（WordPress 的 wp-smiley 之类）不管收不收图，一律换回它的 alt 那个字、留在段落里（见 [emojiText]）。
  *
- * [keepBlocks]（默认跟 [keepImages] 一起；书显式关掉，等于只给订阅文章开）：代码块、列表、引用各成一种元素
- * （[ContentElement.Code] / [ContentElement.ListItem] / [ContentElement.Quote]），文章页按各自的样子排。
+ * [keepBlocks]（默认跟 [keepImages] 一起，书显式关掉）把代码块、列表、引用分别转成
+ * [ContentElement.Code] / [ContentElement.ListItem] / [ContentElement.Quote]。
  * [convertBook] 为本地书保留明确标记的代码块和数据表格。
  */
 class HtmlToElements(
@@ -395,7 +395,7 @@ class HtmlToElements(
     /**
      * 代码块的字：原样的换行与缩进。代码高亮把一行拆成一堆 span，换行字符还在里面，照原样拼回来；
      * 有的高亮器一行一个 div、不带换行字符，或者用 br 换行，这两种补上换行。行内行号（Hugo 的 `ln`）不要。
-     * 订阅文章收去首尾空行和行尾留白。制表符换成四个空格（Compose 的 Text 不按制表位对齐）。
+     * 默认去掉首尾空行和行尾留白。制表符换成四个空格（Compose 的 Text 不按制表位对齐）。
      */
     private fun codeOf(
         pre: Element,
@@ -612,8 +612,7 @@ class HtmlToElements(
 
 /**
  * 这张图是不是表情（WordPress 的 wp-smiley、Twemoji、GitHub、Discourse 的 emoji 图）：网页上靠 CSS 缩成一个字高，
- * 我们不读 CSS，当插图就会被放大。正文解析（[HtmlToElements]）把它换回文字，订阅列表挑缩略图时跳过它
- * （爱范儿早报的摘要里，头一张图常常就是一个 🚨）。
+ * 我们不读 CSS，当插图就会被放大。正文解析（[HtmlToElements]）把它换回文字。
  */
 fun isEmojiImage(img: Element): Boolean =
     EMOJI_CLASS.containsMatchIn(img.className()) || EMOJI_SRC.containsMatchIn(img.attr("src"))

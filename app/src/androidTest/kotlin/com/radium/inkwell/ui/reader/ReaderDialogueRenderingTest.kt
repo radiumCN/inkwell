@@ -44,6 +44,31 @@ class ReaderDialogueRenderingTest {
     private val paper = theme.background.toInt()
 
     @Test
+    fun changingInkOnTheSamePageRecolorsOnlyDialogueAndWaves() {
+        val text = "她说，“明天见。”"
+        val page = pages(ContentElement.Paragraph(text)).single()
+        val slice = page.spec.items.single() as PageItem.TextSlice
+        val handle = page.measured.getValue(slice.elementIndex).renderHandle as TextLayoutResult
+        val spoken = handle.getBoundingBox(text.indexOf('明'))
+        val narration = handle.getBoundingBox(0)
+        fun Int.inColumn(box: androidx.compose.ui.geometry.Rect): Boolean =
+            (this % layout.viewportWidthPx - layout.marginLeftPx).let { it > box.left && it < box.right }
+
+        for (paperTheme in listOf(ReaderTheme.KRAFT, ReaderTheme.GREEN, ReaderTheme.INKBLUE, ReaderTheme.NIGHT)) {
+            val auto = dialogueInk(paperTheme, null)
+            val custom = dialogueInk(paperTheme, 0xFF00AA62.toInt())
+            for (style in DialogueHighlightStyle.entries) {
+                val before = draw(page, style, paperTheme = paperTheme, ink = auto)
+                val after = draw(page, style, paperTheme = paperTheme, ink = custom)
+                assertTrue("${paperTheme.label} $style", before.indices.any { it.inColumn(spoken) && before[it] != after[it] })
+                assertTrue(before.indices.all { !it.inColumn(narration) || before[it] == after[it] })
+                val scroll = draw(page, style, scroll = true, paperTheme = paperTheme, ink = custom)
+                assertSameContent(after, scroll)
+            }
+        }
+    }
+
+    @Test
     fun stylesAffectBothQuotesButLeaveNarrationAndSelectedInkAlone() {
         val first = "“有啊。”"
         val text = first + "老人说，“等你呢。”"
@@ -92,14 +117,13 @@ class ReaderDialogueRenderingTest {
     fun dialogueContinuesAcrossPagesAndFollowsScrollOrigin() {
         val pages = pages(ContentElement.Paragraph("「" + "灯还亮着".repeat(120) + "」"))
         assertTrue("应包含没有引号的中间页", pages.size >= 3)
-        val skip = layout.marginTopPx.toInt() * layout.viewportWidthPx
         for (page in pages) {
             val plain = draw(page)
             val both = draw(page, DialogueHighlightStyle.BOTH)
             assertTrue(plain.indices.any { plain[it] != paper && plain[it] != both[it] })
             assertTrue(plain.indices.any { plain[it] == paper && both[it] != paper })
             val scroll = draw(page, DialogueHighlightStyle.BOTH, scroll = true)
-            assertArrayEquals(both.copyOfRange(skip, both.size), scroll.copyOfRange(0, scroll.size - skip))
+            assertSameContent(both, scroll)
         }
     }
 
@@ -140,6 +164,11 @@ class ReaderDialogueRenderingTest {
         })
     }
 
+    private fun assertSameContent(paged: IntArray, scroll: IntArray) {
+        val skip = layout.marginTopPx.toInt() * layout.viewportWidthPx
+        assertArrayEquals(paged.copyOfRange(skip, paged.size), scroll.copyOfRange(0, scroll.size - skip))
+    }
+
     private fun pages(vararg content: ContentElement, title: String = ""): List<RenderablePage> {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val paginator = Paginator(ComposeTextMeasureFacade(createFontFamilyResolver(context), Density(1f)))
@@ -152,19 +181,21 @@ class ReaderDialogueRenderingTest {
         style: DialogueHighlightStyle? = null,
         selection: TextSelection? = null,
         scroll: Boolean = false,
+        paperTheme: ReaderTheme = theme,
+        ink: Color = Color.Red,
     ): IntArray {
         val width = layout.viewportWidthPx
         val height = layout.viewportHeightPx
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val dialogue = style?.let { DialogueHighlight(it, Color.Red) }
+        val dialogue = style?.let { DialogueHighlight(it, ink) }
         try {
             CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr,
                 Canvas(bitmap.asImageBitmap()), Size(width.toFloat(), height.toFloat())) {
                 if (scroll) {
-                    drawRect(Color(theme.background))
-                    drawPageItems(page, layout, theme, 0f, selection, dialogue)
+                    drawRect(Color(paperTheme.background))
+                    drawPageItems(page, layout, paperTheme, 0f, selection, dialogue)
                 } else {
-                    drawPage(page, layout, theme, selection, dialogue)
+                    drawPage(page, layout, paperTheme, selection, dialogue)
                 }
             }
             return IntArray(width * height).also { bitmap.getPixels(it, 0, width, 0, 0, width, height) }

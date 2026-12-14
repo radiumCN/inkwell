@@ -73,12 +73,6 @@ import com.radium.inkwell.ui.reader.rememberReaderOrientation
 import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.ui.replace.ReplaceRuleScreen
 import com.radium.inkwell.ui.replace.ReplaceRuleViewModel
-import com.radium.inkwell.ui.rss.RssArticleScreen
-import com.radium.inkwell.ui.rss.RssArticleViewModel
-import com.radium.inkwell.ui.rss.RssTimelineScreen
-import com.radium.inkwell.ui.rss.RssTimelineViewModel
-import com.radium.inkwell.ui.rss.RssSourceScreen
-import com.radium.inkwell.ui.rss.RssSourceViewModel
 import com.radium.inkwell.ui.search.SearchScreen
 import com.radium.inkwell.ui.search.SearchViewModel
 import com.radium.inkwell.ui.settings.AboutSettingsScreen
@@ -118,13 +112,12 @@ fun InkwellNavDisplay(
     onExternalSourceHandled: (String) -> Unit = {},
     openPlayingBook: Boolean = false,
     onPlayingBookOpened: () -> Unit = {},
-) {
+) = key("nav-stack-v2") {
+    // Nav3 在应用拿到栈之前就会按保存的类名恢复页面。移除路由时一并隔离旧栈、
+    // 分栏场景和各页的保存状态，避免反射加载已不存在的类；同版本重建仍按原栈恢复。
     val backStack = rememberNavBackStack(BookshelfRoute)
+    val nav = remember(backStack) { InkwellNavigator(backStack) }
     val readerOrientation = rememberReaderOrientation(reading = backStack.lastOrNull() is ReaderRoute)
-    val nav = remember(backStack) {
-        backStack.migrateExploreRoute()
-        InkwellNavigator(backStack)
-    }
     // 来源文件沿用分享链接的等待逻辑。管理页接手前，原始请求仍在 Activity 队列里。
     var sourceFile by remember(externalFile) { mutableStateOf<Uri?>(null) }
     val sharedSource = if (externalFile != null) sourceFile else externalSourceUrl?.toUri()
@@ -301,7 +294,6 @@ fun InkwellNavDisplay(
                     onOpenBook = { id, origin -> nav.openBook(id, origin) },
                     onOpenDetail = { nav.go(BookDetailRoute(it)) },
                     onOpenSearch = { nav.go(SearchRoute()) },
-                    onOpenRss = { nav.go(RssTimelineRoute()) },
                     onOpenSettings = { nav.go(SettingsRoute) },
                     onOpenWebDav = { nav.go(WebDavSettingsRoute) },
                     onOpenDisclaimer = { nav.go(DisclaimerRoute) },
@@ -399,7 +391,6 @@ fun InkwellNavDisplay(
                     onOpenAppearance = { nav.go(AppearanceSettingsRoute) },
                     onOpenReading = { nav.go(ReadingSettingsRoute) },
                     onOpenTranslationModels = { nav.go(TranslationModelsRoute) },
-                    onOpenRss = { nav.go(RssSourceRoute) },
                     onOpenWebDav = { nav.go(WebDavSettingsRoute) },
                     onOpenAbout = { nav.go(AboutSettingsRoute) },
                 )
@@ -431,49 +422,6 @@ fun InkwellNavDisplay(
                     onOpenDisclaimer = { nav.go(DisclaimerRoute) },
                     onOpenDeveloper = { nav.go(DeveloperSettingsRoute) },
                 )
-            }
-            entry<RssSourceRoute>(metadata = NavPaneGroup.SETTINGS.detail) {
-                val vm = koinViewModel<RssSourceViewModel>()
-                RssSourceScreen(
-                    onBack = { nav.back() },
-                    // 点一个源 = 只看它的订阅页（同一个页，chip 停在这个源上）
-                    onOpenSource = { nav.go(RssTimelineRoute(it)) },
-                    onOpenWebSource = { nav.go(RssWebRoute(it)) },
-                    viewModel = vm,
-                )
-            }
-            entry<RssWebRoute>(metadata = NavPaneGroup.SETTINGS.extra) { route ->
-                // 后两个参数是文章的原网页才有的地址、标题，单网页源给空（见 AppModules）
-                val vm = koinViewModel<com.radium.inkwell.ui.rss.RssWebViewModel> { parametersOf(route.sourceId, "", "") }
-                com.radium.inkwell.ui.rss.RssWebScreen(onBack = { nav.back() }, viewModel = vm)
-            }
-            // 订阅自己一组（NavPaneGroup.RSS）：宽屏下订阅页在左、文章在右，原网页再叠一栏。
-            // 不挂在设置树里 —— 书架顶栏直接进，手机上返回回书架，不经过设置页
-            entry<RssTimelineRoute>(metadata = NavPaneGroup.RSS.list) { route ->
-                val vm = koinViewModel<RssTimelineViewModel> { parametersOf(route.sourceId) }
-                RssTimelineScreen(
-                    onBack = { nav.back() },
-                    // 从订阅源页点进来的，再点「订阅源」是回去，不是再叠一层
-                    onOpenSources = { nav.goOrPop(RssSourceRoute) },
-                    onOpenArticle = { nav.go(RssArticleRoute.of(it)) },
-                    viewModel = vm,
-                )
-            }
-            entry<RssArticleRoute>(metadata = NavPaneGroup.RSS.detail) { route ->
-                val vm = koinViewModel<RssArticleViewModel> { parametersOf(route.args) }
-                val args = route.args
-                RssArticleScreen(
-                    args = args,
-                    onBack = { nav.back() },
-                    onOpenWebPage = { url, title -> nav.go(RssArticleWebRoute(args.sourceId, url, title)) },
-                    viewModel = vm,
-                )
-            }
-            entry<RssArticleWebRoute>(metadata = NavPaneGroup.RSS.extra) { route ->
-                val vm = koinViewModel<com.radium.inkwell.ui.rss.RssWebViewModel> {
-                    parametersOf(route.sourceId, route.url, route.title)
-                }
-                com.radium.inkwell.ui.rss.RssWebScreen(onBack = { nav.back() }, viewModel = vm)
             }
             entry<ReplaceRuleRoute>(metadata = NavPaneGroup.SETTINGS.extra) {
                 val vm = koinViewModel<ReplaceRuleViewModel>()
@@ -540,8 +488,7 @@ fun InkwellNavDisplay(
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 internal enum class NavPaneGroup(sceneKey: String, placeholder: String) {
     BOOKSHELF("bookshelf", "选择一本书查看详情"),
-    SETTINGS("settings", "选择一项设置"),
-    RSS("rss", "选一篇文章");
+    SETTINGS("settings", "选择一项设置");
 
     val list = ListDetailSceneStrategy.listPane(
         sceneKey = sceneKey,

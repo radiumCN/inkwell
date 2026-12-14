@@ -64,7 +64,7 @@ private enum class PaperColorTarget(val label: String) {
     Text("文字颜色"),
 }
 
-private class PaperColorDraft(initial: Long) {
+internal class PaperColorDraft(initial: Long) {
     var input by mutableStateOf(paperColorHex(initial))
         private set
     val palette = mutableStateOf(PaperPaletteColor.from(initial))
@@ -112,6 +112,7 @@ private fun PaperColorDialog(
         title = "阅读配色",
         confirmText = "应用",
         confirmEnabled = canApply,
+        bodyMaxHeight = Dimens.sheetListMaxHeight,
         closeOnConfirm = true,
         onConfirm = {
             if (canApply) onApply(background, text)
@@ -122,29 +123,7 @@ private fun PaperColorDialog(
             selectedIndex = target.ordinal,
             onSelect = { target = PaperColorTarget.entries[it] },
         )
-        if (paletteSelected) {
-            PaperPalette(draft.palette, onPick = draft::pick)
-        } else {
-            PaperQuickColors(choices, draft.color) { draft.updateInput(paperColorHex(it)) }
-        }
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CompactTextField(
-                value = draft.input,
-                onValueChange = draft::updateInput,
-                modifier = Modifier.weight(1f),
-                label = "色号",
-                placeholder = "#RRGGBB",
-                onDone = LocalDialogConfirm.current,
-            )
-            AppTextButton(
-                if (paletteSelected) "快捷色" else "调色盘",
-                onClick = { paletteSelected = !paletteSelected },
-            )
-        }
+        ColorPickerControls(draft, choices, paletteSelected, onToggle = { paletteSelected = !paletteSelected })
         AppSurface(
             cornerRadius = AppShapes.radiusMedium,
             modifier = Modifier.fillMaxWidth(),
@@ -180,6 +159,38 @@ private fun PaperColorDialog(
                 )
             }
         }
+    }
+}
+
+@Composable
+internal fun ColorPickerControls(
+    draft: PaperColorDraft,
+    choices: List<List<Pair<String, Long>>>,
+    paletteSelected: Boolean,
+    onToggle: () -> Unit,
+) {
+    if (paletteSelected) {
+        PaperPalette(draft.palette, onPick = draft::pick)
+    } else {
+        PaperQuickColors(choices, draft.color) { draft.updateInput(paperColorHex(it)) }
+    }
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CompactTextField(
+            value = draft.input,
+            onValueChange = draft::updateInput,
+            modifier = Modifier.weight(1f),
+            label = "色号",
+            placeholder = "#RRGGBB",
+            onDone = LocalDialogConfirm.current,
+        )
+        AppTextButton(
+            if (paletteSelected) "快捷色" else "调色盘",
+            onClick = onToggle,
+        )
     }
 }
 

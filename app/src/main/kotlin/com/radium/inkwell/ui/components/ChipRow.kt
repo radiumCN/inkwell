@@ -69,7 +69,7 @@ fun ChipRow(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    /** 首尾边距，随内容滚动 —— 让发现页/订阅页的分类条也能收敛到这个组件 */
+    /** 首尾边距，随内容滚动 —— 让发现页的分类条也能收敛到这个组件 */
     contentPadding: PaddingValues = PaddingValues(0.dp),
     compact: Boolean = false,
     fontFamilies: List<FontFamily?>? = null,

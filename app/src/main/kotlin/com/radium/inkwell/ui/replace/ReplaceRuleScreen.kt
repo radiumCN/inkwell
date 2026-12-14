@@ -431,7 +431,7 @@ private fun RuleRow(
                 modifier = Modifier.weight(1f, fill = false),
             )
             // 阅读页长按建的规则只对那一本书生效，列表里得看得出来，否则用户会纳闷「这条规则怎么在别的书里不管用」。
-            // 从前写在说明行最后，规则内容一长就被省略号吃掉了；挪到名字后面当标签（同订阅源的「网页」）
+            // 从前写在说明行最后，规则内容一长就被省略号吃掉了；挪到名字后面当标签
             if (rule.bookId.isNotEmpty()) InlineTag("本书专属", neutral = true)
         }
     }

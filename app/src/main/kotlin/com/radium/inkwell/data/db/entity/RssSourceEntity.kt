@@ -3,6 +3,7 @@ package com.radium.inkwell.data.db.entity
 import androidx.room3.Entity
 import androidx.room3.PrimaryKey
 
+/** 兼容旧版数据库，保留用户导入的订阅规则。新版不再访问此表。 */
 @Entity(tableName = "rss_source")
 data class RssSourceEntity(
     /** 源地址 */
@@ -14,7 +15,7 @@ data class RssSourceEntity(
     val sortOrder: Int = 0,
     /** 完整规则 JSON */
     val json: String,
-    /** legado 原文，留着转换器升级后重转 */
+    /** 旧版导入时保留的 Legado 原文 */
     val sourceJson: String = "",
     val converterVersion: Int = 0,
     val updatedAt: Long = 0,

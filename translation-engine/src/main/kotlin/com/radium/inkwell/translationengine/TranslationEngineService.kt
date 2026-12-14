@@ -10,7 +10,6 @@ import dev.ffmpegkit.llama.Llama
 import dev.ffmpegkit.llama.LlamaConfig
 import dev.ffmpegkit.llama.LlamaException
 import dev.ffmpegkit.llama.LlamaModel
-import java.io.File
 import java.io.FileInputStream
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
@@ -48,6 +47,13 @@ class TranslationEngineService : Service() {
             }
     }
 
+    override fun onCreate() {
+        super.onCreate()
+        // 进程被终止时 finally 可能没有执行。与模型加载、推理和释放共用串行队列，
+        // 旧请求完成后、新请求开始前才会清理，不会与正在复制或加载的模型竞争。
+        worker.execute { ModelStaging.pruneOrphans(cacheDir) }
+    }
+
     override fun onBind(intent: Intent) = binder
 
     override fun onDestroy() {
@@ -62,7 +68,7 @@ class TranslationEngineService : Service() {
         val path = "/proc/self/fd/${descriptor.fd}"
         // 权重可直接映射时保留文件描述符，只在系统限制重开或句柄不可定位时暂存。
         val readable = descriptor.statSize >= 0 && runCatching { FileInputStream(path).close() }.isSuccess
-        val staged = if (readable) null else File.createTempFile("translation-model-", ".gguf", cacheDir)
+        val staged = if (readable) null else ModelStaging.create(cacheDir)
         try {
             staged?.let { file ->
                 ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(descriptor.fileDescriptor)).use { input ->

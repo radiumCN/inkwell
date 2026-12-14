@@ -68,7 +68,7 @@ class EngineJsHttp(
         /**
          * 脚本请求没写 User-Agent 时发的：和这个来源的页面请求同一个 UA（见 BookSourceEngine.engineIo）。
          * 同阅读：`java.ajax` 带着来源的请求头发，`java.get` / `post` 走 Jsoup、默认也是桌面 UA。
-         * 从前一律落到 SourceHttpClient 的手机 UA，同一个来源，页面是一套、脚本请求是另一套。交回 null = 不管（订阅源）。
+         * 返回 null 时沿用 SourceHttpClient 的默认 UA。
          * 是个函数：要跑请求头脚本才算得出来，没有脚本请求的调用就不算
          */
         val userAgent: () -> String? = { null },

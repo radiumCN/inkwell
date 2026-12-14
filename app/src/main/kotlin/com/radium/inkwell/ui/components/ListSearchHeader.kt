@@ -14,7 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 
 /**
- * 管理类列表（来源管理、净化替换、订阅源）压在标题下面的那一截：搜索框 + 一排单选筛选 chip。
+ * 管理类列表（来源管理、净化替换）压在标题下面的那一截：搜索框 + 一排单选筛选 chip。
  * 放进 [AppToolbar] 的 `bottomContent`，而不是列表的第一行：列表从它底下滚过去、和顶栏一起被毛玻璃盖住，
  * 搜索框也不会随列表滚走。进出多选的两条栏都带上它，栏高不变、不跳。
  *
@@ -99,7 +99,7 @@ fun GroupFilterChip(
 
 /**
  * 一个条目挂着的分组：阅读的分组字段可以一次写几个，逗号（全半角）分开。
- * 来源管理、订阅源的分组筛选与分组列表都按它拆。
+ * 来源管理的分组筛选与分组列表都按它拆。
  */
 fun splitGroups(groupName: String): List<String> =
     groupName.split(',', '，').map { it.trim() }.filter { it.isNotEmpty() }

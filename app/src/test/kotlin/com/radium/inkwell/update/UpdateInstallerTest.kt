@@ -50,6 +50,7 @@ class UpdateInstallerTest {
         val text = "pretend-apk-bytes-content"
         server.enqueue(MockResponse().setBody(text))
         val dir = Files.createTempDirectory("upd").toFile()
+        val previous = dir.resolve("updates").apply { mkdir() }.resolve("pending.apk").apply { writeText("pending") }
         val payload = text.toByteArray()
         val install = DirectInstall(
             url = server.url("/inkwell.apk").toString(),
@@ -61,6 +62,8 @@ class UpdateInstallerTest {
         val out = installer.downloadAndVerify(install, dir) { lastProgress = it }
         assertEquals(text, out.readText())
         assertEquals(1f, lastProgress)
+        assertEquals("pending", previous.readText())
+        assertTrue(dir.resolve("update-staging").listFiles().orEmpty().isEmpty())
     }
 
     /** 服务端给的文件名只取最后一段：带 `../` 的不能跳出 updates/ 去覆盖别的私有文件 */
@@ -139,11 +142,16 @@ class UpdateInstallerTest {
             installer.downloadAndVerify(install, dir) { started.complete(Unit) }
         }
         started.await()
+        // 模拟清理时钟已超过残片保留期，活跃下载的文件仍应受锁保护。
+        val partial = dir.resolve("update-staging").listFiles().orEmpty().single()
+        installer.pruneDownloads(dir, now = Long.MAX_VALUE) { error("Download is active") }
+        assertTrue(partial.isFile)
         val t0 = System.nanoTime()
         job.cancelAndJoin()
         val elapsedMs = (System.nanoTime() - t0) / 1_000_000
         assertTrue(job.isCancelled)
         assertTrue(elapsedMs < 2_000, "取消后应在下一块就停下，实际等了 ${elapsedMs}ms")
+        assertFalse(partial.exists())
         assertFalse(java.io.File(java.io.File(dir, "updates"), "inkwell.apk").exists())
     }
 

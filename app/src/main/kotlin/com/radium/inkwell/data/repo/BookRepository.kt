@@ -557,30 +557,81 @@ class BookRepository(
         removed
     }
 
-    /**
-     * 全书架清一遍正文缓存，冷启动后在后台跑。
-     *
-     * 阅读页进书时的清理（ReaderViewModel.pruneStaleChapterCache）只管**那一本**：不再打开的书、
-     * 读完扔在一边的书，进度之前的缓存永远没人清，几十本连载攒下来就是几百 MB。这里按同一条规则
-     * （进度之前、超过 [maxAgeDays] 天没碰过）把每本网络书过一遍；[maxAgeDays] 为 0 即用户关了自动清理，只清孤儿。
-     * 库里已经没有的书留下的整本目录，不论设置都清（没有任何入口能再读到它们）。
-     */
-    suspend fun sweepContentCache(maxAgeDays: Int) = withContext(Dispatchers.IO) {
-        val all = bookDao.getAll()
-        val live = all.filter { !it.deleted }
-        cache.pruneOrphanBooks(live.map { it.id }, graceMs = ORPHAN_GRACE_MS)
-        if (maxAgeDays <= 0) return@withContext
-        val maxAgeMs = maxAgeDays * 86_400_000L
-        for (book in live) {
-            if (book.type != BookType.NET || book.readChapterIndex <= 0) continue
-            // 本机从没缓存过的书（同步来的、只加没读的）占大多数：先看目录在不在，别白读一整本目录表
-            if (!cache.hasAny(book.id)) continue
-            // 刚在阅读页里清过的书不再过一遍；这里清了的，接下来打开它也不重来（见 claimPrune）
-            if (!cache.claimPrune(book.id)) continue
-            val urls = chapterUrlsByIndex(chapterDao.getByBook(book.id)).ifEmpty { continue }
-            val pruned = cache.pruneBehindProgress(book.id, book.readChapterIndex, urls, maxAgeMs)
-            if (pruned.isNotEmpty()) chapterDao.markUncached(book.id, pruned)
+    // 只串行清理任务。下载和预取继续通过 epoch 校验写入，不在 Room 事务里删文件。
+    private val cacheMaintenance get() = cache.maintenance
+
+    suspend fun contentStorage() = withContext(Dispatchers.IO) {
+        cache.storage(bookDao.cacheBooks(BookType.NET).map { it.id })
+    }
+
+    suspend fun clearContentCache(
+        includeProtected: Boolean,
+        snapshot: ChapterContentCache.Storage,
+    ): Int = withContext(Dispatchers.IO) {
+        var cleared = 0
+        for (target in snapshot.targets) {
+            if (!includeProtected && !target.temporary) continue
+            cacheMaintenance.withLock {
+                if (cache.clearStorage(target, includeProtected)) cleared++
+                repairCacheFlags(target.bookId)
+            }
         }
+        cleared
+    }
+
+    /** 文件移除和数据库更新之间进程可能被回收。下次即使关闭按天清理，也要补完核对。 */
+    private suspend fun repairCacheFlags(bookId: String) {
+        if (!cache.needsRepair(bookId)) return
+        val epoch = cache.epoch(bookId)
+        val rows = chapterDao.cacheChapters(bookId)
+        val present = cache.cachedChecker(bookId)
+        val missing = HashSet<String>()
+        val restored = HashSet<String>()
+        for (row in rows) {
+            val url = row.url ?: continue
+            if (row.isCached) {
+                if (!present(url)) missing.add(url)
+            } else if (present(url) && cache.hasCurrent(bookId, url)) {
+                restored.add(url)
+            }
+        }
+        if (missing.isNotEmpty() || restored.isNotEmpty()) {
+            db.withWriteTransaction {
+                if (cache.epoch(bookId) != epoch) return@withWriteTransaction
+                for (batch in missing.chunked(500)) chapterDao.setCachedUrls(bookId, batch, false)
+                for (batch in restored.chunked(500)) chapterDao.setCachedUrls(bookId, batch, true)
+            }
+            // 快照后新正文可能已写回。地址按批复查，进程被回收时仍由下次启动双向修复。
+            val written = cache.cachedChecker(bookId)
+            for (batch in missing.filter(written).chunked(500)) {
+                if (cache.epoch(bookId) != epoch) return
+                chapterDao.setCachedUrls(bookId, batch, true)
+            }
+        }
+        if (cache.epoch(bookId) != epoch) return
+        cache.repaired(bookId)
+    }
+
+    /** 阅读页和后台共用同一套过期、离线保护与目录修复逻辑。 */
+    internal suspend fun pruneContentCache(bookId: String, readChapterIndex: Int, days: Int) {
+        cacheMaintenance.withLock {
+            repairCacheFlags(bookId)
+            if (days <= 0 || readChapterIndex <= 0 || !cache.isReclaimable(bookId)) return
+            if (!cache.claimPrune(bookId)) return
+            val chapters = chapterDao.cacheChapters(bookId)
+            if (chapters.isEmpty()) return
+            cache.pruneBehindProgress(bookId, readChapterIndex, chapters, days * 86_400_000L)
+            repairCacheFlags(bookId)
+        }
+    }
+
+    suspend fun sweepContentCache(maxAgeDays: Int) = withContext(Dispatchers.IO) {
+        val live = bookDao.cacheBooks(BookType.NET)
+        cacheMaintenance.withLock {
+            cache.cleanTrash()
+            cache.pruneOrphanBooks(live.map { it.id }, graceMs = ORPHAN_GRACE_MS)
+        }
+        for (book in live) pruneContentCache(book.id, book.readChapterIndex, maxAgeDays)
     }
 
     /**

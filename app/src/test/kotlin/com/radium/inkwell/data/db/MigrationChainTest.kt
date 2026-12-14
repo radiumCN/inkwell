@@ -88,6 +88,13 @@ class MigrationChainTest {
                 if (migration.endVersion == 9) {
                     db.execSQL("INSERT INTO rss_source (id, name, json, groupName, icon, sortOrder) VALUES ('rss', '订阅', '{}', '技术', 'icon.png', 7)")
                 }
+                if (migration.endVersion == 21) {
+                    db.execSQL("""
+                        INSERT INTO rss_article
+                        (feed, articleKey, sourceId, title, link, description, pubTime, firstSeenAt, lastSeenAt, position, readAt)
+                        VALUES ('feed', 'a', 'rss', '旧文章', 'https://example.com/a', '旧正文', 10, 20, 30, 0, 40)
+                    """.trimIndent())
+                }
                 if (migration.endVersion == 26) {
                     db.execSQL("""
                         INSERT INTO replace_rule (id, name, pattern, replacement, isRegex, scope, bookId, enabled, sortOrder, updatedAt, deleted)
@@ -124,6 +131,11 @@ class MigrationChainTest {
                 assertEquals("icon.png", it.getText(1))
                 assertEquals(7L, it.getLong(2))
                 assertEquals(0L, it.getLong(3))
+            }
+            db.prepare("SELECT description, readAt FROM rss_article WHERE feed = 'feed' AND articleKey = 'a'").use {
+                assertTrue(it.step())
+                assertEquals("旧正文", it.getText(0))
+                assertEquals(40L, it.getLong(1))
             }
             // v11→12 是已发布的来源格式切换，明确清空旧格式来源；这不是本轮新增的数据删除。
             db.prepare("SELECT COUNT(*) FROM book_source WHERE id = 'legacy'").use {

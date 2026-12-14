@@ -220,8 +220,6 @@ fun ReadingProgressMeter(
  * @param contentDescription 读屏念的名字。书名就印在旁边（列表行标题、书架卡片下的书名、详情页抬头）
  *   时传 null —— 封面整块不进读屏，否则同一个书名连念两遍（默认封面上那行字还会再念一遍截断的）。
  *   默认仍是书名，给「只有一张封面、旁边没字」的地方用（进书 splash）。
- * @param retryReferer 取不到时带上这个 Referer 再取一次（防盗链的图床，见 [referer]）。订阅文章的配图给文章网站的来源；
- *   书封不给 —— 书源的图床另有书源自己的请求头那一套
  */
 @Composable
 fun BookCover(
@@ -230,7 +228,6 @@ fun BookCover(
     modifier: Modifier = Modifier,
     placeholderChars: Int = 4,
     contentDescription: String? = title,
-    retryReferer: String? = null,
     shelfThumbnail: Boolean = false,
     fixedSize: DpSize? = null,
     onCoverResult: ((AsyncImagePainter.State) -> Unit)? = null,
@@ -258,13 +255,10 @@ fun BookCover(
         }
         if (coverModel != null) {
             val context = LocalPlatformContext.current
-            // 先不带 Referer；取不到、又给了 retryReferer 的，带上它再来一次
-            var withReferer by remember(coverModel) { mutableStateOf(false) }
             val density = LocalDensity.current
-            val request = remember(coverModel, context, withReferer, fixedSize, density) {
+            val request = remember(coverModel, context, fixedSize, density) {
                 ImageRequest.Builder(context)
                     .data(coverModel)
-                    .referer(if (withReferer) retryReferer else null)
                     // 已知尺寸的首屏缩略图直接开始解码；网格继续按实际布局约束取尺寸。
                     .apply {
                         if (fixedSize != null) with(density) {
@@ -286,11 +280,8 @@ fun BookCover(
                     onCoverResult?.invoke(s)
                 },
                 onError = {
-                    if (!withReferer && retryReferer != null) withReferer = true
-                    else {
-                        display = CoverDisplay.TITLE
-                        onCoverResult?.invoke(it)
-                    }
+                    display = CoverDisplay.TITLE
+                    onCoverResult?.invoke(it)
                 },
             )
         }

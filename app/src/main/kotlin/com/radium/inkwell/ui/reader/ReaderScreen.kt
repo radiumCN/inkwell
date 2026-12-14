@@ -241,10 +241,10 @@ internal fun ReaderScreen(
     val readingHighlight = landing ?: textMatch?.takeIf { it.position.chapterIndex == pageUi.chapterIndex }?.selection
         ?: speechSelection
     val dialogue = if (session.settings.dialogueHighlight) {
-        val paper = Color(session.settings.theme.background)
-        val appAccent = MiuixTheme.colorScheme.primary
+        val theme = session.settings.theme
+        val custom = session.settings.dialogueHighlightColor
         val style = session.settings.dialogueHighlightStyle
-        remember(paper, appAccent, style) { DialogueHighlight(style, dialogueInk(paper, appAccent)) }
+        remember(theme, custom, style) { DialogueHighlight(style, dialogueInk(theme, custom)) }
     } else null
     val density = LocalDensity.current
     val fontFamilyResolver = LocalFontFamilyResolver.current

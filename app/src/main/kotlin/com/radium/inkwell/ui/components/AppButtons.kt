@@ -2,10 +2,7 @@ package com.radium.inkwell.ui.components
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
@@ -13,8 +10,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import com.radium.inkwell.ui.theme.AppShapes
@@ -25,8 +20,6 @@ import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import androidx.compose.foundation.clickable
-import top.yukonga.miuix.kmp.squircle.squircleClip
 
 /**
  * 主按钮：Miuix 实心强调色按钮（`buttonColorsPrimary`），带加载态。
@@ -58,8 +51,7 @@ fun PrimaryButton(
 /**
  * 次按钮：Miuix 默认的浅灰实心按钮（`buttonColors`，底是 `secondaryVariant`）。
  *
- * HyperOS 没有描边按钮 —— 对话框里「取消 | 确定」就是一灰一彩两块实心。M3 时代这里是 OutlinedButton，
- * 换过来之后一排按钮里不会再夹一圈描边。
+ * 对话框里与 [PrimaryButton] 并排使用，分别对应取消和确认。
  */
 @Composable
 fun SecondaryButton(
@@ -144,12 +136,8 @@ fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
 /**
  * 行内文字按钮（展开/收起、撤销、停止校验、书籍行尾的「加入」）：强调色文字、无底色，按下时压一层 Miuix 反馈。
  *
- * Miuix 的 `TextButton` 只收一个字符串、而且是**有底色**的按钮，不是这种文字链；这里自己排。
- * 按压压暗的那一块裁成 [AppShapes.radiusMedium] 的 squircle（和 Miuix 按钮同一种弯法）。
- * 不要拿它冒充 [PrimaryButton] / [SecondaryButton] —— 那是实心主操作。
- *
- * 可点高度保底 [Dimens.touchTarget]（文字本身只有一行高），左右留 [Dimens.gapM]。
- * 读屏角色要自己补（clickable 的 role）：不补的话读屏念不出「按钮」，听着不像能点的东西。
+ * 用 Miuix [Button] 的内容槽容纳多行文字、图标和加载提示。正常和禁用时底色都透明，
+ * 触控区至少 [Dimens.touchTarget]，文字放大时由内容撑高。
  *
  * @param contentColor 文字色。默认强调色；危险操作（停止、删除）传 `error`
  */
@@ -162,19 +150,22 @@ fun AppTextButton(
     contentColor: Color = MiuixTheme.colorScheme.primary,
     content: @Composable RowScope.() -> Unit,
 ) {
-    val tint = if (enabled) contentColor else contentColor.copy(alpha = contentColor.alpha * DISABLED_ALPHA)
-    CompositionLocalProvider(LocalContentColor provides tint) {
-        Box(
-            modifier
-                .defaultMinSize(minHeight = Dimens.touchTarget)
-                .squircleClip(AppShapes.radiusMedium)
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                .padding(contentPadding),
-            contentAlignment = Alignment.Center,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, content = content)
-        }
-    }
+    Button(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        cornerRadius = AppShapes.radiusMedium,
+        minWidth = Dimens.touchTarget,
+        minHeight = Dimens.touchTarget,
+        insideMargin = contentPadding,
+        colors = ButtonDefaults.buttonColors(
+            color = Color.Transparent,
+            disabledColor = Color.Transparent,
+            contentColor = contentColor,
+            disabledContentColor = contentColor.copy(alpha = contentColor.alpha * DISABLED_ALPHA),
+        ),
+        content = content,
+    )
 }
 
 /**
@@ -225,7 +216,7 @@ private fun ButtonContent(text: String, loading: Boolean) {
     }
 }
 
-/** 禁用态内容的不透明度（与 Material / HyperOS 一致的 38%） */
+/** 图标和文字按钮禁用时保留原有不透明度的 38%。 */
 private const val DISABLED_ALPHA = 0.38f
 
 private fun Color.isSpecified(): Boolean = this != Color.Unspecified

@@ -86,9 +86,11 @@ data class ReaderSettings(
     val paperPresets: Map<String, ReaderTheme> = emptyMap(),
     /** 本书在阅读器里的繁体转简体开关。 */
     val simplifyChinese: Boolean = false,
-    /** 全局对白高亮。关闭时保留上次选择的样式。 */
+    /** 全局对白高亮。关闭时保留上次选择的样式和颜色。 */
     val dialogueHighlight: Boolean = false,
     val dialogueHighlightStyle: DialogueHighlightStyle = DialogueHighlightStyle.COLOR,
+    /** 用户选择的不透明 sRGB ARGB 原色。null 表示自动，纸张适配后的颜色只用于绘制。 */
+    val dialogueHighlightColor: Int? = null,
 ) {
     fun paperPreset(preset: ReaderTheme): ReaderTheme = paperPresets[preset.id] ?: preset
 

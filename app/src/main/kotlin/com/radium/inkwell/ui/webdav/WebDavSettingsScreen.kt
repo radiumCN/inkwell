@@ -6,7 +6,6 @@ import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.SectionHeader
 import com.radium.inkwell.ui.components.SettingBlock
 import com.radium.inkwell.ui.components.SettingFootnote
-import com.radium.inkwell.ui.components.SegmentedChoice
 import android.content.ClipData
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
@@ -47,6 +46,7 @@ import com.radium.inkwell.data.net.OfficialWebDav
 import com.radium.inkwell.data.prefs.WebDavProvider
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppIconButton
+import com.radium.inkwell.ui.components.AppPageTabs
 import com.radium.inkwell.ui.components.AppSnackbarHost
 import com.radium.inkwell.ui.components.AppSurface
 import com.radium.inkwell.ui.components.AppTextButton
@@ -137,9 +137,10 @@ fun WebDavSettingsScreen(onBack: () -> Unit, viewModel: WebDavViewModel) {
             SectionHeader("同步方式")
             SettingGroup {
                 SettingBlock {
-                    SegmentedChoice(
-                        options = listOf("官方同步", "自备 WebDAV"),
+                    AppPageTabs(
+                        labels = listOf("官方同步", "自备 WebDAV"),
                         selectedIndex = if (state.provider == WebDavProvider.OFFICIAL) 0 else 1,
+                        enabled = !state.testing,
                         onSelect = {
                             viewModel.setProvider(if (it == 0) WebDavProvider.OFFICIAL else WebDavProvider.CUSTOM)
                         },
@@ -540,8 +541,8 @@ private const val SYNC_TIME_TICK_MS = 60_000L
 @Composable
 private fun SyncFooter() {
     SettingFootnote(
-        "会同步：书架、阅读进度、阅读时长、来源、订阅源、净化规则，以及阅读与应用设置（含排版方案）。\n" +
-            "本地书原文件可通过「本地书籍备份」手动上传和恢复。导入的字体与已缓存章节仅保存在本机。\n" +
+        "会同步书架、阅读进度、阅读时长、来源、净化规则，以及阅读与应用设置（含排版方案）。\n" +
+            "本地书原文件可通过「本地书籍备份」手动上传和恢复。书签、导入的字体与已缓存章节仅保存在本机。\n" +
             "两边都改过时，以较新的为准。",
     )
 }

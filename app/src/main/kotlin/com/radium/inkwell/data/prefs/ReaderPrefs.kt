@@ -127,6 +127,7 @@ class ReaderPrefs internal constructor(
         val BATTERY_DISPLAY_STYLE = stringPreferencesKey("battery_display_style")
         val DIALOGUE_HIGHLIGHT = booleanPreferencesKey("dialogue_highlight")
         val DIALOGUE_HIGHLIGHT_STYLE = stringPreferencesKey("dialogue_highlight_style")
+        val DIALOGUE_HIGHLIGHT_COLOR = longPreferencesKey("dialogue_highlight_color")
         val SHOW_HEADER = booleanPreferencesKey("show_header")
         val SHOW_STATUS_BAR = booleanPreferencesKey("show_status_bar")
         val RAISE_HEADER = booleanPreferencesKey("raise_header")
@@ -221,6 +222,7 @@ class ReaderPrefs internal constructor(
             dialogueHighlight = p[Keys.DIALOGUE_HIGHLIGHT] ?: false,
             dialogueHighlightStyle = decodeDialogueHighlightStyle(p[Keys.DIALOGUE_HIGHLIGHT_STYLE])
                 ?: DialogueHighlightStyle.COLOR,
+            dialogueHighlightColor = p[Keys.DIALOGUE_HIGHLIGHT_COLOR]?.takeIf { it in OPAQUE_ARGB }?.toInt(),
             showHeader = p[Keys.SHOW_HEADER] ?: true,
             showStatusBar = p[Keys.SHOW_STATUS_BAR] ?: false,
             raiseHeader = p[Keys.RAISE_HEADER] ?: false,
@@ -251,6 +253,8 @@ class ReaderPrefs internal constructor(
             p[Keys.BATTERY_DISPLAY_STYLE] = settings.batteryDisplayStyle.name
             p[Keys.DIALOGUE_HIGHLIGHT] = settings.dialogueHighlight
             p[Keys.DIALOGUE_HIGHLIGHT_STYLE] = settings.dialogueHighlightStyle.name
+            settings.dialogueHighlightColor?.let { p[Keys.DIALOGUE_HIGHLIGHT_COLOR] = it.toUInt().toLong() }
+                ?: p.remove(Keys.DIALOGUE_HIGHLIGHT_COLOR)
             p[Keys.SHOW_HEADER] = settings.showHeader
             p[Keys.SHOW_STATUS_BAR] = settings.showStatusBar
             p[Keys.LIGHTWEIGHT_EFFECTS] = settings.lightweightEffects
@@ -443,6 +447,7 @@ class ReaderPrefs internal constructor(
                 Keys.BATTERY_DISPLAY_STYLE.name to s.batteryDisplayStyle.name,
                 Keys.DIALOGUE_HIGHLIGHT.name to s.dialogueHighlight.toString(),
                 Keys.DIALOGUE_HIGHLIGHT_STYLE.name to s.dialogueHighlightStyle.name,
+                Keys.DIALOGUE_HIGHLIGHT_COLOR.name to s.dialogueHighlightColor?.toUInt()?.toString().orEmpty(),
                 "show_header" to s.showHeader.toString(),
                 Keys.SHOW_STATUS_BAR.name to s.showStatusBar.toString(),
                 Keys.RAISE_HEADER.name to s.raiseHeader.toString(),
@@ -482,6 +487,14 @@ private fun decodeBatteryDisplayStyle(value: String?): BatteryDisplayStyle? =
 private fun decodeDialogueHighlightStyle(value: String?): DialogueHighlightStyle? =
     DialogueHighlightStyle.entries.firstOrNull { it.name == value }
 
+private val OPAQUE_ARGB = 0xFF000000L..0xFFFFFFFFL
+
+/** 纸色和对白色均按无符号 ARGB 备份。空串显式恢复默认，缺键或非法颜色保留本机选择。 */
+private fun restoreOpaqueColor(p: MutablePreferences, key: Preferences.Key<Long>, value: String?) {
+    if (value == "") p.remove(key)
+    else value?.toLongOrNull()?.takeIf { it in OPAQUE_ARGB }?.let { p[key] = it }
+}
+
 /** 旧版直接把头部留白用于布局，因此旧键始终保存非负值。 */
 private fun writeHeaderTopSpacing(p: MutablePreferences, spacing: Float?) {
     val keys = ReaderPrefs.Keys
@@ -516,9 +529,7 @@ internal object ReaderPaperPrefs {
 
     fun restorePresets(p: MutablePreferences, values: Map<String, String>) {
         for (key in presetColorKeys) {
-            val value = values[key.name]
-            if (value == "") p.remove(key)
-            else value?.toLongOrNull()?.takeIf { it in 0xFF000000L..0xFFFFFFFFL }?.let { p[key] = it }
+            restoreOpaqueColor(p, key, values[key.name])
         }
     }
 
@@ -609,6 +620,7 @@ internal object ReaderBackupImport {
         }
         decodeBatteryDisplayStyle(v[keys.BATTERY_DISPLAY_STYLE.name])?.let { p[keys.BATTERY_DISPLAY_STYLE] = it.name }
         decodeDialogueHighlightStyle(v[keys.DIALOGUE_HIGHLIGHT_STYLE.name])?.let { p[keys.DIALOGUE_HIGHLIGHT_STYLE] = it.name }
+        restoreOpaqueColor(p, keys.DIALOGUE_HIGHLIGHT_COLOR, v[keys.DIALOGUE_HIGHLIGHT_COLOR.name])
         v["font_id"]?.takeIf(fontAvailable)?.let { p[keys.FONT_ID] = it }
         v[keys.BODY_FONT_WEIGHT.name]?.toIntOrNull()?.takeIf { it in ReaderSettings.BODY_FONT_WEIGHTS }
             ?.let { p[keys.BODY_FONT_WEIGHT] = it }

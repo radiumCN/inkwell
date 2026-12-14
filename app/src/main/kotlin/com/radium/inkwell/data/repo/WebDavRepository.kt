@@ -6,8 +6,6 @@ import com.radium.inkwell.core.webdav.BackupSync
 import com.radium.inkwell.core.webdav.BackupMerger
 import com.radium.inkwell.core.webdav.BackupPayload
 import com.radium.inkwell.core.webdav.BackupReplaceRule
-import com.radium.inkwell.core.webdav.BackupRssSource
-import com.radium.inkwell.core.webdav.mergeBackupRssSource
 import com.radium.inkwell.core.webdav.BackupSource
 import com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX
 import com.radium.inkwell.core.webdav.WebDavClient
@@ -61,7 +59,6 @@ class WebDavRepository(
     private val bookDao: BookDao,
     private val chapterDao: ChapterDao,
     private val sourceDao: BookSourceDao,
-    private val rssDao: com.radium.inkwell.data.db.dao.RssSourceDao,
     private val cache: ChapterContentCache,
     private val prefs: WebDavPrefs,
     private val readerPrefs: ReaderPrefs,
@@ -425,7 +422,7 @@ class WebDavRepository(
     }
 
     /**
-     * 本地会进备份的东西最近一次改动的时间：书架（含进度）、书源、净化规则、订阅源、两份设置。
+     * 本地会进备份的东西最近一次改动的时间：书架（含进度）、书源、净化规则、两份设置、阅读时长。
      *
      * 当「版本」用，按相等比（见 [syncLocked]）：任何一笔新写入，时间戳只要比现有的都新，这个值就变。
      * 盲区只剩系统时间被往回调之后的写入（新时间戳比已有的旧）—— 那种情况等时间走过来，或下一次手动同步。
@@ -433,7 +430,7 @@ class WebDavRepository(
      */
     private suspend fun localChangeAt(): Long = maxOf(
         maxOf(bookDao.lastChangeAt(), sourceDao.lastChangeAt()),
-        maxOf(replaceRules.lastChangeAt(), rssDao.lastChangeAt()),
+        replaceRules.lastChangeAt(),
         maxOf(appPrefs.updatedAt(), readerPrefs.updatedAt()),
         readingStats.lastChangeAt(),
     )
@@ -518,7 +515,6 @@ class WebDavRepository(
                     simplifiedPattern = r.pattern.takeIf { r.matchSimplified },
                 )
             },
-            rssSources = rssDao.getAll().map { it.toBackupRssSource() },
             readerSettings = readerSettings.copy(bookLayouts = readerSettings.bookLayouts.filterKeys { it !in nativeBookIds }),
             appSettings = appPrefs.exportForBackup(),
             readingStats = readingStats.exportForBackup().filterNot { it.bookId in nativeBookIds },
@@ -551,12 +547,6 @@ class WebDavRepository(
                 // 快照后用户刚禁用、编辑或删除的规则不能被旧合并结果盖掉。
                 applySyncedRule(replaceRules.getById(r.id), r)?.let {
                     replaceRules.upsertAll(listOf(it))
-                    n++
-                }
-            }
-            merged.changedRssSources.forEach { r ->
-                applySyncedRss(rssDao.getById(r.id), r)?.let {
-                    rssDao.upsertAll(listOf(it))
                     n++
                 }
             }
@@ -773,24 +763,3 @@ internal fun applySyncedRule(existing: ReplaceRuleEntity?, r: BackupReplaceRule)
         matchSimplified = simplified != null,
     )
 }
-
-/** 旧备份未携带的附属字段保留本地，显式空值则按远端更新。 */
-internal fun applySyncedRss(
-    existing: com.radium.inkwell.data.db.entity.RssSourceEntity?, r: BackupRssSource,
-): com.radium.inkwell.data.db.entity.RssSourceEntity? {
-    if (existing != null && existing.updatedAt > r.updatedAt) return null
-    val incoming = if (existing == null) r else mergeBackupRssSource(existing.toBackupRssSource(), r)
-    val base = existing ?: com.radium.inkwell.data.db.entity.RssSourceEntity(id = r.id, name = r.name, json = r.json)
-    return base.copy(
-        name = incoming.name, enabled = incoming.enabled, json = incoming.json, sourceJson = incoming.sourceJson,
-        updatedAt = incoming.updatedAt, deleted = incoming.deleted,
-        groupName = incoming.groupName ?: base.groupName, sortOrder = incoming.sortOrder ?: base.sortOrder,
-        icon = incoming.icon ?: base.icon, converterVersion = incoming.converterVersion ?: base.converterVersion,
-    ).takeUnless { it == existing }
-}
-
-private fun com.radium.inkwell.data.db.entity.RssSourceEntity.toBackupRssSource() = BackupRssSource(
-    id = id, name = name, enabled = enabled, json = json, sourceJson = sourceJson,
-    updatedAt = updatedAt, deleted = deleted, groupName = groupName, sortOrder = sortOrder,
-    icon = icon, converterVersion = converterVersion,
-)

@@ -20,7 +20,7 @@ Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号�
 - 自绘排版引擎：Canvas + `TextMeasurer` 分页，测量产出的 `TextLayoutResult` 即渲染对象，机制上杜绝分页溢出。
 - 进度真身为 `(章节索引, 章内字符偏移)`，页码只是当前排版下的投影 —— 换字号 / 字体 / 屏幕都不丢位置。
 - 点阅读菜单右上角的书签图标可记下当前位置，也可长按选中文字后点「书签」保存摘录。在「目录 → 书签」里按章节名或摘录搜索，点一条即可回到原文。书签只保存在本机，暂不随 WebDAV 同步。
-- 在阅读设置「更多 → 文字」中开启「对白高亮」，可用变色、波浪线或两者叠加来突出同一段内成对引号中的文字。默认关闭。
+- 在阅读设置「更多 → 文字」中开启「对白高亮」，可用变色、波浪线或两者叠加来突出同一段内成对引号中的文字。点「对白颜色」可自动配色，也可用快捷色、调色盘或六位色号自定义。换纸时会按需调整明暗，保留所选色号。默认关闭。
 - 字体：四款系统预设（默认 / 衬线 / 无衬线 / 等宽），也可导入 TTF / OTF 字体（字体文件只存在本机，不上云）。
 - 排版：字号、行距、段距、字距、首行缩进、两端对齐、标题与边距均可调；常用组合可存成「排版方案」一键切换，随 WebDAV 同步。纸色按日 / 夜各记一套，不进方案。
 - 阅读记录：只算翻页之间的时间，统计今日 / 本周 / 今年 / 累计时长、连续天数、每日热力图与今年读得最多的书；多台设备的时长随 WebDAV 合在一起。
@@ -44,7 +44,6 @@ Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号�
 - 同一本书再次迁移会合并分组，保留已有阅读进度。仅试读过、已移出或已删除的网络书默认不勾选，勾选后会加入书架。
 - 长按书籍弹出操作面板（详情 / 分组 / 删除等）；面板内可进入多选，批量删除、分组或隐藏。
 - 私密书架：可选生物识别 / 密码保护的隐藏分区，入口本身不可见（长按书架标题进入）。
-- RSS 订阅：导入订阅源、浏览文章列表与正文。
 
 **同步与维护**
 - WebDAV 按字段合并书架和阅读进度（进度按 `readAt`、元数据按 `updatedAt`）。官方服务使用 `inkwell/backup.json.gz` 作为主备份，并在有简体匹配规则时单独保存 `inkwell/backup-simplified-rules-v1.json.gz`，供旧版回写后恢复匹配词。凭据经系统密钥库加密存放。
@@ -74,6 +73,8 @@ Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号�
 ```
 
 在 `local.properties` 配置 `sdk.dir=<Android SDK 路径>`。正式签名从环境变量注入（CI 用），本地未配置时自动回落 debug 签名。
+
+[Miuix 组件审计与瘦身方案](docs/performance/2026-12-miuix-size.md)记录了控件选型、旧版订阅数据兼容、APK 体积对照与复现命令。
 
 ## 🎨 核心设计
 
@@ -131,10 +132,9 @@ Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号�
 - JS 规则（`<js>` / `@js:` / 部分 `{{表达式}}`），由 Rhino 执行；引擎带沙箱与超时，禁止访问本地私网等危险能力。列表规则可以写成「脚本 + 尾规则」（`<js>…</js>` 换行接 CSS / XPath / JSONPath），尾规则在脚本的产物上取节点
 - 脚本里常用的加解密与签名：`java.createSymmetricCrypto`（AES / DES / DESede）、`aes*` / `des*`、`HMacHex` / `HMacBase64`；直接调 JDK 的写法（`JavaImporter` / `Packages`）只给 Base64（含 `android.util.Base64`）、Cipher 与密钥规格这几样替身，不开放其他 Java 类
 - 脚本里直接用 Jsoup（`org.jsoup.Jsoup.parse` / `parseBodyFragment` / `connect`、`Parser.xmlParser()`、`new TextNode(…)`）：同样是替身，方法照 Jsoup 的 Element / Elements；一组元素能当数组用（下标、`length`、`toArray().map`、`forEach`）；`Jsoup.connect` 经来源脚本的网络出口发出
-- 脚本里的网络与内容：`java.ajax` / `connect` / `ajaxAll`（一组并发抓取）；`java.get` / `post` / `head` 同阅读不跟随重定向，响应可读 `header` / `cookies` / `raw().request().url()`；`java.setContent` 换一份内容再 `getString`；订阅源的规则脚本同样能发请求
+- 脚本里的网络与内容：`java.ajax` / `connect` / `ajaxAll`（一组并发抓取）；`java.get` / `post` / `head` 同阅读不跟随重定向，响应可读 `header` / `cookies` / `raw().request().url()`；`java.setContent` 换一份内容再 `getString`
 - 其他常用接口：`java.toNumChapter`、`java.t2s` / `s2t`（繁简转换用系统 ICU）、`source` 的登录信息（`getLoginInfoMap` 等；不做登录界面，没登录过为空，脚本 `putLoginHeader` 存下的请求头只在进程内、之后这个来源的请求都带上）
-- 源级 `header` 的 JSON 写法与脚本写法（`@js:` / `<js>`，每次请求现跑），订阅源同样；阅读自用的 `proxy` 头不发给站点
-- 订阅源地址的 `webView` 选项：交给内置 WebView 渲染，渲染不出来退回直接抓取
+- 源级 `header` 的 JSON 写法与脚本写法（`@js:` / `<js>`，每次请求现跑）；阅读自用的 `proxy` 头不发给站点
 - POST 搜索（`searchUrl` 的 method/body/charset 选项，含字符集编码选项）
 - `exploreUrl` 发现页（`名称::url` 格式）、`concurrentRate` 限速、倒序目录（`-` 前缀）
 - 规则集读得宽：`ruleSearch` 等写成 JSON 字符串的解开再读，写成 `[]` 之类的当没写，不连累整个来源导入失败

@@ -2,6 +2,7 @@ package com.radium.inkwell.ui.reader
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.ui.theme.AppThemes
 import kotlin.test.Test
@@ -27,13 +28,43 @@ class ReaderAccentTest {
         val custom = listOf(ReaderTheme.custom(0xFF777777, 0xFF000000), ReaderTheme.custom(0xFF7B6281, 0xFFFFFFFF))
         for (paper in ReaderTheme.ALL + custom) {
             val bg = Color(paper.background)
+            val ink = dialogueInk(paper, null)
+            val minRatio = if (paper in custom) 4.5f else 7f
+            assertTrue(contrast(ink, bg) >= minRatio, "${paper.label} 对白")
+            if (paper !in custom) {
+                assertTrue(!similarDialogueInk(ink, paper), "${paper.label} 对白与旁白接近 $ink")
+            }
             for (preset in AppThemes.lightPresets + AppThemes.darkPresets) {
-                val ink = dialogueInk(bg, preset.scheme.primary)
-                val minRatio = if (paper in custom) 4.5f else 7f
-                assertTrue(contrast(ink, bg) >= minRatio, "${paper.label} × ${preset.label} 对白")
                 val accent = readerColorScheme(paper, preset.scheme).primary
                 val ratio = contrast(accent, bg)
                 assertTrue(ratio >= 4.5f, "${paper.label} × ${preset.label}：%.2f:1".format(ratio))
+            }
+        }
+    }
+
+    @Test
+    fun `自动配色避开正文蓝色且不影响纸张控件强调色`() {
+        for (theme in listOf(ReaderTheme.WHITE, ReaderTheme.NIGHT)) {
+            val blue = dialogueInk(theme, null)
+            assertTrue(blue.blue > blue.red)
+            val paper = theme.copy(textColor = blue.toArgb().toLong() and 0xFFFFFFFFL)
+            val other = dialogueInk(paper, null)
+            assertTrue(!similarDialogueInk(other, paper))
+            assertTrue(contrast(other, Color(paper.background)) >= 7f)
+            val base = AppThemes.lightPresets.first().scheme
+            assertEquals(readerColorScheme(theme, base).primary, readerColorScheme(paper, base).primary)
+        }
+    }
+
+    @Test
+    fun `自定义色够清晰时原样保留换纸时只校正显示`() {
+        val colors = listOf(0xFF0055EF, 0xFF9141AB, 0xFF1D6A32, 0xFFFFC04A, 0xFF000000, 0xFFFFFFFF)
+        for (theme in ReaderTheme.ALL + ReaderTheme.custom(0xFF777777, 0xFF000000)) {
+            val paper = Color(theme.background)
+            for (color in colors) {
+                val ink = dialogueInk(theme, color.toInt())
+                assertTrue(contrast(ink, paper) >= 4.5f, "${theme.label} $color")
+                if (contrast(Color(color), paper) >= 4.5f) assertEquals(Color(color), ink)
             }
         }
     }

@@ -59,7 +59,7 @@ class ExternalLinkOpener internal constructor(private val request: (String) -> U
  * 点链接跳出 App 前先问一句：「打开外部链接」，正文把**完整的链接**亮出来，确认了才交给浏览器。
  *
  * 为什么要问：点一行「官网」「开源地址」就直接被甩进浏览器，人还没看清要去哪儿就离开了 App；
- * 订阅文章、反馈进展这类链接的地址来自外面（订阅源、服务端），先让人看一眼域名，也免得被带去一个不认识的站点。
+ * 反馈进展等链接的地址来自服务端，先让人看一眼域名，也免得被带去一个不认识的站点。
  *
  * 弹窗由这里自己挂（调用方不用管显示状态），转屏后还在。拉不起浏览器时回调 [onNoBrowser]，
  * 调用方照旧发 [NO_BROWSER_MESSAGE]。
@@ -80,7 +80,7 @@ fun rememberExternalLinkOpener(onNoBrowser: () -> Unit): ExternalLinkOpener {
                 if (!context.openExternalLink(url)) latestOnNoBrowser()
             },
         ) {
-            // 链接原样亮出来、居中：人要核对的是域名。太长的（订阅文章带一串参数）截在三行，域名总在最前面
+            // 链接原样亮出来、居中：人要核对的是域名。太长的截在三行，域名总在最前面
             Text(
                 url,
                 modifier = Modifier.fillMaxWidth(),

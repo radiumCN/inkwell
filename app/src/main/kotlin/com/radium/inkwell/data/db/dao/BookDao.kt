@@ -10,8 +10,13 @@ import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.db.entity.StatsBook
 import kotlinx.coroutines.flow.Flow
 
+data class CacheBook(val id: String, val readChapterIndex: Int)
+
 @Dao
 interface BookDao {
+    @Query("SELECT id, readChapterIndex FROM book WHERE deleted = 0 AND type = :type")
+    suspend fun cacheBooks(type: Int): List<CacheBook>
+
     /** 「最近阅读」= 进度挪动过或打开过，取较晚者（见 [BookEntity.openedAt]） */
     @Query("SELECT * FROM book WHERE deleted = 0 AND inShelf = 1 ORDER BY MAX(readAt, openedAt) DESC, addedAt DESC")
     fun observeAll(): Flow<List<BookEntity>>

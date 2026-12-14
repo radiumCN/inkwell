@@ -1,6 +1,7 @@
 package com.radium.inkwell.data.repo
 
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import com.radium.inkwell.core.source.BookSourceEngine
 import com.radium.inkwell.core.source.BookSourceRule
@@ -138,11 +139,10 @@ class NetBookRepository(
         check(toc.isNotEmpty()) { "目录解析为空" }
         val bookId = netBookId(sourceId, bookUrl)
         val now = System.currentTimeMillis()
-        val entities = buildToc(bookId, toc)
         // 书名作者以列表上的为准，详情页只补空缺：搜索 / 发现页认「已加入」按的是列表上那一对，见 bookNameAndAuthor
         val (title, author) = bookNameAndAuthor(detail, fallback)
         // 书行与目录一起落库：中途被杀不会留下「有书行没目录」的半成品
-        db.withWriteTransaction {
+        withTocTransaction(bookId, toc) { entities ->
             val existing = bookDao.getById(bookId)
             val flags = resolveShelfFlags(
                 existingInShelf = existing?.inShelf,
@@ -246,10 +246,8 @@ class NetBookRepository(
             else -> null
         }
         // 逐章查缓存是文件 IO，算好了再进事务
-        val entities = buildToc(book.id, toc, keepCache = repair == null)
-
         var added = 0
-        db.withWriteTransaction {
+        withTocTransaction(book.id, toc, keepCache = repair == null) { entities ->
             // 网络往返可能长达数分钟，其间用户可能已经进书读了几页、删了书、改了分组。
             // 用传入的旧快照整行 copy 会把这些变化抹掉 —— 所有网络都走完之后、在写事务里重读一次为准。
             val fresh = bookDao.getById(book.id)
@@ -261,7 +259,7 @@ class NetBookRepository(
             if (fresh == null || fresh.deleted || fresh.removedFromShelf ||
                 fresh.sourceId != book.sourceId || fresh.bookUrl != book.bookUrl || fresh.tocUrl != book.tocUrl
             ) {
-                return@withWriteTransaction
+                return@withTocTransaction
             }
             if (rule.nativeRevision != null) {
                 val latest = db.bookSourceDao().getById(rule.id)
@@ -334,11 +332,17 @@ class NetBookRepository(
         null
     }
 
-    /**
-     * 目录条目（含 isCached 判定）。isCached 按章节 URL 而非序号：目录变动后序号会错位，缓存得跟着章节走。
-     * cache.has 会做文件 stat，**在事务外**先算好，别把一堆磁盘 IO 圈进 DB 事务里拉长锁。
-     */
-    /** 逐章 stat 缓存文件、外加一次目录清理：几千章就是几千次文件 IO，书架/阅读页/预览都在主线程上调 */
+    /** 先按 URL 读取缓存快照，再进 Room 事务。与清理互斥，避免追更写回过期的 isCached。 */
+    private suspend fun withTocTransaction(
+        bookId: String,
+        toc: List<RemoteChapter>,
+        keepCache: Boolean = true,
+        write: suspend (List<ChapterEntity>) -> Unit,
+    ) = cache.maintenance.withLock {
+        val entities = buildToc(bookId, toc, keepCache)
+        db.withWriteTransaction { write(entities) }
+    }
+
     private suspend fun buildToc(
         bookId: String,
         toc: List<RemoteChapter>,
@@ -434,8 +438,7 @@ class NetBookRepository(
         check(toc.isNotEmpty()) { "新来源目录为空" }
 
         withContext(Dispatchers.IO) { cache.clear(book.id) } // 旧源的正文缓存整本作废（成千个文件）
-        val entities = buildToc(book.id, toc)
-        db.withWriteTransaction {
+        withTocTransaction(book.id, toc) { entities ->
             // 网络往返期间用户可能已翻了很多页，进度早不是传入快照那一刻的了。在写事务里重读最新行，
             // 既让 alignProgress 按**当前**章节标题对齐（否则换源后跳回进书时的章节），
             // 也避免整行 copy 把 readAt/红点/分组等抹回旧值。从前是在清缓存、算目录**之前**读的 ——

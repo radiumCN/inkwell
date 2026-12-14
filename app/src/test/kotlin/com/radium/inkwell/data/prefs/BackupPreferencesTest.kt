@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class BackupPreferencesTest {
@@ -220,15 +221,58 @@ class BackupPreferencesTest {
         assertEquals("BOTH", restored[ReaderPrefs.Keys.DIALOGUE_HIGHLIGHT_STYLE])
     }
 
+    @Test fun `dialogue color is global and resetting it syncs even while highlighting is off`() = runTest {
+        val prefs = readerPrefs()
+        prefs.setBookLayoutEnabled("book", true)
+        val enabled = ReaderSettings(dialogueHighlight = true)
+        prefs.update(enabled, bookId = "book")
+        val initial = prefs.backupSnapshot()
+        assertEquals("", initial.values["dialogue_highlight_color"])
+
+        val color = 0xFF952747L
+        val custom = enabled.copy(dialogueHighlightColor = color.toInt())
+        prefs.update(custom, bookId = "book")
+        val edited = prefs.backupSnapshot()
+        assertTrue(edited.updatedAt > initial.updatedAt)
+        assertEquals(color.toString(), edited.values["dialogue_highlight_color"])
+        assertEquals(initial.bookLayouts, edited.bookLayouts)
+
+        val disabled = custom.copy(dialogueHighlight = false)
+        prefs.update(disabled, bookId = "book")
+        val restored = readerPrefs()
+        assertTrue(restored.restoreBackup(prefs.backupSnapshot()))
+        restored.setDarkActive(true)
+        testScheduler.runCurrent()
+        assertEquals(ReaderTheme.NIGHT, restored.settings.value.theme)
+        assertFalse(restored.settings.value.dialogueHighlight)
+        assertEquals(color.toInt(), restored.settings.value.dialogueHighlightColor)
+
+        prefs.update(disabled.copy(dialogueHighlightColor = null), bookId = "book")
+        val reset = prefs.backupSnapshot()
+        assertEquals("", reset.values["dialogue_highlight_color"])
+        assertTrue(restored.restoreBackup(reset))
+        testScheduler.runCurrent()
+        assertNull(restored.settings.value.dialogueHighlightColor)
+    }
+
     @Test fun `older and malformed backups preserve valid dialogue preferences`() {
         val keys = ReaderPrefs.Keys
-        val p = mutablePreferencesOf(keys.DIALOGUE_HIGHLIGHT to true, keys.DIALOGUE_HIGHLIGHT_STYLE to "WAVE")
+        val p = mutablePreferencesOf(
+            keys.DIALOGUE_HIGHLIGHT to true, keys.DIALOGUE_HIGHLIGHT_STYLE to "WAVE",
+            keys.DIALOGUE_HIGHLIGHT_COLOR to 0xFF1958A4L,
+        )
         assertTrue(ReaderBackupImport.apply(p, BackupSettings(100, emptyMap())) { true })
         assertTrue(ReaderBackupImport.apply(p, BackupSettings(200, mapOf(
             "dialogue_highlight" to "invalid", "dialogue_highlight_style" to "UNKNOWN",
+            "dialogue_highlight_color" to "invalid",
         ))) { true })
+        for ((i, color) in listOf(0L, 0x80FFFFFFL, 0x1FF000000L).withIndex()) {
+            val invalid = BackupSettings(300L + i, mapOf("dialogue_highlight_color" to color.toString()))
+            assertTrue(ReaderBackupImport.apply(p, invalid) { true })
+        }
         assertEquals(true, p[keys.DIALOGUE_HIGHLIGHT])
         assertEquals("WAVE", p[keys.DIALOGUE_HIGHLIGHT_STYLE])
+        assertEquals(0xFF1958A4L, p[keys.DIALOGUE_HIGHLIGHT_COLOR])
     }
 
     @Test fun `reader status bar imports both values and keeps the local setting for older backups`() {

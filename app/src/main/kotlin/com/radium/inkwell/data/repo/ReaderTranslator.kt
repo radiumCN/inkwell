@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.RemoteException
 import android.util.AtomicFile
 import androidx.activity.ComponentActivity
+import com.radium.inkwell.core.cache.ReaderFileCaches
 import com.radium.inkwell.translation.TranslationEngineContract as Engine
 import java.io.File
 import java.security.MessageDigest
@@ -98,7 +99,7 @@ internal class ReaderTranslator(context: Context, activity: ComponentActivity? =
             }
             val result = translated.joinToString("\n\n")
             coroutineContext.ensureActive()
-            writeCache(AtomicFile(cached), result)
+            writeCache(cached, result)
             result
         }
     }
@@ -117,18 +118,21 @@ internal class ReaderTranslator(context: Context, activity: ComponentActivity? =
     private fun cacheFile(request: TranslationRequest) = File(cacheDir, cacheKey(request))
 
     private fun readCache(file: File): String? =
-        runCatching { file.readText() }.getOrNull()?.takeIf { it.isNotBlank() }
+        runCatching { ReaderFileCaches.readTranslation(file) }.getOrNull()
 
-    private fun writeCache(file: AtomicFile, text: String) {
+    private fun writeCache(cached: File, text: String) {
         runCatching {
-            cacheDir.mkdirs()
-            val stream = file.startWrite()
-            try {
-                stream.write(text.encodeToByteArray())
-                file.finishWrite(stream)
-            } catch (error: Exception) {
-                file.failWrite(stream)
-                throw error
+            ReaderFileCaches.writeTranslation(cached) {
+                cacheDir.mkdirs()
+                val file = AtomicFile(cached)
+                val stream = file.startWrite()
+                try {
+                    stream.write(text.encodeToByteArray())
+                    file.finishWrite(stream)
+                } catch (error: Exception) {
+                    file.failWrite(stream)
+                    throw error
+                }
             }
         }
     }

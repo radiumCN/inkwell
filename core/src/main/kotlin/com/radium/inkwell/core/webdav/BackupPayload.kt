@@ -21,6 +21,7 @@ data class BackupPayload(
     val books: List<BackupBook> = emptyList(),
     val sources: List<BackupSource> = emptyList(),
     val replaceRules: List<BackupReplaceRule> = emptyList(),
+    /** 仅透传旧版的远端订阅。改写共享文件或合并多台旧设备的快照时，保留它们的规则和删除记录。 */
     val rssSources: List<BackupRssSource> = emptyList(),
     /** 阅读排版设置；整块 LWW */
     val readerSettings: BackupSettings? = null,
@@ -88,7 +89,7 @@ data class BackupRssSource(
 )
 
 /** 同一修订的默认值可能由旧客户端导入时补上，优先保留另一端已有的元数据。 */
-fun mergeBackupRssSource(local: BackupRssSource, remote: BackupRssSource): BackupRssSource {
+private fun mergeBackupRssSource(local: BackupRssSource, remote: BackupRssSource): BackupRssSource {
     val (newer, older) = if (remote.updatedAt > local.updatedAt) remote to local else local to remote
     val sameRevision = newer.updatedAt == older.updatedAt &&
         newer.name == older.name && newer.enabled == older.enabled &&
@@ -235,7 +236,6 @@ object BackupMerger {
         val changedBooks: List<BackupBook>,
         val changedSources: List<BackupSource>,
         val changedReplaceRules: List<BackupReplaceRule>,
-        val changedRssSources: List<BackupRssSource>,
         /** 远端更新（需要写回本地）；null = 本地的更新或一样新 */
         val readerSettings: BackupSettings?,
         val appSettings: BackupSettings?,
@@ -298,7 +298,6 @@ object BackupMerger {
                 else -> mergeBackupRssSource(l, r)
             }
         }
-        val changedRss = mergedRss.filter { it != localRss[it.id] }
 
         val localStats = local.readingStats.associateBy { it.key }
         val mergedStats = mergeReadingStats(local.readingStats, remote.readingStats)
@@ -315,7 +314,6 @@ object BackupMerger {
             changedBooks = changedBooks,
             changedSources = changedSources,
             changedReplaceRules = changedRules,
-            changedRssSources = changedRss,
             // 只有远端确实更新时才回写本地；否则别拿一份等价的设置去覆盖用户当前的
             readerSettings = readerWinner?.takeIf { it != local.readerSettings },
             appSettings = remote.appSettings

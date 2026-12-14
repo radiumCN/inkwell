@@ -8,6 +8,7 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import com.radium.inkwell.core.util.toHex
+import com.radium.inkwell.data.repo.sha256
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -30,6 +31,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
@@ -50,6 +52,72 @@ class UpdateInstaller(
 ) {
     private val downloadLock = Mutex()
 
+    /** 只清理当前安装包的副本。主应用和独立引擎分别使用自己的安装身份、缓存根与下载锁。 */
+    @Suppress("DEPRECATION")
+    internal suspend fun pruneInstalledDownloads(
+        context: Context,
+        cacheDir: File = context.cacheDir,
+        packageName: String = context.packageName,
+    ) = pruneDownloads(cacheDir) {
+        val info = try {
+            context.packageManager.getPackageInfo(packageName, 0)
+        } catch (_: PackageManager.NameNotFoundException) {
+            return@pruneDownloads null
+        }
+        info.applicationInfo?.sourceDir?.let { InstalledApk(File(it), info.lastUpdateTime) }
+    }
+
+    internal class InstalledApk(val file: File, val installedAt: Long)
+
+    internal suspend fun pruneDownloads(
+        cacheDir: File,
+        now: Long = System.currentTimeMillis(),
+        installed: () -> InstalledApk?,
+    ) = withContext(Dispatchers.IO) {
+        if (!downloadLock.tryLock()) return@withContext
+        try {
+            if (Files.isSymbolicLink(cacheDir.toPath())) return@withContext
+            // 临时目录不在 FileProvider 暴露范围内。旧版的临时包与成品混放，不能仅凭文件名删。
+            val staging = File(cacheDir, STAGING)
+            if (Files.isDirectory(staging.toPath(), NOFOLLOW_LINKS)) {
+                staging.listFiles()?.forEach { file ->
+                    if (PARTIAL_NAME.matches(file.name) &&
+                        Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) &&
+                        file.lastModified() in 1..(now - STALE_PARTIAL_MS)
+                    ) file.delete()
+                }
+            }
+            val dir = File(cacheDir, "updates")
+            if (!Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS)) return@withContext
+            val files = dir.listFiles()?.filter {
+                it.extension.equals("apk", ignoreCase = true) && Files.isRegularFile(it.toPath(), NOFOLLOW_LINKS)
+            }.orEmpty()
+            if (files.isEmpty()) return@withContext
+            val current = installed() ?: return@withContext
+            val size = current.file.length()
+            if (size == 0L) return@withContext
+            var installedHash: String? = null
+            for (file in files) {
+                // 安装后下载的可能还在等待授权、安装或重试。不同构建即使包名和版本相同也保留。
+                if (file.length() != size || file.lastModified() !in 1..current.installedAt) continue
+                try {
+                    authenticity.verify(file)
+                    if (installedHash == null) installedHash = current.file.sha256()
+                    if (file.sha256() == installedHash) {
+                        ensureActive()
+                        file.delete()
+                    }
+                } catch (_: IOException) {
+                    // 系统可能已回收缓存，或安装位置暂时无法读取。
+                } catch (_: SecurityException) {
+                    // 身份不明，保留文件。
+                }
+            }
+        } finally {
+            downloadLock.unlock()
+        }
+    }
+
     /**
      * 下载并校验 sha256、包名与签名，返回落地的 APK 文件。失败或取消时清理本次的临时文件。
      * [onProgress] 回调 0f..1f（Compose State 可跨线程写，这里在 IO 线程回调）。
@@ -63,10 +131,10 @@ class UpdateInstaller(
     ): File = withContext(Dispatchers.IO) {
         downloadLock.withLock {
             val dir = File(cacheDir, "updates").apply { mkdirs() }
-            // 服务端文件名只取最后一段，下载和校验使用同目录下的临时 APK。
+            // 服务端文件名只取最后一段。临时 APK 在同一缓存分区，验证后原子移入可安装目录。
             val name = File(install.filename).name.takeIf { it.isNotBlank() && it != "." && it != ".." }
             val out = File(dir, name ?: "inkwell-update.apk")
-            val partial = File.createTempFile("update-", ".apk", dir)
+            val partial = File.createTempFile("update-", ".apk", File(cacheDir, STAGING).apply { mkdirs() })
             try {
                 val request = Request.Builder().url(install.url).build()
                 val actual = if (parallel && install.size in MIN_PARALLEL_SIZE..maxBytes && SHA256.matches(install.sha256)) {
@@ -80,7 +148,6 @@ class UpdateInstaller(
                 authenticity.verify(partial)
                 ensureActive()
                 Files.move(partial.toPath(), out.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
-                dir.listFiles()?.filterNot { it == out }?.forEach { it.delete() }
                 out
             } finally {
                 partial.delete()
@@ -260,6 +327,9 @@ class UpdateInstaller(
     }
 
     private companion object {
+        const val STAGING = "update-staging"
+        val PARTIAL_NAME = Regex("update-[0-9]{1,20}[.]apk")
+        const val STALE_PARTIAL_MS = 24L * 60 * 60 * 1_000
         const val MIN_PARALLEL_SIZE = 8L * 1024 * 1024
         const val SAMPLE_BYTES = 512L * 1024
         const val SLOW_SAMPLE_MS = 600
@@ -305,7 +375,7 @@ fun interface ApkAuthenticity {
  * 换个包名的包却会被当成一个**全新的应用**装上 —— 用户以为在升级，实际装了别人的东西。
  * 签名在这里再核一遍，是为了在拉起安装器之前就给一句看得懂的话，而不是让用户在系统界面上撞墙。
  *
- * 解析签名块要把整个 APK 读一遍，只在 [UpdateInstaller.downloadAndVerify] 的 IO 线程里调，别放主线程。
+ * 解析签名块需要读整个 APK，下载与清理都在 IO 线程里调。
  */
 class InstalledAppAuthenticity(private val context: Context) : ApkAuthenticity {
     @Suppress("DEPRECATION") // Int flags 保持 Android 12 上读取同一份签名与轮换历史。

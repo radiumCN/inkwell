@@ -18,7 +18,8 @@ tasks.test {
     inputs.files(
         rootProject.fileTree(rootDir) {
             include("**/src/**/*.kt")
-            exclude("**/build/**")
+            // 与 IcuRegexCompatTest 一致，避免将本地对照构建、模拟器和缓存当成源码输入。
+            exclude("**/build/**", "tmp/**", ".git/**", ".gradle/**", ".kotlin/**")
         },
     ).withPropertyName("repoKotlinSources").withPathSensitivity(PathSensitivity.RELATIVE)
 }

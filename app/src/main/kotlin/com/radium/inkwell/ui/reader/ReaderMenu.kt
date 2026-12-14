@@ -12,9 +12,6 @@ import com.radium.inkwell.util.UsageLog
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.BrightnessHigh
-import androidx.compose.material.icons.outlined.BrightnessLow
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.draw.alpha
@@ -1228,8 +1225,8 @@ private fun BrightnessRow(
     var manual by remember { mutableFloatStateOf(settings.brightnessOverride ?: systemLevel) }
     val scheme = MiuixTheme.colorScheme
     SettingsSliderRow(
-        leading = { Icon(Icons.Outlined.BrightnessLow, contentDescription = null, modifier = Modifier.size(Dimens.iconMd)) },
-        trailing = { Icon(Icons.Outlined.BrightnessHigh, contentDescription = null, modifier = Modifier.size(Dimens.iconMd)) },
+        leading = { Icon(AppIcons.Brightness, contentDescription = null, modifier = Modifier.size(Dimens.iconSm)) },
+        trailing = { Icon(AppIcons.Brightness, contentDescription = null, modifier = Modifier.size(Dimens.iconMd)) },
         readout = {
             AppFilterChip(
                 selected = following,
@@ -1802,6 +1799,41 @@ private val TAP_ZONE_POSITIONS = listOf(
 )
 
 @Composable
+private fun DialogueStyleRow(
+    selected: DialogueHighlightStyle,
+    enabled: Boolean,
+    onStyle: (DialogueHighlightStyle) -> Unit,
+) {
+    val styles = DialogueHighlightStyle.entries
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // 标签移到上方仍放不下三个等宽选项时，避免把「波浪线」拆成两行。
+        val labelSize = MiuixTheme.textStyles.body2.fontSize
+        val optionWidth = with(LocalDensity.current) { labelSize.toDp() * 3 } + Dimens.gapS * 2
+        if (maxWidth - Dimens.listHorizontal * 2 < maxOf(optionWidth, Dimens.touchTarget) * styles.size) {
+            SpinnerSettingRow(
+                title = "样式",
+                options = styles.map { PickerOption(it.name, it.label) },
+                selectedId = selected.name,
+                onSelect = { onStyle(DialogueHighlightStyle.valueOf(it.id)) },
+                position = SettingGroupPosition.Middle,
+                enabled = enabled,
+                enablePopupBackdrop = false,
+            )
+        } else {
+            ReaderRow("样式", slots = 4, verticalPadding = Dimens.gapXS) {
+                SegmentedChoice(
+                    compact = true,
+                    options = styles.map { it.label },
+                    selectedIndex = styles.indexOf(selected),
+                    onSelect = { onStyle(styles[it]) },
+                    enabled = enabled,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun MoreTab(
     settings: ReaderSettings,
     isNetBook: Boolean,
@@ -1830,34 +1862,11 @@ private fun MoreTab(
             position = if (settings.dialogueHighlight) SettingGroupPosition.Middle else SettingGroupPosition.Last,
         )
         AnimatedVisibility(visible = settings.dialogueHighlight, enter = expandEnter(), exit = expandExit()) {
-            val styles = DialogueHighlightStyle.entries
             val selected = settings.dialogueHighlightStyle
             val onStyle = { style: DialogueHighlightStyle -> onUpdate(settings.copy(dialogueHighlightStyle = style)) }
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                // 标签移到上方仍放不下三个等宽选项时，避免把「波浪线」拆成两行。
-                val labelSize = MiuixTheme.textStyles.body2.fontSize
-                val optionWidth = with(LocalDensity.current) { labelSize.toDp() * 3 } + Dimens.gapS * 2
-                if (maxWidth - Dimens.listHorizontal * 2 < maxOf(optionWidth, Dimens.touchTarget) * styles.size) {
-                    SpinnerSettingRow(
-                        title = "样式",
-                        options = styles.map { PickerOption(it.name, it.label) },
-                        selectedId = selected.name,
-                        onSelect = { onStyle(DialogueHighlightStyle.valueOf(it.id)) },
-                        position = SettingGroupPosition.Last,
-                        enabled = settings.dialogueHighlight,
-                        enablePopupBackdrop = false,
-                    )
-                } else {
-                    ReaderRow("样式", slots = 4, verticalPadding = Dimens.gapXS) {
-                        SegmentedChoice(
-                            compact = true,
-                            options = styles.map { it.label },
-                            selectedIndex = styles.indexOf(selected),
-                            onSelect = { onStyle(styles[it]) },
-                            enabled = settings.dialogueHighlight,
-                        )
-                    }
-                }
+            Column(Modifier.fillMaxWidth()) {
+                DialogueStyleRow(selected, settings.dialogueHighlight, onStyle)
+                DialogueColorSetting(settings) { onUpdate(settings.copy(dialogueHighlightColor = it)) }
             }
         }
     }

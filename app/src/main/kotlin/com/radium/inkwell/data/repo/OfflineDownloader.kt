@@ -217,6 +217,10 @@ class OfflineDownloader(
                         val fetched = ChapterContent(remote.elements)
                         if (!cache.writeIfEpoch(bookId, url, fetched, epoch)) break
                         chapterDao.markCachedByUrl(bookId, url, true)
+                        if (cache.epoch(bookId) != epoch) {
+                            chapterDao.markCachedByUrl(bookId, url, cache.hasCurrent(bookId, url))
+                            break
+                        }
                         fetched
                     }
                     bodyReady = true

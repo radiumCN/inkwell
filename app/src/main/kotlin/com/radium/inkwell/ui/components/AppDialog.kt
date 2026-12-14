@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import com.radium.inkwell.ui.theme.AppShapes
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -78,6 +79,7 @@ fun AppAlertDialog(
     text: String? = null,
     scrollable: Boolean = true,
     closeOnConfirm: Boolean = false,
+    bodyMaxHeight: Dp = Dimens.dialogBodyMaxHeight,
     content: @Composable (ColumnScope.() -> Unit)? = null,
 ) {
     var show by remember { mutableStateOf(true) }
@@ -141,7 +143,7 @@ fun AppAlertDialog(
                                 if (scrollable) {
                                     // 键盘展开或字号较大时，先给页脚留足高度，余下的正文在弹窗内滚动。
                                     Modifier.weight(1f, fill = false)
-                                        .heightIn(max = Dimens.dialogBodyMaxHeight)
+                                        .heightIn(max = bodyMaxHeight)
                                         .verticalScroll(bodyScroll)
                                 } else {
                                     Modifier

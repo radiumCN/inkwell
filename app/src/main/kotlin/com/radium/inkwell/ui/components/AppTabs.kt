@@ -26,14 +26,70 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
+import top.yukonga.miuix.kmp.basic.TabRowDefaults
+import top.yukonga.miuix.kmp.basic.TabRowWithContour
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+/** 卡片里的整行页签。选中项由页面控制，切换需确认时等确认后再移动选中块。 */
+@Composable
+internal fun AppPageTabs(
+    labels: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val scheme = MiuixTheme.colorScheme
+    // Miuix 页签只显示一行。按选中时的粗体给出最小宽度，窄屏或大字号时由原生页签横滚。
+    val measurer = rememberTextMeasurer()
+    val style = MiuixTheme.textStyles.body2.copy(fontWeight = FontWeight.Bold)
+    val sizes = remember(measurer, labels, style) { labels.map { measurer.measure(it, style).size } }
+    val density = LocalDensity.current
+    val minWidth = with(density) {
+        maxOf(Dimens.touchTarget, sizes.maxOf { it.width }.toDp() + Dimens.gapS * 2)
+    }
+    val height = with(density) {
+        // 轮廓内部上下各占 5dp，按 4dp 栅格预留，保证每个可选项本身至少高 48dp。
+        maxOf(Dimens.touchTarget, sizes.maxOf { it.height }.toDp() + Dimens.gapXS * 2) + Dimens.gapM
+    }
+    TabRowWithContour(
+        tabs = labels,
+        selectedTabIndex = selectedIndex,
+        onTabSelected = { if (enabled && it != selectedIndex) onSelect(it) },
+        // 组件没有 enabled 参数，传输中向读屏公布当前页，隐藏不可执行的切换动作。
+        modifier = if (enabled) modifier else modifier.clearAndSetSemantics {
+            role = Role.Tab
+            contentDescription = labels[selectedIndex]
+            selected = true
+            disabled()
+        },
+        minWidth = minWidth,
+        maxWidth = maxOf(minWidth, TabRowDefaults.TabRowWithContourMaxWidth),
+        height = height,
+        cornerRadius = AppShapes.radiusSmall,
+        itemSpacing = Dimens.gapXS,
+        colors = TabRowDefaults.tabRowColors(
+            backgroundColor = scheme.surfaceContainerHighest,
+            contentColor = scheme.onSurfaceContainerHighest,
+            selectedBackgroundColor = scheme.primary,
+            selectedContentColor = scheme.onPrimary,
+        ),
+    )
+}
 
 /** 短下划线标记当前页，整格至少保留 48dp 的触控区。 */
 @Composable

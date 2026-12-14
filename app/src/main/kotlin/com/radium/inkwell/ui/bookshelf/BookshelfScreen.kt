@@ -26,8 +26,6 @@ import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
@@ -171,8 +169,6 @@ fun BookshelfScreen(
     onOpenBook: (String, TransformOrigin) -> Unit,
     onOpenDetail: (String) -> Unit,
     onOpenSearch: () -> Unit,
-    /** 顶栏的「订阅」：进订阅源列表（同「设置 → 订阅源」） */
-    onOpenRss: () -> Unit,
     onOpenSettings: () -> Unit,
     /** 欢迎页的「从 WebDAV 恢复」与「用户协议」 */
     onOpenWebDav: () -> Unit,
@@ -265,7 +261,6 @@ fun BookshelfScreen(
     var showWatchedFolders by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     CollectMessages(viewModel.messages, snackbar)
-    val rssEntryVisible by viewModel.rssEntryVisible.collectAsStateWithLifecycle()
     val requireAuth by viewModel.hiddenRequireAuth.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val duplicateHint by viewModel.duplicateHint.collectAsStateWithLifecycle()
@@ -449,7 +444,7 @@ fun BookshelfScreen(
         if (showShelf) {
             Column {
                 // 只有真的分了组才显示筛选条 —— 没分组的人不该被一排"全部"占掉一行屏幕。
-                // 收敛到共享 ChipRow（与发现页/订阅页同一形态、同一首尾边距）
+                // 收敛到共享 ChipRow（与发现页同一形态、同一首尾边距）
                 if (groups.isNotEmpty()) {
                     val chipOptions = listOf("全部") + groups + listOf("未分组")
                     val selectedChip = when (group) {
@@ -589,19 +584,12 @@ fun BookshelfScreen(
                     actions = {
                         if (pollSurface && invite.poll != null) {
                             ReaderPollToolbarButton(
-                                polls, invite, toolbarWidth, rssEntryVisible,
+                                polls, invite, toolbarWidth,
                                 progressText = if (refreshProgress.running) "更新中 ${refreshProgress.done}/${refreshProgress.total}" else null,
                             )
                         }
                         AppIconButton(onClick = onOpenSearch) {
                             Icon(AppIcons.Search, contentDescription = "搜索")
-                        }
-                        // 只在有开着的订阅源时出现（见 BookshelfViewModel.rssEntryVisible），设置里也能关。
-                        // Miuix 图标里没有 RSS，用 Material 的线条版（和设置页「订阅源」那一行同一个）
-                        if (rssEntryVisible) {
-                            AppIconButton(onClick = onOpenRss) {
-                                Icon(Icons.Outlined.RssFeed, contentDescription = "订阅")
-                            }
                         }
                         // 导入从右下角的 FAB 挪上来：书架是个网格，FAB 会盖住右下角那本书。
                         // 点了先弹「选文件 / 选文件夹」（同来源管理的「＋」），菜单和按钮放在同一个 Box 里、从按钮上弹出来

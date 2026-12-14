@@ -14,7 +14,9 @@ import okhttp3.ResponseBody.Companion.asResponseBody
 import okio.buffer
 import okio.source
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -46,6 +48,11 @@ class UpdateInstallerAndroidTest {
             val update = DirectInstall("https://update.invalid/inkwell.apk", hash, installed.length(), "inkwell.apk")
             val downloaded = installer.downloadAndVerify(update, cache) {}
             assertEquals(hash, downloaded.sha256())
+            // 模拟下载后已成功安装，使用真实包管理器和签名核对重复文件。
+            assertTrue(downloaded.setLastModified(10_000L))
+            installer.pruneInstalledDownloads(context, cache)
+            assertFalse(downloaded.exists())
+            assertTrue(installed.isFile)
         } finally {
             cache.deleteRecursively()
         }

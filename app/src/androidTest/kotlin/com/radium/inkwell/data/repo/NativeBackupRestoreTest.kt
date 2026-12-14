@@ -69,7 +69,7 @@ class NativeBackupRestoreTest {
                 val sourceDao = db.bookSourceDao()
                 val books = BookRepository(context, db, bookDao, chapterDao, db.bookSourceHitDao(),
                     db.replaceRuleDao(), BookParserRegistry(emptyList()), cache)
-                val dav = WebDavRepository(db, bookDao, chapterDao, sourceDao, db.rssSourceDao(),
+                val dav = WebDavRepository(db, bookDao, chapterDao, sourceDao,
                     cache, prefs, ReaderPrefs(context), AppPrefs(context), ReplaceRuleRepository(db.replaceRuleDao()),
                     LocalNetworkAccess(context), books, OkHttpClient(), ReadingStatsRepository(db, db.readingStatDao(), prefs))
                 val engine = BookSourceEngine(SourceHttpClient(allowPrivateNetwork = true))

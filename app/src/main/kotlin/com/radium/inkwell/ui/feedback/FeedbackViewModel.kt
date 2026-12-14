@@ -43,7 +43,7 @@ data class FeedbackUiState(
 
 class FeedbackViewModel(
     // lint 会报 StaticFieldLeak，但注入进来的是 Koin 的 androidContext()，即 Application ——
-    // 不持有 Activity，不会泄漏。RssSourceViewModel / SourceManageViewModel 也是同样的写法。
+    // 不持有 Activity，不会泄漏。SourceManageViewModel 也是同样的写法。
     private val context: Context,
     private val repo: FeedbackRepository,
     private val appPrefs: AppPrefs,

@@ -8,7 +8,7 @@ import kotlin.test.assertTrue
 /**
  * Jsoup 的替身（JsoupShim）：来源脚本里直接用 Jsoup 的写法能跑，真的 Jsoup 对象拿不到。
  *
- * 用例照合集里的原样写法：解析 ajax 回来的页面再 select、`toArray().map`、逐个改文字节点（翻译类订阅源的脚本库）、
+ * 用例照合集里的原样写法：解析 ajax 回来的页面再 select、`toArray().map`、逐个改文字节点、
  * 按 XML 解析 feed、`Jsoup.connect(url).get()`。
  */
 class JsoupShimTest {

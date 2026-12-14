@@ -75,7 +75,8 @@ class ReaderSourceRecoveryTest {
                 val failure = if (prefs.autoChangeSource.first()) "自动换源失败" else "来源不存在"
                 vm.page.first { it.error?.contains(failure) == true && !it.loading }
                 assertTrue(vm.session.first { it.originalBookTitle == book.title }.isNetBook)
-                assertTrue(!vm.overlay.value.autoChanging)
+                // page、session、overlay 各自通过 stateIn 分发，等对应流更新，避免读到上一帧。
+                vm.overlay.first { !it.autoChanging }
                 val rule = sources.addCreated(BookSourceRule.fromJson(sourceJson))
                 withContext(Dispatchers.Main) {
                     vm.onLayoutReady(
@@ -92,8 +93,8 @@ class ReaderSourceRecoveryTest {
                 assertNull(page.error)
                 assertEquals("归途", page.chapterTitle)
                 assertEquals(rule.id, db.bookDao().getById(book.id)?.sourceId)
-                assertEquals(rule.name, vm.session.value.currentSourceName)
-                assertNull(vm.overlay.value.sourceCandidates)
+                vm.session.first { it.currentSourceName == rule.name }
+                vm.overlay.first { it.sourceCandidates == null }
                 withContext(Dispatchers.Main) { vm.searchOtherSources() }
                 // 缺失的旧来源不能在换源后变成可点的候选。
                 assertTrue(vm.overlay.first { it.sourceCandidates != null }.sourceCandidates.orEmpty().isEmpty())

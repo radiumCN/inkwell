@@ -145,6 +145,23 @@ tasks.withType<Test>().configureEach {
 }
 
 dependencies {
+    // Miuix 负责界面。仅禁止 Material 控件和图标包，保留双栏导航和窗口尺寸计算。
+    // 使用约束让意外引入的传递依赖在解析时明确报错，避免静默排除后运行时缺类。
+    constraints {
+        listOf(
+            "androidx.compose.material3:material3",
+            "androidx.compose.material:material",
+            "androidx.compose.material:material-icons-core",
+            "androidx.compose.material:material-icons-extended",
+        ).forEach { module ->
+            for (suffix in listOf("", "-android")) {
+                add("implementation", module + suffix) {
+                    version { rejectAll() }
+                    because("Inkwell 使用 Miuix 控件和 Miuix Symbol 图标")
+                }
+            }
+        }
+    }
     implementation(project(":core"))
     implementation(project(":reader"))
 
@@ -168,9 +185,6 @@ dependencies {
     implementation(libs.miuix.icons.symbol)
     implementation(libs.miuix.blur)
     implementation(libs.miuix.material)
-    implementation(libs.compose.material.icons)
-    implementation(libs.compose.ui.tooling.preview)
-    debugImplementation(libs.compose.ui.tooling)
 
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.webkit)

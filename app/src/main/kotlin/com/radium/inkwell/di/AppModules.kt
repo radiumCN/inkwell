@@ -47,9 +47,7 @@ val appModule = module {
     single { get<InkwellDb>().bookSourceDao() }
     single { get<InkwellDb>().bookSourceHitDao() }
     single { get<InkwellDb>().replaceRuleDao() }
-    single { get<InkwellDb>().rssSourceDao() }
     single { get<InkwellDb>().readingStatDao() }
-    single { get<InkwellDb>().rssArticleDao() }
     single { com.radium.inkwell.data.repo.ReadingStatsRepository(get(), get(), get()) }
 
     // EPUB/MOBI 的 sniff 靠魔数，txt 兜底放最后
@@ -108,7 +106,6 @@ val appModule = module {
             sessionStore = get<SourceLoginSessions>(),
         )
     }
-    single { com.radium.inkwell.core.source.rss.RssEngine(http = get(), scriptRuntime = get(), renderer = get()) }
     // 新建书源的页面识别：与引擎共用抓取客户端（同一套 UA、Cookie、私网防护）、WebView 渲染回退、
     // 脚本运行时与全局净化 —— 「高级」页的试抓要和加书后的正式引擎一个样
     single {
@@ -122,8 +119,6 @@ val appModule = module {
             projectSimplified = { projectSimplifiedText(it, chinese::toSimplified) },
         )
     }
-    single { com.radium.inkwell.data.repo.RssRepository(get(), get()) }
-    single { com.radium.inkwell.data.repo.RssFeedRepository(get(), get(), get()) }
     // 更新用的通用 HTTP 客户端（检查 + 下载安装包 + 反馈上报）
     single {
         okhttp3.OkHttpClient.Builder()
@@ -164,12 +159,12 @@ val appModule = module {
     single { NetBookRepository(get(), get(), get(), get(), get(), get(), get<WebDavRepository>()::nativeAnchor) }
     single { AutoSourceSwitcher(get(), get()) }
     single { com.radium.inkwell.util.LocalNetworkAccess(androidContext()) }
-    single { WebDavRepository(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { WebDavRepository(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { com.radium.inkwell.data.repo.LocalBookBackupRepository(get(), get(), get()) }
     single { com.radium.inkwell.data.net.OfficialWebDavClient(get()) }
     single { com.radium.inkwell.data.repo.OfficialWebDavRepository(get(), get()) }
 
-    viewModel { BookshelfViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { BookshelfViewModel(get(), get(), get(), get(), get(), get(), get(), get()) }
     viewModel { (bookId: String) ->
         ReaderViewModel(
             bookId, get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
@@ -194,14 +189,4 @@ val appModule = module {
     viewModel { com.radium.inkwell.ui.settings.DeveloperViewModel(get(), get()) }
     viewModel { com.radium.inkwell.ui.stats.ReadingStatsViewModel(get(), get()) }
     viewModel { com.radium.inkwell.ui.replace.ReplaceRuleViewModel(androidContext(), get(), get(), get(), get()) }
-    viewModel { com.radium.inkwell.ui.rss.RssSourceViewModel(androidContext(), get(), get()) }
-    // 空串 = 看「全部」（Koin 的参数别传 null）
-    viewModel { (sourceId: String) -> com.radium.inkwell.ui.rss.RssTimelineViewModel(sourceId.ifBlank { null }, get(), get()) }
-    // 后两个：文章的原网页才有的地址、标题；单网页源传空串（参数按位置解构，两个入口都得传满三个）
-    viewModel { (sourceId: String, url: String, title: String) ->
-        com.radium.inkwell.ui.rss.RssWebViewModel(sourceId, get(), url.ifBlank { null }, title.ifBlank { null })
-    }
-    viewModel { (args: com.radium.inkwell.ui.rss.RssArticleArgs) ->
-        com.radium.inkwell.ui.rss.RssArticleViewModel(args, get(), get())
-    }
 }

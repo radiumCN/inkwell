@@ -1,11 +1,14 @@
 package com.radium.inkwell.reader.render
 
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.TextUnit
 import com.radium.inkwell.reader.api.DialogueHighlightStyle
 import com.radium.inkwell.reader.measure.MeasuredParagraph
 import com.radium.inkwell.reader.paginate.PageItem
@@ -13,6 +16,13 @@ import kotlin.math.roundToInt
 
 /** 仅影响绘制，不进入排版指纹，也不占用选字、搜索或朗读的临时选区。 */
 data class DialogueHighlight(val style: DialogueHighlightStyle, val color: Color)
+
+/** 配色预览里的一行短对白，与正文共用波长、振幅和笔画。 */
+fun Modifier.dialogueWavePreview(fontSize: TextUnit, color: Color) = drawWithCache {
+    val paths = DialoguePaths(fontSize.toPx())
+    paths.add(Rect(0f, 0f, size.width, size.height))
+    onDrawBehind { drawPath(paths.wave(), color, style = paths.stroke) }
+}
 
 /** 以段落左上角为原点，每段连续的字框只生成一个矩形和一条波浪线。 */
 internal class DialoguePaths(private val em: Float) {

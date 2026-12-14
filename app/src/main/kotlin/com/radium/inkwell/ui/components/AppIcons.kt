@@ -16,6 +16,7 @@ import top.yukonga.miuix.kmp.icon.symbol.CloudFill
 import top.yukonga.miuix.kmp.icon.symbol.Copy
 import top.yukonga.miuix.kmp.icon.symbol.Delete
 import top.yukonga.miuix.kmp.icon.symbol.DigitalStatistics
+import top.yukonga.miuix.kmp.icon.symbol.DisplayBrightness
 import top.yukonga.miuix.kmp.icon.symbol.Edit
 import top.yukonga.miuix.kmp.icon.symbol.PlaybackSpeed
 import top.yukonga.miuix.kmp.icon.symbol.ExpandLess
@@ -39,7 +40,6 @@ import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.icon.symbol.Replace
 import top.yukonga.miuix.kmp.icon.symbol.Report
 import top.yukonga.miuix.kmp.icon.symbol.Search
-import top.yukonga.miuix.kmp.icon.symbol.SearchBoxClear
 import top.yukonga.miuix.kmp.icon.symbol.SearchDevice
 import top.yukonga.miuix.kmp.icon.symbol.SelectAll
 import top.yukonga.miuix.kmp.icon.symbol.Settings
@@ -68,6 +68,7 @@ internal object AppIcons {
     val Back by lazy { MiuixIcons.Symbol.Back.toImageVector() }
     val Background by lazy { MiuixIcons.Symbol.Background.toImageVector() }
     val Blocklist by lazy { MiuixIcons.Symbol.Blocklist.toImageVector() }
+    val Brightness by lazy { MiuixIcons.Symbol.DisplayBrightness.toImageVector() }
     val Clear by lazy { MiuixIcons.Symbol.Clear.toImageVector() }
     val Close by lazy { MiuixIcons.Symbol.Close1.toImageVector() }
     val CloudFill by lazy { MiuixIcons.Symbol.CloudFill.toImageVector() }
@@ -96,7 +97,6 @@ internal object AppIcons {
     val Replace by lazy { MiuixIcons.Symbol.Replace.toImageVector() }
     val Report by lazy { MiuixIcons.Symbol.Report.toImageVector() }
     val Search by lazy { MiuixIcons.Symbol.Search.toImageVector() }
-    val SearchCleanup by lazy { MiuixIcons.Symbol.SearchBoxClear.toImageVector() }
     val SearchDevice by lazy { MiuixIcons.Symbol.SearchDevice.toImageVector() }
     val SelectAll by lazy { MiuixIcons.Symbol.SelectAll.toImageVector() }
     val Settings by lazy { MiuixIcons.Symbol.Settings.toImageVector() }
