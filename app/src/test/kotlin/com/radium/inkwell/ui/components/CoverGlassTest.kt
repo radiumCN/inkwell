@@ -37,6 +37,13 @@ class CoverGlassTest {
 
     private fun worstCover(dark: Boolean) = if (dark) Color.White else Color.Black
 
+    @Test
+    fun `默认书封上半透明书名与每种底色的对比度不低于 4 点 5`() {
+        COVER_PALETTE.forEach { color ->
+            assertTrue(contrast(over(COVER_TITLE_INK, color), color) >= 4.5f, "书封底色 $color")
+        }
+    }
+
     /** 预设 + 几组极端的自定义配色（与 AppThemesTest 同一批） */
     private val schemes = buildList {
         AppThemes.lightPresets.forEach { add(it.scheme to false) }

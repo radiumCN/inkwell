@@ -238,7 +238,7 @@ fun AboutSettingsScreen(
                 SettingGroup {
                     // 行尾带 ›，点开就是这一版改了什么（从前点了只在数「再点 N 次进入开发者模式」）
                     SettingRow(
-                        title = "版本",
+                        title = "本版更新内容",
                         value = "v$currentVersion",
                         onClick = { showNotes = true },
                         position = SettingGroupPosition.First,

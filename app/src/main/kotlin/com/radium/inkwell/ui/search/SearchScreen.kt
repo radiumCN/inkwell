@@ -49,6 +49,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -183,6 +185,8 @@ fun SearchScreen(
     AppScaffold(
         avoidIme = true,
         containerColor = pageColor,
+        // 居中空态和等待首批命中时，内容不会经过顶栏。列表、历史和发现仍使用渐进玻璃。
+        blurBars = showExplore || showHistory || shelfBooks.isNotEmpty() || showOnlineResults,
         topBar = {
             // 留窄栏：标题位放的是输入框。换成 AppTopBar 的大标题，输入框没处放 ——
             // 大标题那一行只收文字，Miuix 的顶栏标题也只收字符串
@@ -192,9 +196,12 @@ fun SearchScreen(
                 },
                 containerColor = pageColor,
                 actions = {
-                    AppIconButton(onClick = submitSearch) {
-                        Icon(AppIcons.Search, contentDescription = "在线搜索")
-                    }
+                    AppTextButton(
+                        text = "在线搜",
+                        onClick = submitSearch,
+                        enabled = shelfKeyword.isNotEmpty(),
+                        modifier = Modifier.semantics { contentDescription = "在线搜索" },
+                    )
                 },
                 // 进度条、暂停条、数量/排序条都钉在顶栏里：结果列表从它们下面滚过去、一起被毛玻璃盖住，
                 // 而不是在列表顶上永远挡着一截
@@ -320,7 +327,7 @@ fun SearchScreen(
                             } else null
                             SectionHeader("书架", trailing = jumpToOnline)
                         }
-                        itemsIndexed(shelfBooks, key = { _, book -> "shelf:${book.id}" }) { index, book ->
+                        itemsIndexed(shelfBooks, key = { _, book -> "shelf:${book.id}" }, contentType = { _, _ -> "shelf" }) { index, book ->
                             BookListRow(
                                 title = book.displayTitle,
                                 subtitle = book.author,
@@ -346,7 +353,7 @@ fun SearchScreen(
                     }
                     // key 必须与合并键是同一个（SearchHit.key）：拿代表条目的 sourceId|bookUrl 当 key 的话，
                     // 一个书源把同一地址列成两本书就撞 key 崩溃，见 searchKey
-                    itemsIndexed(onlineResults, key = { _, hit -> hit.key }) { index, hit ->
+                    itemsIndexed(onlineResults, key = { _, hit -> hit.key }, contentType = { _, _ -> "online" }) { index, hit ->
                         val result = hit.result
                         // 合并进这一行的任何一个源已经在架，这一行就是「已加入」（见 ShelfIndex）
                         val inShelf = hit.results.any { it in state.shelf }
@@ -403,14 +410,14 @@ fun SearchScreen(
                 EmptyState(
                     icon = AppIcons.Search,
                     title = "书架上没有匹配的书",
-                    hint = if (isOnlineQuery) "试试更短的书名或作者名" else "点搜索按钮可查找在线书籍",
+                    hint = if (isOnlineQuery) "试试更短的书名或作者名" else "点「在线搜」查找在线书籍",
                     modifier = Modifier.padding(padding),
                 )
             } else if (shelfKeyword.isEmpty() && state.historyLoaded) {
                 EmptyState(
                     icon = AppIcons.Search,
-                    title = "输入书名或作者搜索书架",
-                    hint = "点搜索按钮可查找在线书籍",
+                    title = "输入即搜书架",
+                    hint = "点「在线搜」或按键盘搜索键联网查找",
                     modifier = Modifier.padding(padding),
                 )
             }

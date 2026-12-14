@@ -2,6 +2,7 @@ package com.radium.inkwell.core.source
 
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.RubyAnnotation
 import java.util.regex.Matcher
 import java.util.regex.Pattern
 
@@ -95,13 +96,13 @@ class Purifier private constructor(
 
     private fun cleanElement(element: ContentElement, run: Run): ContentElement? = when (element) {
         is ContentElement.Paragraph -> {
-            if (element.inlineImages.isEmpty() && element.legacyLineNumbers.isEmpty()) {
+            if (element.inlineImages.isEmpty() && !element.hasMarks()) {
                 clean(element.text, run)?.let { element.copy(text = it) }
             } else {
                 val images = element.inlineImages
                 val offsets = images.map { it.offset }.toIntArray()
-                val numbers = element.legacyLineNumbers.takeIf { it.isNotEmpty() }?.let(::LineNumbers)
-                val replaced = apply(element.text, run, offsets, lineNumbers = numbers)
+                val spans = if (element.hasMarks()) TrackedMarks(element.marks()) else null
+                val replaced = apply(element.text, run, offsets, marks = spans)
                 val leading = replaced.length - replaced.trimStart().length
                 val text = replaced.trim()
                 if (text.isEmpty() && images.isEmpty()) null else element.copy(
@@ -109,12 +110,19 @@ class Purifier private constructor(
                     inlineImages = images.mapIndexed { index, image ->
                         image.copy(offset = (offsets[index] - leading).coerceIn(0, text.length))
                     },
-                    legacyLineNumbers = numbers?.ranges.orEmpty()
-                        .mapNotNull { it.inTextSlice(leading, leading + text.length) },
-                )
+                ).withMarks(spans?.ranges.orEmpty().mapNotNull { it.inTextSlice(leading, leading + text.length) })
             }
         }
-        is ContentElement.Heading -> clean(element.text, run)?.let { ContentElement.Heading(element.level, it) }
+        is ContentElement.Heading -> {
+            if (element.ruby.isEmpty() && element.legacyRubyRanges.isEmpty()) {
+                clean(element.text, run)?.let { element.copy(text = it) }
+            } else {
+                val paragraph = ContentElement.Paragraph(element.text, ruby = element.ruby, legacyRubyRanges = element.legacyRubyRanges)
+                (cleanElement(paragraph, run) as? ContentElement.Paragraph)?.let {
+                    element.copy(text = it.text, ruby = it.ruby, legacyRubyRanges = it.legacyRubyRanges)
+                }
+            }
+        }
         is ContentElement.Code -> element.copy(text = apply(element.text, run))
         is ContentElement.TableCell -> element.copy(
             text = element.text.lineSequence().filter(String::isNotBlank)
@@ -142,32 +150,44 @@ class Purifier private constructor(
                 for ((index, element) in buffer.withIndex()) {
                     indices?.set(firstIndex + index, out.size)
                     when (element) {
-                        is ContentElement.TableCell -> out += element.copy(text = cleaned[index])
-                        is ContentElement.Code -> out += element.copy(text = cleaned[index])
-                        is ContentElement.Paragraph -> cleaned[index].lineSequence().map(String::trim).filter(String::isNotEmpty)
-                            .forEach { out += element.copy(text = it) }
+                        is ContentElement.TableCell -> out += element.copy(text = cleaned[index].text)
+                        is ContentElement.Code -> out += element.copy(text = cleaned[index].text)
+                        is ContentElement.Paragraph -> {
+                            val part = cleaned[index]
+                            var start = 0
+                            for (line in part.text.splitToSequence('\n')) {
+                                val text = line.trim()
+                                if (text.isNotEmpty()) {
+                                    val from = start + line.indexOfFirst { !it.isWhitespace() }
+                                    out += element.copy(text = text).withMarks(part.marks.marksIn(from, from + text.length).toList())
+                                }
+                                start += line.length + 1
+                            }
+                        }
                         else -> error("Unexpected element in a text block")
                     }
                 }
                 buffer.clear()
                 return
             }
-            val starts = if (indices != null) IntArray(buffer.size) else null
-            val numbers = mutableListOf<IntRange>()
+            val styled = buffer.any { it is ContentElement.Paragraph && (it.bookStyle != null || it.isTableCaption) }
+            val starts = if (indices != null || styled) IntArray(buffer.size) else null
+            val spans = mutableListOf<TextMark>()
             val joined = buildString {
                 for ((index, element) in buffer.withIndex()) {
                     val paragraph = element as ContentElement.Paragraph
                     if (index > 0) append('\n')
                     val start = length
                     starts?.set(index, start)
-                    paragraph.legacyLineNumbers.mapTo(numbers) { start + it.first..start + it.last }
+                    if (paragraph.hasMarks()) paragraph.marks().mapTo(spans) { it.shift(start) }
                     append(paragraph.text)
                 }
             }
-            val tracked = numbers.takeIf { it.isNotEmpty() }?.let(::LineNumbers)
-            val cleaned = apply(joined, run, starts, lineNumbers = tracked)
-            val mappedNumbers = tracked?.ranges.orEmpty()
-            var numberIndex = 0
+            val tracked = spans.takeIf { it.isNotEmpty() }?.let(::TrackedMarks)
+            val cleaned = apply(joined, run, starts, marks = tracked)
+            val mappedMarks = tracked?.ranges.orEmpty()
+            var markIndex = 0
+            var styleIndex = 0
             var lineStart = 0
             var boundary = 0
             for (line in cleaned.splitToSequence('\n')) {
@@ -179,17 +199,24 @@ class Purifier private constructor(
                 }
                 val trimmed = line.trim()
                 if (trimmed.isNotEmpty()) {
-                    val numbersInLine = if (mappedNumbers.isEmpty()) emptyList() else {
+                    val marksInLine = if (mappedMarks.isEmpty()) emptyList() else {
                         val start = lineStart + line.indexOfFirst { !it.isWhitespace() }
-                        while (numberIndex < mappedNumbers.size && mappedNumbers[numberIndex].last < start) numberIndex++
+                        while (markIndex < mappedMarks.size && mappedMarks[markIndex].last < start) markIndex++
                         buildList {
-                            var index = numberIndex
-                            while (index < mappedNumbers.size && mappedNumbers[index].first < start + trimmed.length) {
-                                mappedNumbers[index++].inTextSlice(start, start + trimmed.length)?.let(::add)
+                            var index = markIndex
+                            while (index < mappedMarks.size && mappedMarks[index].first < start + trimmed.length) {
+                                mappedMarks[index++].inTextSlice(start, start + trimmed.length)?.let(::add)
                             }
                         }
                     }
-                    out += ContentElement.Paragraph(trimmed, legacyLineNumbers = numbersInLine)
+                    // 按净化后的段首找所属样式。跨段合并沿用首段，新增换行继承来源段。
+                    val source = if (styled && starts != null) {
+                        while (styleIndex < starts.lastIndex && starts[styleIndex + 1] <= lineStart) styleIndex++
+                        buffer[styleIndex] as ContentElement.Paragraph
+                    } else null
+                    out += ContentElement.Paragraph(
+                        trimmed, bookStyle = source?.bookStyle, isTableCaption = source?.isTableCaption == true,
+                    ).withMarks(marksInLine)
                 }
                 lineStart = lineEnd + 1
             }
@@ -214,7 +241,9 @@ class Purifier private constructor(
         return out
     }
 
-    private fun cleanStructuredBlock(elements: List<ContentElement>, run: Run): List<String> {
+    private data class CleanBlock(val text: String, val marks: List<TextMark>)
+
+    private fun cleanStructuredBlock(elements: List<ContentElement>, run: Run): List<CleanBlock> {
         data class Part(val elementIndex: Int, var text: String, var hasSeparator: Boolean = false)
         val parts = buildList {
             for ((index, element) in elements.withIndex()) {
@@ -232,6 +261,15 @@ class Purifier private constructor(
             parts[index].text += '\n'
             parts[index].hasSeparator = true
         }
+        // 混排代码和表格时，注音仍相对于整块追踪。每轮分割保留连接换行，下一轮坐标不变。
+        val initialMarks = mutableListOf<TextMark>()
+        var cursor = 0
+        for (part in parts) {
+            val paragraph = elements[part.elementIndex] as? ContentElement.Paragraph
+            if (paragraph != null && paragraph.hasMarks()) paragraph.marks().mapTo(initialMarks) { it.shift(cursor) }
+            cursor += part.text.length
+        }
+        val tracked = initialMarks.takeIf { it.isNotEmpty() }?.let(::TrackedMarks)
         for (rule in compiled) {
             if (parts.isEmpty()) break
             // 单独跟踪拼接用的换行，以便恢复代码块自带的空行和缩进。
@@ -249,7 +287,7 @@ class Purifier private constructor(
                     }
                 }
             }
-            val cleaned = applyRule(joined, run, rule, boundaries, mapInsideToEnd = true, cells = cells)
+            val cleaned = applyRule(joined, run, rule, boundaries, mapInsideToEnd = true, marks = tracked, cells = cells)
             for ((index, part) in parts.withIndex()) {
                 val start = boundaries[index * 2]
                 val end = boundaries.getOrElse(index * 2 + 2) { cleaned.length }
@@ -258,25 +296,33 @@ class Purifier private constructor(
             }
         }
         val texts = List(elements.size) { StringBuilder() }
+        val kept = mutableMapOf<Int, List<TextMark>>()
+        cursor = 0
         for (part in parts) {
+            val from = cursor
+            cursor += part.text.length
             val text = if (elements[part.elementIndex] is ContentElement.Code) {
                 if (part.hasSeparator) part.text.dropLast(1) else part.text
             } else part.text.trim()
             if (text.isEmpty()) continue
+            if (tracked != null && elements[part.elementIndex] is ContentElement.Paragraph) {
+                val start = from + part.text.indexOfFirst { !it.isWhitespace() }
+                kept[part.elementIndex] = tracked.ranges.marksIn(start, start + text.length).toList()
+            }
             val output = texts[part.elementIndex]
             if (output.isNotEmpty()) output.append('\n')
             output.append(text)
         }
-        return texts.map(StringBuilder::toString)
+        return texts.mapIndexed { index, text -> CleanBlock(text.toString(), kept[index].orEmpty()) }
     }
 
     private fun apply(
         text: String,
         run: Run,
         offsets: IntArray? = null,
-        lineNumbers: LineNumbers? = null,
+        marks: TrackedMarks? = null,
     ): String = compiled.fold(text) { acc, rule ->
-        applyRule(acc, run, rule, offsets, mapInsideToEnd = lineNumbers != null, lineNumbers = lineNumbers)
+        applyRule(acc, run, rule, offsets, mapInsideToEnd = marks != null, marks = marks)
     }
 
     private fun applyRule(
@@ -285,18 +331,18 @@ class Purifier private constructor(
         rule: Compiled,
         offsets: IntArray? = null,
         mapInsideToEnd: Boolean = false,
-        lineNumbers: LineNumbers? = null,
+        marks: TrackedMarks? = null,
         cells: List<CellPart> = emptyList(),
     ): String {
         run.pattern = rule.pattern
         // apply 期兜底：替换串里的 `$`（Illegal group reference）、灾难性回溯的 StackOverflowError
         // 都会在这里炸。runCatching 捕获 Throwable，宽松模式保原文、严格模式抛 SourceException。
-        return runCatching { rule.apply(text, run, offsets, mapInsideToEnd, lineNumbers, cells) }.getOrElse { e ->
+        return runCatching { rule.apply(text, run, offsets, mapInsideToEnd, marks, cells) }.getOrElse { e ->
             // 超时是**整章级别的降级信号**，不能被"跳过这条坏规则"的宽松逻辑吞掉：吞了的话
             // 后面每条规则都会立刻再超时一次，最后静默返回原文 —— 用户只会看到"我的净化规则
             // 怎么不生效了"，永远查不到原因。与本项目「catch 前先 rethrow 取消」同一个道理。
             if (e is RegexBudgetExceeded) throw PurifyTimeoutException()
-            if (literalFallback) rule.apply(text, run, offsets, mapInsideToEnd, lineNumbers, cells, forceLiteral = true)
+            if (literalFallback) rule.apply(text, run, offsets, mapInsideToEnd, marks, cells, forceLiteral = true)
             else if (lenient) text
             else throw SourceException("净化规则执行失败: ${rule.pattern}", e)
         }
@@ -320,14 +366,14 @@ class Purifier private constructor(
             run: Run,
             offsets: IntArray?,
             mapInsideToEnd: Boolean,
-            lineNumbers: LineNumbers?,
+            marks: TrackedMarks?,
             cells: List<CellPart>,
             forceLiteral: Boolean = false,
         ): String {
             val project = if (matchSimplified && !forceLiteral) run.projectSimplified ?: return text else null
             val projected = project?.invoke(text)?.takeIf { it.text != text }
             val activeRegex = regex.takeUnless { forceLiteral }
-            if (offsets == null && lineNumbers == null && cells.isEmpty() && projected == null) {
+            if (offsets == null && marks == null && cells.isEmpty() && projected == null) {
                 return activeRegex?.replace(GuardedText(text, run.budget), replacement) ?: text.replace(literal, replacement)
             }
 
@@ -337,9 +383,9 @@ class Purifier private constructor(
                 if (activeRegex == null) input else GuardedText(input, run.budget),
             )
 
-            val numbers = lineNumbers?.ranges.orEmpty()
+            val spans = marks?.ranges.orEmpty()
             val cellScopes = contiguousCellScopes(cells)
-            val global = findReplacements(matcher(projected?.text ?: text), template, projected, numbers) { start, end ->
+            val global = findReplacements(matcher(projected?.text ?: text), template, projected, spans) { start, end ->
                 val i = cellScopes.binarySearchBy(start) { it.first }.let { if (it < 0) -it - 2 else it }
                 i < 0 || end > cellScopes[i].last + 1
             }
@@ -354,7 +400,7 @@ class Purifier private constructor(
                 }
                 mergeReplacements(global, local)
             }
-            return replaceTrackingOffsets(text, edits, offsets, mapInsideToEnd, lineNumbers)
+            return replaceTrackingOffsets(text, edits, offsets, mapInsideToEnd, marks)
         }
     }
 
@@ -446,7 +492,39 @@ class Purifier private constructor(
 /** 净化超时：某条规则陷入灾难性回溯，已放弃净化（正文按未净化返回） */
 class PurifyTimeoutException : RuntimeException("净化规则执行超时")
 
-private class LineNumbers(var ranges: List<IntRange>)
+/** 跟随替换和捕获组移动的区间。基字被实际改写时舍弃原读音，避免把它标在别的字上。 */
+private data class TextMark(val range: IntRange, val reading: RubyAnnotation? = null, val legacyRuby: Boolean = false) {
+    val first get() = range.first
+    val last get() = range.last
+    fun shift(delta: Int) = copy(range = first + delta..last + delta)
+    fun inTextSlice(start: Int, end: Int): TextMark? {
+        if (reading != null && (first < start || last >= end)) return null
+        val from = maxOf(first, start)
+        val to = minOf(last + 1, end)
+        return if (from < to) copy(range = (from - start) until (to - start)) else null
+    }
+}
+
+private fun ContentElement.Paragraph.hasMarks() =
+    legacyLineNumbers.isNotEmpty() || legacyRubyRanges.isNotEmpty() || ruby.isNotEmpty()
+
+private fun ContentElement.Paragraph.marks(): List<TextMark> = buildList {
+    legacyLineNumbers.mapTo(this) { TextMark(it) }
+    legacyRubyRanges.mapTo(this) { TextMark(it, legacyRuby = true) }
+    ruby.mapTo(this) { TextMark(it.start until it.endExclusive, reading = it) }
+    if (legacyLineNumbers.isNotEmpty() && size > legacyLineNumbers.size) sortBy { it.first }
+}
+
+private fun ContentElement.Paragraph.withMarks(marks: List<TextMark>): ContentElement.Paragraph {
+    if (!hasMarks() && marks.isEmpty()) return this
+    return copy(
+        legacyLineNumbers = marks.mapNotNull { if (it.reading == null && !it.legacyRuby) it.range else null },
+        legacyRubyRanges = marks.mapNotNull { if (it.legacyRuby) it.range else null },
+        ruby = marks.mapNotNull { it.reading?.copy(start = it.first, endExclusive = it.last + 1) },
+    )
+}
+
+private class TrackedMarks(var ranges: List<TextMark>)
 
 private data class CellPart(val index: Int, val start: Int, val end: Int)
 
@@ -454,7 +532,7 @@ private data class TextReplacement(
     val start: Int,
     val end: Int,
     val text: String,
-    val numbers: List<IntRange> = emptyList(),
+    val spans: List<TextMark> = emptyList(),
     val owner: Int? = null,
 )
 
@@ -485,17 +563,11 @@ private fun mergeReplacements(global: Sequence<TextReplacement>, local: Sequence
     }
 }
 
-private fun IntRange.inTextSlice(start: Int, end: Int): IntRange? {
-    val from = maxOf(first, start)
-    val to = minOf(last + 1, end)
-    return if (from < to) (from - start) until (to - start) else null
-}
-
 private fun findReplacements(
     matcher: Matcher,
     replacement: String,
     projected: Purifier.TextProjection?,
-    numbers: List<IntRange>,
+    spans: List<TextMark>,
     accept: (Int, Int) -> Boolean = { _, _ -> true },
 ): Sequence<TextReplacement> = sequence {
     val expansion = StringBuffer()
@@ -511,34 +583,34 @@ private fun findReplacements(
         expansion.setLength(0)
         previousEnd = matchEnd
 
-        val firstNumber = numbers.firstNumberAt(start)
-        val number = numbers.getOrNull(firstNumber)
+        val firstMark = spans.firstMarkAt(start)
+        val mark = spans.getOrNull(firstMark)
         val retained = when {
-            number == null || number.first >= end || output.isEmpty() -> emptyList()
-            start >= number.first && end <= number.last + 1 -> listOf(output.indices)
-            else -> matcher.retainedNumbers(replacement, numbers, projected)
+            mark == null || mark.first >= end || output.isEmpty() -> emptyList()
+            mark.reading == null && start >= mark.first && end <= mark.last + 1 -> listOf(mark.copy(range = output.indices))
+            else -> matcher.retainedMarks(replacement, spans, projected)
         }
         yield(TextReplacement(start, end, output, retained))
     }
 }
 
-private fun List<IntRange>.firstNumberAt(position: Int): Int =
+private fun List<TextMark>.firstMarkAt(position: Int): Int =
     binarySearch { it.last.compareTo(position) }.let { if (it < 0) -it - 1 else it }
 
-private fun List<IntRange>.numbersIn(start: Int, end: Int): Sequence<IntRange> = sequence {
-    for (i in firstNumberAt(start) until size) {
-        val number = this@numbersIn[i]
-        if (number.first >= end) break
-        number.inTextSlice(start, end)?.let { yield(it) }
+private fun List<TextMark>.marksIn(start: Int, end: Int): Sequence<TextMark> = sequence {
+    for (i in firstMarkAt(start) until size) {
+        val mark = this@marksIn[i]
+        if (mark.first >= end) break
+        mark.inTextSlice(start, end)?.let { yield(it) }
     }
 }
 
-/** 展开器已校验模板。这里只定位捕获组贡献的字符，避免把整段替换文字当成行号。 */
-private fun Matcher.retainedNumbers(
+/** 展开器已校验模板。这里只定位捕获组贡献的字符，避免把整段替换文字当成标注。 */
+private fun Matcher.retainedMarks(
     template: String,
-    numbers: List<IntRange>,
+    spans: List<TextMark>,
     projected: Purifier.TextProjection?,
-): List<IntRange> = buildList {
+): List<TextMark> = buildList {
     var index = 0
     var output = 0
     while (index < template.length) {
@@ -562,14 +634,14 @@ private fun Matcher.retainedNumbers(
                 }
                 if (from == -1) continue
                 if (projected == null) {
-                    for (span in numbers.numbersIn(from, end)) add((output + span.first)..(output + span.last))
+                    for (span in spans.marksIn(from, end)) add(span.shift(output))
                 } else {
                     val startInOriginal = projected.toOriginal(from)
                     val endInOriginal = projected.toOriginal(end)
-                    for (span in numbers.numbersIn(startInOriginal, endInOriginal)) {
+                    for (span in spans.marksIn(startInOriginal, endInOriginal)) {
                         val lo = projected.displayBoundary(from, end, startInOriginal + span.first)
                         val hi = projected.displayBoundary(from, end, startInOriginal + span.last + 1)
-                        if (lo < hi) add((output + lo - from) until (output + hi - from))
+                        if (lo < hi) add(span.copy(range = (output + lo - from) until (output + hi - from)))
                     }
                 }
                 output += end - from
@@ -589,33 +661,33 @@ private fun Purifier.TextProjection.displayBoundary(start: Int, end: Int, origin
     return low
 }
 
-/** 只有整条规则成功时才提交锚点和行号区间。 */
+/** 只有整条规则成功时才提交锚点和标注区间。 */
 private fun replaceTrackingOffsets(
     text: String,
     replacements: Sequence<TextReplacement>,
     offsets: IntArray?,
     mapInsideToEnd: Boolean,
-    lineNumbers: LineNumbers?,
+    marks: TrackedMarks?,
 ): String {
     val edits = replacements.iterator()
     if (!edits.hasNext()) return text
     val result = StringBuilder()
     val mapped = offsets?.let { IntArray(it.size) }
-    val keptNumbers = lineNumbers?.let { mutableListOf<IntRange>() }
+    val keptMarks = marks?.let { mutableListOf<TextMark>() }
     var previousEnd = 0
     var boundary = 0
     var delta = 0
 
     fun appendUnchanged(end: Int) {
-        if (lineNumbers != null && keptNumbers != null) {
-            for (span in lineNumbers.ranges.numbersIn(previousEnd, end)) {
-                keptNumbers += (result.length + span.first)..(result.length + span.last)
+        if (marks != null && keptMarks != null) {
+            for (span in marks.ranges.marksIn(previousEnd, end)) {
+                keptMarks += span.shift(result.length)
             }
         }
         result.append(text, previousEnd, end)
     }
 
-    for ((start, end, replacement, numbers, owner) in edits) {
+    for ((start, end, replacement, spans, owner) in edits) {
         if (offsets != null && mapped != null) {
             while (boundary < offsets.size && offsets[boundary] < start) {
                 mapped[boundary] = offsets[boundary] + delta
@@ -627,8 +699,8 @@ private fun replaceTrackingOffsets(
             }
         }
         appendUnchanged(start)
-        if (keptNumbers != null) for (span in numbers) {
-            keptNumbers += (result.length + span.first)..(result.length + span.last)
+        if (keptMarks != null) for (span in spans) {
+            keptMarks += span.shift(result.length)
         }
         result.append(replacement)
         if (offsets != null && mapped != null) {
@@ -648,7 +720,7 @@ private fun replaceTrackingOffsets(
         // 非法组引用会中途失败，整条规则成功后才提交段首位置。
         mapped.copyInto(offsets)
     }
-    if (lineNumbers != null && keptNumbers != null) lineNumbers.ranges = keptNumbers
+    if (marks != null && keptMarks != null) marks.ranges = keptMarks
     return result.toString()
 }
 

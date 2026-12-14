@@ -10,6 +10,7 @@ import com.radium.inkwell.ui.components.blockTouchesBelow
 import com.radium.inkwell.ui.components.sheetBottomInset
 import com.radium.inkwell.util.UsageLog
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.derivedStateOf
@@ -70,6 +71,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.radium.inkwell.ui.components.AppFilterChip
@@ -97,7 +100,8 @@ import kotlinx.coroutines.delay
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.ui.components.SwitchRow
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -474,6 +478,7 @@ internal fun ReaderMenu(
             openBookmarks = openBookmarks,
             rule = rule,
             toc = tocItems,
+            chapterCount = session.chapterCount,
             simplifyChinese = session.settings.simplifyChinese,
             current = pageUi.chapterIndex,
             position = pageUi.tocPosition,
@@ -602,19 +607,25 @@ private fun ChapterProgress(
                 color = scheme.onSurface,
                 onClick = { onGotoChapter(pageUi.chapterIndex - 1) },
             )
-            AppSlider(
-                value = if (pageUi.pageCount <= 1) 0f
-                else pageUi.pageInChapter.toFloat() / (pageUi.pageCount - 1),
-                onValueChange = onSeekPercent,
-                label = "章内进度",
-                enabled = pageUi.pageCount > 1,
-                activeColor = scheme.primary,
-                // 夹在两行字之间，用矮一档的轨：默认 28dp 的胶囊在这条细长的悬浮条里太抢
-                height = Dimens.sliderCompact,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = Dimens.gapS),
-            )
+            if (pageUi.pageCount == 1) {
+                Text(
+                    "本章 1 页",
+                    style = MiuixTheme.textStyles.body2,
+                    color = scheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                AppSlider(
+                    value = if (pageUi.pageCount > 1) pageUi.pageInChapter.toFloat() / (pageUi.pageCount - 1) else 0f,
+                    onValueChange = onSeekPercent,
+                    label = "章内进度",
+                    enabled = pageUi.pageCount > 1,
+                    activeColor = scheme.primary,
+                    height = Dimens.sliderCompact,
+                    modifier = Modifier.weight(1f).padding(horizontal = Dimens.gapS),
+                )
+            }
             ChapterTextAction(
                 label = "下一章",
                 enabled = pageUi.chapterIndex + 1 < chapterCount,
@@ -635,7 +646,7 @@ private fun ChapterProgress(
 }
 
 private fun progressLabel(page: ReaderPageUi, chapterCount: Int): String = buildString {
-    if (page.pageCount > 0) append("本章 ${page.pageInChapter + 1} / ${page.pageCount} 页 · ")
+    if (page.pageCount > 1) append("本章 ${page.pageInChapter + 1} / ${page.pageCount} 页 · ")
     append("全书 ${"%.1f".format(bookProgressPercent(page, chapterCount))}%")
 }
 
@@ -795,6 +806,9 @@ private fun TypographyPanel(
     // 字体和导入共用一行后，限高内就能放下常用项和页签。各页等高，切换时正文预览留在原位。
     val pageHeight = (windowHeight * PANEL_HEIGHT_FRACTION + Dimens.touchTarget).coerceAtMost(Dimens.sheetListMaxHeight)
     val back = { onOpen(SettingsPage.Main) }
+    // SheetPages 会卸下被替换的页，两个长页各自保留滚动位置。
+    val typesetScroll = rememberLazyListState()
+    val moreScroll = rememberLazyListState()
 
     val bottomInset = sheetBottomInset()
     Column(
@@ -802,11 +816,12 @@ private fun TypographyPanel(
             .fillMaxWidth()
             .height(pageHeight + bottomInset),
     ) {
+        val overlay = readerOverlayColor()
         SheetPages(
             page = page,
             root = SettingsPage.Main,
             onBack = back,
-            background = readerOverlayColor(),
+            background = overlay,
             modifier = Modifier.fillMaxWidth().weight(1f),
         ) { current ->
             Column(Modifier.fillMaxSize()) {
@@ -815,72 +830,62 @@ private fun TypographyPanel(
                         SheetPageHeader(title, onBack = back)
                         if (current == SettingsPage.Typeset) {
                             AppTextButton(
-                                "恢复默认",
+                                if (typography.bookLayoutEnabled) "重置本书" else "重置通用",
                                 onClick = { typography.onAdjust { resetTypography() } },
                                 modifier = Modifier.align(Alignment.CenterEnd),
                             )
                         }
                     }
                 }
-                val scroll = rememberScrollState()
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                        .drawWithContent {
-                            drawContent()
-                            val fadeHeight = Dimens.gapL.toPx().coerceAtMost(size.height / 2f)
-                            if (fadeHeight > 0f && scroll.canScrollBackward) {
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        listOf(Color.Transparent, Color.Black), endY = fadeHeight,
-                                    ),
-                                    size = Size(size.width, fadeHeight),
-                                    blendMode = BlendMode.DstIn,
-                                )
-                            }
-                            if (fadeHeight > 0f && scroll.canScrollForward) {
-                                val startY = size.height - fadeHeight
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        listOf(Color.Black, Color.Transparent), startY = startY, endY = size.height,
-                                    ),
-                                    topLeft = Offset(0f, startY),
-                                    size = Size(size.width, fadeHeight),
-                                    blendMode = BlendMode.DstIn,
-                                )
-                            }
+                val viewport = Modifier.fillMaxWidth().weight(1f)
+                val margin = cardMargin()
+                if (current == SettingsPage.Typeset || current == SettingsPage.More) {
+                    val scroll = if (current == SettingsPage.Typeset) typesetScroll else moreScroll
+                    LazyColumn(
+                        modifier = viewport.settingsFade(scroll, overlay).pageScroll(),
+                        state = scroll,
+                        contentPadding = PaddingValues(start = margin, end = margin, top = Dimens.gapS, bottom = Dimens.gapM),
+                        verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
+                        overscrollEffect = null,
+                    ) {
+                        if (current == SettingsPage.Typeset) {
+                            typesetTab(settings, typography)
+                        } else {
+                            moreTab(
+                                settings, isNetBook, onUpdate, typography.onAdjust,
+                                textSelectionEnabled, onTextSelectionChange, onSimplifiedChineseChange, orientation,
+                            )
                         }
-                        .pageScroll()
-                        .verticalScroll(scroll, overscrollEffect = null)
-                        .padding(horizontal = cardMargin())
-                        .padding(
-                            top = if (current == SettingsPage.Main) 0.dp else Dimens.gapS,
-                            bottom = if (current == SettingsPage.Main) Dimens.gapXS else Dimens.gapM,
-                        ),
-                    verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
-                ) {
-                    when (current) {
-                        SettingsPage.Main -> MainPage(
-                            settings = settings,
-                            onUpdate = onUpdate,
-                            onPreview = onPreview,
-                            onCommit = onCommit,
-                            onSelectPaper = onSelectPaper,
-                            onPaperColorChange = onPaperColorChange,
-                            typography = typography,
-                            dragging = dragging,
-                            onDragging = onDragging,
-                            shown = shown,
-                            pageBackdrop = pageBackdrop,
-                        )
-                        SettingsPage.Typeset -> TypesetTab(settings, typography)
-                        SettingsPage.Flip -> FlipTab(settings, onUpdate, autoFlipping, canToggleAutoFlip, onToggleAutoFlip)
-                        SettingsPage.More -> MoreTab(
-                            settings, isNetBook, onUpdate, typography.onAdjust,
-                            textSelectionEnabled, onTextSelectionChange, onSimplifiedChineseChange, orientation,
-                        )
+                    }
+                } else {
+                    val scroll = rememberScrollState()
+                    Column(
+                        viewport.settingsFade(scroll, if (current == SettingsPage.Main) null else overlay).pageScroll()
+                            .verticalScroll(scroll, overscrollEffect = null)
+                            .padding(horizontal = margin)
+                            .padding(
+                                top = if (current == SettingsPage.Main) 0.dp else Dimens.gapS,
+                                bottom = if (current == SettingsPage.Main) Dimens.gapXS else Dimens.gapM,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
+                    ) {
+                        if (current == SettingsPage.Main) {
+                            MainPage(
+                                settings = settings,
+                                onUpdate = onUpdate,
+                                onPreview = onPreview,
+                                onCommit = onCommit,
+                                onSelectPaper = onSelectPaper,
+                                onPaperColorChange = onPaperColorChange,
+                                typography = typography,
+                                dragging = dragging,
+                                onDragging = onDragging,
+                                shown = shown,
+                                pageBackdrop = pageBackdrop,
+                            )
+                        } else {
+                            FlipTab(settings, onUpdate, autoFlipping, canToggleAutoFlip, onToggleAutoFlip)
+                        }
                     }
                 }
             }
@@ -895,6 +900,36 @@ private fun TypographyPanel(
                 bottom = Dimens.gapS + bottomInset,
             ),
         )
+    }
+}
+
+/**
+ * 二级页视口在标题下，已越过玻璃带，可直接叠两条面板色渐变。
+ * 常用页上沿有玻璃，拖动时还会露出正文，保留隔离的透明蒙版。
+ */
+private fun Modifier.settingsFade(scroll: ScrollableState, background: Color?): Modifier {
+    val opaque = background?.alpha == 1f
+    val viewport = if (opaque) this else graphicsLayer {
+        compositingStrategy = if (scroll.canScrollBackward || scroll.canScrollForward) {
+            CompositingStrategy.Offscreen
+        } else {
+            CompositingStrategy.Auto
+        }
+    }
+    return viewport.drawWithCache {
+        val height = Dimens.gapL.toPx().coerceAtMost(size.height / 2f)
+        val strip = Size(size.width, height)
+        val bottom = Offset(0f, size.height - height)
+        val mode = if (opaque) BlendMode.SrcOver else BlendMode.DstIn
+        val edge = background?.takeIf { opaque } ?: Color.Transparent
+        val inside = if (opaque) edge.copy(alpha = 0f) else Color.Black
+        val topFade = Brush.verticalGradient(listOf(edge, inside), endY = height)
+        val bottomFade = Brush.verticalGradient(listOf(inside, edge), startY = bottom.y, endY = size.height)
+        onDrawWithContent {
+            drawContent()
+            if (height > 0f && scroll.canScrollBackward) drawRect(topFade, size = strip, blendMode = mode)
+            if (height > 0f && scroll.canScrollForward) drawRect(bottomFade, bottom, strip, blendMode = mode)
+        }
     }
 }
 
@@ -1209,10 +1244,11 @@ private fun BrightnessRow(
 ) {
     val context = LocalContext.current
     val following = settings.brightnessOverride == null
-    var systemLevel by remember(context) { mutableFloatStateOf(systemBrightnessLevel(context) ?: HALF_BRIGHTNESS) }
+    var systemLevel by remember(context, following) {
+        mutableFloatStateOf(settings.brightnessOverride ?: systemBrightnessLevel(context) ?: HALF_BRIGHTNESS)
+    }
     DisposableEffect(context, following) {
         if (!following) return@DisposableEffect onDispose { }
-        systemBrightnessLevel(context)?.let { systemLevel = it }
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
                 systemBrightnessLevel(context)?.let { systemLevel = it }
@@ -1417,60 +1453,68 @@ private fun Modifier.reportDragging(onDragging: (Boolean) -> Unit): Modifier {
     }
 }
 
+private fun LazyListScope.settingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
+    item(key = title) { ReaderGroup(title, content = content) }
+}
+
 /**
  * 排版页（二级）：先确认作用范围和方案，再按正文、段落、页面边距和章标题微调。
  */
-@Composable
-private fun TypesetTab(
+private fun LazyListScope.typesetTab(
     settings: ReaderSettings,
     typography: TypographyActions,
 ) {
     val onAdjust = typography.onAdjust
-    var schemesExpanded by rememberSaveable { mutableStateOf(false) }
-    val currentScheme = typography.schemes.firstOrNull { it.matches(settings) }
-    ReaderGroup {
-        SpinnerSettingRow(
-            title = "排版范围",
-            options = listOf(PickerOption("global", "通用"), PickerOption("book", "仅本书")),
-            selectedId = if (typography.bookLayoutEnabled) "book" else "global",
-            onSelect = { option -> typography.onSetBookLayoutEnabled(option.id == "book") },
-            position = SettingGroupPosition.First,
-            enablePopupBackdrop = false,
-        )
-        SettingRow(
-            title = "排版方案",
-            trailing = {
-                Row(
-                    Modifier.semantics { stateDescription = if (schemesExpanded) "已展开" else "已收起" },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
-                ) {
-                    val color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                    Text(
-                        currentScheme?.name ?: "自定义",
-                        modifier = Modifier.weight(1f, fill = false),
-                        style = MiuixTheme.textStyles.body2,
-                        color = color,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Icon(
-                        AppIcons.ArrowRight,
-                        contentDescription = null,
-                        modifier = Modifier.size(Dimens.iconMd).graphicsLayer { rotationZ = if (schemesExpanded) -90f else 90f },
-                        tint = color,
-                    )
-                }
-            },
-            onClick = { schemesExpanded = !schemesExpanded },
-            position = SettingGroupPosition.Last,
-        )
-    }
-    AnimatedVisibility(visible = schemesExpanded, enter = expandEnter(), exit = expandExit()) {
-        LayoutSchemeSection(settings, typography)
+    item(key = "排版方案") {
+        var schemesExpanded by rememberSaveable { mutableStateOf(false) }
+        val currentScheme = typography.schemes.firstOrNull { it.matches(settings) }
+        ReaderGroup {
+            ReaderRow("排版范围", slots = 2, verticalPadding = Dimens.gapXS) {
+                SegmentedChoice(
+                    compact = true,
+                    options = listOf("通用", "仅本书"),
+                    selectedIndex = if (typography.bookLayoutEnabled) 1 else 0,
+                    onSelect = { index ->
+                        val bookOnly = index == 1
+                        if (bookOnly != typography.bookLayoutEnabled) typography.onSetBookLayoutEnabled(bookOnly)
+                    },
+                )
+            }
+            SettingRow(
+                title = "排版方案",
+                trailing = {
+                    Row(
+                        Modifier.semantics { stateDescription = if (schemesExpanded) "已展开" else "已收起" },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
+                    ) {
+                        val color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        Text(
+                            currentScheme?.name ?: "自定义",
+                            modifier = Modifier.weight(1f, fill = false),
+                            style = MiuixTheme.textStyles.body2,
+                            color = color,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(
+                            AppIcons.ArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(Dimens.iconMd).graphicsLayer { rotationZ = if (schemesExpanded) -90f else 90f },
+                            tint = color,
+                        )
+                    }
+                },
+                onClick = { schemesExpanded = !schemesExpanded },
+                position = SettingGroupPosition.Last,
+            )
+        }
+        AnimatedVisibility(visible = schemesExpanded, enter = expandEnter(), exit = expandExit()) {
+            Box(Modifier.padding(top = Dimens.gapM)) { LayoutSchemeSection(settings, typography) }
+        }
     }
 
-    ReaderGroup("正文") {
+    settingsGroup("正文") {
         LayoutNumberRow(
             "字号", settings, onAdjust, ReaderSettings::fontSizeSp,
             ReaderSettings.FONT_SIZE_MIN..ReaderSettings.FONT_SIZE_MAX, ReaderSettings.FONT_SIZE_STEP, "sp", 1,
@@ -1499,7 +1543,7 @@ private fun TypesetTab(
         }
     }
 
-    ReaderGroup("段落") {
+    settingsGroup("段落") {
         SegmentRow("段距", PARA_SPACING_OPTIONS, settings.paragraphSpacingEm, 0.05f) {
             onAdjust { copy(paragraphSpacingEm = it) }
         }
@@ -1516,7 +1560,7 @@ private fun TypesetTab(
         )
     }
 
-    ReaderGroup("页面边距") {
+    settingsGroup("页面边距") {
         LayoutNumberRow("头部留白", settings, onAdjust, ReaderSettings::effectiveHeaderTopSpacingDp, -48f..48f, 1f, "dp") {
             copy(headerTopSpacingDp = it)
         }
@@ -1535,7 +1579,7 @@ private fun TypesetTab(
         }
     }
 
-    ReaderGroup("章标题") {
+    settingsGroup("章标题") {
         SegmentRow("字号", TITLE_SCALE_OPTIONS, settings.titleScale, 0.05f) {
             onAdjust { copy(titleScale = it) }
         }
@@ -1637,7 +1681,27 @@ private fun FlipTab(
         } else {
             SettingRow(
                 title = "点击区域",
-                value = TapZones.Preset.entries.firstOrNull { it.zones == settings.tapZones }?.label ?: "自定义",
+                trailing = {
+                    val scheme = MiuixTheme.colorScheme
+                    Row(
+                        Modifier.semantics { stateDescription = if (zonesExpanded) "已展开" else "已收起" },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
+                    ) {
+                        if (!zonesExpanded) TapZonePreview(settings.tapZones)
+                        Text(
+                            TapZones.Preset.entries.firstOrNull { it.zones == settings.tapZones }?.label ?: "自定义",
+                            style = MiuixTheme.textStyles.body2,
+                            color = scheme.onSurfaceVariantSummary,
+                        )
+                        Icon(
+                            AppIcons.ArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(Dimens.iconMd).graphicsLayer { rotationZ = if (zonesExpanded) -90f else 90f },
+                            tint = scheme.onSurfaceVariantSummary,
+                        )
+                    }
+                },
                 onClick = { zonesExpanded = !zonesExpanded },
                 position = SettingGroupPosition.First,
             )
@@ -1738,6 +1802,32 @@ private fun TapZoneEditor(zones: TapZones, onChange: (TapZones) -> Unit) {
 }
 
 @Composable
+private fun TapZonePreview(zones: TapZones) {
+    val scheme = MiuixTheme.colorScheme
+    Spacer(
+        Modifier.size(Dimens.iconMd).drawBehind {
+            val gap = Dimens.strokeThin.toPx()
+            val cell = (size.width - gap * 2) / 3
+            for (row in 0..2) for (col in 0..2) {
+                drawRect(
+                    scheme.tapZoneBackground(zones.at(col, row)),
+                    topLeft = Offset(col * (cell + gap), row * (cell + gap)),
+                    size = Size(cell, cell),
+                )
+            }
+        },
+    )
+}
+
+// 预览和编辑器共用纸色。深色纸的中性槽可能与卡片同色，上一页和菜单直接用正文色叠加。
+private fun Colors.tapZoneBackground(action: TapAction): Color = when (action) {
+    TapAction.PREV -> onSurface.copy(alpha = 0.14f)
+    TapAction.NEXT -> primaryContainer
+    TapAction.MENU -> onSurface.copy(alpha = 0.06f)
+    TapAction.NONE -> Color.Transparent
+}
+
+@Composable
 private fun TapZoneCell(
     action: TapAction,
     position: String,
@@ -1745,15 +1835,11 @@ private fun TapZoneCell(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MiuixTheme.colorScheme
-    // 面板在 ReaderThemeScope 里，颜色都是从纸色派生的（见那里）：下一页是强调色的淡底、最显眼；
-    // 上一页是正文色 14% 的灰底、淡一档；菜单再淡一档（正文色 6%），像纸面上一级浅浅的台阶；
-    // 无动作不铺底只描边，像「这格空着」。四态靠色相 + 浓淡 + 有无底色拉开。
-    // 灰底直接叠正文色而不取 Miuix 的中性槽：那几档在深色纸上有的恰好等于卡片色，格子会隐身
-    val (container, content) = when (action) {
-        TapAction.PREV -> scheme.onSurface.copy(alpha = 0.14f) to scheme.onSurface
-        TapAction.NEXT -> scheme.primaryContainer to scheme.onPrimaryContainer
-        TapAction.MENU -> scheme.onSurface.copy(alpha = 0.06f) to scheme.onSurface
-        TapAction.NONE -> Color.Transparent to scheme.onSurfaceVariantSummary
+    val container = scheme.tapZoneBackground(action)
+    val content = when (action) {
+        TapAction.PREV, TapAction.MENU -> scheme.onSurface
+        TapAction.NEXT -> scheme.onPrimaryContainer
+        TapAction.NONE -> scheme.onSurfaceVariantSummary
     }
     Box(
         modifier
@@ -1833,8 +1919,7 @@ private fun DialogueStyleRow(
     }
 }
 
-@Composable
-private fun MoreTab(
+private fun LazyListScope.moreTab(
     settings: ReaderSettings,
     isNetBook: Boolean,
     onUpdate: (ReaderSettings) -> Unit,
@@ -1844,7 +1929,7 @@ private fun MoreTab(
     onSimplifiedChineseChange: (Boolean) -> Unit,
     orientation: ReaderOrientationSetting,
 ) {
-    ReaderGroup("文字") {
+    settingsGroup("文字") {
         SwitchRow(
             compact = true,
             title = "繁体转简体",
@@ -1870,17 +1955,17 @@ private fun MoreTab(
             }
         }
     }
-    ReaderGroup("性能") {
+    settingsGroup("性能") {
         SwitchRow(
             compact = true,
             title = "轻量显示",
-            subtitle = "关闭阅读控件实时模糊，仿真翻页临时使用覆盖效果",
+            subtitle = "关闭控件模糊，仿真翻页暂用覆盖效果",
             checked = settings.lightweightEffects,
             onCheckedChange = { onUpdate(settings.copy(lightweightEffects = it)) },
             position = SettingGroupPosition.Alone,
         )
     }
-    ReaderGroup("显示") {
+    settingsGroup("显示") {
         SpinnerSettingRow(
             title = "屏幕方向",
             subtitle = if (orientation.systemManaged) "当前窗口由系统管理方向" else null,
@@ -1906,21 +1991,23 @@ private fun MoreTab(
             onCheckedChange = { onUpdate(settings.copy(showHeader = it)) },
             position = SettingGroupPosition.Middle,
         )
-        SpinnerSettingRow(
-            title = "页眉位置",
-            options = listOf(PickerOption("aboveText", "正文上方"), PickerOption("statusBar", "状态栏区域")),
-            selectedId = if (settings.raiseHeader) "statusBar" else "aboveText",
-            onSelect = { option -> onAdjust { copy(raiseHeader = option.id == "statusBar") } },
-            position = SettingGroupPosition.Middle,
-            enablePopupBackdrop = false,
-        )
-        if (settings.raiseHeader && settings.showStatusBar) {
-            ReaderBlock {
-                Text(
-                    "隐藏系统状态栏后，页眉会移到状态栏区域。",
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
+        if (settings.showHeader) {
+            SpinnerSettingRow(
+                title = "页眉位置",
+                options = listOf(PickerOption("aboveText", "正文上方"), PickerOption("statusBar", "状态栏区域")),
+                selectedId = if (settings.raiseHeader) "statusBar" else "aboveText",
+                onSelect = { option -> onAdjust { copy(raiseHeader = option.id == "statusBar") } },
+                position = SettingGroupPosition.Middle,
+                enablePopupBackdrop = false,
+            )
+            if (settings.raiseHeader && settings.showStatusBar) {
+                ReaderBlock {
+                    Text(
+                        "隐藏系统状态栏后，页眉会移到状态栏区域。",
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
             }
         }
         SwitchRow(
@@ -1973,7 +2060,7 @@ private fun MoreTab(
         )
     }
 
-    ReaderGroup("操作手势") {
+    settingsGroup("操作手势") {
         SwitchRow(
             compact = true,
             title = "长按选字",
@@ -2005,7 +2092,7 @@ private fun MoreTab(
     }
 
     // 本地书和在线书分别保存图片设置。
-    ReaderGroup("内容加载") {
+    settingsGroup("内容加载") {
         SwitchRow(
             compact = true,
             title = "正文显示图片",

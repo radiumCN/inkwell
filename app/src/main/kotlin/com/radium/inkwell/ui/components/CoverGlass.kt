@@ -84,9 +84,7 @@ fun CoverGlassCard(
     val scheme = MiuixTheme.colorScheme
     val showCover = coverTitle != null || pending
     val card = scheme.surfaceContainer
-    // 录下来的封面四角是透明的（BookCover 自己切了小圆角）：先垫卡片色，模糊时才不往里渗黑边
-    val backdrop = if (showCover) rememberGlassBackdrop(card) else null
-    if (backdrop == null) {
+    if (!showCover || !supportsGlassEffects()) {
         val fill = if (showCover) card else scheme.primaryContainer
         val ink = if (showCover) scheme.onSurface else scheme.onPrimaryContainer
         Box(modifier.squircleSurface(fill, AppShapes.radiusLarge)) {
@@ -95,44 +93,49 @@ fun CoverGlassCard(
         return
     }
     val dark = scheme.surface.luminance() < 0.5f
-    val colors = BlurDefaults.blurColors(blendColors = if (dark) ColoredThickDark else ColoredThickLight)
     val shape = remember { squircleShape(AppShapes.radiusLarge) }
     val stroke = smallGlassStroke(dark)
     val tiltedStroke = if (tiltHighlight && animationsEnabled()) rememberTiltStroke(stroke) else null
-    // 一上来就有书（书架）时初值即终值，不淡；从 pending 等到书的才淡进来
-    val reveal by animateFloatAsState(
-        targetValue = if (coverTitle != null) 1f else 0f,
-        animationSpec = AppTheme.motionScheme.defaultEffectsSpec(),
-        label = "coverReveal",
-    )
     Box(modifier.squircleClip(AppShapes.radiusLarge)) {
-        Box(Modifier.matchParentSize().layerBackdrop(backdrop)) {
-            if (coverBackdrop != null) coverBackdrop()
-            else if (coverTitle != null) {
-                BookCover(
-                    title = coverTitle,
-                    coverModel = coverModel,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { alpha = reveal },
-                    // 默认封面上那行书名放大铺满整张卡没有意义，只要它的底色
-                    placeholderChars = 0,
-                    contentDescription = null,
-                )
+        // 书架自绘背景在无图或加载失败时为空。只替换底层，避免重建前景缩略图并重复请求失败图片。
+        val backdrop = if (coverBackdrop != null && coverModel == null) null else rememberGlassBackdrop(card)
+        val surface = if (backdrop == null) {
+            Modifier
+        } else {
+            Box(Modifier.matchParentSize().layerBackdrop(backdrop)) {
+                if (coverBackdrop != null) {
+                    // 自绘背景与前景共用淡入策略，此处不用再启动第二个动画。
+                    coverBackdrop()
+                } else {
+                    val reveal by animateFloatAsState(
+                        targetValue = if (coverTitle != null) 1f else 0f,
+                        animationSpec = AppTheme.motionScheme.defaultEffectsSpec(),
+                        label = "coverReveal",
+                    )
+                    if (coverTitle != null) {
+                        BookCover(
+                            title = coverTitle,
+                            coverModel = coverModel,
+                            modifier = Modifier.fillMaxSize().graphicsLayer { alpha = reveal },
+                            placeholderChars = 0,
+                            contentDescription = null,
+                        )
+                    }
+                }
             }
+            Modifier.textureBlur(
+                backdrop = backdrop,
+                shape = shape,
+                blurRadius = CARD_BLUR_RADIUS,
+                colors = BlurDefaults.blurColors(blendColors = if (dark) ColoredThickDark else ColoredThickLight),
+            )
         }
         Box(
-            Modifier
+            surface
                 .matchParentSize()
-                .textureBlur(
-                    backdrop = backdrop,
-                    shape = shape,
-                    blurRadius = CARD_BLUR_RADIUS,
-                    colors = colors,
-                )
                 .then(if (tiltedStroke != null) Modifier.edgeStroke(shape, tiltedStroke) else Modifier.edgeStroke(shape, stroke))
                 // 薄底画在玻璃「里面」（玻璃节点的内容）：边缘高光画在内容之上，不会被这层底盖暗
-                .background(coverGlassVeil(card, dark)),
+                .background(if (backdrop == null) card else coverGlassVeil(card, dark)),
         )
         CompositionLocalProvider(LocalContentColor provides scheme.onSurface, content = content)
     }

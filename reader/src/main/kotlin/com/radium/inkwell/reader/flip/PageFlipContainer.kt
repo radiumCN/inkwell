@@ -838,7 +838,10 @@ internal class CurlPageKey(
         other is CurlPageKey && other.measured === measured && other.spec == spec &&
             other.images == images && other.failedImages == failedImages
 
-    override fun hashCode(): Int = spec.hashCode()
+    // 一次只驻留当前页和邻页。用章、页和测量实例定位，避免建表、查找和 Compose key 反复哈希表格与行内图。
+    // 真正复用前仍由 equals 核对测量结果、排版与图片。
+    override fun hashCode(): Int =
+        31 * (31 * spec.chapterIndex + spec.pageIndexInChapter) + System.identityHashCode(measured)
 }
 
 private fun RenderablePage.curlKey() = CurlPageKey(spec, measured, images, failedImages)

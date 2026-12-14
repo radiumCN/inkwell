@@ -55,7 +55,30 @@ data class PageSpec(
      * 读着像两段并成了一段。章末一页恒为 0：章与章之间有下一章标题的上间距隔着，不再叠一层段距。
      */
     val trailingGapPx: Float = 0f,
-)
+) {
+    // 分页封口后 items 不变。滚动首次用到本页时量一次，水合图片、换页交接和惯性每一帧共用。
+    // 不参与 data class 的相等性与 copy，新排版的同一页会重新测量。普通翻页不为滚动遍历各项。
+    @Volatile private var cachedScrollHeight = Float.NaN
+
+    internal val scrollHeightPx: Float
+        get() {
+            val cached = cachedScrollHeight
+            if (!cached.isNaN()) return cached
+            if (items.isEmpty()) return 0f
+            var bottom = 0f
+            for (item in items) {
+                val edge = when (item) {
+                    is PageItem.TextSlice -> {
+                        val height = item.tableCell?.let { it.height - it.padding } ?: item.height
+                        item.yTopInPage + height
+                    }
+                    is PageItem.ImageBox -> item.top + item.height
+                }
+                bottom = maxOf(bottom, edge)
+            }
+            return (bottom + trailingGapPx).also { cachedScrollHeight = it }
+        }
+}
 
 sealed interface PageItem {
     /** 一个段落的行片段（可能是整段，也可能是跨页段的一半） */

@@ -122,6 +122,7 @@ fun FeedbackScreen(
                 SettingRow(title = "反馈记录", position = groupPosition(0, 1), onClick = onOpenHistory)
             }
             SectionHeader("问题描述")
+            SettingFootnote("第一行会成为公开标题。请写明触发步骤、预期结果和实际情况。")
             SettingGroup {
                 SettingBlock {
                     Column(verticalArrangement = Arrangement.spacedBy(Dimens.gapXS)) {
@@ -146,32 +147,26 @@ fun FeedbackScreen(
                     }
                 }
             }
-            // 提示放框外：写进 placeholder 的话一落笔就消失，第一行当标题这件事就看不见了
-            SettingFootnote("第一行会成为标题，尽量写得具体些：什么操作触发的、是必现还是偶发")
-
-            SectionHeader("联系方式")
+            SectionHeader("联系方式（选填）")
+            // 提示在输入框上方，键盘展开时仍能看到公开范围。
+            SettingFootnote(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = MiuixTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)) {
+                        append("问题描述和填写的联系方式会在开源仓库公开，任何人都能看到。")
+                    }
+                    append("不想公开联系方式可以留空，仍可在反馈记录中查看进展。")
+                },
+            )
             SettingGroup {
                 SettingBlock {
                     CompactTextField(
                         value = state.contact,
                         onValueChange = viewModel::setContact,
-                        placeholder = "邮箱、QQ 等（选填）",
+                        placeholder = "邮箱、QQ 等（填写后公开）",
                         readOnly = state.submitting || state.pending,
                     )
                 }
             }
-            // 这条警告不能省，也不能只写在副标题里：反馈会变成公开仓库里的一条 issue，
-            // 用户不可能自己知道这件事。他填邮箱时以为只有开发者看得到，实际全网可见 ——
-            // 必须在他填之前就说清楚，所以紧挨着联系方式。分量靠第一句加深，不靠图标
-            // （从前挂一个 ⓘ，是全页唯一带图标的一段，左边还差一截）
-            SettingFootnote(
-                buildAnnotatedString {
-                    withStyle(SpanStyle(color = MiuixTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)) {
-                        append("反馈会作为一条 issue 公开发布在开源仓库，任何人都能看到。")
-                    }
-                    append("填了联系方式就等于公开它 —— 不想公开可以留空，我们仍会看到你的反馈，只是没法直接回复你。")
-                },
-            )
 
             SectionHeader("附件")
             SettingGroup {

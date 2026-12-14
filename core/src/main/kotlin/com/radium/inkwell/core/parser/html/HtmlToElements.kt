@@ -1,8 +1,10 @@
 package com.radium.inkwell.core.parser.html
 
+import com.radium.inkwell.core.model.BookParagraphStyle
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.InlineImage
+import com.radium.inkwell.core.model.RubyAnnotation
 import com.radium.inkwell.core.model.textOrNull
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
@@ -12,9 +14,15 @@ private val blockDisplay = Regex("(?i)(?:^|;)\\s*display\\s*:\\s*block\\b")
 
 internal fun hasBlockDisplay(declarations: String): Boolean = blockDisplay.containsMatchIn(declarations)
 
+/** 只在 EPUB 入口提供。其他格式沿用自己的段落规则。 */
+internal interface BookLayout {
+    fun paragraphStyle(node: Element): BookParagraphStyle?
+    fun rubyFontScale(rt: Element): Float
+}
+
 /**
  * HTML → 段落流转换器。EPUB 章节、MOBI 正文、书源抓取的正文三方共用。
- * 不套用原书的排版样式。[blockImages] 保留 EPUB 样式表中明确标为块级的插图。
+ * [blockImages] 保留 EPUB 样式表中明确标为块级的插图。
  *
  * [keepImages] 关着（默认）时 `<img>` / `<image>` / svg 内嵌图直接抹掉。
  *
@@ -46,13 +54,24 @@ class HtmlToElements(
     fun convert(body: Element, anchors: MutableMap<String, Int>? = null): List<ContentElement> =
         convert(body, anchors, formatBook = false)
 
-    internal fun convertBook(body: Element, trackAnchors: Boolean = false): ChapterContent {
-        val anchors = if (trackAnchors) mutableMapOf<String, Int>() else null
+    /** 保存被移出正文的节点。旧字符流仍按原始 DOM 遍历，便于逐字映射阅读位置。 */
+    private class BookMarkup(val layout: BookLayout?) {
         val omittedNumbers = mutableSetOf<Element>()
-        val elements = convert(body, anchors, formatBook = true, omittedNumbers = omittedNumbers)
-        val legacyElements = if (elements.any { it is ContentElement.Code || it is ContentElement.TableCell }) {
+        val omittedRuby = mutableSetOf<Element>()
+    }
+
+    internal fun convertBook(body: Element, trackAnchors: Boolean = false, layout: BookLayout? = null): ChapterContent {
+        val anchors = if (trackAnchors) mutableMapOf<String, Int>() else null
+        val markup = BookMarkup(layout)
+        val elements = convert(body, anchors, formatBook = true, markup = markup)
+        val legacyElements = if (markup.omittedRuby.isNotEmpty() ||
+            elements.any {
+                it is ContentElement.Code || it is ContentElement.TableCell ||
+                    (it is ContentElement.Paragraph && it.isTableCaption)
+            }
+        ) {
             // EPUB 记录锚点时也会切段。用和旧解析相同的选项，连代码块前后粘连的段落也照旧恢复。
-            convert(body, if (trackAnchors) mutableMapOf() else null, formatBook = false, omittedNumbers = omittedNumbers)
+            convert(body, if (trackAnchors) mutableMapOf() else null, formatBook = false, markup = markup)
         } else null
         return ChapterContent(elements, anchors.orEmpty(), legacyElements)
     }
@@ -61,12 +80,11 @@ class HtmlToElements(
         body: Element,
         anchors: MutableMap<String, Int>?,
         formatBook: Boolean,
-        omittedNumbers: MutableSet<Element>? = null,
+        markup: BookMarkup? = null,
     ): List<ContentElement> {
-        val run = Run(anchors, formatBook, omittedNumbers)
+        val run = Run(anchors, formatBook, markup)
         run.recordAnchors(body)
-        body.childNodes().forEach(run::walk)
-        run.flushText()
+        run.walkBlock(body)
         return run.out
     }
 
@@ -74,13 +92,17 @@ class HtmlToElements(
     private inner class Run(
         private val anchors: MutableMap<String, Int>?,
         private val formatBook: Boolean,
-        private val omittedNumbers: MutableSet<Element>?,
+        private val markup: BookMarkup?,
     ) {
         val out = mutableListOf<ContentElement>()
         private val textBuf = StringBuilder()
         private val inlineImages = mutableListOf<ContentElement.Image>()
         private val rawLineNumbers = mutableListOf<IntRange>()
         private var inLineNumber = false
+        private val layout = if (formatBook) markup?.layout else null
+        private var paragraphStyle: BookParagraphStyle? = null
+        private val rawRuby = mutableListOf<RubyAnnotation>()
+        private val legacyRuby = mutableListOf<IntRange>()
 
         fun recordAnchors(element: Element, includeChildren: Boolean = false) {
             val targets = anchors ?: return
@@ -94,9 +116,23 @@ class HtmlToElements(
         }
 
         fun flushText() {
+            if (textBuf.isEmpty()) return
             val raw = textBuf.toString()
             textBuf.setLength(0)
-            val positions = if (rawLineNumbers.isEmpty()) null else LegacyNumberPositions(raw, rawLineNumbers)
+            val numbers = if (rawLineNumbers.isEmpty()) null else RawPositions(raw, rawLineNumbers, splitOnSpace = true)
+            val omitted = if (legacyRuby.isEmpty()) null else RawPositions(raw, legacyRuby)
+            val readings = if (rawRuby.isEmpty()) null else RawPositions(raw, rawRuby.map { it.start until it.endExclusive })
+            fun emit(text: String, images: List<InlineImage> = emptyList()) {
+                out += ContentElement.Paragraph(
+                    text, images,
+                    legacyLineNumbers = numbers?.ranges(text).orEmpty(),
+                    bookStyle = paragraphStyle,
+                    ruby = readings?.project(text) { i, span ->
+                        rawRuby[i].copy(start = span.first, endExclusive = span.last + 1)
+                    }.orEmpty(),
+                    legacyRubyRanges = omitted?.ranges(text).orEmpty(),
+                )
+            }
             // 有的站点正文既不用 <p> 也不用 <br>：靠原始换行分段，每段开头全角空格（或 &nbsp;）缩进。
             // 不切的话整章会挤成一大坨，而段首缩进不在 WHITESPACE 字符类里、会原样留在句子之间，
             // 变成正文里一个个空隙 —— 恰好落在本该分段的位置。
@@ -105,9 +141,7 @@ class HtmlToElements(
                 val text = normalize(piece)
                 if (inlineImages.isEmpty() || INLINE_IMAGE_MARKER !in text) {
                     val paragraph = restoreLineBreaks(text)
-                    if (paragraph.isNotBlank()) {
-                        out += ContentElement.Paragraph(paragraph, legacyLineNumbers = positions?.inParagraph(paragraph).orEmpty())
-                    }
+                    if (paragraph.isNotBlank()) emit(paragraph)
                     return@forEach
                 }
                 val parts = text.split(INLINE_IMAGE_MARKER)
@@ -126,31 +160,111 @@ class HtmlToElements(
                     }
                 }
                 if (paragraph.isEmpty()) images.forEach { out += it.image }
-                else {
-                    val restored = restoreLineBreaks(paragraph.toString())
-                    out += ContentElement.Paragraph(restored, images, positions?.inParagraph(restored).orEmpty())
-                }
+                else emit(restoreLineBreaks(paragraph.toString()), images)
             }
             inlineImages.clear()
             rawLineNumbers.clear()
+            rawRuby.clear()
+            legacyRuby.clear()
         }
 
         fun walk(node: Node) {
             when (node) {
                 // 用 wholeText 而不是 text()：后者当场把换行归一化成空格，
                 // 上面那类源的段落结构在这一步就没了，再也救不回来
-                is TextNode -> {
-                    var text = node.wholeText
-                    if (keepInlineImages) text = text.replace(INLINE_IMAGE_MARKER, '\uFFFD')
-                    if (preserveLineBreaks) text = text.replace(LINE_BREAK_MARKER, '\uFFFD')
-                    if (inLineNumber && text.isNotEmpty()) rawLineNumbers += textBuf.length until textBuf.length + text.length
-                    textBuf.append(text)
-                }
+                is TextNode -> appendText(node.wholeText)
                 is Element -> {
                     val previous = inLineNumber
-                    if (!formatBook && omittedNumbers?.contains(node) == true) inLineNumber = true
+                    if (!formatBook && markup?.omittedNumbers?.contains(node) == true) inLineNumber = true
+                    val start = textBuf.length
                     walkElement(node)
+                    if (!formatBook && textBuf.length > start && markup?.omittedRuby?.contains(node) == true) {
+                        legacyRuby += start until textBuf.length
+                    }
                     inLineNumber = previous
+                }
+            }
+        }
+
+        private fun appendText(raw: String) {
+            var text = raw
+            if (keepInlineImages) text = text.replace(INLINE_IMAGE_MARKER, '\uFFFD')
+            if (preserveLineBreaks) text = text.replace(LINE_BREAK_MARKER, '\uFFFD')
+            if (inLineNumber && text.isNotEmpty()) rawLineNumbers += textBuf.length until textBuf.length + text.length
+            textBuf.append(text)
+        }
+
+        fun walkBlock(node: Element) {
+            flushText()
+            val style = layout?.paragraphStyle(node)
+            val previous = paragraphStyle
+            val first = out.size
+            // 原书用 br 拆行时，块内不重复插入块的外边距。显式的零间距也要保留。
+            paragraphStyle = if (style == null || (style.marginTopEm ?: 0f) == 0f && (style.marginBottomEm ?: 0f) == 0f) {
+                style
+            } else {
+                style.copy(marginTopEm = style.marginTopEm?.let { 0f }, marginBottomEm = style.marginBottomEm?.let { 0f })
+            }
+            node.childNodes().forEach(::walk)
+            flushText()
+            paragraphStyle = previous
+            if (first == out.size || style == null || (style.marginTopEm == null && style.marginBottomEm == null)) return
+            // 容器的外边距只落在首尾，不能把原文和译文也隔开。相邻外边距取大值。
+            fun applyEdges(index: Int, top: Float?, bottom: Float?) {
+                val p = out[index] as? ContentElement.Paragraph ?: return
+                val own = p.bookStyle ?: BookParagraphStyle()
+                val before = top?.coerceAtLeast(own.marginTopEm ?: 0f) ?: own.marginTopEm
+                val after = bottom?.coerceAtLeast(own.marginBottomEm ?: 0f) ?: own.marginBottomEm
+                if (before == own.marginTopEm && after == own.marginBottomEm) return
+                out[index] = p.copy(bookStyle = own.copy(marginTopEm = before, marginBottomEm = after))
+            }
+            if (first == out.lastIndex) {
+                applyEdges(first, style.marginTopEm, style.marginBottomEm)
+            } else {
+                if (style.marginTopEm != null) applyEdges(first, style.marginTopEm, null)
+                if (style.marginBottomEm != null) applyEdges(out.lastIndex, null, style.marginBottomEm)
+            }
+        }
+
+        /** 记录原始字符位置。等整段折叠空白、剥离行内图占位符后再投影到最终段落。 */
+        private fun walkRuby(node: Element, style: BookLayout) {
+            val count = readingCount(node)
+            if (count == 0) {
+                node.childNodes().forEach(::walk)
+                return
+            }
+            var start = textBuf.length
+            val bases = if (count > 1) ArrayDeque<IntRange>() else null
+            for (child in node.childNodes()) {
+                if (child is TextNode) {
+                    // 书内换行缩进常在每个基字和读音之间。整词内部的空格仍保留。
+                    val raw = child.wholeText
+                    if (!child.isBlank) appendText(if ('\n' in raw || '\r' in raw) raw.trim() else raw)
+                    continue
+                }
+                if (child !is Element) continue
+                val tag = child.normalName()
+                if (tag == "rt" || tag == "rp") {
+                    // 多出的 rt 没有可附着的基字，保留原文，旧版进度也不能把它当作删除。
+                    if (tag == "rt" && bases.isNullOrEmpty() && start == textBuf.length) {
+                        walk(child)
+                        start = textBuf.length
+                        continue
+                    }
+                    checkNotNull(markup).omittedRuby.add(child)
+                    recordAnchors(child, includeChildren = child.childrenSize() > 0)
+                    if (tag == "rp") continue
+                    // rb、rt 可以交替出现，也可以先列完一组 rb 再逐一给读音。
+                    val range = bases?.removeFirstOrNull() ?: (start until textBuf.length)
+                    val reading = child.text().trim()
+                    if (reading.isNotEmpty() && !range.isEmpty()) {
+                        rawRuby += RubyAnnotation(range.first, range.last + 1, reading, style.rubyFontScale(child))
+                    }
+                    start = textBuf.length
+                } else {
+                    val before = textBuf.length
+                    walk(child)
+                    if (tag == "rb" && textBuf.length > before) bases?.addLast(before until textBuf.length)
                 }
             }
         }
@@ -158,7 +272,7 @@ class HtmlToElements(
         private fun walkElement(node: Element) {
             val tag = node.normalName()
             val bookCode = if (tag == "pre" && formatBook && isBookCode(node) && !hasDistinctChildAnchors(node)) {
-                codeOf(node, preserveWhitespace = true, omittedNumbers = omittedNumbers)
+                codeOf(node, preserveWhitespace = true, omittedNumbers = markup?.omittedNumbers)
             } else null
             val codeBlock = tag == "pre" && (keepBlocks || bookCode != null)
             if (anchors != null && tag !in IGNORED_ANCHOR_TAGS) {
@@ -166,11 +280,23 @@ class HtmlToElements(
                 recordAnchors(node, includeChildren = tag in HEADING_TAGS || tag == "svg" || codeBlock)
             }
             when (tag) {
+                    "ruby" -> if (layout != null) walkRuby(node, layout) else node.childNodes().forEach(::walk)
                     "h1", "h2", "h3", "h4", "h5", "h6" -> {
                         flushText()
                         val level = node.tagName()[1].digitToInt()
-                        val text = headingText(node)
-                        if (text.isNotEmpty()) out += ContentElement.Heading(level, text)
+                        if (markup?.layout != null && node.selectFirst("ruby") != null) {
+                            // 小标题也可能带读音。共用正文的空白归一化和注音定位。
+                            val first = out.size
+                            node.childNodes().forEach(::walk)
+                            flushText()
+                            for (i in first until out.size) {
+                                val p = out[i] as? ContentElement.Paragraph ?: continue
+                                out[i] = ContentElement.Heading(level, p.text, p.ruby, p.legacyRubyRanges)
+                            }
+                        } else {
+                            val text = headingText(node)
+                            if (text.isNotEmpty()) out += ContentElement.Heading(level, text)
+                        }
                     }
                     "img", "image" -> {
                         // 表情图就是一个字：接回这一段里，不切段、不当插图（见 emojiText）
@@ -216,21 +342,24 @@ class HtmlToElements(
                         flushText()
                     }
                     // figure / figcaption：图注自成一段，不和图后面的正文粘在一起
-                    "p", "div", "li", "td", "section", "article", "dd", "dt", "figure", "figcaption" -> {
-                        flushText()
-                        node.childNodes().forEach(::walk)
-                        flushText()
-                    }
+                    "p", "div", "li", "td", "section", "article", "dd", "dt", "figure", "figcaption" -> walkBlock(node)
                     "table" -> {
                         flushText()
                         if (keepBlocks && node.selectFirst("pre") != null) {
                             // 带行号的代码块（Hugo 的 lntable、不少博客主题）：一格行号、一格代码，各是一个 pre
                             codeTable(node)
                         } else if (!formatBook || !textTable(node)) {
+                            // 含注音等不能铺成网格的 EPUB 表格，仍要保留表题和行锚点。
+                            // 旧版字符流没有表题，继续只遍历单元格。
+                            if (layout != null) tableCaptions(node)
                             // 按单元格顺序保留段落与图片。直接取 text() 会吞掉插图，并把表格前的文字挪到后面。
                             node.select("td, th").filter { cell ->
                                 cell.parents().firstOrNull { it.tagName() == "table" } === node
                             }.forEach { cell ->
+                                if (layout != null) cell.parent()?.let { row ->
+                                    row.parent()?.let { recordAnchors(it) }
+                                    recordAnchors(row)
+                                }
                                 recordAnchors(cell)
                                 cell.childNodes().forEach(::walk)
                                 flushText()
@@ -309,7 +438,8 @@ class HtmlToElements(
             if (!hasTableSemantics && !bordered) return false
             // 这些表格复用正文路径，保留内嵌的内容及其锚点。
             if (table.getElementsByTag("table").size > 1 ||
-                table.selectFirst("pre, img, image, svg, hr, [rowspan]:not([rowspan=1])") != null
+                table.selectFirst("pre, img, image, svg, hr, [rowspan]:not([rowspan=1])") != null ||
+                (layout != null && table.selectFirst("ruby") != null)
             ) return false
             val rows = table.getElementsByTag("tr").associateWith { row ->
                 row.children().filter { it.normalName() in CELL_TAGS }
@@ -317,15 +447,7 @@ class HtmlToElements(
             val columnCount = rows.values.maxOfOrNull { row -> row.sumOf(::columnSpan) } ?: return false
             if (!hasTableSemantics && columnCount == 1) return false
             if (rows.values.any { cells -> cells.any(::hasDistinctChildAnchors) }) return false
-            for (caption in table.children().filter { it.normalName() == "caption" }) {
-                val begin = out.size
-                walk(caption)
-                flushText()
-                for (index in begin until out.size) {
-                    val paragraph = out[index] as? ContentElement.Paragraph ?: continue
-                    out[index] = paragraph.copy(isTableCaption = true)
-                }
-            }
+            tableCaptions(table)
             val converter = HtmlToElements()
             val firstCellIndex = out.size
             for ((row, cells) in rows) {
@@ -345,6 +467,18 @@ class HtmlToElements(
             return true
         }
 
+        private fun tableCaptions(table: Element) {
+            for (caption in table.children().filter { it.normalName() == "caption" }) {
+                val begin = out.size
+                walk(caption)
+                flushText()
+                for (index in begin until out.size) {
+                    val paragraph = out[index] as? ContentElement.Paragraph ?: continue
+                    out[index] = paragraph.copy(isTableCaption = true)
+                }
+            }
+        }
+
         private fun hasDistinctChildAnchors(block: Element): Boolean {
             if (anchors == null || block.children().none { it.selectFirst("[id], a[name]") != null }) return false
             // 阅读器给锚点记元素下标。合并后若会把后面段落的锚点指向开头，沿用原来的切段。
@@ -356,29 +490,73 @@ class HtmlToElements(
         private fun columnSpan(cell: Element): Int = cell.attr("colspan").toIntOrNull()?.coerceIn(1, 1000) ?: 1
     }
 
-    /** 旧版折叠空白并单独记录行内图。按未变化的正文字符把行号标记投影到折叠后的段落。 */
-    private inner class LegacyNumberPositions(private val raw: String, private val numbers: List<IntRange>) {
-        private var source = 0
-        private var numberIndex = 0
+    /** 跳过缺失基字或混入块级结构的异常标记，沿用普通遍历，避免误删正文。 */
+    private fun readingCount(node: Element): Int {
+        var base = false
+        var count = 0
+        var hasReading = false
+        for (child in node.childNodes()) {
+            if (child is TextNode && !child.isBlank) base = true
+            if (child !is Element) continue
+            if (child.normalName() in INVALID_RUBY_BASES ||
+                (child.childrenSize() > 0 && child.getAllElements().any { it.normalName() in INVALID_RUBY_BASES })
+            ) return 0
+            when (child.normalName()) {
+                "rt" -> {
+                    if (!base) return 0
+                    // 连续 rb / rt 一一对应，包括用空 rt 跳过不需要注音的基字。
+                    count++
+                    if (child.hasText()) hasReading = true
+                }
+                "rp" -> Unit
+                else -> if (child.hasText()) base = true
+            }
+        }
+        return if (hasReading) count else 0
+    }
 
-        fun inParagraph(text: String): List<IntRange> {
-            val ranges = mutableListOf<IntRange>()
+    /** 按未变化的正文字符把有序的行号或注音范围投影到折叠后的段落。一次顺扫，避免挨个搜索重复字。 */
+    private inner class RawPositions(
+        private val raw: String,
+        private val spans: List<IntRange>,
+        private val splitOnSpace: Boolean = false,
+    ) {
+        private var source = 0
+        private var index = 0
+
+        fun ranges(text: String): List<IntRange> = project(text) { _, range -> range }
+
+        fun <T> project(text: String, transform: (Int, IntRange) -> T): List<T> {
+            val ranges = mutableListOf<T>()
+            var first = -1
+            var last = -1
             for (offset in text.indices) {
                 val char = text[offset]
-                if (char.isWhitespace()) continue
+                if (char.isWhitespace()) {
+                    // 行号只标记数字，复用原来的对齐方式；多字读音允许保留内部空格。
+                    if (splitOnSpace && first >= 0) {
+                        ranges += transform(index, first..last)
+                        first = -1
+                    }
+                    continue
+                }
                 while (source < raw.length && isIgnored(raw[source])) source++
                 if (raw.getOrNull(source) != char) {
                     source = raw.length
                     return emptyList()
                 }
-                while (numberIndex < numbers.size && numbers[numberIndex].last < source) numberIndex++
-                if (numbers.getOrNull(numberIndex)?.contains(source) == true) {
-                    val last = ranges.lastOrNull()
-                    if (last != null && last.last == offset - 1) ranges[ranges.lastIndex] = last.first..offset
-                    else ranges += offset..offset
+                while (index < spans.size && spans[index].last < source) {
+                    if (first >= 0) ranges += transform(index, first..last)
+                    first = -1
+                    index++
+                }
+                if (spans.getOrNull(index)?.contains(source) == true) {
+                    if (first < 0) first = offset
+                    last = offset
                 }
                 source++
             }
+            if (first >= 0) ranges += transform(index, first..last)
             return ranges
         }
 
@@ -555,6 +733,7 @@ class HtmlToElements(
             "p", "div", "li", "td", "section", "article", "dd", "dt", "figure", "figcaption",
             "blockquote", "br", "hr", "table", "svg",
         )
+        val INVALID_RUBY_BASES = ANCHOR_BLOCKS + IGNORED_ANCHOR_TAGS + setOf("ruby", "pre", "img", "image")
         val WHITESPACE = Regex("[ \\t\\r\\n]+")
         const val INLINE_IMAGE_MARKER = '\uFFFC'
         const val LINE_BREAK_MARKER = '\uFDD0'

@@ -134,16 +134,24 @@ internal fun Paginator.Result.tocReadingPosition(page: PageSpec, originalOffset:
     return TocReadingPosition((element ?: 0) - 1, chapter.anchorElements, tocAnchor)
 }
 
-internal fun currentTocKey(toc: List<TocItem>, chapterIndex: Int, position: TocReadingPosition?): Int? {
-    val entries = toc.asSequence().filter { it.index == chapterIndex }
-    if (position != null) {
-        position.jumpedAnchor?.let { anchor -> entries.firstOrNull { it.anchor == anchor }?.let { return it.key } }
-        val nearest = entries.mapNotNull { item ->
-            item.anchor?.let(position.anchorElements::get)?.takeIf { it <= position.elementIndex }?.let { it to item }
-        }.maxByOrNull { it.first }
-        if (nearest != null) return nearest.second.key
+/** 同一 EPUB 章节可对应多项目录。一次定位原下标，供高亮、倒序滚动和分卷预览共用。 */
+internal fun currentTocIndex(toc: List<TocItem>, chapterIndex: Int, position: TocReadingPosition?): Int {
+    if (position == null) return toc.indexOfFirst { it.index == chapterIndex }
+    var first = -1
+    var nearest = -1
+    var nearestElement = Int.MIN_VALUE
+    for ((index, item) in toc.withIndex()) {
+        if (item.index != chapterIndex) continue
+        if (first < 0) first = index
+        val anchor = item.anchor ?: continue
+        if (anchor == position.jumpedAnchor) return index
+        val element = position.anchorElements[anchor] ?: continue
+        if (element <= position.elementIndex && (nearest < 0 || element > nearestElement)) {
+            nearest = index
+            nearestElement = element
+        }
     }
-    return entries.firstOrNull()?.key
+    return if (nearest >= 0) nearest else first
 }
 
 data class ReaderUiState(

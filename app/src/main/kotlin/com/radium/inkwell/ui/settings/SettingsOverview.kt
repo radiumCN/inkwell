@@ -77,7 +77,7 @@ internal fun SettingsOverviewCard(
                     Text(it, style = MiuixTheme.textStyles.body2, color = content)
                 }
             }
-            OverviewChevron(tint = content)
+            SettingsChevron(tint = content)
         }
 
         HorizontalDivider(
@@ -110,7 +110,7 @@ internal fun SettingsOverviewCard(
                     .weight(1f)
                     .padding(horizontal = Dimens.gapM),
             ) {
-                Text(syncTitle(sync, syncing), style = MiuixTheme.textStyles.body1, color = content)
+                Text(syncTitle(sync, syncing), style = MiuixTheme.textStyles.body2, color = content)
                 syncSubtitle(sync, syncing)?.let {
                     Text(
                         it,
@@ -128,18 +128,18 @@ internal fun SettingsOverviewCard(
                     loading = syncing,
                 )
             } else {
-                OverviewChevron(tint = content)
+                SettingsChevron(tint = content)
             }
         }
     }
 }
 
 /**
- * 概览卡两行行尾的 ›：Miuix 设置行同一个细箭头（ArrowPreference 用的那张图），只是染成卡上的字色。
+ * 自定义行尾的 ›：使用 Miuix 设置行同一个细箭头（ArrowPreference 用的那张图）。
  * 纯装饰（整行可点、行文字就是名字），RTL 下镜像。
  */
 @Composable
-private fun OverviewChevron(tint: Color) {
+internal fun SettingsChevron(tint: Color) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Icon(
         AppIcons.ArrowRight,
@@ -167,7 +167,7 @@ private fun readingSubtitle(s: ReadingSummary?): String? = when {
 
 private fun syncTitle(c: WebDavConfig?, syncing: Boolean): String = when {
     c == null -> "WebDAV 同步"
-    !c.isConfigured -> "WebDAV 同步未开启"
+    !c.isConfigured -> "WebDAV 未连接"
     syncing -> "正在同步…"
     c.lastSyncErrorAt > c.lastSyncAt -> "上次同步失败"
     c.lastSyncAt > 0 -> "${formatRelativeTime(c.lastSyncAt)}同步"
@@ -176,7 +176,7 @@ private fun syncTitle(c: WebDavConfig?, syncing: Boolean): String = when {
 
 private fun syncSubtitle(c: WebDavConfig?, syncing: Boolean): String? = when {
     c == null || syncing -> null
-    !c.isConfigured -> "在多台设备间同步书架、进度和设置"
+    !c.isConfigured -> null
     c.lastSyncErrorAt > c.lastSyncAt -> c.lastSyncError.takeIf { it.isNotBlank() }
     else -> null
 }

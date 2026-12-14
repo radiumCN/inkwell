@@ -140,7 +140,7 @@ fun WebDavSettingsScreen(onBack: () -> Unit, viewModel: WebDavViewModel) {
                     AppPageTabs(
                         labels = listOf("官方同步", "自备 WebDAV"),
                         selectedIndex = if (state.provider == WebDavProvider.OFFICIAL) 0 else 1,
-                        enabled = !state.testing,
+                        enabled = !state.busy,
                         onSelect = {
                             viewModel.setProvider(if (it == 0) WebDavProvider.OFFICIAL else WebDavProvider.CUSTOM)
                         },
@@ -152,28 +152,53 @@ fun WebDavSettingsScreen(onBack: () -> Unit, viewModel: WebDavViewModel) {
             } else {
                 CustomSection(state, viewModel)
             }
-            SectionHeader("原生来源")
+            SectionHeader("原生数据同步")
             SettingGroup {
                 SwitchRow(
                     title = "同步原生来源、书架和进度",
                     checked = state.nativeSync,
                     onCheckedChange = viewModel::setNativeSync,
                     enabled = !state.busy,
+                    position = SettingGroupPosition.Alone,
                 )
-                SettingRow("导出原生备份", onClick = { if (!state.busy) saveNative.launch("native-backup-v1.json.gz") })
-                SettingRow("恢复原生备份", onClick = { if (!state.busy) openNative.launch(arrayOf("*/*")) })
+            }
+            SectionHeader("本地备份 · 无需连接 WebDAV")
+            SettingGroup {
+                SettingRow(
+                    title = "导出原生备份",
+                    onClick = if (state.busy) null else ({ saveNative.launch("native-backup-v1.json.gz") }),
+                    position = SettingGroupPosition.First,
+                )
+                SettingRow(
+                    title = "恢复原生备份",
+                    onClick = if (state.busy) null else ({ openNative.launch(arrayOf("*/*")) }),
+                    position = SettingGroupPosition.Last,
+                )
             }
             state.nativeConflict?.let { conflict ->
+                SectionHeader("原生规则冲突")
                 SettingFootnote(conflict.message.orEmpty())
                 SettingGroup {
-                    SettingRow("保留本机规则", onClick = { viewModel.resolveNativeConflict(NativeConflictChoice.LOCAL) })
-                    SettingRow("采用远端或备份规则", onClick = { viewModel.resolveNativeConflict(NativeConflictChoice.REMOTE) })
-                    SettingRow("稍后处理", onClick = viewModel::dismissNativeConflict)
+                    SettingRow(
+                        "保留本机规则",
+                        onClick = { viewModel.resolveNativeConflict(NativeConflictChoice.LOCAL) },
+                        position = SettingGroupPosition.First,
+                    )
+                    SettingRow(
+                        "采用远端或备份规则",
+                        onClick = { viewModel.resolveNativeConflict(NativeConflictChoice.REMOTE) },
+                        position = SettingGroupPosition.Middle,
+                    )
+                    SettingRow("稍后处理", onClick = viewModel::dismissNativeConflict, position = SettingGroupPosition.Last)
                 }
             }
             if (state.nativeMissing && state.nativeSync) {
                 SettingGroup {
-                    SettingRow("用上次同步数据重建远端备份", onClick = viewModel::recreateNativeBackup)
+                    SettingRow(
+                        "用上次同步数据重建远端备份",
+                        onClick = viewModel::recreateNativeBackup,
+                        position = SettingGroupPosition.Alone,
+                    )
                 }
             }
             SyncFooter()
@@ -442,7 +467,15 @@ private fun CustomSection(state: WebDavUiState, viewModel: WebDavViewModel) {
                 label = "密码 / 应用密码",
                 enabled = !state.testing,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(Dimens.gapM)) {
+            if (!state.configured) {
+                PrimaryButton(
+                    text = "测试并保存",
+                    onClick = viewModel::testAndSave,
+                    enabled = !state.busy,
+                    loading = state.testing,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else Row(horizontalArrangement = Arrangement.spacedBy(Dimens.gapM)) {
                 SecondaryButton(
                     text = "测试并保存",
                     onClick = viewModel::testAndSave,
@@ -453,7 +486,7 @@ private fun CustomSection(state: WebDavUiState, viewModel: WebDavViewModel) {
                 PrimaryButton(
                     text = "立即同步",
                     onClick = viewModel::syncNow,
-                    enabled = !state.busy && state.configured,
+                    enabled = !state.busy,
                     loading = state.syncing,
                     modifier = Modifier.weight(1f),
                 )

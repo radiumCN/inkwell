@@ -15,7 +15,9 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
+import java.io.DataInputStream
 import java.io.File
+import java.io.IOException
 import java.net.URLDecoder
 import java.util.zip.ZipFile
 import java.util.Base64
@@ -74,6 +76,9 @@ private class EpubBookHandle(
         // 插图照收（阅读页显示不显示是阅读设置的事，见 HtmlToElements）。地址是相对本章文件的包内路径，
         // svg 包着的整页插画写在 xlink:href 上
         val dir = path.substringBeforeLast('/', "")
+        // 一章里图片、段落和整页背景共用同一组样式，避免反复解压。
+        val sheets = stylesheets(doc, dir).toList()
+        val layout = EpubStyles(sheets.asSequence().flatMap { STYLE_RULE.findAll(it.css) })
         val converter = HtmlToElements(keepImages = true, keepBlocks = false, resolveImage = { img ->
             val src = img.attr("src").ifBlank { img.attr("xlink:href") }.ifBlank { img.attr("href") }.trim()
             when {
@@ -82,20 +87,20 @@ private class EpubBookHandle(
                 src.startsWith("data:", ignoreCase = true) -> null
                 else -> resolvePath(dir, src.substringBefore('#').substringBefore('?'))
             }
-        }, keepInlineImages = true, blockImages = blockImages(doc, dir))
-        val content = converter.convertBook(doc.body(), trackAnchors = true)
+        }, keepInlineImages = true, blockImages = blockImages(doc, sheets))
+        val content = converter.convertBook(doc.body(), trackAnchors = true, layout = layout)
         // 有些简介、分卷页的正文只有占位空格，整页内容画在 body 的背景图里。
         // 只给这种空页补图，普通正文的底纹和插图继续按阅读器自己的版式处理。
         if (content.elements.isNotEmpty()) return content
-        val background = pageBackground(doc, dir) ?: return content
+        val background = pageBackground(doc, dir, sheets) ?: return content
         return content.copy(elements = listOf(ContentElement.Image(background, isPageArtwork = true)))
     }
 
     /** 只读包内样式的块级图片声明，避免与图注同段的大图被压成字高。 */
-    private fun blockImages(doc: Document, dir: String): Set<Element> {
+    private fun blockImages(doc: Document, sheets: List<Stylesheet>): Set<Element> {
         if (doc.getElementsByTag("img").isEmpty()) return emptySet()
         return buildSet {
-            for (sheet in stylesheets(doc, dir)) {
+            for (sheet in sheets) {
                 for (rule in STYLE_RULE.findAll(sheet.css)) {
                     if (!hasBlockDisplay(rule.groupValues[2])) continue
                     rule.groupValues[1].split(',').forEach { raw ->
@@ -115,22 +120,54 @@ private class EpubBookHandle(
     private data class Stylesheet(val directory: String, val css: String)
 
     private fun stylesheets(doc: Document, dir: String): Sequence<Stylesheet> = sequence {
+        // 正文也需要读取书内样式表。限制每章解压量，超大样式无需为了重排加载到内存。
+        var remaining = MAX_CSS_BYTES
         for (style in doc.select("style, link[href]")) {
             if (style.normalName() == "style") {
-                yield(Stylesheet(dir, CSS_COMMENT.replace(style.data(), "")))
+                val css = style.data()
+                if (css.length > remaining) continue
+                remaining -= css.length
+                yield(Stylesheet(dir, withoutCssComments(css)))
             } else if (style.attr("rel").equals("stylesheet", ignoreCase = true)) {
                 val href = style.attr("href").trim().substringBefore('#').substringBefore('?')
                 if (href.isEmpty() || EXTERNAL_STYLE.containsMatchIn(href)) continue
                 val path = resolvePath(dir, href)
-                val css = readEntry(path)?.decodeToString() ?: continue
-                yield(Stylesheet(path.substringBeforeLast('/', ""), CSS_COMMENT.replace(css, "")))
+                val name = entryIndex[path.lowercase()] ?: continue
+                val entry = zip.getEntry(name) ?: continue
+                if (entry.size !in 1..remaining) continue
+                val bytes = ByteArray(entry.size.toInt())
+                remaining -= bytes.size
+                try {
+                    DataInputStream(zip.getInputStream(entry)).use { it.readFully(bytes) }
+                } catch (_: IOException) {
+                    // 样式表损坏仍应允许打开正文。
+                    continue
+                }
+                yield(Stylesheet(path.substringBeforeLast('/', ""), withoutCssComments(bytes.decodeToString())))
             }
+        }
+    }
+
+    /** 遇到未闭合注释直接忽略尾部，避免反复从每一个起始符搜索到文件末。 */
+    private fun withoutCssComments(css: String): String {
+        var start = css.indexOf("/*")
+        if (start < 0) return css
+        return buildString {
+            var offset = 0
+            while (start >= 0) {
+                append(css, offset, start)
+                val end = css.indexOf("*/", start + 2)
+                if (end < 0) return@buildString
+                offset = end + 2
+                start = css.indexOf("/*", offset)
+            }
+            append(css, offset, css.length)
         }
     }
 
     private data class Background(val directory: String, val value: String, val specificity: Int, val important: Boolean)
 
-    private fun pageBackground(doc: Document, dir: String): String? {
+    private fun pageBackground(doc: Document, dir: String, sheets: List<Stylesheet>): String? {
         val body = doc.body()
         var winner: Background? = null
         fun consider(style: String, directory: String, specificity: Int) {
@@ -144,7 +181,7 @@ private class EpubBookHandle(
             }
         }
 
-        for (sheet in stylesheets(doc, dir)) {
+        for (sheet in sheets) {
             for (rule in STYLE_RULE.findAll(sheet.css)) {
                 // 支持 body 及直接匹配它的类、ID。相同优先级时后写的背景覆盖前面的。
                 val specificity = rule.groupValues[1].split(',').asSequence().map(String::trim)
@@ -180,8 +217,8 @@ private class EpubBookHandle(
     }
 
     companion object {
+        private const val MAX_CSS_BYTES = 1024 * 1024
         private val EXTERNAL_STYLE = Regex("(?i)^(?:[a-z][a-z0-9+.-]*:|//)")
-        private val CSS_COMMENT = Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL)
         private val STYLE_RULE = Regex("(?<![^{};])([^{};]+)\\{([^{}]*)\\}")
         private val IMAGE_SELECTOR = Regex("[\\p{L}\\p{N}_#.*>+~\\s-]+")
         private val PAGE_SELECTOR = Regex("""(?:body)?(?:[.#][\p{L}\p{N}_-]+)*""", RegexOption.IGNORE_CASE)

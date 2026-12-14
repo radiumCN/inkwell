@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
@@ -234,7 +233,8 @@ private fun ChipPill(
     ) {
         Box(
             Modifier
-                .then(if (compact) Modifier.heightIn(min = Dimens.chipHeight) else Modifier.height(Dimens.chipHeight))
+                // 系统大字号时让胶囊跟随文字增高，避免固定高度截掉字的下沿。
+                .heightIn(min = Dimens.chipHeight)
                 // 两头全圆的胶囊，用 squircle 画（半径 = 半高）：Miuix 的胶囊控件也是这么画的，和按钮、卡片一个弯法
                 .squircleSurface(container, Dimens.chipHeight / 2)
                 .indication(interactionSource, LocalIndication.current)

@@ -198,6 +198,10 @@ private suspend fun settle(
 ) = coroutineScope {
     val subTarget = if (toSub) 0f else 1f
     val rootTarget = if (toSub) ROOT_SHIFT else 0f
+    // 同级页签互切时两页都已在目标位置，无需再启动两段相同位置的动画。
+    if (!subX.isRunning && !rootX.isRunning && subX.value == subTarget && rootX.value == rootTarget) {
+        return@coroutineScope
+    }
     val remaining = abs(subX.value - subTarget)
     fun spec(entering: Boolean): AnimationSpec<Float> = when {
         !animate -> snap()

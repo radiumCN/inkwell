@@ -121,6 +121,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun ReaderTocSheet(
     rule: BookTocRule,
     toc: List<TocItem>,
+    chapterCount: Int,
     simplifyChinese: Boolean,
     current: Int,
     position: TocReadingPosition?,
@@ -137,6 +138,9 @@ internal fun ReaderTocSheet(
     val reversed = appPrefs.tocReversedState.collectAsStateWithLifecycle().value ?: false
     val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(if (openBookmarks) 1 else 0) }
+    // 直达书签时不扫描、转换整本目录。首次切到目录后保留其数据和滚动位置。
+    var tocStarted by remember { mutableStateOf(!openBookmarks) }
+    val entries = if (tocStarted) toc else emptyList()
     val bookmarkState = remember { BookmarkListState() }
     var editing by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf(rule) }
@@ -144,14 +148,15 @@ internal fun ReaderTocSheet(
     var saveFailed by remember { mutableStateOf(false) }
     val back: () -> Unit = { if (!saving) editing = false }
 
-    val hasHierarchy = remember(toc) { toc.any { it.depth > 0 } }
-    val parseVolumes = !hasHierarchy && (editing || rule != BookTocRule.ORIGINAL)
-    val rawTitles = remember(toc, parseVolumes, simplifyChinese) {
-        if (parseVolumes || simplifyChinese) toc.map(TocItem::title) else emptyList()
+    val needsVolumes = editing || rule != BookTocRule.ORIGINAL
+    val hasHierarchy = needsVolumes && remember(entries) { entries.any { it.depth > 0 } }
+    val parseVolumes = needsVolumes && !hasHierarchy
+    val rawTitles = remember(entries, parseVolumes, simplifyChinese) {
+        if (parseVolumes || simplifyChinese) entries.map(TocItem::title) else emptyList()
     }
     val converter = koinInject<IcuChineseConverter>()
     // 缓存标记变化不会重新转整本目录。仅替换展示文字，跳章仍使用原目录项。
-    val simplifiedTitles = if (simplifyChinese) key(rawTitles) {
+    val simplifiedTitles = if (simplifyChinese && rawTitles.isNotEmpty()) key(rawTitles) {
         produceState<List<String>?>(null) {
             value = withContext(Dispatchers.Default) {
                 rawTitles.map { title ->
@@ -164,7 +169,8 @@ internal fun ReaderTocSheet(
     val titles = simplifiedTitles ?: rawTitles
     val volumes = remember(titles, parseVolumes) { if (parseVolumes) tocVolumes(titles) else emptyList() }
     val hasVolumes = remember(volumes) { volumes.any { it != null } }
-    val currentKey = remember(toc, current, position) { currentTocKey(toc, current, position) }
+    val currentIndex = remember(entries, current, position) { currentTocIndex(entries, current, position) }
+    val currentKey = entries.getOrNull(currentIndex)?.key
 
     // SheetPages 会卸下被盖住的一级页，搜索和滚动状态留在面板上。
     var query by remember { mutableStateOf("") }
@@ -173,20 +179,24 @@ internal fun ReaderTocSheet(
         if (simplifiedTitles != null && matchQuery.isNotEmpty()) converter.toSimplified(matchQuery) else matchQuery
     }
     val searchCurrentKey = currentKey.takeIf { matchQuery.isNotEmpty() }
-    val shown = remember(toc, volumes, rule, reversed, matchQuery, simplifiedTitles, simplifiedQuery, searchCurrentKey) {
-        displayToc(toc, volumes, rule, reversed, matchQuery, simplifiedTitles, simplifiedQuery, searchCurrentKey)
+    val repeatedTitles = remember(entries) { repeatedTocTitles(entries) }
+    val shown = remember(entries, volumes, rule, reversed, matchQuery, simplifiedTitles, simplifiedQuery, searchCurrentKey) {
+        displayToc(entries, volumes, rule, reversed, matchQuery, simplifiedTitles, simplifiedQuery, searchCurrentKey, repeatedTitles)
     }
-    val currentPos = remember(shown, currentKey) { shown.indexOfFirst { it.item.key == currentKey } }
-    val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = (currentPos - TOC_ROWS_ABOVE_CURRENT).coerceAtLeast(0),
-    )
+    // 仅非搜索态使用定位。卷标题与章节共用一行，倒序只需换算原目录下标。
+    val currentPos = if (currentIndex >= 0 && reversed) entries.lastIndex - currentIndex else currentIndex
+    val firstRow = (currentPos - TOC_ROWS_ABOVE_CURRENT).coerceAtLeast(0)
+    val rowHeightPx = with(LocalDensity.current) { Dimens.touchTarget.roundToPx() }
+    val listState = key(tocStarted) {
+        rememberLazyListState(initialFirstVisibleItemIndex = firstRow)
+    }
     val motionScale = rememberAnimatorDurationScale()
     val stageOpening = !openBookmarks && motionScale >= 1f
-    val firstListLayout = remember { CompletableDeferred<Unit>() }
+    val firstListLayout = remember(listState) { CompletableDeferred<Unit>() }
     val openingRows = remember {
         mutableIntStateOf(if (stageOpening && shown.size > TOC_OPEN_NEXT_ROWS) TOC_OPEN_INITIAL_ROWS else TOC_OPEN_ALL_ROWS)
     }
-    LaunchedEffect(stageOpening) {
+    LaunchedEffect(stageOpening, listState) {
         if (stageOpening && openingRows.intValue != TOC_OPEN_ALL_ROWS) {
             firstListLayout.await()
             withFrameNanos { }
@@ -194,16 +204,26 @@ internal fun ReaderTocSheet(
             withFrameNanos { }
         }
         openingRows.intValue = TOC_OPEN_ALL_ROWS
+        // 横屏或大字分卷时前面三项可能已经占满视口。只纠正首开时仍未滑动的列表。
+        if (currentPos > 0) {
+            firstListLayout.await()
+            withFrameNanos { }
+            if (listState.firstVisibleItemIndex == firstRow && listState.firstVisibleItemScrollOffset == 0 &&
+                !listState.isScrollInProgress && !listState.currentChapterVisible(currentPos)
+            ) {
+                listState.requestScrollToItem(currentPos, listState.tocScrollOffset(rowHeightPx))
+            }
+        }
     }
-    var lastOrder by remember { mutableStateOf(reversed to matchQuery) }
+    var lastOrder by remember(tocStarted) { mutableStateOf(reversed to matchQuery) }
     LaunchedEffect(reversed, matchQuery) {
         val order = reversed to matchQuery
         if (order == lastOrder) return@LaunchedEffect
         val reordered = order.first != lastOrder.first
         lastOrder = order
-        listState.requestScrollToItem(
-            if (!reordered && matchQuery.isEmpty()) (currentPos - TOC_ROWS_ABOVE_CURRENT).coerceAtLeast(0) else 0,
-        )
+        if (!reordered && matchQuery.isEmpty() && currentPos >= 0) {
+            listState.requestScrollToItem(currentPos, listState.tocScrollOffset(rowHeightPx))
+        } else listState.requestScrollToItem(0)
     }
 
     val colors = MiuixTheme.colorScheme
@@ -232,8 +252,8 @@ internal fun ReaderTocSheet(
             linearSlide = true,
         ) { rulesPage ->
             if (rulesPage) {
-                val preview = remember(toc, volumes, draft, currentKey, simplifiedTitles) {
-                    previewToc(toc, volumes, draft, currentKey, simplifiedTitles)
+                val preview = remember(toc, volumes, draft, currentIndex, simplifiedTitles) {
+                    previewToc(toc, volumes, draft, currentIndex, simplifiedTitles)
                 }
                 TocRuleEditor(
                     draft = draft,
@@ -276,6 +296,13 @@ internal fun ReaderTocSheet(
                     },
                 )
             } else {
+                val inlineSummary = with(LocalDensity.current) {
+                    LocalWindowInfo.current.containerSize.width.toDp() >= 380.dp && fontScale <= 1.1f
+                }
+                val summary = if (matchQuery.isEmpty()) "共 ${toc.size} 项" else "找到 ${shown.size} 项"
+                val cached = if (tab == 0 && showCacheState && matchQuery.isEmpty()) {
+                    remember(toc) { toc.count { it.cached } }
+                } else null
                 Column {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = cardMargin()),
@@ -288,12 +315,17 @@ internal fun ReaderTocSheet(
                                 onSelect = {
                                     focus.clearFocus()
                                     keyboard?.hide()
+                                    if (it == 0) tocStarted = true
                                     tab = it
                                 },
                             )
                         }
                         if (tab == 0) {
-                            Spacer(Modifier.weight(1f))
+                            if (inlineSummary) {
+                                TocSummary(summary, cached, header.onSurfaceVariantSummary, Modifier.weight(1f))
+                            } else {
+                                Spacer(Modifier.weight(1f))
+                            }
                             AppIconButton(
                                 onClick = {
                                     focus.clearFocus()
@@ -316,12 +348,20 @@ internal fun ReaderTocSheet(
                             BookmarkAddAction(bookmarks, header.primary, Modifier.weight(1f))
                         }
                     }
+                    if (tab == 0 && !inlineSummary) {
+                        Text(
+                            if (cached == null) summary else "$summary · 已缓存 $cached 章",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = header.onSurfaceVariantSummary,
+                            modifier = Modifier.padding(horizontal = cardMargin() + Dimens.listHorizontal),
+                        )
+                    }
                     AppTabContent(tab, Modifier.weight(1f), label = "readerTocTab") { page ->
                         if (page == 1) {
                             ReaderBookmarkList(bookmarks, bookmarkState, glass, header.onSurfaceVariantSummary)
                         } else {
                             TocList(
-                                toc = toc,
+                                chapterCount = chapterCount,
                                 shown = shown,
                                 listState = listState,
                                 query = query,
@@ -559,7 +599,7 @@ private const val TOC_OPEN_ALL_ROWS = Int.MAX_VALUE
 
 @Composable
 private fun TocList(
-    toc: List<TocItem>,
+    chapterCount: Int,
     shown: List<TocDisplayRow>,
     listState: LazyListState,
     query: String,
@@ -576,7 +616,6 @@ private fun TocList(
     showCacheState: Boolean,
     onSelect: (TocItem) -> Unit,
 ) {
-    val cachedCount = remember(toc) { toc.count { it.cached } }
     val scope = rememberCoroutineScope()
 
     fun highlightIn(title: String): String =
@@ -592,10 +631,6 @@ private fun TocList(
             placeholder = "搜索章节",
             containerColor = settingsCardColor(),
             modifier = Modifier.padding(horizontal = cardMargin(), vertical = Dimens.gapXS),
-        )
-        TocSummary(
-            text = if (matchQuery.isEmpty()) "共 ${toc.size} 项" else "找到 ${shown.size} 项",
-            cachedCount = if (showCacheState && matchQuery.isEmpty()) cachedCount else null,
         )
         if (shown.isEmpty()) {
             Box(
@@ -620,8 +655,7 @@ private fun TocList(
             }
             val currentOffscreen by remember(listState, currentPos) {
                 derivedStateOf(structuralEqualityPolicy()) {
-                    val visible = listState.layoutInfo.visibleItemsInfo
-                    visible.isNotEmpty() && visible.none { it.index == currentPos }
+                    listState.layoutInfo.visibleItemsInfo.isNotEmpty() && !listState.currentChapterVisible(currentPos)
                 }
             }
             val locatorVisible = matchQuery.isEmpty() && currentPos >= 0 && currentOffscreen && (!canStage || !opening)
@@ -637,8 +671,8 @@ private fun TocList(
             Box(
                 Modifier
                     .heightIn(max = Dimens.sheetListMaxHeight + bottomInset)
-                    // 和概况行之间的缝垫在视口外面：从前在列表的 contentPadding.top 里，一滚就跟着内容滚走，
-                    // 章名直接顶到「共 N 章」底下。先限高再垫，整块的高度上限不变，面板不因此变高
+                    // 和搜索框之间的缝垫在视口外面：从前在列表的 contentPadding.top 里，一滚就跟着内容滚走，
+                    // 章名直接顶到搜索框底下。先限高再垫，整块的高度上限不变，面板不因此变高
                     .padding(top = Dimens.gapS),
             ) {
                 // 视口裁成卡的圆上角：一滚，顶上切过的是中间的行，不裁的话卡顶是一刀直线（见 CardViewport）。
@@ -694,12 +728,13 @@ private fun TocList(
                     itemCount = shown.size,
                     label = { shown.getOrNull(it)?.title.orEmpty() },
                     detail = { row ->
-                        val index = shown.getOrNull(row)?.item?.index ?: 0
-                        "全书 ${(index + 1) * 100 / toc.size.coerceAtLeast(1)}%"
+                        val index = shown.getOrNull(row)?.item?.index ?: -1
+                        "全书 ${tocChapterPercent(index, chapterCount)}%"
                     },
                     contentPadding = PaddingValues(bottom = bottomInset),
                     modifier = Modifier.matchParentSize(),
                 )
+                val rowHeightPx = with(LocalDensity.current) { Dimens.touchTarget.roundToPx() }
                 CurrentChapterPill(
                     visibility = locatorTransition,
                     listState = listState,
@@ -707,8 +742,9 @@ private fun TocList(
                     onHeightChange = { locatorHeight = it },
                     onClick = {
                         scope.launch {
-                            val target = (currentPos - TOC_ROWS_ABOVE_CURRENT).coerceAtLeast(0)
-                            if (animate) listState.animateScrollToItem(target) else listState.scrollToItem(target)
+                            val offset = listState.tocScrollOffset(rowHeightPx)
+                            if (animate) listState.animateScrollToItem(currentPos, offset)
+                            else listState.scrollToItem(currentPos, offset)
                         }
                     },
                     modifier = Modifier
@@ -746,29 +782,20 @@ private fun TocChapterGroup(
     }
 }
 
-/** 目录上方的一行概况。左边与卡里的章名对齐 */
+/** 总数和缓存说明共用页签旁的剩余空间，不挤压两侧的操作。 */
 @Composable
-private fun TocSummary(text: String, cachedCount: Int?) {
-    val summary = MiuixTheme.colorScheme.onSurfaceVariantSummary
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = cardMargin() + Dimens.listHorizontal)
-            .padding(top = Dimens.gapS)
-            .semantics(mergeDescendants = true) {},
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(text, style = MiuixTheme.textStyles.footnote1, color = summary)
+private fun TocSummary(text: String, cachedCount: Int?, color: Color, modifier: Modifier) {
+    val style = MiuixTheme.textStyles.footnote1
+    Column(modifier.semantics(mergeDescendants = true) {}, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(text, style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (cachedCount != null) {
-            Text(" · ", style = MiuixTheme.textStyles.footnote1, color = summary)
-            // 和章节行尾那颗点同一个样子：概况里就把它是什么讲了
-            Box(
-                Modifier
-                    .padding(end = Dimens.gapXS)
-                    .size(Dimens.gapS)
-                    .background(MiuixTheme.colorScheme.primary, CircleShape),
-            )
-            Text("已缓存 $cachedCount 章", style = MiuixTheme.textStyles.footnote1, color = summary)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.padding(end = Dimens.gapXS).size(Dimens.gapS)
+                        .background(MiuixTheme.colorScheme.primary, CircleShape),
+                )
+                Text("已缓存 $cachedCount 章", style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
@@ -823,5 +850,20 @@ private fun CurrentChapterPill(
     }
 }
 
-/** 定位到在读那章时，它上面留几章：看得出前后是哪几章 */
+private fun LazyListState.currentChapterVisible(currentPos: Int): Boolean {
+    val layout = layoutInfo
+    // 极矮视口中定位胶囊本身可能占满剩余高度，在读项已顶到首行就应收起胶囊。
+    val end = (layout.viewportEndOffset - layout.afterContentPadding).coerceAtLeast(1)
+    return layout.visibleItemsInfo.any { it.index == currentPos && it.offset < end }
+}
+
+private fun LazyListState.tocScrollOffset(rowHeightPx: Int): Int {
+    val layout = layoutInfo
+    return tocScrollOffset(layout.viewportEndOffset - layout.afterContentPadding, rowHeightPx)
+}
+
+/** 直接锚定在读项，负偏移给前文留空间。键盘或横屏压缩视口时优先显示在读项。 */
+internal fun tocScrollOffset(usableHeightPx: Int, rowHeightPx: Int): Int =
+    -minOf((usableHeightPx - rowHeightPx).coerceAtLeast(0) / 2, rowHeightPx * TOC_ROWS_ABOVE_CURRENT)
+
 private const val TOC_ROWS_ABOVE_CURRENT = 3

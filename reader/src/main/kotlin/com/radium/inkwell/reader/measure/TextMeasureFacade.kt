@@ -1,5 +1,6 @@
 package com.radium.inkwell.reader.measure
 
+import com.radium.inkwell.core.model.RubyAnnotation
 import com.radium.inkwell.reader.api.ReaderSettings
 
 /**
@@ -19,6 +20,14 @@ interface TextMeasureFacade {
         widthPx: Int,
         inlineImages: List<InlineImageSpan>,
     ): MeasuredParagraph = measureParagraph(text, style, widthPx)
+
+    fun measureParagraph(
+        text: String,
+        style: ResolvedTextStyle,
+        widthPx: Int,
+        inlineImages: List<InlineImageSpan>,
+        ruby: List<RubyAnnotation>,
+    ): MeasuredParagraph = measureParagraph(text, style, widthPx, inlineImages)
 }
 
 data class InlineImageSpan(

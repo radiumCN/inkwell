@@ -32,6 +32,27 @@ data class ChapterRef(
     val title: String,
 )
 
+/** EPUB 注音只附着于基字，范围是段内 UTF-16 半开区间，字号相对于基字。 */
+data class RubyAnnotation(
+    val start: Int,
+    val endExclusive: Int,
+    val text: String,
+    val fontScale: Float = 0.42f,
+)
+
+/**
+ * EPUB 书内排版相对值。字号和段距基于阅读设置，行高和字距相对于本段字号。null 沿用阅读器默认值。
+ * [keepGroup] 相同的连续段落在一页放得下时尽量不拆开，编号只在本章有效。
+ */
+data class BookParagraphStyle(
+    val fontScale: Float = 1f,
+    val lineHeightEm: Float? = null,
+    val letterSpacingEm: Float? = null,
+    val marginTopEm: Float? = null,
+    val marginBottomEm: Float? = null,
+    val keepGroup: Int? = null,
+)
+
 sealed interface ContentElement {
     data class Paragraph(
         val text: String,
@@ -40,8 +61,17 @@ sealed interface ContentElement {
         val legacyLineNumbers: List<IntRange> = emptyList(),
         /** 旧版不读取 HTML 表题，续读映射应将这段文字作为插入。 */
         val isTableCaption: Boolean = false,
+        val ruby: List<RubyAnnotation> = emptyList(),
+        val bookStyle: BookParagraphStyle? = null,
+        /** 只在旧版字符流中记录新版转为注音的文字与回退括号，按段内 UTF-16 偏移计。 */
+        val legacyRubyRanges: List<IntRange> = emptyList(),
     ) : ContentElement
-    data class Heading(val level: Int, val text: String) : ContentElement
+    data class Heading(
+        val level: Int,
+        val text: String,
+        val ruby: List<RubyAnnotation> = emptyList(),
+        val legacyRubyRanges: List<IntRange> = emptyList(),
+    ) : ContentElement
     /** resourceId 对本地书是解析器内部标识，对网络书是图片绝对 URL */
     data class Image(
         val resourceId: String,

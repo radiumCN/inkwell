@@ -1,6 +1,8 @@
 package com.radium.inkwell.core.source
 
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.BookParagraphStyle
+import com.radium.inkwell.core.model.RubyAnnotation
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.textOrNull
 import com.radium.inkwell.core.parser.html.HtmlToElements
@@ -27,6 +29,34 @@ import kotlin.test.assertTrue
  * 输入每加 4 个字符耗时约 ×8（n=22→282ms，n=26→2278ms）。
  */
 class PurifierTest {
+    @Test
+    fun `captured bases move with readings and new text never inherits unrelated pinyin`() {
+        val p = ContentElement.Paragraph(
+            "春风",
+            ruby = listOf(RubyAnnotation(0, 1, "chūn"), RubyAnnotation(1, 2, "fēng")),
+            bookStyle = BookParagraphStyle(fontScale = 1.45f),
+        )
+        val rules = listOf(PurifyRule("(?s)(春)(风)", "\$2来了，\$1"), PurifyRule("春", "夏", isRegex = false))
+        val purifier = Purifier.strict(rules)
+        for (input in listOf(listOf(p), listOf(p, ContentElement.Code("val a = 1")))) {
+            val result = purifier.apply(input).first() as ContentElement.Paragraph
+            assertEquals("风来了，夏", result.text)
+            assertEquals(listOf(RubyAnnotation(0, 1, "fēng")), result.ruby)
+            assertEquals(p.bookStyle, result.bookStyle)
+        }
+    }
+
+    @Test
+    fun `legacy ruby and removed code line numbers retain their own ranges through multiline edits`() {
+        val before = listOf(
+            ContentElement.Paragraph("前春chūn", legacyRubyRanges = listOf(2..5)),
+            ContentElement.Paragraph("1print", legacyLineNumbers = listOf(0..0)),
+        )
+        val after = Purifier.strict(listOf(PurifyRule("(?s)前", "序言"))).apply(before)
+        assertEquals(before[0].copy(text = "序言春chūn", legacyRubyRanges = listOf(3..6)), after[0])
+        assertEquals(before[1], after[1])
+    }
+
 
     @Test
     fun multilineRulesCleanEpubHeadingsIndividuallyAndKeepAnchorTargets() {

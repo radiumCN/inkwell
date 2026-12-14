@@ -482,15 +482,18 @@ private fun RuleRow(
  * 搜「正则」不该把开头那个类型标亮，它不是搜到这条的原因。
  */
 private fun ruleSummary(rule: ReplaceRuleEntity, query: String, accent: Color): AnnotatedString = buildAnnotatedString {
+    if (rule.scope.isNotBlank()) {
+        append("仅 ")
+        append(highlightMatches(rule.scope, query, accent))
+        append("  ·  ")
+    }
     append(if (rule.isRegex) "正则  " else "文本  ")
     append(highlightMatches(rule.pattern, query, accent))
     if (rule.replacement.isNotEmpty()) {
         append("  →  ")
         append(highlightMatches(rule.replacement, query, accent))
-    }
-    if (rule.scope.isNotBlank()) {
-        append("  ·  仅 ")
-        append(highlightMatches(rule.scope, query, accent))
+    } else {
+        append("  →  删除")
     }
 }
 

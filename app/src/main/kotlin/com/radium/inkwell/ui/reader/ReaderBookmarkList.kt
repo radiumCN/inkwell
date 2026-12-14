@@ -155,22 +155,24 @@ internal fun ReaderBookmarkList(bookmarks: ReaderBookmarksUi, state: BookmarkLis
     val backdrop = if (glass && noticeVisible) rememberGlassBackdrop(readerOverlayColor()) else null
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().recordGlassBackdrop(backdrop)) {
-            SearchField(
-                value = state.query,
-                onValueChange = {
-                    state.query = it
-                    state.list.requestScrollToItem(0)
-                },
-                placeholder = "搜索章节或摘录",
-                containerColor = settingsCardColor(),
-                modifier = Modifier.padding(horizontal = cardMargin(), vertical = Dimens.gapXS),
-            )
-            BookmarkSummary(shown.size, query.isNotEmpty(), state, summary)
+            if (bookmarks.items.isNotEmpty()) {
+                SearchField(
+                    value = state.query,
+                    onValueChange = {
+                        state.query = it
+                        state.list.requestScrollToItem(0)
+                    },
+                    placeholder = "搜索章节或摘录",
+                    containerColor = settingsCardColor(),
+                    modifier = Modifier.padding(horizontal = cardMargin(), vertical = Dimens.gapXS),
+                )
+                BookmarkSummary(shown.size, query.isNotEmpty(), state, summary)
+            }
             if (shown.isEmpty()) {
                 EmptyState(
                     icon = AppIcons.Bookmark,
-                    title = if (query.isEmpty()) "还没有书签" else "没有匹配的书签",
-                    hint = if (query.isEmpty()) "点上方添加书签，或长按正文选中一句话" else null,
+                    title = if (bookmarks.items.isEmpty()) "还没有书签" else "没有匹配的书签",
+                    hint = if (bookmarks.items.isEmpty()) "点上方添加书签，或长按正文选中一句话" else "试试其他关键词，或清空搜索",
                     modifier = Modifier.fillMaxSize().pageScroll()
                         .verticalScroll(rememberScrollState(), overscrollEffect = null)
                         .padding(bottom = bottom),

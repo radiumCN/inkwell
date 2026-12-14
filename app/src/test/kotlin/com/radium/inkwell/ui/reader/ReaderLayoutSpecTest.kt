@@ -34,6 +34,9 @@ class ReaderLayoutSpecTest {
         assertEquals(2f, spec(edited).firstLineIndentEm)
     }
 
+    private fun currentTocKey(entries: List<TocItem>, chapter: Int, position: TocReadingPosition?): Int? =
+        entries.getOrNull(currentTocIndex(entries, chapter, position))?.key
+
     @Test
     fun tocSelectionFollowsTheSectionWithinOneSpineItem() {
         val entries = listOf(

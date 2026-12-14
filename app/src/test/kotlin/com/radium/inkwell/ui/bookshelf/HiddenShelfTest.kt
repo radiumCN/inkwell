@@ -4,6 +4,7 @@ import com.radium.inkwell.core.source.SearchResult
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -83,5 +84,30 @@ class HiddenShelfTest {
         assertFalse(revealsHiddenBook("  ", shelf, hiddenLocked = true))
         val noAuthor = listOf(book("藏起来的书", hidden = true).copy(author = ""))
         assertFalse(revealsHiddenBook("随便什么", noAuthor, hiddenLocked = true))
+    }
+
+    @Test
+    fun `历史写入和展示都按搜索规则识别隐藏书的全角字分隔符和作者前缀`() {
+        val hidden = book("《道·德经》", hidden = true, author = "作者：老 子").copy(customTitle = "ＡＢＣ　随笔")
+        val books = listOf(hidden)
+        val keywords = listOf("道德经", "道 德经", "abc随笔", "ＡＢＣ随笔 下册", "老子 注释")
+        for (keyword in keywords) {
+            assertTrue(revealsHiddenBook(keyword, books, hiddenLocked = true), keyword)
+            assertFalse(revealsHiddenBook(keyword, books, hiddenLocked = false), keyword)
+        }
+        assertEquals(listOf("其他", "公开"), visibleSearchHistory(listOf("其他") + keywords + "公开", books))
+        assertFalse(revealsHiddenBook("《 · 》", books, hiddenLocked = true))
+        assertFalse(revealsHiddenBook("公开", listOf(hidden.copy(customTitle = "・")), hiddenLocked = true))
+    }
+
+    @Test
+    fun `千本书架的历史过滤兼顾原名别名和作者并保持顺序`() {
+        val public = List(1_000) { book("公开书$it") }
+        val hidden = book("私藏原名", hidden = true, author = "Author").copy(customTitle = "秘密别名")
+        val all = public + hidden
+        val recent = listOf("公开书17", "私藏", "  AUTHOR ", "别名", "公开书1", "秘密别名 续篇")
+        assertEquals(recent, visibleSearchHistory(recent, public))
+        assertEquals(listOf("公开书17", "公开书1"), visibleSearchHistory(recent, all))
+        assertEquals(recent.filterNot { revealsHiddenBook(it, all, true) }, visibleSearchHistory(recent, all))
     }
 }

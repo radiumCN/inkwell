@@ -23,6 +23,8 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -30,6 +32,8 @@ import androidx.compose.ui.unit.dp
 import com.radium.inkwell.reader.api.DialogueHighlightStyle
 import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.reader.measure.MeasuredParagraph
+import com.radium.inkwell.reader.measure.RubyLayout
+import com.radium.inkwell.reader.measure.RubyParagraph
 import com.radium.inkwell.reader.paginate.IMAGE_FAILED_LABEL
 import com.radium.inkwell.reader.paginate.LayoutSpec
 import com.radium.inkwell.reader.paginate.PageItem
@@ -138,6 +142,7 @@ fun DrawScope.drawPageItems(
                     selectionColor = selection?.highlightTint?.invoke() ?: text.copy(alpha = .25f),
                     keepDialogueInk = selection?.highlightTint != null,
                     dialogue = dialogue, paths = paths,
+                    ruby = (measured as? RubyParagraph)?.rubyLayout,
                 )
             }
             is PageItem.ImageBox -> {
@@ -274,6 +279,7 @@ private fun DrawScope.drawTextSlice(
     keepDialogueInk: Boolean,
     dialogue: DialogueHighlight?,
     paths: DialoguePaths?,
+    ruby: RubyLayout?,
 ) {
     val sliceTopInParagraph = layoutResult.getLineTop(slice.startLine)
     val lastLine = layoutResult.lineCount - 1
@@ -290,6 +296,9 @@ private fun DrawScope.drawTextSlice(
             ) {
                 paintParagraph(layoutResult, color, selection, selectionColor, keepDialogueInk, dialogue, paths)
             }
+        }
+        if (ruby != null) drawIntoCanvas {
+            ruby.draw(it.nativeCanvas, slice.startLine, slice.endLine, color.toArgb())
         }
     }
 }

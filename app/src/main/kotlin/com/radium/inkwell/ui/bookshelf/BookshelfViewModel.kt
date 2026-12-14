@@ -272,9 +272,9 @@ class BookshelfViewModel(
         ProcessLifecycleOwner.get().lifecycle.removeObserver(collapseHiddenOnBackground)
     }
 
-    /** 查看隐藏书籍要不要先验证身份 */
-    val hiddenRequireAuth: StateFlow<Boolean> = appPrefs.hiddenRequireAuth
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    /** 首次读到偏好前保持未知，不能把未就绪当成用户关闭了验证。 */
+    val hiddenRequireAuth: StateFlow<Boolean?> = appPrefs.hiddenRequireAuth
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /**
      * 验证过了才允许进来。
@@ -383,10 +383,11 @@ class BookshelfViewModel(
      * （[releaseShelfOrder]），这本书再用 animateItem 滑到最前面 —— 顺带交代了它为什么换了位置。
      * 冻结期间新冒出来的书排在最后；书本身的增删、改动照常反映。
      */
-    private val frozenOrder = MutableStateFlow<List<String>?>(null)
+    private val frozenOrder = MutableStateFlow<Lazy<List<String>>?>(null)
 
     fun freezeShelfOrder(visibleBooks: List<BookEntity>) {
-        frozenOrder.value = visibleBooks.map { it.id }
+        // 点击时只固定这一版不可变列表。首次合并在 Default 取 ID，此后不再持有整份旧书籍。
+        frozenOrder.value = lazy { visibleBooks.map { it.id } }
     }
 
     fun releaseShelfOrder() {
@@ -395,7 +396,7 @@ class BookshelfViewModel(
 
     internal val content: StateFlow<BookshelfContent?> =
         combine(shelf, _group, _showHidden, frozenOrder) { list, group, showHidden, frozen ->
-            list?.let { bookshelfContent(it, group, showHidden, frozen) }
+            list?.let { bookshelfContent(it, group, showHidden, frozen?.value) }
         }
             .flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)

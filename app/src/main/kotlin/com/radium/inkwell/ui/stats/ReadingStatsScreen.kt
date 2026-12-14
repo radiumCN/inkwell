@@ -227,9 +227,9 @@ private fun ReadingRangeSelect(today: LocalDate, range: ReadingDateRange?, onSel
                 AppMenuItem("近 $days 天", onClick = { onSelect(ReadingDateRange(today.minusDays(days - 1L), today)) })
             } + listOf(
                 AppMenuItem("自定义日期", onClick = {
-                    pickReadingDate(context, "起始日期", range?.start ?: today.minusDays(6), maximum = today) { start ->
+                    pickReadingDate(context, "起始日期 · 1/2", range?.start ?: today.minusDays(6), maximum = today) { start ->
                         val end = (range?.end ?: today).coerceAtLeast(start)
-                        pickReadingDate(context, "结束日期", end, minimum = start, maximum = today) {
+                        pickReadingDate(context, "结束日期 · 从 $start 起", end, minimum = start, maximum = today) {
                             onSelect(ReadingDateRange(start, it))
                         }
                     }

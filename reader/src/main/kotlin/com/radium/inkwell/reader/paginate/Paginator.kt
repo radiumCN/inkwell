@@ -1,8 +1,10 @@
 package com.radium.inkwell.reader.paginate
 
+import com.radium.inkwell.core.model.BookParagraphStyle
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.asParagraph
+import com.radium.inkwell.reader.api.ReaderSettings
 import com.radium.inkwell.reader.measure.MeasuredParagraph
 import com.radium.inkwell.reader.measure.InlineImageSpan
 import com.radium.inkwell.reader.measure.ResolvedTextStyle
@@ -122,6 +124,24 @@ class Paginator(private val measurer: TextMeasureFacade) {
         /** 章内断页：页尾垫上的段距要记着，滚动模式拼页时补回来（见 [PageSpec.trailingGapPx]） */
         fun seal() = sealPage(endOfChapter = false)
 
+        fun measureBody(element: ContentElement.Paragraph): MeasuredParagraph? {
+            val base = if (element.isTableCaption) bodyStyle else paragraphStyle
+            val style = base.withBookStyle(element.bookStyle)
+            val inline = if (element.inlineImages.isEmpty()) emptyList() else inlineImageSpans(element, spec, style, images)
+            if (element.text.isBlank() && inline.isEmpty()) return null
+            return if (element.ruby.isEmpty()) {
+                measurer.measureParagraph(element.text, style, spec.contentWidthPx, inline)
+            } else {
+                measurer.measureParagraph(element.text, style, spec.contentWidthPx, inline, element.ruby)
+            }
+        }
+
+        // 书内的段距以正文字号为基准。用户调成「无」时也应能消掉书内间距。
+        val marginUnitPx = spec.paragraphSpacingPx / defaults.paragraphSpacingEm
+        fun topGap(style: BookParagraphStyle?) = style?.marginTopEm?.times(marginUnitPx) ?: 0f
+        fun bottomGap(style: BookParagraphStyle?) = style?.marginBottomEm?.times(marginUnitPx) ?: spec.paragraphSpacingPx
+
+        var measuredThrough = 0
         var nextElement = 0
         for ((idx, element) in elements.withIndex()) {
             if (idx < nextElement) continue
@@ -142,20 +162,46 @@ class Paginator(private val measurer: TextMeasureFacade) {
                     cursor.noteCharEnd(charOffset)
                 }
                 is ContentElement.Paragraph -> {
-                    val inlineImages = inlineImageSpans(element, spec, bodyStyle, images)
-                    if (element.text.isNotBlank() || inlineImages.isNotEmpty()) {
-                        val style = if (element.isTableCaption) bodyStyle else paragraphStyle
-                        val mp = measurer.measureParagraph(element.text, style, spec.contentWidthPx, inlineImages)
-                        measured[idx] = mp
+                    val group = element.bookStyle?.keepGroup
+                    if (group != null && !cursor.isEmpty &&
+                        (elements[idx - 1] as? ContentElement.Paragraph)?.bookStyle?.keepGroup != group
+                    ) {
+                        // 只在组首试排一次，复用测量结果（包括没有可绘内容的段）。超过整页立刻停，
+                        // 以免一本书把整章都标成 avoid，首屏一直等着后文测完。
+                        var height = 0f
+                        var gap = 0f
+                        for (i in idx until elements.size) {
+                            val part = elements[i] as? ContentElement.Paragraph ?: break
+                            if (part.bookStyle?.keepGroup != group) break
+                            if (i > idx && isAbandoned()) return snapshot(complete = false)
+                            measuredThrough = i
+                            val block = measureBody(part) ?: continue
+                            measured[i] = block
+                            val top = topGap(part.bookStyle)
+                            if (height == 0f) cursor.ensureGap(top) else height += maxOf(gap, top)
+                            height += block.lineBottom(block.lineCount - 1) - block.lineTop(0)
+                            if (height > spec.contentHeightPx) break
+                            gap = bottomGap(part.bookStyle)
+                        }
+                        // 组后留白可以落在页外，不应为了它把恰好能放下的整组推走。
+                        if (height > 0f && height <= spec.contentHeightPx && !cursor.fits(height)) seal()
+                    }
+                    val mp = if (idx <= measuredThrough) measured[idx] else measureBody(element)?.also { measured[idx] = it }
+                    if (mp != null) {
+                        cursor.ensureGap(topGap(element.bookStyle))
                         placeParagraph(idx, element.text.length, mp, spec, cursor, charOffset,
                             isTitle = false, onSeal = ::seal, currentCursor = { cursor })
-                        cursor.addGap(spec.paragraphSpacingPx)
+                        cursor.addGap(bottomGap(element.bookStyle))
                     }
                     charOffset += element.text.length
                 }
                 is ContentElement.Heading -> {
                     if (element.text.isNotBlank()) {
-                        val mp = measurer.measureParagraph(element.text, headingStyle, spec.contentWidthPx)
+                        val mp = if (element.ruby.isEmpty()) {
+                            measurer.measureParagraph(element.text, headingStyle, spec.contentWidthPx)
+                        } else {
+                            measurer.measureParagraph(element.text, headingStyle, spec.contentWidthPx, emptyList(), element.ruby)
+                        }
                         measured[idx] = mp
                         placeParagraph(idx, element.text.length, mp, spec, cursor, charOffset,
                             isTitle = true, onSeal = ::seal, currentCursor = { cursor })
@@ -279,17 +325,18 @@ class Paginator(private val measurer: TextMeasureFacade) {
         bodyStyle: ResolvedTextStyle,
         images: (ContentElement.Image) -> ImageInfo?,
     ): List<InlineImageSpan> = element.inlineImages.mapNotNull { inline ->
-        val before = if (inline.spaceBefore) spec.fontSizePx / 4f else 0f
-        val after = if (inline.spaceAfter) spec.fontSizePx / 4f else 0f
-        val availableWidth = (spec.contentWidthPx - spec.fontSizePx * bodyStyle.indentWidthEm -
+        val em = bodyStyle.fontSizePx
+        val before = if (inline.spaceBefore) em / 4f else 0f
+        val after = if (inline.spaceAfter) em / 4f else 0f
+        val availableWidth = (spec.contentWidthPx - em * bodyStyle.indentWidthEm -
             before - after - 1f).coerceAtLeast(1f)
         val size = when (val info = if (spec.showImages) images(inline.image) else null) {
             is ImageInfo.Sized -> {
-                val scale = minOf(spec.fontSizePx / info.height, availableWidth / info.width)
+                val scale = minOf(em / info.height, availableWidth / info.width)
                 ImageSize(info.width * scale, info.height * scale)
             }
             is ImageInfo.Reserved -> {
-                val side = minOf(spec.fontSizePx, availableWidth)
+                val side = minOf(em, availableWidth)
                 ImageSize(side, side)
             }
             else -> null
@@ -382,6 +429,19 @@ class Paginator(private val measurer: TextMeasureFacade) {
 
     private companion object {
         const val KEEP_WITH_NEXT_LINES = 2
+        val defaults = ReaderSettings()
+    }
+
+    /** 标准行距还原原书行高；调紧或调松时所有段落按比例一起变化。字距在书内值上叠加。 */
+    private fun ResolvedTextStyle.withBookStyle(book: BookParagraphStyle?): ResolvedTextStyle {
+        if (book == null || (book.fontScale == 1f && book.lineHeightEm == null && book.letterSpacingEm == null)) return this
+        val size = fontSizePx * book.fontScale
+        val lineScale = book.lineHeightEm?.let { it / defaults.lineSpacingMult } ?: 1f
+        return copy(
+            fontSizePx = size,
+            lineHeightPx = (lineHeightPx * book.fontScale * lineScale).coerceAtLeast(size),
+            letterSpacingEm = letterSpacingEm + (book.letterSpacingEm ?: 0f),
+        )
     }
 
     // 字距三种样式一起带：标题按正文的字距走，否则正文调松以后标题显得挤成一团
@@ -512,6 +572,11 @@ internal class PageCursor(private val spec: LayoutSpec) {
 
     fun addGap(gap: Float) {
         if (items.isNotEmpty()) usedHeight += gap
+    }
+
+    /** 相邻的正外边距折叠为较大者。分页时留白保留在前页末尾，滚动拼页时只补一次。 */
+    fun ensureGap(gap: Float) {
+        if (gap > 0f && items.isNotEmpty()) usedHeight = maxOf(usedHeight, contentBottom + gap)
     }
 
     /**

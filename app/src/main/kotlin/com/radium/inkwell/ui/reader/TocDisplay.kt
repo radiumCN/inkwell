@@ -11,6 +11,12 @@ internal data class TocVolume(val firstChapter: Int, val title: VolumeChapterTit
 
 internal data class TocDisplayRow(val item: TocItem, val title: String, val volumeHeading: String?)
 
+/** EPUB 目录可能跳章或一章多锚点。用实际章数计算，追更时目录和会话可能先后更新。 */
+internal fun tocChapterPercent(index: Int, chapterCount: Int): Int {
+    if (chapterCount <= 0) return 0
+    return ((index + 1L).coerceIn(0L, chapterCount.toLong()) * 100 / chapterCount).toInt()
+}
+
 private sealed interface TocSearchTarget {
     data class Local(val index: Int, val anchor: String?) : TocSearchTarget
     // 完整地址可能带请求选项；标题和变量也可能参与书源正文规则。
@@ -34,6 +40,14 @@ internal fun tocVolumes(titles: List<String>): List<TocVolume?> {
     }
 }
 
+/** 面板内多个关键词共用。首次命中网络章节时才扫描，之后仅保留重复的原始章名。 */
+internal fun repeatedTocTitles(toc: List<TocItem>): Lazy<Set<String>> = lazy(LazyThreadSafetyMode.NONE) {
+    val seen = HashSet<String>()
+    buildSet {
+        for (item in toc) if (!seen.add(item.title)) add(item.title)
+    }
+}
+
 internal fun displayToc(
     toc: List<TocItem>,
     volumes: List<TocVolume?>,
@@ -43,11 +57,23 @@ internal fun displayToc(
     titles: List<String>? = null,
     simplifiedQuery: String = query,
     currentKey: Int? = null,
-): List<TocDisplayRow> = buildList {
+    repeatedTitles: Lazy<Set<String>> = repeatedTocTitles(toc),
+): List<TocDisplayRow> = if (query.isEmpty() && rule == BookTocRule.ORIGINAL) {
+    // 未分卷、未搜索时下标一一对应，只给视口需要的项创建展示行。
+    object : AbstractList<TocDisplayRow>() {
+        override val size: Int get() = toc.size
+
+        override fun get(index: Int): TocDisplayRow {
+            val source = if (reversed) toc.lastIndex - index else index
+            val item = toc[source]
+            return TocDisplayRow(item, titles?.get(source) ?: item.title, null)
+        }
+    }
+} else buildList {
     val indices = if (reversed) toc.indices.reversed() else toc.indices
     val matchedTargets = if (query.isNotEmpty()) HashMap<TocSearchTarget, Int>() else null
     val matchedRuns = if (query.isNotEmpty()) HashMap<NumberedRunMatch, Int>() else null
-    val titleCounts by lazy(LazyThreadSafetyMode.NONE) { toc.groupingBy(TocItem::title).eachCount() }
+    val alternative = simplifiedQuery.takeIf { it.isNotEmpty() && it != query }
     var previousVolume: Int? = null
     for (index in indices) {
         val item = toc[index]
@@ -55,7 +81,7 @@ internal fun displayToc(
         val volume = if (rule == BookTocRule.ORIGINAL) null else volumes.getOrNull(index)
         val title = volume?.title?.chapter ?: fullTitle
         if (query.isNotEmpty() && !fullTitle.contains(query, ignoreCase = true) &&
-            (simplifiedQuery.isEmpty() || !fullTitle.contains(simplifiedQuery, ignoreCase = true))
+            (alternative == null || !fullTitle.contains(alternative, ignoreCase = true))
         ) continue
 
         if (matchedTargets != null && matchedRuns != null) {
@@ -63,7 +89,7 @@ internal fun displayToc(
             val target = if (url.isNullOrBlank()) {
                 TocSearchTarget.Local(item.index, item.anchor)
             } else TocSearchTarget.Online(url, item.title, item.chapterVariable)
-            val ordinal = if (target is TocSearchTarget.Online && titleCounts.getValue(item.title) > 1) {
+            val ordinal = if (target is TocSearchTarget.Online && item.title in repeatedTitles.value) {
                 ChapterOrdinal.of(item.title)
             } else null
             val runMatches = if (ordinal != null) numberedRunMatches(toc, index, ordinal) else emptyList()
@@ -124,10 +150,10 @@ internal fun previewToc(
     toc: List<TocItem>,
     volumes: List<TocVolume?>,
     rule: BookTocRule,
-    currentKey: Int?,
+    currentIndex: Int,
     titles: List<String>? = null,
 ): List<TocDisplayRow> {
-    val current = toc.indexOfFirst { it.key == currentKey }.coerceAtLeast(0)
+    val current = currentIndex.coerceAtLeast(0)
     val match = if (rule == BookTocRule.ORIGINAL) -1 else {
         listOf(current, current - 1, current + 1).firstOrNull { volumes.getOrNull(it) != null }
             ?: volumes.indexOfFirst { it != null }

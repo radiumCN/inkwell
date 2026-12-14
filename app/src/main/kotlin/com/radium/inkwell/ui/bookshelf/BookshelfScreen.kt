@@ -71,6 +71,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -96,6 +97,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -223,20 +225,25 @@ fun BookshelfScreen(
     }
     // 换算进书展开原点用：把封面在窗口里的坐标除以窗口尺寸
     val windowSize = LocalWindowInfo.current.containerSize
-    val selected by viewModel.selected.collectAsStateWithLifecycle()
-    val selectionMode = selected.isNotEmpty()
-    val selectedVolumes = remember(allBooks, selected) {
-        if (selected.isEmpty()) emptyList() else allBooks.filter { it.id in selected }
+    val titleLines = with(LocalDensity.current) {
+        if (fontScale > 1f || columns > ShelfColumns.DEFAULT || windowSize.width.toDp() < 360.dp) 2 else 1
     }
-    val canCreateSeries = selectedVolumes.size == selected.size &&
-        selectedVolumes.size in 2..MAX_LOCAL_SERIES_VOLUMES &&
-        selectedVolumes.all { it.isLocalOriginal() && it.localPath != null }
-    var showSeriesEditor by remember { mutableStateOf(false) }
+    val selected by viewModel.selected.collectAsStateWithLifecycle()
+    val showHidden by viewModel.showHidden.collectAsState()
+    val selectedBooks = remember(books, selected, showHidden) {
+        snapshot?.selectedBooks(selected, showHidden).orEmpty()
+    }
+    val selectionMode = selectedBooks.isNotEmpty()
+    val canCreateSeries = selectedBooks.size == selected.size &&
+        selectedBooks.size in 2..MAX_LOCAL_SERIES_VOLUMES &&
+        selectedBooks.all { it.isLocalOriginal() && it.localPath != null }
+    // 选择失效后丢弃旧弹窗，不能让下一次多选接着上一次的合订草稿或移出确认。
+    var showSeriesEditor by remember(showHidden, selected) { mutableStateOf(false) }
     val creatingSeries by viewModel.creatingSeries.collectAsStateWithLifecycle()
     if (showSeriesEditor && canCreateSeries) {
         SeriesEditorDialog(
             initialTitle = "",
-            initialVolumes = selectedVolumes.sortedBy { it.displayTitle }.map { SeriesEditorVolume(it.id, it.displayTitle) },
+            initialVolumes = selectedBooks.sortedBy { it.displayTitle }.map { SeriesEditorVolume(it.id, it.displayTitle) },
             creating = true,
             saving = creatingSeries,
             onDismiss = { showSeriesEditor = false },
@@ -250,10 +257,9 @@ fun BookshelfScreen(
     var deleteTarget by remember { mutableStateOf<BookEntity?>(null) }
     // 切后台也接收隐藏区的收起。即使只编辑公开书，草稿也可能勾过私密组，
     // 两种分组面板都要在收起的同一帧退出组合，连同草稿一起丢弃。
-    val showHidden by viewModel.showHidden.collectAsState()
     var groupTarget by remember(showHidden) { mutableStateOf<BookEntity?>(null) }
     var showGroupAssign by remember(showHidden) { mutableStateOf(false) }
-    var confirmBatchDelete by remember { mutableStateOf(false) }
+    var confirmBatchDelete by remember(showHidden, selected) { mutableStateOf(false) }
     val importing by viewModel.importing.collectAsStateWithLifecycle()
     val folderImport by viewModel.folderImport.collectAsStateWithLifecycle()
     val watchedFolders by viewModel.watchedFolders.collectAsStateWithLifecycle()
@@ -331,10 +337,13 @@ fun BookshelfScreen(
      * 宁可放行，也不能把人关在自己的书外面。
      */
     fun revealHidden() {
-        if (!requireAuth || activity == null) {
+        // 未读到偏好时忽略本次长按，不在偏好到达后补开隐藏区或弹验证。
+        val locked = requireAuth ?: return
+        if (!locked) {
             openHidden()
             return
         }
+        if (activity == null) return
         if (!BiometricAuth.isAvailable(context)) {
             openHidden()
             viewModel.messages.emit("这台设备没有设置锁屏，已跳过验证。不需要这把锁的话，可以在下方关掉它")
@@ -433,7 +442,7 @@ fun BookshelfScreen(
     val invite by polls.invitation.collectAsStateWithLifecycle()
     val pollSurface = shelfReady && !showWelcome && !selectionMode && !readerOpen
     ReaderPollHost(polls, pollSurface, snackbar)
-    var toolbarWidth by remember { mutableStateOf(0) }
+    var toolbarWidth by remember { mutableIntStateOf(0) }
 
     /**
      * 钉在顶栏下面、不随书滚走的分组筛选条。放进顶栏的 bottomContent（多选栏也放，挑书时照样能切分组），
@@ -547,7 +556,7 @@ fun BookshelfScreen(
         topBar = {
             if (selectionMode) {
                 SelectionToolbar(
-                    title = "已选 ${selected.size} 本",
+                    title = "已选 ${selectedBooks.size} 本",
                     containerColor = pageColor,
                     onExit = viewModel::clearSelection,
                     onSelectAll = viewModel::selectAll,
@@ -666,7 +675,7 @@ fun BookshelfScreen(
                 Box(contentAlignment = Alignment.BottomCenter) {
                     HiddenCapsule(
                         visible = showHidden && showShelf && !selectionMode,
-                        requireAuth = requireAuth,
+                        requireAuth = requireAuth == true,
                         onToggleAuth = { viewModel.setHiddenRequireAuth(it) },
                         // ✕ = 退出整个隐藏区（胶囊收起 + 书藏回去），与长按标题一键收摊等价
                         onCollapse = { viewModel.collapseHiddenAll() },
@@ -861,6 +870,7 @@ fun BookshelfScreen(
                                     selected = book.id in selected,
                                     selectionMode = selectionMode,
                                     showLatestChapter = ShelfColumns.showsLatestChapter(columns),
+                                    titleLines = titleLines,
                                     onClick = { bounds -> click(book, bounds) },
                                     onLongClick = { longPress(book) },
                                 )
@@ -986,12 +996,8 @@ fun BookshelfScreen(
 
     val editing = groupTarget?.takeIf { it.stillVisible() }
     if (editing != null || (showGroupAssign && selectionMode)) {
-        val targets = remember(editing, allBooks, selected, showHidden) {
-            if (editing != null) listOf(editing)
-            else allBooks.filter { it.id in selected && it.stillVisible() }
-        }
         ShelfGroupsSheet(
-            books = targets,
+            books = if (editing != null) listOf(editing) else selectedBooks,
             groups = groups,
             onDismiss = { groupTarget = null; showGroupAssign = false },
             onSave = { changes -> viewModel.editGroups(editing?.id, changes) },
@@ -1012,10 +1018,10 @@ fun BookshelfScreen(
 
     if (confirmBatchDelete) {
         RemoveFromShelfDialog(
-            books = allBooks.filter { it.id in selected && it.stillVisible() },
+            books = selectedBooks,
             onDismiss = { confirmBatchDelete = false },
             onRemove = { clearFiles ->
-                viewModel.removeBooks(selected.toList(), clearFiles)
+                viewModel.removeBooks(selectedBooks.map { it.id }, clearFiles)
                 confirmBatchDelete = false
             },
         )
@@ -1174,6 +1180,7 @@ private fun BookCard(
     selectionMode: Boolean,
     /** 每行 5 本时格子太窄，最新章不印（见 [ShelfColumns.showsLatestChapter]） */
     showLatestChapter: Boolean,
+    titleLines: Int,
     onClick: (Rect?) -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1278,7 +1285,7 @@ private fun BookCard(
         Text(
             book.displayTitle,
             style = MiuixTheme.textStyles.footnote1,
-            maxLines = 1,
+            maxLines = titleLines,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = Dimens.gapXS),
         )

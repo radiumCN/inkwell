@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.text.font.Font
+import com.radium.inkwell.core.model.RubyAnnotation
 import com.radium.inkwell.core.model.inlineImageSpaceOffsets
 import com.radium.inkwell.reader.api.ReaderSettings
 import java.io.File
@@ -92,7 +93,7 @@ class ComposeTextMeasureFacade(
 ) : TextMeasureFacade {
 
     private val measurer = TextMeasurer(fontFamilyResolver, density, LayoutDirection.Ltr, cacheSize = 0)
-    /** 一章最多三种样式；getOrPut 避免每段 new TextStyle（量字热路径上的 pointer chasing） */
+    /** EPUB 可以逐段指定字号和行距，避免为整本书无限保留样式。 */
     private val styleCache = HashMap<ResolvedTextStyle, TextStyle>(4)
 
     override fun measureParagraph(text: String, style: ResolvedTextStyle, widthPx: Int): MeasuredParagraph {
@@ -112,10 +113,18 @@ class ComposeTextMeasureFacade(
         style: ResolvedTextStyle,
         widthPx: Int,
         inlineImages: List<InlineImageSpan>,
+    ): MeasuredParagraph = measureParagraph(text, style, widthPx, inlineImages, emptyList())
+
+    override fun measureParagraph(
+        text: String,
+        style: ResolvedTextStyle,
+        widthPx: Int,
+        inlineImages: List<InlineImageSpan>,
+        ruby: List<RubyAnnotation>,
     ): MeasuredParagraph {
-        if (inlineImages.isEmpty()) return measureParagraph(text, style, widthPx)
-        val positions = IntArray(inlineImages.size)
-        val annotated = buildString {
+        if (inlineImages.isEmpty() && ruby.isEmpty()) return measureParagraph(text, style, widthPx)
+        val positions = if (inlineImages.isEmpty()) NO_IMAGES else IntArray(inlineImages.size)
+        val annotated = if (inlineImages.isEmpty()) text else buildString {
             var start = 0
             for ((index, image) in inlineImages.withIndex()) {
                 append(text, start, image.offset)
@@ -125,7 +134,7 @@ class ComposeTextMeasureFacade(
             }
             append(text, start, text.length)
         }
-        val placeholders = inlineImages.mapIndexed { index, image ->
+        val placeholders = if (inlineImages.isEmpty()) emptyList() else inlineImages.mapIndexed { index, image ->
             val placeholder = with(density) {
                 Placeholder(
                     width = (image.width + image.spaceBefore + image.spaceAfter).toSp(),
@@ -137,6 +146,15 @@ class ComposeTextMeasureFacade(
         }
         val width = widthPx.coerceAtLeast(1)
         val composeStyle = textStyleOf(style)
+        if (ruby.isNotEmpty()) {
+            val measured = measureRuby(
+                measurer, annotated, composeStyle, style, width, density, fontFamilyResolver,
+                placeholders, inlineImages, ruby,
+            )
+            return ComposeMeasuredParagraph(
+                measured.result, style.isBodyText, text, positions, inlineImages, measured,
+            )
+        }
         val input = AnnotatedString(annotated)
         val result = if (style.justify && supportsMeasuredJustification(text)) {
             measureJustifiedParagraph(measurer, input, composeStyle, width, style.letterSpacingEm, density, placeholders)
@@ -147,6 +165,7 @@ class ComposeTextMeasureFacade(
     }
 
     private fun textStyleOf(style: ResolvedTextStyle): TextStyle = styleCache.getOrPut(style) {
+        if (styleCache.size >= 64) styleCache.clear()
         val fontSizeSp = with(density) { style.fontSizePx.toSp() }
         val lineHeightSp = with(density) { style.lineHeightPx.toSp() }
         TextStyle(
@@ -177,7 +196,8 @@ class ComposeTextMeasureFacade(
         override val text: String = result.layoutInput.text.text,
         private val imagePositions: IntArray = NO_IMAGES,
         spans: List<InlineImageSpan> = emptyList(),
-    ) : MeasuredParagraph {
+        override val rubyLayout: RubyLayout? = null,
+    ) : RubyParagraph {
         // 同一段可横跨数页。关闭时不扫描正文，打开后只在第一次绘制时配对。
         private var dialogue: List<IntRange>? = if (isBodyText) null else emptyList()
         override val dialogueRanges: List<IntRange>
@@ -254,8 +274,9 @@ class ComposeTextMeasureFacade(
 
         override val renderHandle: Any get() = result
 
-        private companion object {
-            val NO_IMAGES = IntArray(0)
-        }
+    }
+
+    private companion object {
+        val NO_IMAGES = IntArray(0)
     }
 }

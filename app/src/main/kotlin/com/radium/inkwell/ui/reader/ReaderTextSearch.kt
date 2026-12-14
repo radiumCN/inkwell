@@ -71,6 +71,23 @@ data class ReaderTextSearchState(
     val invalidated: Boolean = false,
 )
 
+internal fun ReaderTextSearchState.summary(wholeBook: Boolean, isNetBook: Boolean): String = when {
+    invalidated -> "正文或目录已变化，请重新查找"
+    total == 0 -> when {
+        !wholeBook -> "查找当前章节"
+        isNetBook -> "仅查找已缓存的章节"
+        else -> "查找整本书"
+    }
+    else -> buildString {
+        if (active) append("查找中 · ")
+        if (limited) append("显示前 $MAX_READER_TEXT_MATCHES 处")
+        else append("${matches.size} 处命中")
+        append(" · 已查 ${scanned - missing - failed} / $total 章")
+        if (missing > 0) append(if (wholeBook) " · $missing 章未缓存" else " · 本章未缓存")
+        if (failed > 0) append(" · $failed 章读取失败")
+    }
+}
+
 internal data class ReaderTextSearchDestination(
     val match: ReaderTextMatch,
     val charOffset: Int,
@@ -185,24 +202,8 @@ internal fun ReaderTextSearchSheet(
                     }
                 },
             )
-            val summary = when {
-                result.invalidated -> "正文或目录已变化，请重新查找"
-                result.total == 0 -> when {
-                    !wholeBook -> "查找当前章节"
-                    isNetBook -> "查找已缓存的章节"
-                    else -> "查找整本书"
-                }
-                else -> buildString {
-                    if (result.active) append("查找中 · ")
-                    append("已查 ${result.scanned - result.missing - result.failed} / ${result.total} 章")
-                    if (result.limited) append(" · 显示前 $MAX_READER_TEXT_MATCHES 处")
-                    else append(" · ${result.matches.size} 处命中")
-                    if (result.failed > 0) append(" · ${result.failed} 章读取失败")
-                    if (!wholeBook && result.missing > 0) append(" · 本章未缓存")
-                }
-            }
             Text(
-                summary,
+                result.summary(wholeBook, isNetBook),
                 style = MiuixTheme.textStyles.footnote1,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 modifier = sidePadding.semantics { if (!result.active) liveRegion = LiveRegionMode.Polite },

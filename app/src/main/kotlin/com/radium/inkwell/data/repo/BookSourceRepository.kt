@@ -11,6 +11,7 @@ import com.radium.inkwell.core.source.BookSourceRule
 import com.radium.inkwell.core.source.BookSourceTypes
 import com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX
 import com.radium.inkwell.core.source.PortableSourceImport
+import com.radium.inkwell.core.source.sourceOrigin
 import com.radium.inkwell.data.db.InkwellDb
 import com.radium.inkwell.data.db.dao.BookSourceDao
 import com.radium.inkwell.data.db.dao.BookSourceHitDao
@@ -437,6 +438,7 @@ class BookSourceRepository(
         val updatedAt: Long,
         val searchKind: SearchKind,
         val usesNativeRules: Boolean,
+        val origin: String?,
     )
 
     private fun cached(id: String, updatedAt: Long): BookSourceRule? =
@@ -482,7 +484,7 @@ class BookSourceRepository(
      */
     internal suspend fun ruleInfoFor(items: List<Pair<String, Long>>): Map<String, SourceRuleInfo> =
         withContext(Dispatchers.Default) {
-            inLanes(items) { (id, updatedAt) ->
+            val result = inLanes(items) { (id, updatedAt) ->
                 val info = ruleInfo[id]?.takeIf { it.updatedAt == updatedAt }
                     ?: ruleAt(id, updatedAt)?.let { rule ->
                         val searchKind = when {
@@ -490,10 +492,25 @@ class BookSourceRepository(
                             rule.explore.isNotEmpty() -> SearchKind.EXPLORE_ONLY
                             else -> SearchKind.URL_ONLY
                         }
-                        SourceRuleInfo(updatedAt, searchKind, rule.usesNativeRules).also { ruleInfo[id] = it }
+                        // 列表只需要站点。不要把登录凭据、路径或查询参数带到列表和搜索索引里。
+                        val origin = rule.baseUrl.toHttpUrlOrNull()?.sourceOrigin()?.toString()?.removeSuffix("/")
+                        SourceRuleInfo(updatedAt, searchKind, rule.usesNativeRules, origin).also { ruleInfo[id] = it }
                     }
                 info?.let { id to it }
             }.filterNotNull().toMap()
+            // 同站来源保留自建序号，其余按同站 ID 顺序编号，列表重新排序时标记不变。
+            val sameSite = result.keys.groupBy { result.getValue(it).origin }
+                .filter { (origin, ids) -> origin != null && ids.size > 1 }
+            if (sameSite.isEmpty()) return@withContext result
+            val distinct = result.toMutableMap()
+            for ((origin, ids) in sameSite) {
+                ids.sorted().forEachIndexed { index, id ->
+                    val number = id.substringAfter(CREATED_SUFFIX, "")
+                    val label = if (CREATED_SUFFIX in id && number.all(Char::isDigit)) "自建$number" else "来源 ${index + 1}"
+                    distinct[id] = result.getValue(id).copy(origin = "$origin · $label")
+                }
+            }
+            distinct
         }
 
     suspend fun getEntity(id: String): BookSourceEntity? = loadEntity(id)

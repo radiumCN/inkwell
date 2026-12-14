@@ -2,6 +2,7 @@ package com.radium.inkwell.ui.reader
 
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.RubyAnnotation
 import com.radium.inkwell.core.model.asParagraph
 import com.radium.inkwell.core.model.charLength
 import com.radium.inkwell.core.source.Purifier
@@ -39,6 +40,18 @@ internal fun simplifyReaderChapter(
         return simplified
     }
 
+    fun remapRuby(
+        ruby: List<RubyAnnotation>, changeStart: Int, oldStart: Int, newStart: Int,
+    ): List<RubyAnnotation> {
+        if (ruby.isEmpty() || changeStart == changes.size) return ruby
+        val offsets = ChapterTextOffsets(changes)
+        return ruby.mapNotNull {
+            val start = offsets.toDisplay(oldStart + it.start) - newStart
+            val end = offsets.toDisplay(oldStart + it.endExclusive) - newStart
+            if (start < end) it.copy(start = start, endExclusive = end) else null
+        }
+    }
+
     val simplifiedTitle = convertText(title)
     val elements = content.elements.map { source ->
         checkActive()
@@ -54,11 +67,19 @@ internal fun simplifyReaderChapter(
                     val offsets = ChapterTextOffsets(changes)
                     element.inlineImages.map { it.copy(offset = offsets.toDisplay(oldStart + it.offset) - newStart) }
                 }
-                if (text == element.text && images === element.inlineImages) element else element.copy(text = text, inlineImages = images)
+                if (text == element.text) element else element.copy(
+                    text = text, inlineImages = images,
+                    ruby = remapRuby(element.ruby, changeStart, oldStart, newStart),
+                )
             }
             is ContentElement.Heading -> {
+                val oldStart = originalOffset
+                val newStart = displayOffset
+                val changeStart = changes.size
                 val text = convertText(element.text)
-                if (text == element.text) element else element.copy(text = text)
+                if (text == element.text) element else element.copy(
+                    text = text, ruby = remapRuby(element.ruby, changeStart, oldStart, newStart),
+                )
             }
             is ContentElement.TableCell -> {
                 val text = convertText(element.text)

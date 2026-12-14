@@ -210,6 +210,26 @@ class BookSourceImportTest {
     }
 
     @Test
+    fun sameSiteLabelsHideCredentialsAndKeepCreatedSourcesDistinct() = runTest {
+        val dao = FakeDao()
+        val repo = BookSourceRepository(dao, FakeHitDao())
+        val rules = listOf(
+            BookSourceRule("https://user:secret@example.invalid:8443/a?key=hidden"),
+            BookSourceRule("https://example.invalid:8443/b#自建2"),
+        )
+        for (rule in rules) {
+            dao.store[rule.id] = BookSourceEntity(id = rule.id, name = "同站", json = rule.toJson(), updatedAt = 42)
+        }
+        val keys = rules.map { it.id to 42L }
+        val info = repo.ruleInfoFor(keys)
+        assertEquals(2, info.size)
+        assertEquals("https://example.invalid:8443 · 自建2", info.getValue(rules.last().id).origin)
+        assertTrue(info.getValue(rules.first().id).origin!!.matches(Regex("https://example[.]invalid:8443 · 来源 [12]")))
+        assertEquals(info, repo.ruleInfoFor(keys.reversed()))
+        assertEquals("https://example.invalid:8443", repo.ruleInfoFor(keys.take(1)).getValue(rules.first().id).origin)
+    }
+
+    @Test
     fun `startup preparation warms current rows without writing source data`() = runTest {
         val dao = FakeDao()
         val repo = BookSourceRepository(dao, FakeHitDao())
@@ -230,6 +250,7 @@ class BookSourceImportTest {
         assertEquals(rule.id, cached.id)
         val initialInfo = repo.ruleInfoFor(listOf(existing.id to existing.updatedAt)).getValue(existing.id)
         assertEquals(true, initialInfo.usesNativeRules)
+        assertEquals("https://example.invalid", initialInfo.origin)
         assertEquals(1, dao.getByIdCalls)
         assertEquals(mapOf(existing.id to existing, deleted.id to deleted), dao.store)
         assertEquals(0, dao.upsertAllCalls + dao.singleUpsertCalls)

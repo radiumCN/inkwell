@@ -3,12 +3,17 @@ package com.radium.inkwell.ui.settings
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.SectionHeader
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -17,8 +22,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.ui.bookshelf.BookshelfLayout
@@ -40,6 +47,7 @@ import com.radium.inkwell.ui.components.SettingGroupPosition
 import com.radium.inkwell.ui.components.SettingRow
 import com.radium.inkwell.ui.components.SwitchRow
 import com.radium.inkwell.ui.components.settingsPageColor
+import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.util.AppIcon
 import com.radium.inkwell.util.AppIconManager
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +56,9 @@ import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import com.radium.inkwell.ui.components.AppScaffold
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.squircle.squircleClip
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 fun AppearanceSettingsScreen(
@@ -63,6 +74,7 @@ fun AppearanceSettingsScreen(
     CollectMessages(messages, snackbar)
     // 读预热好的那份，第一帧就是真值（见 AppPrefs 的「设置页读的预热版」）
     val confirmExit = appPrefs.confirmExitState.collectAsStateWithLifecycle().value ?: false
+    val themeMode = appPrefs.themeState.collectAsStateWithLifecycle().value?.mode
     val exploreEnabled = appPrefs.exploreEnabledState.collectAsStateWithLifecycle().value ?: true
     val duplicateHint = appPrefs.duplicateHintEnabledState.collectAsStateWithLifecycle().value ?: true
     val bookshelfLayout = appPrefs.bookshelfLayoutState.collectAsStateWithLifecycle().value ?: BookshelfLayout.GRID
@@ -95,12 +107,25 @@ fun AppearanceSettingsScreen(
             SettingGroup {
                 SettingRow(
                     title = "主题外观",
+                    trailing = {
+                        themeMode?.let { mode ->
+                            AppearanceValue(mode.label) {
+                                Spacer(Modifier.size(Dimens.iconSm).background(MiuixTheme.colorScheme.primary, CircleShape))
+                            }
+                        }
+                    },
                     onClick = onOpenTheme,
                     position = SettingGroupPosition.First,
                 )
                 SettingRow(
                     title = "应用图标",
-                    value = appIcon?.label,
+                    trailing = {
+                        appIcon?.let { icon ->
+                            AppearanceValue(icon.label) {
+                                AppIconImage(icon, Dimens.iconMd, Modifier.squircleClip(AppShapes.radiusSmall))
+                            }
+                        }
+                    },
                     onClick = if (appIcon != null) ({ showIconPicker = true }) else null,
                     position = SettingGroupPosition.Middle,
                 )
@@ -154,7 +179,7 @@ fun AppearanceSettingsScreen(
                 ) {
                     SpinnerSettingRow(
                         title = "每行本数",
-                        subtitle = "书架上双指捏合可调整，平板和横屏会多排几本",
+                        subtitle = "双指捏合可调整，宽屏会自动多排",
                         options = ShelfColumns.OPTIONS.map { PickerOption(id = it.toString(), label = "$it 本") },
                         selectedId = bookshelfColumns.toString(),
                         onSelect = { picked -> scope.launch { appPrefs.setBookshelfColumns(picked.id.toInt()) } },
@@ -189,5 +214,15 @@ fun AppearanceSettingsScreen(
             },
             onDismiss = { showIconPicker = false },
         )
+    }
+}
+
+@Composable
+private fun AppearanceValue(label: String, preview: @Composable () -> Unit) {
+    val colors = MiuixTheme.colorScheme
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Dimens.gapS)) {
+        if (LocalDensity.current.fontScale <= 1f) preview()
+        Text(label, style = MiuixTheme.textStyles.body2, color = colors.onSurfaceVariantSummary)
+        SettingsChevron(colors.onSurfaceVariantActions)
     }
 }

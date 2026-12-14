@@ -1,15 +1,10 @@
 package com.radium.inkwell.ui.reader
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.radium.inkwell.reader.api.DialogueHighlightStyle
 import com.radium.inkwell.reader.api.ReaderSettings
 import com.radium.inkwell.reader.api.ReaderTheme
@@ -45,11 +41,7 @@ internal fun DialogueColorSetting(settings: ReaderSettings, onApply: (Int?) -> U
         onClick = { editing = true },
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Dimens.gapS)) {
-                Spacer(
-                    Modifier.size(Dimens.iconSm)
-                        .background(ink, CircleShape)
-                        .border(Dimens.strokeThin, MiuixTheme.colorScheme.dividerLine, CircleShape),
-                )
+                DialoguePreview(theme, settings.dialogueHighlightStyle, ink, compact = true)
                 Text(
                     if (custom == null) "自动" else "自定义",
                     style = MiuixTheme.textStyles.body2,
@@ -103,18 +95,18 @@ internal fun DialogueColorSetting(settings: ReaderSettings, onApply: (Int?) -> U
 }
 
 @Composable
-private fun DialoguePreview(theme: ReaderTheme, style: DialogueHighlightStyle, ink: Color) {
-    val textStyle = MiuixTheme.textStyles.body1
+private fun DialoguePreview(theme: ReaderTheme, style: DialogueHighlightStyle, ink: Color, compact: Boolean = false) {
+    val textStyle = if (compact) MiuixTheme.textStyles.footnote1 else MiuixTheme.textStyles.body1
     val body = Color(theme.textColor)
     AppSurface(
-        cornerRadius = AppShapes.radiusMedium,
-        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = if (compact) AppShapes.radiusSmall else AppShapes.radiusMedium,
+        modifier = if (compact) Modifier.clearAndSetSemantics {} else Modifier.fillMaxWidth(),
         color = Color(theme.background),
         contentColor = body,
         borderColor = MiuixTheme.colorScheme.dividerLine,
     ) {
-        FlowRow(Modifier.fillMaxWidth().padding(Dimens.gapM)) {
-            Text("她笑着说，", style = textStyle, color = body)
+        FlowRow(if (compact) Modifier.padding(Dimens.gapXS) else Modifier.fillMaxWidth().padding(Dimens.gapM)) {
+            if (!compact) Text("她笑着说，", style = textStyle, color = body)
             Text(
                 "“明天见。”",
                 modifier = if (style == DialogueHighlightStyle.COLOR) Modifier

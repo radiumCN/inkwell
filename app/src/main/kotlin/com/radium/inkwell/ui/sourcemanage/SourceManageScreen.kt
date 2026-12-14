@@ -359,6 +359,7 @@ fun SourceManageScreen(
                     val info = ruleInfo?.get(source.id)?.takeIf { it.updatedAt == source.updatedAt }
                     SourceListRow(
                         source = source,
+                        origin = info?.origin ?: if (ruleInfo == null) "正在读取站点…" else "站点地址不可用",
                         tag = when (info?.searchKind) {
                             SearchKind.EXPLORE_ONLY -> "仅发现"
                             SearchKind.URL_ONLY -> "无搜索"
@@ -674,6 +675,7 @@ private enum class RowCheck {
 @Composable
 private fun SourceListRow(
     source: BookSourceListItem,
+    origin: String,
     /** 没有搜索规则的源挂在标题后的标签：「仅发现」「无搜索」；能搜索的为 null */
     tag: String?,
     usesNativeRules: Boolean?,
@@ -713,7 +715,11 @@ private fun SourceListRow(
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    remember(source.id, query, accent) { highlightMatches(source.id, query, accent) },
+                    remember(source.id, origin, query, accent) {
+                        val showId = query.isNotBlank() && source.id.startsWith(com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX) &&
+                            source.id.contains(query, true) && !origin.contains(query, true)
+                        highlightMatches(if (showId) source.id else origin, query, accent)
+                    },
                     style = ContentListDefaults.supportingStyle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
