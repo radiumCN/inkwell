@@ -2,6 +2,7 @@ package com.radium.inkwell.ui.settings
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -19,7 +20,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -34,6 +41,7 @@ import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppSurface
 import com.radium.inkwell.ui.components.DeterminateProgressBar
 import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.components.LocalPopupGlass
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
 import com.radium.inkwell.update.UpdateInfo
@@ -99,7 +107,12 @@ internal fun UpdateHero(currentVersion: String, info: UpdateInfo, modifier: Modi
                     .size(Dimens.iconSm)
                     .graphicsLayer { scaleX = if (rtl) -1f else 1f },
             )
-            Text(latest, style = MiuixTheme.textStyles.body2, fontWeight = FontWeight.Medium, color = scheme.onTertiaryContainer)
+            Text(
+                latest,
+                style = MiuixTheme.textStyles.body2,
+                fontWeight = FontWeight.Medium,
+                color = LocalPopupGlass.current?.readablePrimary ?: scheme.onTertiaryContainer,
+            )
         }
         Row(
             Modifier.padding(top = Dimens.gapS),
@@ -165,13 +178,31 @@ private fun HeroIcon() {
 @Composable
 private fun UpdateTag(text: String, accent: Boolean) {
     val scheme = MiuixTheme.colorScheme
+    val glass = LocalPopupGlass.current
+    val bg = when {
+        accent && glass != null -> scheme.primary.copy(alpha = if (glass.dark) 0.22f else 0.12f)
+        accent -> scheme.tertiaryContainer
+        glass != null -> glass.pillButtonColor
+        else -> scheme.surface
+    }
+    val fg = when {
+        accent && glass != null -> glass.readablePrimary
+        accent -> scheme.onTertiaryContainer
+        else -> scheme.onSurfaceVariantSummary
+    }
+    val edge = if (!accent && glass != null) {
+        Modifier.border(Dimens.strokeThin, glass.pillButtonBorder, AppShapes.small)
+    } else {
+        Modifier
+    }
     Text(
         text,
         style = MiuixTheme.textStyles.footnote2,
         fontWeight = FontWeight.Medium,
-        color = if (accent) scheme.onTertiaryContainer else scheme.onSurfaceVariantSummary,
+        color = fg,
         modifier = Modifier
-            .background(if (accent) scheme.tertiaryContainer else scheme.surface, AppShapes.small)
+            .background(bg, AppShapes.small)
+            .then(edge)
             .padding(horizontal = Dimens.gapS, vertical = Dimens.gapXS),
     )
 }
@@ -191,17 +222,48 @@ internal fun ReleaseNotesPanel(
     emptyText: String = "暂无更新说明",
 ) {
     val sections = remember(notes) { parseReleaseNotes(notes) }
-    val panel = MiuixTheme.colorScheme.surface
+    val glass = LocalPopupGlass.current
+    val panel = glass?.innerCardColor ?: MiuixTheme.colorScheme.surface
     val scroll = rememberScrollState()
-    // 录的是面板这一块（滚动后可见的那段）；透明处先垫面板色，糊开时边缘不渗黑
-    val backdrop = rememberGlassBackdrop(panel)
-    AppSurface(cornerRadius = AppShapes.radiusLarge, modifier = modifier.fillMaxWidth(), color = panel) {
+    // 玻璃弹窗内直接走提亮玻璃内卡 + DstIn 透明边缘融隐，避免在磨砂弹窗内再叠一层嵌套模糊录制；
+    // 实色降级弹窗保留原有 progressiveTextureBlur 渐隐。
+    val backdrop = if (glass == null) rememberGlassBackdrop(panel) else null
+    val cardModifier = if (glass != null) {
+        modifier.fillMaxWidth().squircleBorder(Dimens.strokeThin, glass.innerCardBorder, AppShapes.radiusLarge)
+    } else {
+        modifier.fillMaxWidth()
+    }
+    val scrollFade = if (glass != null) {
+        Modifier
+            .graphicsLayer {
+                compositingStrategy = if (scroll.canScrollBackward || scroll.canScrollForward) {
+                    CompositingStrategy.Offscreen
+                } else {
+                    CompositingStrategy.Auto
+                }
+            }
+            .drawWithCache {
+                val h = Dimens.gapL.toPx().coerceAtMost(size.height / 2f)
+                val strip = Size(size.width, h)
+                val bottom = Offset(0f, size.height - h)
+                val topFade = Brush.verticalGradient(listOf(Color.Transparent, Color.Black), endY = h)
+                val bottomFade = Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY = bottom.y, endY = size.height)
+                onDrawWithContent {
+                    drawContent()
+                    if (h > 0f && scroll.canScrollBackward) drawRect(topFade, size = strip, blendMode = BlendMode.DstIn)
+                    if (h > 0f && scroll.canScrollForward) drawRect(bottomFade, bottom, strip, blendMode = BlendMode.DstIn)
+                }
+            }
+    } else {
+        Modifier.recordGlassBackdrop(backdrop)
+    }
+    AppSurface(cornerRadius = AppShapes.radiusLarge, modifier = cardModifier, color = panel) {
         Box {
             Column(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(max = Dimens.dialogBodyMaxHeight)
-                    .recordGlassBackdrop(backdrop)
+                    .then(scrollFade)
                     .verticalScroll(scroll)
                     .padding(Dimens.gapL),
                 verticalArrangement = Arrangement.spacedBy(Dimens.gapL),

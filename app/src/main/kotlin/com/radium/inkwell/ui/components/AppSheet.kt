@@ -107,7 +107,11 @@ fun AppBottomSheet(
     }
     val overlayBackdrop = currentOverlayBackdrop()
     val pageColor = currentOverlayPageColor()
-    val useOverlayGlass = enableWindowDim &&
+    val currentPreferGlass = LocalPopupStyle.current == PopupStyle.GLASS
+    // 面板已进入组合并播放退场动画时锁定本次样式，避免关闭途中在同窗口与独立窗口之间切换闪跳。
+    val preferGlass = remember { currentPreferGlass }
+    val useOverlayGlass = preferGlass &&
+        enableWindowDim &&
         overlayBackdrop != null &&
         backgroundColor.alpha == 1f &&
         rememberCrossWindowBlurEnabled()
@@ -154,8 +158,8 @@ fun AppBottomSheet(
             val layer = remember(glassStyle.innerCardColor) {
                 CardLayer(color = glassStyle.innerCardColor, margin = SHEET_MARGIN)
             }
-            val glassHandleColor = remember(dark) {
-                if (dark) Color.White.copy(alpha = 0.28f) else Color(0xFF191B21).copy(alpha = 0.22f)
+            val glassHandleColor = remember(dark, scheme.onSurface) {
+                if (dark) Color.White.copy(alpha = 0.28f) else scheme.onSurface.copy(alpha = 0.22f)
             }
             val effectiveHandleColor = if (dragHandleColor == BottomSheetDefaults.dragHandleColor()) {
                 glassHandleColor
@@ -183,7 +187,7 @@ fun AppBottomSheet(
                 },
                 backgroundColor = backgroundColor.copy(alpha = bottomAlpha),
                 enableWindowDim = true,
-                dimColor = sheetGlassScrim(dark),
+                dimColor = sheetGlassScrim(dark, scheme.onSurface),
                 allowDismiss = allowDismiss,
                 dragHandleColor = effectiveHandleColor,
                 insideMargin = DpSize(0.dp, 0.dp),
@@ -196,6 +200,7 @@ fun AppBottomSheet(
                             backdrop = backdrop,
                             pageColor = pageColor,
                             tintColor = backgroundColor,
+                            inkColor = scheme.onSurface,
                             topAlpha = topAlpha,
                             bottomAlpha = bottomAlpha,
                             blurRadius = POPUP_GLASS_BLUR_LARGE,
@@ -239,7 +244,7 @@ fun AppBottomSheet(
                 cornerRadius = AppShapes.radiusPopup,
                 startAction = startAction?.let { action -> { scope.action() } },
                 endAction = endAction?.let { action -> { scope.action() } },
-                backgroundColor = if (enableWindowDim) popupPanelColor(backgroundColor) else backgroundColor,
+                backgroundColor = if (enableWindowDim && preferGlass) popupPanelColor(backgroundColor) else backgroundColor,
                 enableWindowDim = enableWindowDim,
                 allowDismiss = allowDismiss,
                 dragHandleColor = dragHandleColor,
@@ -254,8 +259,8 @@ fun AppBottomSheet(
                     pending = null
                 },
             ) {
-                // 窗口遮罩同时控制背后的模糊。
-                if (enableWindowDim) DialogWindowBlur(visible = show)
+                // 窗口遮罩同时控制背后的模糊；用户选择实色卡片时关闭跨窗口模糊。
+                if (enableWindowDim && preferGlass) DialogWindowBlur(visible = show)
                 val layer = CardLayer(
                     color = sheetCardColor(MiuixTheme.colorScheme, backgroundColor),
                     margin = SHEET_MARGIN,

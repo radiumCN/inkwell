@@ -103,8 +103,9 @@ internal fun GlassDropdownPopup(
     // 锚点一直留在页面，只有在展开或退场动画期间才监听系统模糊开关、选择同窗口/跨窗口路径。
     var active by remember { mutableStateOf(show) }
     if (show) active = true
+    val preferGlass = LocalPopupStyle.current == PopupStyle.GLASS
     val overlayBackdrop = currentOverlayBackdrop()
-    val canQueryBlur = active && enableWindowBackdrop && overlayBackdrop != null
+    val canQueryBlur = active && enableWindowBackdrop && preferGlass && overlayBackdrop != null
     val overlayGlassNow = canQueryBlur && rememberCrossWindowBlurEnabled()
     var latchedOverlayGlass by remember { mutableStateOf(false) }
     if (show) {
@@ -156,7 +157,7 @@ internal fun GlassDropdownPopup(
         ) {
             // 锚点一直留在页面，只有窗口实际存在时才监听系统模糊开关、推算文字对比度。
             // 侧滑露出书架和设置页时，关闭的菜单无需做这些工作。退场期间窗口仍在组合中。
-            val glass = enableWindowBackdrop && rememberCrossWindowBlurEnabled()
+            val glass = enableWindowBackdrop && preferGlass && rememberCrossWindowBlurEnabled()
             val dark = scheme.surface.luminance() < 0.5f
             val container = scheme.surfaceContainer
             val floor = if (glass) popupGlassFloor(container, dark) else container
@@ -268,10 +269,17 @@ private fun OverlayGlassDropdownPopup(
         val opaque = if (scheme.onSurfaceVariantSummary.alpha < 1f) scheme.onSurfaceVariantSummary.compositeOver(floor) else scheme.onSurfaceVariantSummary
         AppThemes.readableOn(opaque, floor)
     }
-    val accentColor = remember(scheme.primary, floor) {
-        AppThemes.readableOn(scheme.primary, floor)
+    // 选中项用半透明主题色玻璃高亮，避免在浅色磨砂上再铺一层近实白块盖死透光感。
+    val selectedBg = scheme.primary.copy(alpha = if (dark) 0.20f else 0.12f)
+    val selectedFloor = selectedBg.compositeOver(floor)
+    val accentColor = remember(scheme.primary, floor, selectedFloor) {
+        val worst = if (dark) {
+            if (selectedFloor.luminance() >= floor.luminance()) selectedFloor else floor
+        } else {
+            if (selectedFloor.luminance() <= floor.luminance()) selectedFloor else floor
+        }
+        AppThemes.readableOn(scheme.primary, worst)
     }
-    val selectedBg = if (dark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.72f)
     val dropdownColors = DropdownDefaults.dropdownColors(
         contentColor = contentColor,
         summaryColor = summaryColor,
@@ -281,7 +289,7 @@ private fun OverlayGlassDropdownPopup(
         selectedContainerColor = selectedBg,
         selectedIndicatorColor = accentColor,
     )
-    val scrimBase = menuGlassScrim(dark)
+    val scrimBase = menuGlassScrim(dark, scheme.onSurface)
 
     MiuixPopupUtils.PopupLayout(
         visible = visibleState,
@@ -371,10 +379,12 @@ private fun OverlayGlassDropdownPopup(
                             }
                             .widthIn(min = ListPopupDefaults.MinWidth)
                             .blockTouchesBelow()
+                            .glassOuterShadow(AppShapes.radiusPopup, dark, scheme.onSurface)
                             .popupGlassSurface(
                                 backdrop = backdrop,
                                 pageColor = pageColor,
                                 tintColor = container,
+                                inkColor = scheme.onSurface,
                                 topAlpha = topAlpha,
                                 bottomAlpha = bottomAlpha,
                                 blurRadius = POPUP_GLASS_BLUR_MENU,
@@ -472,10 +482,14 @@ private fun TransparentPopupBackground(
     }
 }
 
-/** 大面积的弹层使用较厚的底色。系统关闭跨窗口模糊时，直接使用主题底色。 */
+/** 大面积的弹层使用较厚的底色。用户选择实色卡片或系统关闭跨窗口模糊时，直接使用主题底色。 */
 @Composable
 internal fun popupPanelColor(color: Color): Color =
-    if (rememberCrossWindowBlurEnabled() && color.alpha == 1f) color.copy(alpha = POPUP_PANEL_ALPHA) else color
+    if (LocalPopupStyle.current == PopupStyle.GLASS && rememberCrossWindowBlurEnabled() && color.alpha == 1f) {
+        color.copy(alpha = POPUP_PANEL_ALPHA)
+    } else {
+        color
+    }
 
 internal const val POPUP_PANEL_ALPHA = 0.94f
 

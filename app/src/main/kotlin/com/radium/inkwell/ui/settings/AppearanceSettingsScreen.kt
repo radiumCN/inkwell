@@ -40,6 +40,7 @@ import com.radium.inkwell.ui.components.MessageBus
 import com.radium.inkwell.ui.components.rememberAppTopBarScroll
 import com.radium.inkwell.ui.components.topBarScroll
 import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.components.PopupStyle
 import com.radium.inkwell.ui.components.SpinnerSettingRow
 import com.radium.inkwell.ui.components.PickerOption
 import com.radium.inkwell.ui.components.SettingGroup
@@ -79,6 +80,7 @@ fun AppearanceSettingsScreen(
     val duplicateHint = appPrefs.duplicateHintEnabledState.collectAsStateWithLifecycle().value ?: true
     val bookshelfLayout = appPrefs.bookshelfLayoutState.collectAsStateWithLifecycle().value ?: BookshelfLayout.GRID
     val bookshelfColumns = appPrefs.bookshelfColumnsState.collectAsStateWithLifecycle().value ?: ShelfColumns.DEFAULT
+    val popupStyle = appPrefs.popupStyleState.collectAsStateWithLifecycle().value ?: PopupStyle.GLASS
     var appIcon by remember(context) { mutableStateOf<AppIcon?>(null) }
     var showIconPicker by remember { mutableStateOf(false) }
     LaunchedEffect(context) {
@@ -138,6 +140,11 @@ fun AppearanceSettingsScreen(
                     compact = true,
                 )
             }
+            SectionHeader("弹层风格")
+            PopupStyleCard(
+                selected = popupStyle,
+                onSelect = { style -> scope.launch { appPrefs.setPopupStyle(style) } },
+            )
             SectionHeader("搜索")
             SettingGroup {
                 SwitchRow(

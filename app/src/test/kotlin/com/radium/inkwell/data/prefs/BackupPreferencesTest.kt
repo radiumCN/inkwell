@@ -305,4 +305,15 @@ class BackupPreferencesTest {
         assertFalse(p.contains(keys.HEADER_TOP_SPACING))
         assertFalse(p.contains(keys.HEADER_TOP_OFFSET))
     }
+
+    @Test fun `app backup restores popup style and ignores unknown values`() {
+        val keys = AppPrefs.Keys
+        val p = mutablePreferencesOf()
+        assertTrue(AppPrefs.BackupImport.applyBackup(p, BackupSettings(100, mapOf("popup_style" to "SOLID"))))
+        assertEquals("SOLID", p[keys.POPUP_STYLE])
+        assertTrue(AppPrefs.BackupImport.applyBackup(p, BackupSettings(200, mapOf("popup_style" to "UNKNOWN"))))
+        assertEquals("SOLID", p[keys.POPUP_STYLE])
+        assertTrue(AppPrefs.BackupImport.applyBackup(p, BackupSettings(300, mapOf("popup_style" to "GLASS"))))
+        assertEquals("GLASS", p[keys.POPUP_STYLE])
+    }
 }

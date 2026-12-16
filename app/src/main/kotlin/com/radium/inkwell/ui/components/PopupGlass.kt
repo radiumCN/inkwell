@@ -17,15 +17,20 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Dp
@@ -40,6 +45,19 @@ import top.yukonga.miuix.kmp.squircle.addSquircleRect
 import top.yukonga.miuix.kmp.squircle.isSquircleEnabled
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.Colors
+
+/**
+ * 弹层视觉风格：全站底部面板、对话框、弹出选择菜单与阅读设置面板统一跟随此设置。
+ * - [GLASS]：同窗口 1/6 降采样烘焙磨砂玻璃（系统不支持或关闭模糊时自动降级为实色）；
+ * - [SOLID]：纯实色卡片风格，不启用实时模糊。
+ */
+enum class PopupStyle(val label: String) {
+    GLASS("磨砂玻璃"),
+    SOLID("实色卡片"),
+}
+
+/** 当前生效的用户弹层风格偏好，由 [MainActivity] 从 [AppPrefs] 注入。 */
+internal val LocalPopupStyle = compositionLocalOf { PopupStyle.GLASS }
 
 /**
  * 同窗口弹层（[AppBottomSheet]、[AppAlertDialog]、[AppDropdownMenu]）取样的页面图层。
@@ -125,6 +143,7 @@ internal fun Modifier.popupGlassSurface(
     backdrop: LayerBackdrop,
     pageColor: Color,
     tintColor: Color,
+    inkColor: Color,
     topAlpha: Float,
     bottomAlpha: Float,
     blurRadius: Dp,
@@ -188,8 +207,8 @@ internal fun Modifier.popupGlassSurface(
             }
             val rimBrush = Brush.verticalGradient(listOf(rimTop, rimBottom), endY = rimEndY)
             val rimStroke = Stroke(width = Dimens.strokeThick.toPx())
-            // 浅色主题在浅灰画布上补一道极淡外框，让磨砂浮卡与同色系底面之间轮廓分明。
-            val outerEdgeColor = if (dark) Color.Transparent else Color(0xFF0F172A).copy(alpha = 0.08f)
+            // 浅色主题在白卡或浅灰画布上补一道随主题墨色的清晰发丝外框，让磨砂浮卡与同色系底面轮廓分明。
+            val outerEdgeColor = if (dark) Color.Transparent else inkColor.copy(alpha = 0.12f)
             val outerEdgeStroke = Stroke(width = Dimens.strokeThin.toPx())
             val sampleBlurPx = blurRadius.toPx() / POPUP_GLASS_DOWNSCALE
             val fillPage = if (pageColor != Color.Unspecified) pageColor else tintColor
@@ -316,7 +335,7 @@ internal fun popupGlassStyle(scheme: Colors, panelColor: Color, topAlpha: Float,
         pillButtonBorder = if (dark) {
             Color.White.copy(alpha = 0.16f)
         } else {
-            Color(0xFF0F172A).copy(alpha = 0.08f)
+            scheme.onSurface.copy(alpha = 0.08f)
         },
         actionCircleColor = if (dark) {
             Color.White.copy(alpha = 0.12f)
@@ -335,15 +354,65 @@ internal fun glassInnerCardColor(scheme: Colors, panelColor: Color, dark: Boolea
         scheme.surfaceContainer.copy(alpha = GLASS_INNER_CARD_ALPHA_LIGHT)
     }
 
-/** 面板 / 对话框 / 弹出菜单各自在玻璃态下的背景压暗：保持底层清晰，只给层级分隔。 */
-internal fun sheetGlassScrim(dark: Boolean): Color =
-    if (dark) Color.Black.copy(alpha = 0.18f) else Color(0xFF0F172A).copy(alpha = 0.06f)
+/** 面板 / 对话框 / 弹出菜单各自在玻璃态下的背景压暗：随主题墨色保持底层清晰，只给层级分隔。 */
+internal fun sheetGlassScrim(dark: Boolean, inkColor: Color): Color =
+    if (dark) Color.Black.copy(alpha = 0.18f) else inkColor.copy(alpha = 0.06f)
 
-internal fun dialogGlassScrim(dark: Boolean): Color =
-    if (dark) Color.Black.copy(alpha = 0.34f) else Color(0xFF0F172A).copy(alpha = 0.12f)
+internal fun dialogGlassScrim(dark: Boolean, inkColor: Color): Color =
+    if (dark) Color.Black.copy(alpha = 0.34f) else inkColor.copy(alpha = 0.12f)
 
-internal fun menuGlassScrim(dark: Boolean): Color =
-    if (dark) Color.Black.copy(alpha = 0.14f) else Color(0xFF0F172A).copy(alpha = 0.04f)
+internal fun menuGlassScrim(dark: Boolean, inkColor: Color): Color =
+    if (dark) Color.Black.copy(alpha = 0.16f) else inkColor.copy(alpha = 0.07f)
+
+/**
+ * 悬浮玻璃弹层（对话框、弹出菜单）的外部柔和投影：用 [ClipOp.Difference] 将投影严格裁切在轮廓外侧，
+ * 避免 Android 标准 `Modifier.shadow` 透过半透明玻璃内部把面板压暗发灰；投影色随主题 [inkColor] 走。
+ */
+@Composable
+internal fun Modifier.glassOuterShadow(
+    cornerRadius: Dp,
+    dark: Boolean,
+    inkColor: Color,
+    elevation: Dp = 18.dp,
+): Modifier {
+    val squircleEnabled = isSquircleEnabled()
+    return drawWithCache {
+        val radiusPx = cornerRadius.toPx()
+        val blurPx = elevation.toPx()
+        val offsetY = (elevation * 0.35f).toPx()
+        val outline = Path().apply {
+            addSquircleRect(
+                width = size.width,
+                height = size.height,
+                cornerRadius = radiusPx,
+                squircleEnabled = squircleEnabled,
+            )
+        }
+        val androidPath = android.graphics.Path().apply {
+            addRoundRect(
+                0f,
+                offsetY,
+                size.width,
+                size.height + offsetY,
+                radiusPx,
+                radiusPx,
+                android.graphics.Path.Direction.CW,
+            )
+        }
+        val shadowPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.FILL
+            color = (if (dark) Color.Black.copy(alpha = 0.42f) else inkColor.copy(alpha = 0.14f)).toArgb()
+            maskFilter = android.graphics.BlurMaskFilter(blurPx, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        }
+        onDrawBehind {
+            clipPath(outline, ClipOp.Difference) {
+                drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawPath(androidPath, shadowPaint)
+                }
+            }
+        }
+    }
+}
 
 internal fun sheetGlassTopAlpha(dark: Boolean): Float = if (dark) SHEET_GLASS_TOP_DARK else SHEET_GLASS_TOP_LIGHT
 internal fun sheetGlassBottomAlpha(dark: Boolean): Float = if (dark) SHEET_GLASS_BOTTOM_DARK else SHEET_GLASS_BOTTOM_LIGHT
@@ -356,7 +425,7 @@ internal fun menuGlassBottomAlpha(dark: Boolean): Float = if (dark) MENU_GLASS_B
 private const val POPUP_GLASS_DOWNSCALE = 6f
 
 internal val POPUP_GLASS_BLUR_LARGE = 36.dp
-internal val POPUP_GLASS_BLUR_MENU = 24.dp
+internal val POPUP_GLASS_BLUR_MENU = 16.dp
 
 // 浅色顶底：0.64 保证最差纯黑底下正文 ≥ 4.5:1（高于 CoverGlass CARD_VEIL_LIGHT=0.55），同时保持通透；
 // 深色顶底：0.76 保证最差纯白底下正文 ≥ 4.5:1（高于 CoverGlass CARD_VEIL_DARK=0.75），暗封面下仍透出柔和色晕。
@@ -370,10 +439,11 @@ internal const val DIALOG_GLASS_BOTTOM_LIGHT = 0.84f
 internal const val DIALOG_GLASS_TOP_DARK = 0.76f
 internal const val DIALOG_GLASS_BOTTOM_DARK = 0.86f
 
-internal const val MENU_GLASS_TOP_LIGHT = 0.74f
-internal const val MENU_GLASS_BOTTOM_LIGHT = 0.84f
-internal const val MENU_GLASS_TOP_DARK = 0.76f
-internal const val MENU_GLASS_BOTTOM_DARK = 0.84f
+// 弹出菜单常直接浮在纯白设置卡上方：浅色采用更轻的 0.56~0.68 叠色与 16dp 模糊，让底下的图标与文字清晰透出磨砂轮廓。
+internal const val MENU_GLASS_TOP_LIGHT = 0.56f
+internal const val MENU_GLASS_BOTTOM_LIGHT = 0.68f
+internal const val MENU_GLASS_TOP_DARK = 0.75f
+internal const val MENU_GLASS_BOTTOM_DARK = 0.82f
 
 internal const val GLASS_INNER_CARD_ALPHA_LIGHT = 0.84f
 internal const val GLASS_INNER_CARD_ALPHA_DARK = 0.78f

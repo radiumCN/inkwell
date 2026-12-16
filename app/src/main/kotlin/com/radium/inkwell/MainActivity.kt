@@ -10,6 +10,7 @@ import android.view.ViewTreeObserver
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -20,6 +21,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.os.BundleCompat
 import androidx.core.view.WindowCompat
 import com.radium.inkwell.data.prefs.AppPrefs
+import com.radium.inkwell.ui.components.LocalPopupStyle
+import com.radium.inkwell.ui.components.PopupStyle
 import com.radium.inkwell.ui.nav.InkwellNavDisplay
 import com.radium.inkwell.ui.reader.ReaderSpeechService
 import com.radium.inkwell.ui.reader.ReaderWindowBrightness
@@ -75,6 +78,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         if (!ProfileSeed.enabled(this)) updateNotifier.scheduleLaunchCheck()
         setContent {
             val loadedTheme by appPrefs.themeState.collectAsStateWithLifecycle()
+            val popupStyle by appPrefs.popupStyleState.collectAsStateWithLifecycle()
             val themeConfig = loadedTheme ?: ThemeConfig()
             // 组合真用上了读到的主题才放首帧：值到了不等于这一帧已经按它重组过
             SideEffect { if (loadedTheme != null) themed = true }
@@ -94,14 +98,16 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 }
             }
             InkwellTheme(config = themeConfig) {
-                InkwellNavDisplay(
-                    externalFile = externalFiles.firstOrNull(),
-                    onExternalFileHandled = { request -> externalFiles = externalFiles.filterNot { it === request } },
-                    externalSourceUrl = externalSources.first,
-                    onExternalSourceHandled = externalSources::handled,
-                    openPlayingBook = openPlayingBook,
-                    onPlayingBookOpened = { openPlayingBook = false },
-                )
+                CompositionLocalProvider(LocalPopupStyle provides (popupStyle ?: PopupStyle.GLASS)) {
+                    InkwellNavDisplay(
+                        externalFile = externalFiles.firstOrNull(),
+                        onExternalFileHandled = { request -> externalFiles = externalFiles.filterNot { it === request } },
+                        externalSourceUrl = externalSources.first,
+                        onExternalSourceHandled = externalSources::handled,
+                        openPlayingBook = openPlayingBook,
+                        onPlayingBookOpened = { openPlayingBook = false },
+                    )
+                }
             }
         }
     }

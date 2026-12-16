@@ -25,7 +25,7 @@ import com.radium.inkwell.ui.theme.AppTheme
  */
 @Composable
 internal fun DialogWindowBlur(visible: Boolean) {
-    if (!supportsGlassEffects()) return
+    if (!supportsGlassEffects() || LocalPopupStyle.current != PopupStyle.GLASS) return
     val view = LocalView.current
     val window = (view.parent as? DialogWindowProvider)?.window ?: return
     val supported = rememberCrossWindowBlurEnabled()

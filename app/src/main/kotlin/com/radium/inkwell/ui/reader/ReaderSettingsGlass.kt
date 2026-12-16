@@ -30,7 +30,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.components.LocalPopupStyle
 import com.radium.inkwell.ui.components.PopupGlassStyle
+import com.radium.inkwell.ui.components.PopupStyle
 import com.radium.inkwell.ui.components.rememberCrossWindowBlurEnabled
 import com.radium.inkwell.ui.components.squircleShape
 import com.radium.inkwell.ui.components.supportsGlassEffects
@@ -124,7 +126,7 @@ internal fun readerSettingsGlass(panel: Colors, ink: Color, paper: Color): Reade
         innerCardColor = glassCard,
         innerCardBorder = Color.White.copy(alpha = if (dark) READER_CARD_BORDER_DARK else READER_CARD_BORDER_LIGHT),
         pillButtonColor = solidCard.copy(alpha = if (dark) READER_CARD_GLASS_ALPHA_DARK else READER_CARD_GLASS_ALPHA_LIGHT),
-        pillButtonBorder = if (dark) Color.White.copy(alpha = 0.16f) else Color(0xFF0F172A).copy(alpha = 0.08f),
+        pillButtonBorder = if (dark) Color.White.copy(alpha = 0.16f) else sheetOnSurface.copy(alpha = 0.08f),
         actionCircleColor = if (dark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.72f),
         actionCircleBorder = Color.White.copy(alpha = if (dark) 0.18f else 0.90f),
     )
@@ -153,6 +155,7 @@ internal fun Modifier.readerSettingsSurface(
     backdrop: LayerBackdrop?,
     paperColor: Color,
     overlayColor: Color,
+    inkColor: Color,
     shown: () -> Float,
     radius: Dp,
     glass: ReaderSettingsGlass?,
@@ -188,7 +191,7 @@ internal fun Modifier.readerSettingsSurface(
             val rimEndY = (size.height * 0.45f).coerceAtLeast(1f)
             val rimBrush = Brush.verticalGradient(listOf(rimTop, Color.Transparent), endY = rimEndY)
             val rimStroke = Stroke(width = Dimens.strokeThick.toPx())
-            val outerEdgeColor = if (dark) Color.Transparent else Color(0xFF0F172A).copy(alpha = 0.08f)
+            val outerEdgeColor = if (dark) Color.Transparent else inkColor.copy(alpha = 0.08f)
             val outerEdgeStroke = Stroke(width = Dimens.strokeThin.toPx())
             val sampleBlurPx = READER_GLASS_BLUR_SHEET.toPx() / READER_GLASS_DOWNSCALE
             var recordedSize = IntSize.Zero
@@ -257,13 +260,17 @@ internal fun Modifier.readerSettingsSurface(
 internal fun ReaderSettingsSlider(
     backdrop: LayerBackdrop?,
     paperColor: Color,
+    inkColor: Color,
     color: Color,
     sheetShown: Float,
     active: Boolean,
     dark: Boolean,
     content: @Composable () -> Unit,
 ) {
-    val canGlass = backdrop != null && supportsGlassEffects() && rememberCrossWindowBlurEnabled()
+    val canGlass = backdrop != null &&
+        LocalPopupStyle.current == PopupStyle.GLASS &&
+        supportsGlassEffects() &&
+        rememberCrossWindowBlurEnabled()
     val rawSample = if (canGlass) rememberGraphicsLayer() else null
     val bakedSample = if (canGlass) rememberGraphicsLayer() else null
     var anchorOffset by remember { mutableStateOf(Offset.Unspecified) }
@@ -319,7 +326,7 @@ internal fun ReaderSettingsSlider(
                             endY = size.height.coerceAtLeast(1f),
                         )
                         val rimStroke = Stroke(width = Dimens.strokeThin.toPx())
-                        val outerEdge = if (dark) Color.Transparent else Color(0xFF0F172A).copy(alpha = 0.08f)
+                        val outerEdge = if (dark) Color.Transparent else inkColor.copy(alpha = 0.08f)
                         val sampleBlurPx = READER_GLASS_BLUR_SLIDER.toPx() / READER_GLASS_DOWNSCALE
                         var recordedSize = IntSize.Zero
                         var recordedPaper = Color.Unspecified

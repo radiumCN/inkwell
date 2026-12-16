@@ -119,6 +119,8 @@ import com.radium.inkwell.ui.components.CardLayer
 import com.radium.inkwell.ui.components.ChipRow
 import com.radium.inkwell.ui.components.LocalCardLayer
 import com.radium.inkwell.ui.components.LocalPopupGlass
+import com.radium.inkwell.ui.components.LocalPopupStyle
+import com.radium.inkwell.ui.components.PopupStyle
 import com.radium.inkwell.ui.components.recordGlassBackdrop
 import com.radium.inkwell.ui.components.rememberCrossWindowBlurEnabled
 import com.radium.inkwell.ui.components.rememberGlassBackdrop
@@ -513,7 +515,10 @@ internal fun ReaderMenu(
         val currentPageUi by rememberUpdatedState(pageUi)
         val paperColor = Color(currentSession.settings.theme.background)
         val inkColor = Color(currentSession.settings.theme.textColor)
-        val glassEnabled = pageBackdrop != null && supportsGlassEffects() && rememberCrossWindowBlurEnabled()
+        val glassEnabled = pageBackdrop != null &&
+            LocalPopupStyle.current == PopupStyle.GLASS &&
+            supportsGlassEffects() &&
+            rememberCrossWindowBlurEnabled()
         val settingsGlass = if (!glassEnabled) {
             null
         } else {
@@ -563,6 +568,7 @@ internal fun ReaderMenu(
                         backdrop = pageBackdrop,
                         paperColor = paperColor,
                         overlayColor = overlayColor,
+                        inkColor = inkColor,
                         shown = { settingsShown },
                         radius = cornerRadius,
                         glass = settingsGlass,
@@ -1194,9 +1200,10 @@ private fun MainPage(
     val solidCard = readerCardColor()
     val card = LocalPopupGlass.current?.innerCardColor ?: solidCard
     val paperColor = Color(settings.theme.background)
+    val inkColor = Color(settings.theme.textColor)
     val darkPaper = settings.theme.isDark
     ReaderGroup(color = card.copy(alpha = card.alpha * shown)) {
-        ReaderSettingsSlider(pageBackdrop, paperColor, solidCard, shown, active == SettingsSlider.Brightness, darkPaper) {
+        ReaderSettingsSlider(pageBackdrop, paperColor, inkColor, solidCard, shown, active == SettingsSlider.Brightness, darkPaper) {
             BrightnessRow(
                 settings = settings,
                 onPreview = onPreview,
@@ -1204,7 +1211,7 @@ private fun MainPage(
                 onDragging = { onDragging(if (it) SettingsSlider.Brightness else null) },
             )
         }
-        ReaderSettingsSlider(pageBackdrop, paperColor, solidCard, shown, active == SettingsSlider.FontSize, darkPaper) {
+        ReaderSettingsSlider(pageBackdrop, paperColor, inkColor, solidCard, shown, active == SettingsSlider.FontSize, darkPaper) {
             FontSizeRow(
                 settings = settings,
                 onAdjust = typography.onAdjust,

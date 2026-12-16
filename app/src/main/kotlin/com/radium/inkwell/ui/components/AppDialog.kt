@@ -114,7 +114,9 @@ fun AppAlertDialog(
     }
     val overlayBackdrop = currentOverlayBackdrop()
     val pageColor = currentOverlayPageColor()
-    val useOverlayGlass = overlayBackdrop != null && rememberCrossWindowBlurEnabled()
+    val currentPreferGlass = LocalPopupStyle.current == PopupStyle.GLASS
+    val preferGlass = remember { currentPreferGlass }
+    val useOverlayGlass = preferGlass && overlayBackdrop != null && rememberCrossWindowBlurEnabled()
 
     // 同 AppBottomSheet：声明在顶栏 actions 里的弹窗别继承顶栏玻璃组，同时清掉取样图层防止嵌套叠层。
     CompositionLocalProvider(
@@ -167,20 +169,23 @@ fun AppAlertDialog(
                 cornerRadius = AppShapes.radiusExtraLarge,
                 backgroundColor = panelColor.copy(alpha = bottomAlpha),
                 enableWindowDim = true,
-                dimColor = dialogGlassScrim(dark),
+                dimColor = dialogGlassScrim(dark, scheme.onSurface),
                 renderInRootScaffold = false,
                 surface = {
-                    Modifier.popupGlassSurface(
-                        backdrop = backdrop,
-                        pageColor = pageColor,
-                        tintColor = panelColor,
-                        topAlpha = topAlpha,
-                        bottomAlpha = bottomAlpha,
-                        blurRadius = POPUP_GLASS_BLUR_LARGE,
-                        topCornerRadius = cornerRadius,
-                        bottomCornerRadius = cornerRadius,
-                        dark = dark,
-                    )
+                    Modifier
+                        .glassOuterShadow(cornerRadius, dark, scheme.onSurface, elevation = 22.dp)
+                        .popupGlassSurface(
+                            backdrop = backdrop,
+                            pageColor = pageColor,
+                            tintColor = panelColor,
+                            inkColor = scheme.onSurface,
+                            topAlpha = topAlpha,
+                            bottomAlpha = bottomAlpha,
+                            blurRadius = POPUP_GLASS_BLUR_LARGE,
+                            topCornerRadius = cornerRadius,
+                            bottomCornerRadius = cornerRadius,
+                            dark = dark,
+                        )
                 },
                 onDismissRequest = { if (!latestConfirmLoading && latestDismissEnabled) show = false },
                 onDismissFinished = {
@@ -232,7 +237,11 @@ fun AppAlertDialog(
                 modifier = modifier,
                 title = title,
                 cornerRadius = AppShapes.radiusPopup,
-                backgroundColor = popupPanelColor(MiuixTheme.colorScheme.background),
+                backgroundColor = if (preferGlass) {
+                    popupPanelColor(MiuixTheme.colorScheme.background)
+                } else {
+                    MiuixTheme.colorScheme.background
+                },
                 // 加载中、或调用方禁了取消（加入书架落库中）时，不让点外面 / 返回键把它关掉 ——
                 // 否则保存到一半弹窗没了，结果提示落在别的页面上。取消键灰着，外面那条路也得一起关
                 onDismissRequest = { if (!confirmLoading && dismissEnabled) show = false },
@@ -244,7 +253,7 @@ fun AppAlertDialog(
                     }
                 },
             ) {
-                DialogWindowBlur(visible = show)
+                if (preferGlass) DialogWindowBlur(visible = show)
                 CompositionLocalProvider(LocalPopupGlass provides null) {
                     DialogBodyContent(
                         show = show,
