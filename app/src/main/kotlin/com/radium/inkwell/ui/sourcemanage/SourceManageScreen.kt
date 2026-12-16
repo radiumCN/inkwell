@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,6 +41,8 @@ import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -78,6 +81,7 @@ import com.radium.inkwell.ui.components.GroupFilterChip
 import com.radium.inkwell.ui.components.InlineTag
 import com.radium.inkwell.ui.components.ListSearchHeader
 import com.radium.inkwell.ui.components.LoadingState
+import com.radium.inkwell.ui.components.LocalDialogConfirm
 import com.radium.inkwell.ui.components.PickerOption
 import com.radium.inkwell.ui.components.SourceGroupDialog
 import com.radium.inkwell.ui.components.SpinnerSettingRow
@@ -406,6 +410,7 @@ fun SourceManageScreen(
             onDismissRequest = { showCheckOptions = false },
             title = "校验 $target 个来源",
             confirmText = "开始校验",
+            closeOnConfirm = true,
             onConfirm = {
                 viewModel.setOptions(draft)
                 showCheckOptions = false
@@ -425,6 +430,7 @@ fun SourceManageScreen(
                     value = draft.keyword,
                     onValueChange = { draft = draft.copy(keyword = it) },
                     placeholder = "搜索关键词",
+                    onDone = LocalDialogConfirm.current,
                 )
                 Text(
                     "要一个几乎每个站都搜得出结果的常见词",
@@ -462,6 +468,7 @@ fun SourceManageScreen(
             title = "删除来源",
             text = "确定删除选中的 ${selected.size} 个来源吗？",
             confirmText = "删除",
+            closeOnConfirm = true,
             onConfirm = {
                 confirmBatchDelete = false
                 viewModel.deleteSelected()
@@ -475,6 +482,7 @@ fun SourceManageScreen(
             title = "删除失效来源",
             text = "确定删除全部 $failedCount 个失效来源吗？此操作不可撤销。",
             confirmText = "删除",
+            closeOnConfirm = true,
             onConfirm = {
                 confirmDeleteInvalid = false
                 viewModel.deleteInvalid()
@@ -494,6 +502,7 @@ fun SourceManageScreen(
             text = "支持 Inkwell 与 Legado（阅读）格式的来源 JSON 链接",
             confirmText = "预览",
             confirmEnabled = importUrl.isNotBlank(),
+            closeOnConfirm = true,
             onConfirm = {
                 viewModel.importFromUrl(importUrl)
                 dismissUrlImport()
@@ -503,6 +512,8 @@ fun SourceManageScreen(
                     value = importUrl,
                     onValueChange = { importUrl = it },
                     placeholder = "https://…/sources.json",
+                    onDone = LocalDialogConfirm.current,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
                 )
             },
         )
@@ -556,7 +567,10 @@ private fun SourceImportDialog(
             onConfirm(group)
         },
         content = {
-            Text("新增 ${preview.added}　更新 ${preview.updated}　跳过 ${preview.skipped.size}")
+            Text(
+                "新增 ${preview.added}　更新 ${preview.updated}　跳过 ${preview.skipped.size}",
+                style = MiuixTheme.textStyles.body2,
+            )
             if (preview.added > 0) {
                 SpinnerSettingRow(
                     title = "新增来源分组",
@@ -570,6 +584,7 @@ private fun SourceImportDialog(
                         value = newGroup,
                         onValueChange = { newGroup = it.take(40) },
                         placeholder = "输入分组名称",
+                        onDone = LocalDialogConfirm.current,
                     )
                 }
             }
@@ -579,7 +594,13 @@ private fun SourceImportDialog(
             for ((reason, count) in reasons) {
                 Text("$count 条 · $reason", style = MiuixTheme.textStyles.footnote1)
             }
-            error?.let { Text("导入失败：$it", color = MiuixTheme.colorScheme.error) }
+            error?.let {
+                Text(
+                    "导入失败：$it",
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.error,
+                )
+            }
         },
     )
 }

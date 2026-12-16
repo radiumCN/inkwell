@@ -134,7 +134,7 @@ fun SourceDetailScreen(
                 .padding(padding.horizontalOnly())
                 .pageScroll()
                 .verticalScroll(scroll, overscrollEffect = null)
-                .padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()),
+                .padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + Dimens.gapXL),
         ) {
             if (repair != null) {
                 SourceRepairForm(repair, viewModel)

@@ -45,6 +45,7 @@ import com.radium.inkwell.ui.components.SegmentedChoice
 import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.pageScroll
+import com.radium.inkwell.ui.components.settingsCardColor
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -185,7 +186,7 @@ internal fun ReaderTextSearchSheet(
                         viewModel.clearTextSearch()
                     },
                     placeholder = "输入要查找的文字",
-                    containerColor = readerCardColor(),
+                    containerColor = settingsCardColor(),
                     onSearch = submit,
                     modifier = Modifier.weight(1f),
                 )

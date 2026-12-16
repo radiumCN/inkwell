@@ -29,8 +29,14 @@ internal fun DialogWindowBlur(visible: Boolean) {
     val view = LocalView.current
     val window = (view.parent as? DialogWindowProvider)?.window ?: return
     val supported = rememberCrossWindowBlurEnabled()
-    val target = if (visible && supported) with(LocalDensity.current) { BLUR_BEHIND_RADIUS.roundToPx() } else 0
-    val radius by animateIntAsState(target, AppTheme.motionScheme.defaultEffectsSpec(), label = "blurBehind")
+    val entering = visible && supported
+    val target = if (entering) with(LocalDensity.current) { BLUR_BEHIND_RADIUS.roundToPx() } else 0
+    val motion = AppTheme.motionScheme
+    val radius by animateIntAsState(
+        targetValue = target,
+        animationSpec = if (entering) motion.defaultEffectsSpec() else motion.fastEffectsSpec(),
+        label = "blurBehind",
+    )
     LaunchedEffect(window) {
         window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
         // 改 attributes 要整份赋回去，窗口才会重新提交给合成器；系统文档的模糊示例也是逐帧这么推的

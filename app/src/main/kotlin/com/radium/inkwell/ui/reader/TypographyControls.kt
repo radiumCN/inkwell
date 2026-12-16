@@ -36,6 +36,7 @@ import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.ChipRow
 import com.radium.inkwell.ui.components.CompactTextField
 import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.components.LocalDialogConfirm
 import com.radium.inkwell.ui.settings.formatSize
 import org.koin.compose.koinInject
 import top.yukonga.miuix.kmp.basic.Text
@@ -154,6 +155,7 @@ internal fun LayoutSchemeSection(
             text = if (overwrites) "已有同名方案，保存会用当前排版覆盖它" else null,
             confirmText = if (overwrites) "覆盖" else "保存",
             confirmEnabled = trimmed.isNotEmpty(),
+            closeOnConfirm = true,
             onConfirm = {
                 actions.onSaveScheme(trimmed)
                 naming = false
@@ -163,6 +165,7 @@ internal fun LayoutSchemeSection(
                 value = name,
                 onValueChange = { name = it.take(LayoutScheme.MAX_NAME_LENGTH) },
                 placeholder = "方案名，如「白天紧凑」",
+                onDone = LocalDialogConfirm.current,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -174,6 +177,7 @@ internal fun LayoutSchemeSection(
             title = "删除排版方案「${scheme.name}」？",
             text = "只删除这套方案，当前排版保持不变",
             confirmText = "删除",
+            closeOnConfirm = true,
             onConfirm = {
                 actions.onDeleteScheme(scheme.name)
                 deleting = null
@@ -278,6 +282,7 @@ internal fun FontSection(
             // 长按删的不一定是正在用的那款：只有删的是它，正文才会换回默认字体
             text = if (font.id == settings.fontId) "$deleteMessage 正文将换回默认字体。" else deleteMessage,
             confirmText = "删除",
+            closeOnConfirm = true,
             onConfirm = {
                 actions.onDeleteFont(font)
                 deleting = null

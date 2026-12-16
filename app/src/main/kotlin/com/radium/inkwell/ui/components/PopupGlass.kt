@@ -125,6 +125,49 @@ internal data class PopupGlassStyle(
 
 internal val LocalPopupGlass = staticCompositionLocalOf<PopupGlassStyle?> { null }
 
+/** 玻璃底部面板标题栏的图标按钮样式标记：仅由 [AppIconButton] 消费，文字按钮或空槽不会画出孤立玻璃圆。 */
+internal val LocalSheetGlassActionStyle = staticCompositionLocalOf<PopupGlassStyle?> { null }
+
+/**
+ * 沿 squircle 轮廓在**内容之后**描边：Miuix 的 `Modifier.squircleBorder` 画在内容底下（`onDrawBehind`），
+ * 挂在 `Card` / `Button` / `TextField` 外层时会被组件自身的实心或半透明填充盖住；
+ * 此修饰符用 `onDrawWithContent { drawContent(); drawPath(...) }`，保证细边清晰浮在最上层。
+ */
+@Composable
+internal fun Modifier.squircleOverlayBorder(
+    width: Dp,
+    color: Color,
+    cornerRadius: Dp,
+): Modifier {
+    val squircleEnabled = isSquircleEnabled()
+    return drawWithCache {
+        val strokePx = width.toPx()
+        val inset = strokePx / 2f
+        val innerW = (size.width - strokePx).coerceAtLeast(0f)
+        val innerH = (size.height - strokePx).coerceAtLeast(0f)
+        val innerR = (cornerRadius.toPx() - inset).coerceAtLeast(0f)
+        val path = Path().apply {
+            if (innerW > 0f && innerH > 0f) {
+                addSquircleRect(
+                    width = innerW,
+                    height = innerH,
+                    cornerRadius = innerR,
+                    squircleEnabled = squircleEnabled,
+                )
+            }
+        }
+        val stroke = Stroke(width = strokePx)
+        onDrawWithContent {
+            drawContent()
+            if (color.alpha > 0f && strokePx > 0f && innerW > 0f && innerH > 0f) {
+                translate(inset, inset) {
+                    drawPath(path, color, style = stroke)
+                }
+            }
+        }
+    }
+}
+
 /**
  * 同窗口磨砂玻璃表面：按 1/6 分辨率（像素量 1/36）单次录制 [backdrop] 并将模糊结果烘焙进静态离屏
  * `GraphicsLayer`；进退场动画与内部列表滚动期间不再触发逐帧重绘或重复执行 `BlurEffect`，由硬件层直接合成。
@@ -187,11 +230,16 @@ internal fun Modifier.popupGlassSurface(
             val topVeil = tintColor.copy(alpha = topAlpha)
             val bottomVeil = tintColor.copy(alpha = bottomAlpha)
             val veilBrush = Brush.verticalGradient(listOf(topVeil, bottomVeil))
+            val topR = topCornerRadius.toPx()
+            val bottomR = bottomCornerRadius.toPx()
             val outline = Path().apply {
                 addSquircleRect(
                     width = size.width,
                     height = size.height,
-                    cornerRadius = topCornerRadius.toPx(),
+                    topLeft = topR,
+                    topRight = topR,
+                    bottomRight = bottomR,
+                    bottomLeft = bottomR,
                     squircleEnabled = squircleEnabled,
                 )
             }
@@ -372,23 +420,23 @@ private const val POPUP_GLASS_DOWNSCALE = 6f
 internal val POPUP_GLASS_BLUR_LARGE = 36.dp
 internal val POPUP_GLASS_BLUR_MENU = 16.dp
 
-// 浅色顶底：0.64 保证最差纯黑底下正文 ≥ 4.5:1（高于 CoverGlass CARD_VEIL_LIGHT=0.55），同时保持通透；
+// 浅色顶底：0.72/0.74 兼顾磨砂通透与高保真主题蓝/柔和灰摘要层级，最差纯黑底下仍 ≥ 4.5:1；
 // 深色顶底：0.76 保证最差纯白底下正文 ≥ 4.5:1（高于 CoverGlass CARD_VEIL_DARK=0.75），暗封面下仍透出柔和色晕。
-internal const val SHEET_GLASS_TOP_LIGHT = 0.64f
-internal const val SHEET_GLASS_BOTTOM_LIGHT = 0.82f
+internal const val SHEET_GLASS_TOP_LIGHT = 0.72f
+internal const val SHEET_GLASS_BOTTOM_LIGHT = 0.84f
 internal const val SHEET_GLASS_TOP_DARK = 0.76f
 internal const val SHEET_GLASS_BOTTOM_DARK = 0.86f
 
-internal const val DIALOG_GLASS_TOP_LIGHT = 0.66f
-internal const val DIALOG_GLASS_BOTTOM_LIGHT = 0.84f
+internal const val DIALOG_GLASS_TOP_LIGHT = 0.74f
+internal const val DIALOG_GLASS_BOTTOM_LIGHT = 0.86f
 internal const val DIALOG_GLASS_TOP_DARK = 0.76f
 internal const val DIALOG_GLASS_BOTTOM_DARK = 0.86f
 
-// 弹出菜单常直接浮在纯白设置卡上方：浅色采用更轻的 0.56~0.68 叠色与 16dp 模糊，让底下的图标与文字清晰透出磨砂轮廓。
-internal const val MENU_GLASS_TOP_LIGHT = 0.56f
-internal const val MENU_GLASS_BOTTOM_LIGHT = 0.68f
-internal const val MENU_GLASS_TOP_DARK = 0.75f
-internal const val MENU_GLASS_BOTTOM_DARK = 0.82f
+// 弹出菜单：浅色 0.80~0.86 与深色 0.82~0.88 既保留 16dp 磨砂透底轮廓，又避免 readableOn 把主题蓝压黑、把摘要灰压成正文黑。
+internal const val MENU_GLASS_TOP_LIGHT = 0.80f
+internal const val MENU_GLASS_BOTTOM_LIGHT = 0.86f
+internal const val MENU_GLASS_TOP_DARK = 0.82f
+internal const val MENU_GLASS_BOTTOM_DARK = 0.88f
 
 internal const val GLASS_INNER_CARD_ALPHA_LIGHT = 0.84f
 internal const val GLASS_INNER_CARD_ALPHA_DARK = 0.78f

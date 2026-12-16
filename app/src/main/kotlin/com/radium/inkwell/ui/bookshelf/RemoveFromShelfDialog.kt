@@ -58,7 +58,7 @@ internal fun RemoveFromShelfDialog(
                 checked = clearFiles,
                 onCheckedChange = { clearFiles = it },
                 colors = ContentListDefaults.plainColors(),
-                leadingContent = {
+                trailingContent = {
                     Checkbox(
                         state = ToggleableState(clearFiles),
                         onClick = null,
@@ -66,11 +66,14 @@ internal fun RemoveFromShelfDialog(
                     )
                 },
             ) {
-                Text(when {
-                    hasLocal && hasNet -> "同时删除本地文件并清除章节缓存"
-                    hasLocal -> "同时删除本地文件"
-                    else -> "同时清除已缓存章节"
-                })
+                Text(
+                    when {
+                        hasLocal && hasNet -> "同时删除本地文件并清除章节缓存"
+                        hasLocal -> "同时删除本地文件"
+                        else -> "同时清除已缓存章节"
+                    },
+                    style = ContentListDefaults.titleStyle,
+                )
             }
         }
     }

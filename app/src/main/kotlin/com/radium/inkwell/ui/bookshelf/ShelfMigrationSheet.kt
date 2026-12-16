@@ -47,8 +47,10 @@ internal fun ShelfMigrationSheet(state: MigrationState, migration: ShelfMigratio
         title = "从「阅读」迁移",
         onDismissRequest = migration::close,
         allowDismiss = !running,
-        startAction = {
-            if (!running) AppIconButton(onClick = { dismiss() }) { Icon(AppIcons.Close, "关闭") }
+        startAction = if (!running) {
+            { AppIconButton(onClick = { dismiss() }) { Icon(AppIcons.Close, "关闭") } }
+        } else {
+            null
         },
     ) {
         when (state) {

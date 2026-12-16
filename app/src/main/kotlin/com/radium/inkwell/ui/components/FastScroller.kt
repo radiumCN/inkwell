@@ -93,14 +93,15 @@ fun FastScroller(
             }
         }
     }
+    val motion = AppTheme.motionScheme
     val fade = animateFloatAsState(
         if (shown) 1f else 0f,
-        AppTheme.motionScheme.defaultEffectsSpec(),
+        if (shown) motion.defaultEffectsSpec() else motion.fastEffectsSpec(),
         label = "fastScrollAlpha",
     )
     val thumbWidth = animateDpAsState(
         if (dragging) Dimens.gapS else Dimens.gapXS,
-        AppTheme.motionScheme.defaultSpatialSpec(),
+        if (dragging) motion.defaultSpatialSpec() else motion.fastSpatialSpec(),
         label = "fastScrollThumb",
     )
     val thumbVisible by remember(fade) { derivedStateOf(structuralEqualityPolicy()) { fade.value > 0f } }

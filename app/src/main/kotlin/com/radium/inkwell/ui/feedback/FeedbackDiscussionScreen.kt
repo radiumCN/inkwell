@@ -45,8 +45,7 @@ import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppSnackbarHost
 import com.radium.inkwell.ui.components.AppTextButton
-import com.radium.inkwell.ui.components.AppToolbar
-import com.radium.inkwell.ui.components.BackButton
+import com.radium.inkwell.ui.components.AppTopBar
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.CompactTextArea
 import com.radium.inkwell.ui.components.ContentListDefaults
@@ -61,11 +60,15 @@ import com.radium.inkwell.ui.components.SettingBlock
 import com.radium.inkwell.ui.components.SettingFootnote
 import com.radium.inkwell.ui.components.SettingGroup
 import com.radium.inkwell.ui.components.SettingRow
-import com.radium.inkwell.ui.components.ToolbarTitle
+import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.groupPosition
 import com.radium.inkwell.ui.components.groupedCardItem
+import com.radium.inkwell.ui.components.horizontalOnly
+import com.radium.inkwell.ui.components.pageScroll
+import com.radium.inkwell.ui.components.rememberAppTopBarScroll
 import com.radium.inkwell.ui.components.rememberExternalLinkOpener
 import com.radium.inkwell.ui.components.settingsPageColor
+import com.radium.inkwell.ui.components.topBarScroll
 import com.radium.inkwell.util.RunLogRecorder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -91,7 +94,17 @@ internal fun FeedbackHistoryScreen(
 ) {
     FeedbackPage("反馈记录", onBack) { padding ->
         val largeText = LocalDensity.current.fontScale >= 1.3f
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
+        LazyColumn(
+            Modifier
+                .fillMaxSize()
+                .padding(padding.horizontalOnly())
+                .pageScroll(),
+            contentPadding = PaddingValues(
+                top = padding.calculateTopPadding() + Dimens.gapS,
+                bottom = padding.calculateBottomPadding() + Dimens.gapXL,
+            ),
+            overscrollEffect = null,
+        ) {
             if (receipts.isEmpty()) {
                 item { SettingFootnote("暂无本机反馈记录。新的反馈提交成功后会显示在这里。") }
             } else {
@@ -254,9 +267,16 @@ internal fun FeedbackDiscussionScreen(
 
     FeedbackPage("处理进展", onBack, snackbar, avoidIme = true) { padding ->
         LazyColumn(
-            Modifier.fillMaxSize(),
-            contentPadding = padding,
+            Modifier
+                .fillMaxSize()
+                .padding(padding.horizontalOnly())
+                .pageScroll(),
+            contentPadding = PaddingValues(
+                top = padding.calculateTopPadding(),
+                bottom = padding.calculateBottomPadding() + Dimens.gapXL,
+            ),
             verticalArrangement = Arrangement.spacedBy(Dimens.gapS),
+            overscrollEffect = null,
         ) {
             item {
                 SectionHeader(receipt.title, trailing = {
@@ -321,7 +341,7 @@ internal fun FeedbackDiscussionScreen(
                         text = "加载更多",
                         enabled = !discussionBusy,
                         onClick = { scope.launch { load(cursor) } },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = cardMargin()),
                     )
                 }
             }
@@ -367,7 +387,7 @@ internal fun FeedbackDiscussionScreen(
                                 draft.length <= FeedbackRepository.MAX_CONTENT_LENGTH,
                             loading = sending,
                             onClick = ::sendReply,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = cardMargin()),
                         )
                     }
                 }
@@ -464,13 +484,13 @@ private fun FeedbackPage(
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val pageColor = settingsPageColor()
+    val topBarScroll = rememberAppTopBarScroll()
     AppScaffold(
+        modifier = Modifier.topBarScroll(topBarScroll),
         containerColor = pageColor,
         avoidIme = avoidIme,
         topBar = {
-            AppToolbar(navigationIcon = { BackButton(onClick = onBack) }, containerColor = pageColor) {
-                ToolbarTitle(title)
-            }
+            AppTopBar(title, topBarScroll, onBack = onBack, containerColor = pageColor)
         },
         snackbarHost = { if (snackbar != null) AppSnackbarHost(snackbar) },
         content = content,

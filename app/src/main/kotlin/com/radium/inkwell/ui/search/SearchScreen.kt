@@ -27,6 +27,7 @@ import com.radium.inkwell.ui.components.AppMenuItem
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
+import com.radium.inkwell.ui.components.animationsEnabled
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
@@ -196,12 +197,12 @@ fun SearchScreen(
                 },
                 containerColor = pageColor,
                 actions = {
-                    AppTextButton(
-                        text = "在线搜",
+                    AppIconButton(
                         onClick = submitSearch,
                         enabled = shelfKeyword.isNotEmpty(),
-                        modifier = Modifier.semantics { contentDescription = "在线搜索" },
-                    )
+                    ) {
+                        Icon(AppIcons.Search, contentDescription = "在线搜索")
+                    }
                 },
                 // 进度条、暂停条、数量/排序条都钉在顶栏里：结果列表从它们下面滚过去、一起被毛玻璃盖住，
                 // 而不是在列表顶上永远挡着一截
@@ -318,10 +319,14 @@ fun SearchScreen(
                 ) {
                     if (shelfBooks.isNotEmpty()) {
                         item(key = "shelf-header") {
+                            val animateScroll = animationsEnabled()
                             val jumpToOnline: (@Composable () -> Unit)? = if (onlineResults.isNotEmpty()) {
                                 {
                                     AppTextButton("查看在线结果", onClick = {
-                                        scrollScope.launch { listState.animateScrollToItem(shelfBooks.size + 1) }
+                                        scrollScope.launch {
+                                            if (animateScroll) listState.animateScrollToItem(shelfBooks.size + 1)
+                                            else listState.scrollToItem(shelfBooks.size + 1)
+                                        }
                                     })
                                 }
                             } else null
@@ -410,14 +415,14 @@ fun SearchScreen(
                 EmptyState(
                     icon = AppIcons.Search,
                     title = "书架上没有匹配的书",
-                    hint = if (isOnlineQuery) "试试更短的书名或作者名" else "点「在线搜」查找在线书籍",
+                    hint = if (isOnlineQuery) "试试更短的书名或作者名" else "点右上角搜索查找在线书籍",
                     modifier = Modifier.padding(padding),
                 )
             } else if (shelfKeyword.isEmpty() && state.historyLoaded) {
                 EmptyState(
                     icon = AppIcons.Search,
                     title = "输入即搜书架",
-                    hint = "点「在线搜」或按键盘搜索键联网查找",
+                    hint = "点右上角搜索或按键盘搜索键联网查找",
                     modifier = Modifier.padding(padding),
                 )
             }
@@ -440,6 +445,7 @@ fun SearchScreen(
             onDismissRequest = { confirmClearHistory = false },
             title = "清空搜索历史？",
             confirmText = "清空",
+            closeOnConfirm = true,
             onConfirm = {
                 confirmClearHistory = false
                 viewModel.clearHistory()
@@ -487,6 +493,7 @@ private fun SearchHistoryList(
     onClear: () -> Unit,
 ) {
     val motion = AppTheme.motionScheme
+    val animate = animationsEnabled()
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(top = topInset, bottom = Dimens.gapL + bottomInset),
@@ -503,9 +510,9 @@ private fun SearchHistoryList(
                 // 删一条时它淡出、下面的挪上来补位；否则那一行是硬消失，看不出删的是哪条
                 modifier = Modifier
                     .animateItem(
-                        fadeInSpec = motion.defaultEffectsSpec(),
-                        placementSpec = motion.defaultSpatialSpec(),
-                        fadeOutSpec = motion.fastEffectsSpec(),
+                        fadeInSpec = if (animate) motion.defaultEffectsSpec() else null,
+                        placementSpec = if (animate) motion.defaultSpatialSpec() else null,
+                        fadeOutSpec = if (animate) motion.fastEffectsSpec() else null,
                     )
                     .groupedCardItem(index, history.size),
                 // 行尾 48dp 的 × 比一行字高：它撑开行高，上下只留 8dp（照默认的 16dp 会胖成 80dp）

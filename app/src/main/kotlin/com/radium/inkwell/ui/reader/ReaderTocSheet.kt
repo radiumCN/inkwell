@@ -77,7 +77,11 @@ import com.radium.inkwell.ui.components.ContentListDefaults
 import com.radium.inkwell.ui.components.ContentListItem
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.FastScroller
+import com.radium.inkwell.ui.components.LocalBarButtonGroup
 import com.radium.inkwell.ui.components.LocalCardLayer
+import com.radium.inkwell.ui.components.LocalOverlayBackdrop
+import com.radium.inkwell.ui.components.LocalOverlayBackdropRegistry
+import com.radium.inkwell.ui.components.LocalPopupGlass
 import com.radium.inkwell.ui.components.LocalPopupStyle
 import com.radium.inkwell.ui.components.POPUP_PANEL_ALPHA
 import com.radium.inkwell.ui.components.PopupStyle
@@ -102,6 +106,7 @@ import com.radium.inkwell.ui.components.sheetBottomInset
 import com.radium.inkwell.ui.components.sheetCardColor
 import com.radium.inkwell.data.source.IcuChineseConverter
 import com.radium.inkwell.ui.theme.AppShapes
+import com.radium.inkwell.ui.theme.AppTheme
 import com.radium.inkwell.ui.theme.AppThemes
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
@@ -253,7 +258,6 @@ internal fun ReaderTocSheet(
             background = readerOverlayColor(),
             // 两页同高，进出时窗口边缘固定，只滑里面的页面。
             modifier = Modifier.fillMaxWidth().height(panelHeight),
-            linearSlide = true,
         ) { rulesPage ->
             if (rulesPage) {
                 val preview = remember(toc, volumes, draft, currentIndex, simplifiedTitles) {
@@ -442,9 +446,16 @@ private fun ReaderTocPanel(
     val latestDismiss by rememberUpdatedState(onDismiss)
     val dimColor = scheme.windowDimming
     val scrim = remember { mutableStateOf<State<Color>?>(null) }
+    val motion = AppTheme.motionScheme
     val fallbackOpacity = if (pageBackdrop != null && dimColor.alpha == 0f) {
-        animateFloatAsState(if (open) 1f else 0f, label = "tocBackdrop")
+        animateFloatAsState(
+            targetValue = if (open) 1f else 0f,
+            animationSpec = if (open) motion.defaultEffectsSpec() else motion.fastEffectsSpec(),
+            label = "tocBackdrop",
+        )
     } else null
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
 
     ReaderTocBackdrop(
         opacity = {
@@ -473,6 +484,8 @@ private fun ReaderTocPanel(
         onDismissRequest = {
             if (!dismissRequested) {
                 dismissRequested = true
+                keyboard?.hide()
+                focusManager.clearFocus(force = true)
                 if (dimColor.alpha > 0f && scrim.value?.value?.alpha == 0f) {
                     // 返回和下滑已把面板送出屏幕。先卸列表，再拆浮层宿主，分开这两次释放。
                     retireBody = true
@@ -489,7 +502,14 @@ private fun ReaderTocPanel(
     ) {
         if (!retireBody) {
             MiuixTheme(colors = scheme, textStyles = textStyles) {
-                CompositionLocalProvider(LocalContentColor provides scheme.onSurface, LocalCardLayer provides layer) {
+                CompositionLocalProvider(
+                    LocalContentColor provides scheme.onSurface,
+                    LocalCardLayer provides layer,
+                    LocalPopupGlass provides null,
+                    LocalBarButtonGroup provides null,
+                    LocalOverlayBackdrop provides null,
+                    LocalOverlayBackdropRegistry provides null,
+                ) {
                     latestContent()
                 }
             }

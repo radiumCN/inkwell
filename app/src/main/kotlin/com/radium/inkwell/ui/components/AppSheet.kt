@@ -1,16 +1,12 @@
 package com.radium.inkwell.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
@@ -19,9 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -166,71 +160,85 @@ fun AppBottomSheet(
             } else {
                 dragHandleColor
             }
-            OverlayBottomSheet(
-                show = show,
-                modifier = modifier.blockTouchesBelow(),
-                title = title,
-                cornerRadius = AppShapes.radiusExtraLarge,
-                startAction = latestStartAction?.let {
-                    {
-                        SheetGlassHeaderAction(glassStyle, glassScheme.onSurface) {
-                            latestStartAction?.invoke(scope)
-                        }
-                    }
-                },
-                endAction = latestEndAction?.let {
-                    {
-                        SheetGlassHeaderAction(glassStyle, glassScheme.onSurface) {
-                            latestEndAction?.invoke(scope)
-                        }
-                    }
-                },
-                backgroundColor = backgroundColor.copy(alpha = bottomAlpha),
-                enableWindowDim = true,
-                dimColor = sheetGlassScrim(dark, scheme.onSurface),
-                allowDismiss = allowDismiss,
-                dragHandleColor = effectiveHandleColor,
-                insideMargin = DpSize(0.dp, 0.dp),
-                renderInRootScaffold = false,
-                surface = {
-                    if (isOverscroll) {
-                        Modifier.background(backgroundColor.copy(alpha = bottomAlpha))
-                    } else {
-                        Modifier.popupGlassSurface(
-                            backdrop = backdrop,
-                            pageColor = pageColor,
-                            tintColor = backgroundColor,
-                            inkColor = scheme.onSurface,
-                            topAlpha = topAlpha,
-                            bottomAlpha = bottomAlpha,
-                            blurRadius = POPUP_GLASS_BLUR_LARGE,
-                            topCornerRadius = cornerRadius,
-                            bottomCornerRadius = 0.dp,
-                            dark = dark,
-                            bottomDocked = true,
-                        )
-                    }
-                },
-                onDismissRequest = { show = false },
-                onDismissFinished = {
-                    latestDismiss()
-                    pending?.invoke()
-                    pending = null
-                },
-            ) {
-                MiuixTheme(colors = glassScheme, textStyles = textStyles) {
-                    CompositionLocalProvider(
-                        LocalContentColor provides glassScheme.onSurface,
-                        LocalCardLayer provides layer,
-                        LocalPopupGlass provides glassStyle,
-                        LocalBarButtonGroup provides null,
-                        LocalOverlayBackdrop provides null,
-                        LocalOverlayBackdropRegistry provides null,
+            MiuixTheme(colors = glassScheme, textStyles = textStyles) {
+                CompositionLocalProvider(
+                    LocalContentColor provides glassScheme.onSurface,
+                    LocalPopupGlass provides glassStyle,
+                ) {
+                    OverlayBottomSheet(
+                        show = show,
+                        modifier = modifier.blockTouchesBelow(),
+                        title = title,
+                        cornerRadius = AppShapes.radiusExtraLarge,
+                        startAction = latestStartAction?.let {
+                            {
+                                CompositionLocalProvider(
+                                    LocalContentColor provides glassScheme.onSurface,
+                                    LocalBarButtonGroup provides null,
+                                    LocalSheetGlassActionStyle provides glassStyle,
+                                ) {
+                                    latestStartAction?.invoke(scope)
+                                }
+                            }
+                        },
+                        endAction = latestEndAction?.let {
+                            {
+                                CompositionLocalProvider(
+                                    LocalContentColor provides glassScheme.onSurface,
+                                    LocalBarButtonGroup provides null,
+                                    LocalSheetGlassActionStyle provides glassStyle,
+                                ) {
+                                    latestEndAction?.invoke(scope)
+                                }
+                            }
+                        },
+                        backgroundColor = backgroundColor.copy(alpha = bottomAlpha),
+                        enableWindowDim = true,
+                        dimColor = sheetGlassScrim(dark, scheme.onSurface),
+                        allowDismiss = allowDismiss,
+                        dragHandleColor = effectiveHandleColor,
+                        insideMargin = DpSize(0.dp, 0.dp),
+                        renderInRootScaffold = false,
+                        surface = {
+                            if (isOverscroll) {
+                                Modifier.background(backgroundColor.copy(alpha = bottomAlpha))
+                            } else {
+                                Modifier.popupGlassSurface(
+                                    backdrop = backdrop,
+                                    pageColor = pageColor,
+                                    tintColor = backgroundColor,
+                                    inkColor = scheme.onSurface,
+                                    topAlpha = topAlpha,
+                                    bottomAlpha = bottomAlpha,
+                                    blurRadius = POPUP_GLASS_BLUR_LARGE,
+                                    topCornerRadius = cornerRadius,
+                                    bottomCornerRadius = 0.dp,
+                                    dark = dark,
+                                    bottomDocked = true,
+                                )
+                            }
+                        },
+                        onDismissRequest = { show = false },
+                        onDismissFinished = {
+                            latestDismiss()
+                            pending?.invoke()
+                            pending = null
+                        },
                     ) {
-                        Column(Modifier.fillMaxWidth()) {
-                            latestContent(scope)
-                            if (padNavigationBar) {
-                                Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+                        CompositionLocalProvider(
+                            LocalContentColor provides glassScheme.onSurface,
+                            LocalCardLayer provides layer,
+                            LocalPopupGlass provides glassStyle,
+                            LocalSheetGlassActionStyle provides null,
+                            LocalBarButtonGroup provides null,
+                            LocalOverlayBackdrop provides null,
+                            LocalOverlayBackdropRegistry provides null,
+                        ) {
+                            Column(Modifier.fillMaxWidth()) {
+                                latestContent(scope)
+                                if (padNavigationBar) {
+                                    Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+                                }
                             }
                         }
                     }
@@ -278,29 +286,6 @@ fun AppBottomSheet(
                 }
             }
         }
-    }
-}
-
-/** 玻璃底部面板标题栏的 × / ✓ 动作位：外圈保持 48dp 可点区，视觉内圈绘制一枚半透玻璃圆。 */
-@Composable
-private fun SheetGlassHeaderAction(
-    style: PopupGlassStyle,
-    contentColor: Color,
-    content: @Composable () -> Unit,
-) {
-    Box(contentAlignment = Alignment.Center) {
-        Box(
-            Modifier
-                .size(Dimens.barButton)
-                .clip(CircleShape)
-                .background(style.actionCircleColor)
-                .border(Dimens.strokeThin, style.actionCircleBorder, CircleShape),
-        )
-        CompositionLocalProvider(
-            LocalContentColor provides contentColor,
-            LocalBarButtonGroup provides null,
-            content = content,
-        )
     }
 }
 

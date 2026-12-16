@@ -2,6 +2,7 @@ package com.radium.inkwell.ui.detail
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,6 +23,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.radium.inkwell.ui.theme.AppTheme
+import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -158,8 +160,9 @@ internal fun CoverTintedTheme(seed: Color?, content: @Composable () -> Unit) {
             sliderKeyPointForeground = primary,
         ),
         textStyles = MiuixTheme.textStyles,
-        content = content,
-    )
+    ) {
+        CompositionLocalProvider(LocalContentColor provides base.onSurface, content = content)
+    }
 }
 
 private const val HUE_BUCKETS = 12

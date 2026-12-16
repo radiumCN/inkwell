@@ -13,6 +13,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.CompactTextField
+import com.radium.inkwell.ui.components.LocalDialogConfirm
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -41,7 +42,13 @@ internal fun SeriesEditorDialog(
         dismissEnabled = !saving,
         onConfirm = { onSave(title.trim(), order.map { it.id }) },
     ) {
-        CompactTextField(title, { title = it.take(120) }, "合订本名称", readOnly = saving)
+        CompactTextField(
+            title,
+            { title = it.take(120) },
+            "合订本名称",
+            onDone = LocalDialogConfirm.current,
+            readOnly = saving,
+        )
         order.forEachIndexed { index, volume ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -54,7 +61,12 @@ internal fun SeriesEditorDialog(
                 AppTextButton("上移", onClick = { move(index, index - 1) }, enabled = index > 0 && !saving)
                 AppTextButton("下移", onClick = { move(index, index + 1) }, enabled = index < order.lastIndex && !saving)
                 if (!creating && order.size > 2) {
-                    AppTextButton("移出", onClick = { order = order.filterNot { it.id == volume.id } }, enabled = !saving)
+                    AppTextButton(
+                        "移出",
+                        onClick = { order = order.filterNot { it.id == volume.id } },
+                        enabled = !saving,
+                        contentColor = MiuixTheme.colorScheme.error,
+                    )
                 }
             }
         }

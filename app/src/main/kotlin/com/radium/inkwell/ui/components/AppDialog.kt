@@ -166,7 +166,7 @@ fun AppAlertDialog(
                 modifier = modifier.blockTouchesBelow(),
                 title = title,
                 titleColor = glassScheme.onSurface,
-                cornerRadius = AppShapes.radiusExtraLarge,
+                cornerRadius = AppShapes.radiusDialog,
                 backgroundColor = panelColor.copy(alpha = bottomAlpha),
                 enableWindowDim = true,
                 dimColor = dialogGlassScrim(dark, scheme.onSurface),
@@ -234,7 +234,7 @@ fun AppAlertDialog(
                 show = show,
                 modifier = modifier,
                 title = title,
-                cornerRadius = AppShapes.radiusExtraLarge,
+                cornerRadius = AppShapes.radiusDialog,
                 backgroundColor = if (preferGlass) {
                     popupPanelColor(MiuixTheme.colorScheme.background)
                 } else {
@@ -242,7 +242,7 @@ fun AppAlertDialog(
                 },
                 // 加载中、或调用方禁了取消（加入书架落库中）时，不让点外面 / 返回键把它关掉 ——
                 // 否则保存到一半弹窗没了，结果提示落在别的页面上。取消键灰着，外面那条路也得一起关
-                onDismissRequest = { if (!confirmLoading && dismissEnabled) show = false },
+                onDismissRequest = { if (!latestConfirmLoading && latestDismissEnabled) show = false },
                 onDismissFinished = {
                     when (exit) {
                         DialogExit.Request -> latestRequest()
@@ -255,26 +255,26 @@ fun AppAlertDialog(
                 CompositionLocalProvider(LocalPopupGlass provides null) {
                     DialogBodyContent(
                         show = show,
-                        text = text,
+                        text = latestText,
                         scrollable = scrollable,
                         bodyMaxHeight = bodyMaxHeight,
-                        confirmText = confirmText,
-                        dismissText = dismissText,
-                        confirmEnabled = confirmEnabled,
-                        confirmLoading = confirmLoading,
-                        dismissEnabled = dismissEnabled,
+                        confirmText = latestConfirmText,
+                        dismissText = latestDismissText,
+                        confirmEnabled = latestConfirmEnabled,
+                        confirmLoading = latestConfirmLoading,
+                        dismissEnabled = latestDismissEnabled,
                         confirm = confirm,
                         onCancelClick = {
                             when {
                                 !show -> Unit
-                                confirmLoading -> latestCancel()
+                                latestConfirmLoading -> latestCancel()
                                 else -> {
                                     exit = DialogExit.Cancel
                                     show = false
                                 }
                             }
                         },
-                        content = content,
+                        content = latestContent,
                     )
                 }
             }
@@ -317,7 +317,8 @@ private fun DialogBodyContent(
                             // 键盘展开或字号较大时，先给页脚留足高度，余下的正文在弹窗内滚动。
                             Modifier.weight(1f, fill = false)
                                 .heightIn(max = bodyMaxHeight)
-                                .verticalScroll(bodyScroll)
+                                .pageScroll()
+                                .verticalScroll(bodyScroll, overscrollEffect = null)
                         } else {
                             Modifier
                         },
@@ -329,7 +330,7 @@ private fun DialogBodyContent(
                     Text(
                         text,
                         modifier = Modifier.fillMaxWidth(),
-                        fontSize = MiuixTheme.textStyles.body1.fontSize,
+                        style = MiuixTheme.textStyles.body1,
                         color = MiuixTheme.colorScheme.onSurfaceSecondary,
                         textAlign = TextAlign.Center,
                     )

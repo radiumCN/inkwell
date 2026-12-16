@@ -6,6 +6,9 @@ import android.os.Looper
 import android.provider.Settings
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.LocalBarBackdrop
+import com.radium.inkwell.ui.components.LocalBarButtonGroup
+import com.radium.inkwell.ui.components.LocalOverlayBackdrop
+import com.radium.inkwell.ui.components.LocalOverlayBackdropRegistry
 import com.radium.inkwell.ui.components.blockTouchesBelow
 import com.radium.inkwell.ui.components.sheetBottomInset
 import com.radium.inkwell.util.UsageLog
@@ -225,9 +228,10 @@ internal fun ReaderMenu(
     val scrollMode = session.settings.flipAnimation == FlipAnimation.SCROLL
     val canToggleAutoFlip = overlay.autoFlipping ||
         (!scrollMode && !speechActive && !pageUi.loading && pageUi.page != null)
+    val motion = AppTheme.motionScheme
     val settingsShown by animateFloatAsState(
-        if (dragging == null) 1f else 0f,
-        AppTheme.motionScheme.defaultEffectsSpec(),
+        targetValue = if (dragging == null) 1f else 0f,
+        animationSpec = if (dragging == null) motion.defaultEffectsSpec() else motion.fastEffectsSpec(),
         label = "readerSettingsShown",
     )
 
@@ -542,8 +546,14 @@ internal fun ReaderMenu(
                 style.copy(innerCardBorder = style.innerCardBorder.copy(alpha = style.innerCardBorder.alpha * settingsShown))
             }
         }
+        val glassHandle = if (settingsGlass != null) {
+            if (settingsGlass.dark) Color.White.copy(alpha = 0.28f) else inkColor.copy(alpha = 0.22f)
+        } else {
+            handleColor
+        }
         OverlayBottomSheet(
             show = sheetOpen,
+            modifier = Modifier.blockTouchesBelow(),
             onDismissRequest = { sheetOpen = false },
             onDismissFinished = {
                 showSettings = false
@@ -553,7 +563,7 @@ internal fun ReaderMenu(
             insideMargin = DpSize.Zero,
             enableWindowDim = false,
             renderInRootScaffold = false,
-            dragHandleColor = handleColor.copy(alpha = handleColor.alpha * settingsShown),
+            dragHandleColor = glassHandle.copy(alpha = glassHandle.alpha * settingsShown),
             surface = {
                 if (isOverscroll) {
                     Modifier.background(
@@ -577,12 +587,15 @@ internal fun ReaderMenu(
                 }
             },
         ) {
-            // Overlay 的内容在 Scaffold 的宿主里组合，显式带上阅读主题的颜色。
+            // Overlay 的内容在 Scaffold 的宿主里组合，显式带上阅读主题的颜色，并清空宿主取样引用防嵌套错位。
             MiuixTheme(colors = sheetScheme, textStyles = textStyles) {
                 CompositionLocalProvider(
                     LocalContentColor provides sheetScheme.onSurface,
                     LocalCardLayer provides CardLayer(sheetScheme.surfaceContainer, Dimens.gapXL),
                     LocalPopupGlass provides sheetPopupGlass,
+                    LocalBarButtonGroup provides null,
+                    LocalOverlayBackdrop provides null,
+                    LocalOverlayBackdropRegistry provides null,
                 ) {
                     TypographyPanel(
                         page = page,

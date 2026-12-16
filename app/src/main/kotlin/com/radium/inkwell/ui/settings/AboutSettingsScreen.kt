@@ -274,6 +274,7 @@ fun AboutSettingsScreen(
             title = null,
             confirmText = "知道了",
             dismissText = null,
+            closeOnConfirm = true,
             onConfirm = { showNotes = false },
             scrollable = false,
             content = {

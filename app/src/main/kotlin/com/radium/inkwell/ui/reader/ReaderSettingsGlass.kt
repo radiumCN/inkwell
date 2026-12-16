@@ -168,11 +168,15 @@ internal fun Modifier.readerSettingsSurface(
 
     return squircleClip(topStart = radius, topEnd = radius, bottomStart = 0.dp, bottomEnd = 0.dp)
         .drawWithCache {
+            val r = radius.toPx()
             val outline = Path().apply {
                 addSquircleRect(
                     width = size.width,
                     height = size.height,
-                    cornerRadius = radius.toPx(),
+                    topLeft = r,
+                    topRight = r,
+                    bottomRight = 0f,
+                    bottomLeft = 0f,
                     squircleEnabled = squircleEnabled,
                 )
             }

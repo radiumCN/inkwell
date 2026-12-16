@@ -4,7 +4,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,6 +34,7 @@ import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.BookCover
+import com.radium.inkwell.ui.components.CardViewport
 import com.radium.inkwell.ui.components.CompactTextField
 import com.radium.inkwell.ui.components.ContentListDefaults
 import com.radium.inkwell.ui.components.ContentListItem
@@ -126,79 +129,85 @@ private fun CoverEditorContent(
         else -> "找到 ${state.results.size} 张封面"
     }
     val selectedSource = (state.selected as? CoverSelection.Source)?.candidate
-    LazyColumn(
-        Modifier.fillMaxWidth().heightIn(max = Dimens.sheetListMaxHeight).pageScroll(),
-        contentPadding = PaddingValues(bottom = sheetBottomInset() + Dimens.gapM),
-        overscrollEffect = null,
-    ) {
-        item {
-            Column(
-                Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
+    Column(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
+        ) {
+            LocalCoverRow(
+                cover = state.selected as? CoverSelection.Local,
+                enabled = !state.busy,
+                onPick = {
+                    keyboard?.hide()
+                    onPickLocal()
+                },
+            )
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = cardMargin()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
             ) {
-                LocalCoverRow(
-                    cover = state.selected as? CoverSelection.Local,
-                    enabled = !state.busy,
-                    onPick = {
-                        keyboard?.hide()
-                        onPickLocal()
-                    },
+                CompactTextField(
+                    value = state.query,
+                    onValueChange = onQuery,
+                    placeholder = "输入书名",
+                    modifier = Modifier.weight(1f),
+                    onDone = search,
+                    readOnly = state.searching || state.busy,
                 )
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = cardMargin()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
-                ) {
-                    CompactTextField(
-                        value = state.query,
-                        onValueChange = onQuery,
-                        placeholder = "输入书名",
-                        modifier = Modifier.weight(1f),
-                        onDone = search,
-                        readOnly = state.searching || state.busy,
-                    )
-                    AppTextButton(
-                        text = if (state.searching) "停止" else "搜索",
-                        onClick = if (state.searching) onStop else search,
-                        enabled = !state.busy && state.query.isNotBlank(),
-                    )
-                }
-                Text(
-                    status,
-                    Modifier.padding(
-                        start = cardMargin(),
-                        end = cardMargin(),
-                        bottom = if (state.results.isNotEmpty()) Dimens.gapM else 0.dp,
-                    ),
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = if (state.error == null) MiuixTheme.colorScheme.onSurfaceVariantSummary else MiuixTheme.colorScheme.error,
+                AppTextButton(
+                    text = if (state.searching) "停止" else "搜索",
+                    onClick = if (state.searching) onStop else search,
+                    enabled = !state.busy && state.query.isNotBlank(),
                 )
             }
+            Text(
+                status,
+                Modifier.padding(
+                    start = cardMargin(),
+                    end = cardMargin(),
+                    bottom = if (state.results.isNotEmpty()) Dimens.gapM else 0.dp,
+                ),
+                style = MiuixTheme.textStyles.footnote1,
+                color = if (state.error == null) MiuixTheme.colorScheme.onSurfaceVariantSummary else MiuixTheme.colorScheme.error,
+            )
         }
-        itemsIndexed(state.results, key = { _, candidate -> candidate.url }) { index, candidate ->
-            ContentListItem(
-                selected = selectedSource == candidate,
-                onClick = { onSelect(candidate) },
-                enabled = !state.busy,
-                modifier = Modifier.groupedCardItem(index, state.results.size),
-                leadingContent = {
-                    BookCover(
-                        title = candidate.title,
-                        coverModel = candidate.url,
-                        modifier = Modifier.size(Dimens.coverThumbWidth, Dimens.coverThumbHeight),
-                        contentDescription = null,
-                    )
-                },
-                supportingContent = {
-                    Text(
-                        listOfNotNull(candidate.sourceName, candidate.author?.takeIf { it.isNotBlank() }).joinToString(" · "),
-                        style = ContentListDefaults.supportingStyle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-            ) {
-                Text(candidate.title, style = ContentListDefaults.titleStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (state.results.isEmpty()) {
+            Spacer(Modifier.height(sheetBottomInset() + Dimens.gapM))
+        } else {
+            CardViewport(Modifier.weight(1f, fill = false)) {
+                LazyColumn(
+                    Modifier.fillMaxWidth().heightIn(max = Dimens.sheetListMaxHeight).pageScroll(),
+                    contentPadding = PaddingValues(bottom = sheetBottomInset() + Dimens.gapM),
+                    overscrollEffect = null,
+                ) {
+                    itemsIndexed(state.results, key = { _, candidate -> candidate.url }) { index, candidate ->
+                        ContentListItem(
+                            selected = selectedSource == candidate,
+                            onClick = { onSelect(candidate) },
+                            enabled = !state.busy,
+                            modifier = Modifier.groupedCardItem(index, state.results.size),
+                            leadingContent = {
+                                BookCover(
+                                    title = candidate.title,
+                                    coverModel = candidate.url,
+                                    modifier = Modifier.size(Dimens.coverThumbWidth, Dimens.coverThumbHeight),
+                                    contentDescription = null,
+                                )
+                            },
+                            supportingContent = {
+                                Text(
+                                    listOfNotNull(candidate.sourceName, candidate.author?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                                    style = ContentListDefaults.supportingStyle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        ) {
+                            Text(candidate.title, style = ContentListDefaults.titleStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
             }
         }
     }

@@ -75,6 +75,7 @@ fun rememberExternalLinkOpener(onNoBrowser: () -> Unit): ExternalLinkOpener {
             title = "打开外部链接",
             text = "将离开 Inkwell，用浏览器打开",
             confirmText = "打开",
+            closeOnConfirm = true,
             onConfirm = {
                 pending = null
                 if (!context.openExternalLink(url)) latestOnNoBrowser()

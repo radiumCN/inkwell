@@ -130,20 +130,31 @@ fun <T> SheetPages(
     // 二级页完全盖住时一级页移出组合；只在「盖没盖住」翻转时重组，不是每一帧
     val covered by remember { derivedStateOf { subX.value <= 0f } }
     val rootShown = shownSub == null || !covered
+    val isGlass = LocalPopupGlass.current != null
     val pageSize = if (wrapContentHeight) Modifier.fillMaxWidth() else Modifier.fillMaxSize()
     Box(modifier.clipToBounds()) {
         if (rootShown) {
             Box(
                 pageSize
-                    .graphicsLayer { translationX = rootX.value * size.width },
+                    .graphicsLayer {
+                        translationX = rootX.value * size.width
+                        if (isGlass && shownSub != null) {
+                            alpha = subX.value.coerceIn(0f, 1f)
+                        }
+                    },
             ) { content(root) }
         }
         if (shownSub != null) {
             key(shownSub) {
                 Box(
                     pageSize
-                        .graphicsLayer { translationX = subX.value * size.width }
-                        .then(if (rootShown) Modifier.background(background) else Modifier),
+                        .graphicsLayer {
+                            translationX = subX.value * size.width
+                            if (isGlass && rootShown) {
+                                alpha = (1f - subX.value).coerceIn(0f, 1f)
+                            }
+                        }
+                        .then(if (rootShown && !isGlass) Modifier.background(background) else Modifier),
                 ) { content(shownSub) }
             }
         }

@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import com.radium.inkwell.ui.components.AppIcons
@@ -43,6 +45,7 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImagePainter
@@ -76,6 +79,7 @@ import com.radium.inkwell.ui.bookshelf.SeriesEditorDialog
 import com.radium.inkwell.ui.bookshelf.SeriesEditorVolume
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppFormField
+import com.radium.inkwell.ui.components.LocalDialogConfirm
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
@@ -185,7 +189,9 @@ fun BookDetailScreen(
                     actions = {
                         if (book?.type == BookType.LOCAL_SERIES) {
                             Box {
-                                AppTextButton("分卷", enabled = !savingSeries, onClick = { showSeriesMenu = true })
+                                AppIconButton(onClick = { showSeriesMenu = true }, enabled = !savingSeries) {
+                                    Icon(AppIcons.More, contentDescription = "分卷管理")
+                                }
                                 AppDropdownMenu(
                                     expanded = showSeriesMenu,
                                     onDismissRequest = { showSeriesMenu = false },
@@ -387,6 +393,7 @@ private fun RenameBookDialog(book: BookEntity, onDismiss: () -> Unit, onSave: (S
         onConfirm = { onSave(draft.trim().takeUnless { it == book.title }) },
     ) {
         val focus = remember { FocusRequester() }
+        val confirm = LocalDialogConfirm.current
         LaunchedEffect(Unit) {
             withFrameNanos { }
             focus.requestFocus()
@@ -397,6 +404,8 @@ private fun RenameBookDialog(book: BookEntity, onDismiss: () -> Unit, onSave: (S
             onValueChange = { draft = it },
             label = "显示书名",
             placeholder = "输入书名",
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { confirm() }),
             trailingIcon = {
                 if (draft.isNotEmpty()) AppIconButton(onClick = { draft = "" }) {
                     Icon(AppIcons.Clear, contentDescription = "清空书名")

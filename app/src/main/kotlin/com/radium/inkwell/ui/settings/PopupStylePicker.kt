@@ -193,6 +193,7 @@ internal fun PopupStyleCard(
             },
             confirmText = "知道了",
             dismissText = "切到${other.label}",
+            closeOnConfirm = true,
             onConfirm = { previewDialog = false },
             onDismiss = {
                 onSelect(other)
@@ -202,12 +203,12 @@ internal fun PopupStyleCard(
             content = {
                 val glass = LocalPopupGlass.current
                 val boxColor = glass?.innerCardColor ?: MiuixTheme.colorScheme.surface
-                val boxModifier = if (glass != null) {
-                    Modifier.fillMaxWidth().squircleBorder(Dimens.strokeThin, glass.innerCardBorder, AppShapes.radiusLarge)
-                } else {
-                    Modifier.fillMaxWidth()
-                }
-                AppSurface(cornerRadius = AppShapes.radiusLarge, modifier = boxModifier, color = boxColor) {
+                AppSurface(
+                    cornerRadius = AppShapes.radiusLarge,
+                    modifier = Modifier.fillMaxWidth(),
+                    color = boxColor,
+                    borderColor = glass?.innerCardBorder,
+                ) {
                     Column(
                         Modifier.padding(Dimens.gapM),
                         verticalArrangement = Arrangement.spacedBy(Dimens.gapXS),
@@ -425,15 +426,16 @@ private fun MiniPopupScene(style: PopupStyle) {
 
 @Composable
 private fun MiniBookshelfBackdrop(modifier: Modifier = Modifier) {
-    val covers = remember {
+    val scheme = MiuixTheme.colorScheme
+    val covers = remember(scheme.surfaceContainerHighest, scheme.secondary) {
         listOf(
-            COVER_PALETTE.getOrElse(0) { Color.DarkGray },
-            COVER_PALETTE.getOrElse(2) { Color.Gray },
-            COVER_PALETTE.getOrElse(4) { Color.DarkGray },
+            COVER_PALETTE.getOrElse(0) { scheme.surfaceContainerHighest },
+            COVER_PALETTE.getOrElse(2) { scheme.secondary },
+            COVER_PALETTE.getOrElse(4) { scheme.surfaceContainerHighest },
         )
     }
-    val heroBg = COVER_PALETTE.getOrElse(1) { MiuixTheme.colorScheme.primary }
-    val heroThumb = COVER_PALETTE.getOrElse(3) { MiuixTheme.colorScheme.secondary }
+    val heroBg = COVER_PALETTE.getOrElse(1) { scheme.primary }
+    val heroThumb = COVER_PALETTE.getOrElse(3) { scheme.secondary }
 
     Column(
         modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp),

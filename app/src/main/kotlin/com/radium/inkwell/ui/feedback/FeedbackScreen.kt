@@ -21,10 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.state.ToggleableState
-import com.radium.inkwell.ui.components.ContentListItem
-import top.yukonga.miuix.kmp.basic.Checkbox
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -48,7 +44,9 @@ import com.radium.inkwell.ui.components.SectionHeader
 import com.radium.inkwell.ui.components.SettingBlock
 import com.radium.inkwell.ui.components.SettingFootnote
 import com.radium.inkwell.ui.components.SettingGroup
+import com.radium.inkwell.ui.components.SettingGroupPosition
 import com.radium.inkwell.ui.components.SettingRow
+import com.radium.inkwell.ui.components.SwitchRow
 import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.groupPosition
 import com.radium.inkwell.ui.components.settingsPageColor
@@ -194,20 +192,13 @@ fun FeedbackScreen(
 
             SectionHeader("问题定位")
             SettingGroup {
-                ContentListItem(
+                SwitchRow(
+                    title = "附带运行日志，帮助定位问题",
                     checked = state.attachLogs,
                     onCheckedChange = viewModel::setAttachLogs,
                     enabled = !state.submitting && !state.pending,
-                    leadingContent = {
-                        Checkbox(
-                            state = ToggleableState(state.attachLogs),
-                            onClick = null,
-                            modifier = Modifier.clearAndSetSemantics {},
-                        )
-                    },
-                ) {
-                    Text("附带运行日志，帮助定位问题")
-                }
+                    position = SettingGroupPosition.Alone,
+                )
             }
             SettingFootnote("包含最近的页面切换、关键操作、翻页及系统日志，经过基础脱敏，可能仍包含书名等信息；仅供开发者排查，不公开，上传后保留 30 天。本地操作日志限量保存最多 7 天；未开启日志记录时，系统日志仅提供当前可获取的快照。")
             if (state.pending) {
@@ -245,6 +236,7 @@ fun FeedbackScreen(
             text = "写好的反馈还没提交，离开后不会保留。",
             confirmText = "放弃",
             dismissText = "继续编辑",
+            closeOnConfirm = true,
             onConfirm = {
                 confirmLeave = false
                 onBack()

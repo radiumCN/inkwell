@@ -42,6 +42,7 @@ import com.radium.inkwell.ui.components.AppSurface
 import com.radium.inkwell.ui.components.DeterminateProgressBar
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.LocalPopupGlass
+import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
 import com.radium.inkwell.update.UpdateInfo
@@ -228,11 +229,6 @@ internal fun ReleaseNotesPanel(
     // 玻璃弹窗内直接走提亮玻璃内卡 + DstIn 透明边缘融隐，避免在磨砂弹窗内再叠一层嵌套模糊录制；
     // 实色降级弹窗保留原有 progressiveTextureBlur 渐隐。
     val backdrop = if (glass == null) rememberGlassBackdrop(panel) else null
-    val cardModifier = if (glass != null) {
-        modifier.fillMaxWidth().squircleBorder(Dimens.strokeThin, glass.innerCardBorder, AppShapes.radiusLarge)
-    } else {
-        modifier.fillMaxWidth()
-    }
     val scrollFade = if (glass != null) {
         Modifier
             .graphicsLayer {
@@ -257,14 +253,20 @@ internal fun ReleaseNotesPanel(
     } else {
         Modifier.recordGlassBackdrop(backdrop)
     }
-    AppSurface(cornerRadius = AppShapes.radiusLarge, modifier = cardModifier, color = panel) {
+    AppSurface(
+        cornerRadius = AppShapes.radiusLarge,
+        modifier = modifier.fillMaxWidth(),
+        color = panel,
+        borderColor = glass?.innerCardBorder,
+    ) {
         Box {
             Column(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(max = Dimens.dialogBodyMaxHeight)
                     .then(scrollFade)
-                    .verticalScroll(scroll)
+                    .pageScroll()
+                    .verticalScroll(scroll, overscrollEffect = null)
                     .padding(Dimens.gapL),
                 verticalArrangement = Arrangement.spacedBy(Dimens.gapL),
             ) {
@@ -320,9 +322,10 @@ private fun NoteGroup(section: NoteSection) {
  */
 @Composable
 private fun BoxScope.ScrollEdgeFade(backdrop: LayerBackdrop, color: Color, atTop: Boolean, visible: Boolean) {
+    val motion = AppTheme.motionScheme
     val alpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = AppTheme.motionScheme.defaultEffectsSpec(),
+        animationSpec = if (visible) motion.defaultEffectsSpec() else motion.fastEffectsSpec(),
         label = "notesEdgeFade",
     )
     val colors = BlurDefaults.blurColors(blendColors = listOf(BlendColorEntry(color = color)))

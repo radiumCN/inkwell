@@ -86,9 +86,10 @@ internal fun ReaderSelectionTranslationCard(
     val cutout = WindowInsets.displayCutout
     var canExpand by remember(translated) { mutableStateOf(false) }
     var compactHeight by remember(source) { mutableIntStateOf(0) }
+    val motion = AppTheme.motionScheme
     val progress = animateFloatAsState(
         targetValue = if (expanded) 1f else 0f,
-        animationSpec = AppTheme.motionScheme.linearSpatialSpec(),
+        animationSpec = if (expanded) motion.defaultSpatialSpec() else motion.fastSpatialSpec(),
         label = "selectionTranslationExpansion",
     )
     val hasExpansion by remember(progress) { derivedStateOf { progress.value > 0f } }

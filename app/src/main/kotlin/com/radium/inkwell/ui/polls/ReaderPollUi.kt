@@ -9,13 +9,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -31,8 +24,6 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TopAppBarDefaults
-import top.yukonga.miuix.kmp.preference.RadioButtonLocation
-import top.yukonga.miuix.kmp.preference.RadioButtonPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -90,7 +81,7 @@ internal fun ReaderPollHost(vm: ReaderPollViewModel, visible: Boolean, snackbar:
     var expanded by remember(poll.id) { mutableStateOf(vm.note.isNotEmpty()) }
     AppBottomSheet(onDismissRequest = vm::dismiss, title = "读者投票") {
         LaunchedEffect(vm.closeRequested) { if (vm.closeRequested) dismiss() }
-        Column(Modifier.verticalScroll(rememberScrollState())) {
+        Column(Modifier.pageScroll().verticalScroll(rememberScrollState(), overscrollEffect = null)) {
             val inset = Modifier.padding(horizontal = cardMargin())
             Text(poll.question, modifier = inset, style = MiuixTheme.textStyles.title3)
             val canSelect = !vm.busy && !vm.pending
@@ -102,27 +93,13 @@ internal fun ReaderPollHost(vm: ReaderPollViewModel, visible: Boolean, snackbar:
                     if (index > 0) HorizontalDivider(Modifier.padding(horizontal = Dimens.listHorizontal))
                     val checked = vm.option == item.id
                     val select = { vm.option = item.id }
-                    RadioButtonPreference(
-                        title = item.label,
+                    ContentListItem(
                         selected = checked,
                         onClick = select,
                         enabled = canSelect,
-                        radioButtonLocation = RadioButtonLocation.End,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = Dimens.listItemMinHeight)
-                            .clearAndSetSemantics {
-                                role = Role.RadioButton
-                                contentDescription = item.label
-                                selected = checked
-                                if (canSelect) {
-                                    onClick {
-                                        select()
-                                        true
-                                    }
-                                } else {
-                                    disabled()
-                                }
-                            },
-                    )
+                    ) {
+                        Text(item.label, style = ContentListDefaults.titleStyle)
+                    }
                 }
             }
             if (poll.allowNote) {

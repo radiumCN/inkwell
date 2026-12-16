@@ -173,6 +173,7 @@ internal fun rememberUpdateCheckState(messages: MessageBus): UpdateCheckState {
                 ).joinToString("\n"),
                 confirmText = "用中转服务器检查",
                 dismissText = "关闭",
+                closeOnConfirm = true,
                 onConfirm = { checkUpdate(useMirror = true) },
             )
         }

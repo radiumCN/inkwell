@@ -46,7 +46,8 @@ object AppTheme {
  * Shape 只剩给**小半径**用：4~8dp 的标签、封面、热力图格子。连续曲率在这么小的半径上看不出来
  * （miuix-squircle 文档：差异在中到大半径时最明显），而 squircle 每个都要开一个离屏层 —— 书架一屏几十本封面，不值。
  *
- * 基础刻度为 4 / 8 / 12 / 16 / 28。对话框与底部面板统一用 [radiusExtraLarge]（28dp，对齐 Miuix 默认），
+ * 基础刻度为 4 / 8 / 12 / 16 / 28 / 32。对话框用 [radiusDialog]（32dp，对齐 Miuix `DialogDefaults.CornerRadius`），
+ * 底部面板用 [radiusExtraLarge]（28dp，对齐 Miuix `BottomSheetDefaults.cornerRadius`），
  * 锚点弹出菜单用 [radiusPopup]（24dp）。
  */
 object AppShapes {
@@ -54,8 +55,10 @@ object AppShapes {
     val radiusSmall: Dp = 8.dp
     val radiusMedium: Dp = 12.dp
     val radiusLarge: Dp = 16.dp
-    /** 对话框与底部面板的外轮廓（28dp，对齐 Miuix `OverlayDialog` / `BottomSheetDefaults` 默认）。 */
+    /** 底部面板的外轮廓（28dp，对齐 Miuix `BottomSheetDefaults.cornerRadius`）。 */
     val radiusExtraLarge: Dp = 28.dp
+    /** 对话框的外轮廓（32dp，对齐 Miuix `DialogDefaults.CornerRadius`）。 */
+    val radiusDialog: Dp = 32.dp
     /** 锚点弹出菜单的外轮廓（24dp，参考 Miuix OS 4 玻璃菜单）。 */
     val radiusPopup: Dp = 24.dp
 

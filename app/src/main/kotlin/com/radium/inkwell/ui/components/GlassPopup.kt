@@ -48,7 +48,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.roundToIntRect
 import androidx.compose.ui.window.DialogWindowProvider
@@ -57,6 +56,8 @@ import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
 import com.radium.inkwell.ui.theme.AppThemes
 import java.util.function.Consumer
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.DropdownDefaults
 import top.yukonga.miuix.kmp.basic.DropdownImpl
 import top.yukonga.miuix.kmp.basic.DropdownItem
@@ -108,8 +109,10 @@ internal fun GlassDropdownPopup(
     val canQueryBlur = active && enableWindowBackdrop && preferGlass && overlayBackdrop != null
     val overlayGlassNow = canQueryBlur && rememberCrossWindowBlurEnabled()
     var latchedOverlayGlass by remember { mutableStateOf(false) }
+    var latchedBackdrop by remember { mutableStateOf<LayerBackdrop?>(null) }
     if (show) {
         latchedOverlayGlass = overlayGlassNow
+        latchedBackdrop = if (overlayGlassNow) overlayBackdrop else null
     }
 
     val scheme = MiuixTheme.colorScheme
@@ -123,15 +126,17 @@ internal fun GlassDropdownPopup(
     val finishDismiss: () -> Unit = remember {
         {
             active = false
+            latchedBackdrop = null
             latestDismissFinished()
         }
     }
 
-    if (latchedOverlayGlass && overlayBackdrop != null) {
+    val activeBackdrop = if (latchedOverlayGlass) (overlayBackdrop ?: latchedBackdrop) else null
+    if (latchedOverlayGlass && activeBackdrop != null) {
         OverlayGlassDropdownPopup(
             show = show,
             active = active,
-            backdrop = overlayBackdrop,
+            backdrop = activeBackdrop,
             pageColor = pageColor,
             scheme = scheme,
             textStyles = textStyles,
@@ -237,9 +242,12 @@ private fun OverlayGlassDropdownPopup(
     if (!active) return
 
     val visibleState = remember { mutableStateOf(true) }
-    val progress = remember { Animatable(0f) }
-    val enterSpec = AppTheme.motionScheme.defaultSpatialSpec<Float>()
-    val exitSpec = AppTheme.motionScheme.fastSpatialSpec<Float>()
+    val scaleProgress = remember { Animatable(0f) }
+    val effectsProgress = remember { Animatable(0f) }
+    val spatialEnterSpec = AppTheme.motionScheme.defaultSpatialSpec<Float>()
+    val spatialExitSpec = AppTheme.motionScheme.fastSpatialSpec<Float>()
+    val effectsEnterSpec = AppTheme.motionScheme.defaultEffectsSpec<Float>()
+    val effectsExitSpec = AppTheme.motionScheme.fastEffectsSpec<Float>()
     val latestDismissRequest by rememberUpdatedState(onDismissRequest)
     val latestDismissFinished by rememberUpdatedState(onDismissFinished)
     val latestItems by rememberUpdatedState(items)
@@ -248,9 +256,15 @@ private fun OverlayGlassDropdownPopup(
     LaunchedEffect(show) {
         if (show) {
             visibleState.value = true
-            progress.animateTo(1f, enterSpec)
+            coroutineScope {
+                launch { scaleProgress.animateTo(1f, spatialEnterSpec) }
+                launch { effectsProgress.animateTo(1f, effectsEnterSpec) }
+            }
         } else {
-            progress.animateTo(0f, exitSpec)
+            coroutineScope {
+                launch { scaleProgress.animateTo(0f, spatialExitSpec) }
+                launch { effectsProgress.animateTo(0f, effectsExitSpec) }
+            }
             visibleState.value = false
             latestDismissFinished()
         }
@@ -269,16 +283,9 @@ private fun OverlayGlassDropdownPopup(
         val opaque = if (scheme.onSurfaceVariantSummary.alpha < 1f) scheme.onSurfaceVariantSummary.compositeOver(floor) else scheme.onSurfaceVariantSummary
         AppThemes.readableOn(opaque, floor)
     }
-    // 选中项用半透明主题色玻璃高亮，避免在浅色磨砂上再铺一层近实白块盖死透光感。
-    val selectedBg = scheme.primary.copy(alpha = if (dark) 0.20f else 0.12f)
-    val selectedFloor = selectedBg.compositeOver(floor)
-    val accentColor = remember(scheme.primary, floor, selectedFloor) {
-        val worst = if (dark) {
-            if (selectedFloor.luminance() >= floor.luminance()) selectedFloor else floor
-        } else {
-            if (selectedFloor.luminance() <= floor.luminance()) selectedFloor else floor
-        }
-        AppThemes.readableOn(scheme.primary, worst)
+    // 对齐 Miuix DropdownDefaults.dropdownColors()：无通栏选中色带，以鲜明主题蓝字与勾选标识标示当前项。
+    val accentColor = remember(scheme.primary, floor) {
+        AppThemes.readableOn(scheme.primary, floor)
     }
     val dropdownColors = DropdownDefaults.dropdownColors(
         contentColor = contentColor,
@@ -286,7 +293,7 @@ private fun OverlayGlassDropdownPopup(
         containerColor = Color.Transparent,
         selectedContentColor = accentColor,
         selectedSummaryColor = accentColor,
-        selectedContainerColor = selectedBg,
+        selectedContainerColor = Color.Transparent,
         selectedIndicatorColor = accentColor,
     )
     val scrimBase = menuGlassScrim(dark, scheme.onSurface)
@@ -338,7 +345,12 @@ private fun OverlayGlassDropdownPopup(
         } else {
             IntOffset.Zero
         }
-        val pivotX = if (layoutDirection == LayoutDirection.Ltr) 1f else 0f
+        val pivotX = if (popupSize.width > 0) {
+            val anchorCenterX = (anchorInHost.left + anchorInHost.right) / 2f
+            ((anchorCenterX - offset.x) / popupSize.width.toFloat()).coerceIn(0f, 1f)
+        } else {
+            1f
+        }
         val pivotY = if (popupSize.height > 0 && offset.y + popupSize.height <= anchorInHost.top + 8) 1f else 0f
 
         MiuixTheme(colors = scheme, textStyles = textStyles) {
@@ -358,7 +370,7 @@ private fun OverlayGlassDropdownPopup(
                         }
                         // 在绘制阶段读取动画进度，开合期间零重组。
                         .drawBehind {
-                            val a = scrimBase.alpha * progress.value.coerceIn(0f, 1f)
+                            val a = scrimBase.alpha * effectsProgress.value.coerceIn(0f, 1f)
                             if (a > 0f) drawRect(scrimBase.copy(alpha = a))
                         }
                         .pointerInput(Unit) {
@@ -370,9 +382,10 @@ private fun OverlayGlassDropdownPopup(
                             .offset { offset }
                             .onSizeChanged { popupSize = it }
                             .graphicsLayer {
-                                val clamped = progress.value.coerceIn(0f, 1f)
-                                alpha = if (popupSize.width > 0) clamped else 0f
-                                val s = 0.86f + 0.14f * clamped
+                                val fade = effectsProgress.value.coerceIn(0f, 1f)
+                                val scaleVal = scaleProgress.value.coerceIn(0f, 1.05f)
+                                alpha = if (popupSize.width > 0) fade else 0f
+                                val s = 0.86f + 0.14f * scaleVal
                                 scaleX = s
                                 scaleY = s
                                 transformOrigin = TransformOrigin(pivotX, pivotY)

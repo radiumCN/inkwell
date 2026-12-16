@@ -343,7 +343,7 @@ private fun SpeechRateControl(rate: Float, onChange: (Float) -> Unit) {
                 AppIconButton(
                     onClick = { slower?.let(onChange) },
                     enabled = slower != null,
-                    backgroundColor = MiuixTheme.colorScheme.secondaryContainer,
+                    backgroundColor = MiuixTheme.colorScheme.secondaryVariant,
                     modifier = Modifier.semantics(mergeDescendants = true) {
                         contentDescription = "降低语速"
                         if (slower == null) disabled()
@@ -353,7 +353,7 @@ private fun SpeechRateControl(rate: Float, onChange: (Float) -> Unit) {
                 AppIconButton(
                     onClick = { faster?.let(onChange) },
                     enabled = faster != null,
-                    backgroundColor = MiuixTheme.colorScheme.secondaryContainer,
+                    backgroundColor = MiuixTheme.colorScheme.secondaryVariant,
                     modifier = Modifier.semantics(mergeDescendants = true) {
                         contentDescription = "提高语速"
                         if (faster == null) disabled()

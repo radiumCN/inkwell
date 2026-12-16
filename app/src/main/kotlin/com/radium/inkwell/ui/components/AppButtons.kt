@@ -1,12 +1,17 @@
 package com.radium.inkwell.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -18,7 +23,6 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -75,7 +79,7 @@ fun SecondaryButton(
         ButtonDefaults.buttonColors()
     }
     val decorated = if (glass != null) {
-        modifier.squircleBorder(Dimens.strokeThin, glass.pillButtonBorder, ButtonDefaults.CornerRadius)
+        modifier.squircleOverlayBorder(Dimens.strokeThin, glass.pillButtonBorder, ButtonDefaults.CornerRadius)
     } else {
         modifier
     }
@@ -117,6 +121,29 @@ fun AppIconButton(
     val group = LocalBarButtonGroup.current
     if (group != null) {
         BarButtonSlot(group, onClick, modifier, enabled, tint, backgroundColor, content)
+        return
+    }
+    val sheetGlassAction = LocalSheetGlassActionStyle.current
+    if (sheetGlassAction != null && backgroundColor == Color.Unspecified) {
+        Box(contentAlignment = Alignment.Center) {
+            Box(
+                Modifier
+                    .size(Dimens.barButton)
+                    .clip(CircleShape)
+                    .background(sheetGlassAction.actionCircleColor)
+                    .border(Dimens.strokeThin, sheetGlassAction.actionCircleBorder, CircleShape),
+            )
+            IconButton(
+                onClick = onClick,
+                modifier = modifier,
+                enabled = enabled,
+                backgroundColor = Color.Unspecified,
+                minWidth = Dimens.touchTarget,
+                minHeight = Dimens.touchTarget,
+            ) {
+                CompositionLocalProvider(LocalContentColor provides tint, content = content)
+            }
+        }
         return
     }
     IconButton(

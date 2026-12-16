@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,6 +34,8 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -64,6 +67,7 @@ import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.EmptyState
 import com.radium.inkwell.ui.components.InlineTag
 import com.radium.inkwell.ui.components.ListSearchHeader
+import com.radium.inkwell.ui.components.LocalDialogConfirm
 import com.radium.inkwell.ui.components.SectionHeader
 import com.radium.inkwell.ui.components.SettingGroup
 import com.radium.inkwell.ui.components.SettingGroupPosition
@@ -339,6 +343,7 @@ fun ReplaceRuleScreen(
                     text = "这条规则的改动还没保存，关掉就没了。",
                     confirmText = "放弃",
                     dismissText = "继续编辑",
+                    closeOnConfirm = true,
                     onConfirm = {
                         askDiscard = false
                         discarding = true
@@ -372,6 +377,7 @@ fun ReplaceRuleScreen(
             text = "支持 Inkwell 与阅读（Legado）格式的净化规则链接，阅读分享出来的链接也行",
             confirmText = "导入",
             confirmEnabled = importUrl.isNotBlank(),
+            closeOnConfirm = true,
             onConfirm = {
                 viewModel.importFromUrl(importUrl)
                 dismissUrlImport()
@@ -381,6 +387,8 @@ fun ReplaceRuleScreen(
                     value = importUrl,
                     onValueChange = { importUrl = it },
                     placeholder = "https://…/replaceRule.json",
+                    onDone = LocalDialogConfirm.current,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
                 )
             },
         )
@@ -393,6 +401,7 @@ fun ReplaceRuleScreen(
             title = "删除规则",
             text = "删除选中的 $count 条规则？网络书已缓存章节中的通用净化结果会保留，可在阅读菜单重新获取本章。",
             confirmText = "删除",
+            closeOnConfirm = true,
             onConfirm = {
                 confirmBatchDelete = false
                 viewModel.deleteSelected()
@@ -517,7 +526,8 @@ private fun Editor(
         Modifier
             .fillMaxWidth()
             .heightIn(max = Dimens.sheetEditorMaxHeight)
-            .verticalScroll(rememberScrollState())
+            .pageScroll()
+            .verticalScroll(rememberScrollState(), overscrollEffect = null)
             // Miuix 面板铺到屏幕底、不替内容让导航栏：导航栏高度垫在滚动内容末尾（见 sheetBottomInset）
             .padding(bottom = Dimens.gapXXL + sheetBottomInset()),
         verticalArrangement = Arrangement.spacedBy(Dimens.gapM),

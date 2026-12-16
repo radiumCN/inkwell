@@ -41,6 +41,7 @@ import com.radium.inkwell.ui.components.PrimaryButton
 import com.radium.inkwell.ui.components.SectionHeader
 import com.radium.inkwell.ui.components.SettingGroup
 import com.radium.inkwell.ui.components.SettingGroupPosition
+import com.radium.inkwell.ui.components.SettingRow
 import com.radium.inkwell.ui.components.SwitchRow
 import com.radium.inkwell.ui.components.SettingFootnote
 import com.radium.inkwell.ui.components.cardMargin
@@ -311,9 +312,14 @@ internal fun WatchedFoldersSheet(
                                 subtitle = folder.status,
                                 checked = folder.enabled,
                                 onCheckedChange = { onToggle(folder.uri, it) },
-                                position = SettingGroupPosition.Alone,
+                                position = SettingGroupPosition.First,
                             )
-                            AppTextButton("移除目录（保留已导入的书）", onClick = { onRemove(folder.uri) })
+                            SettingRow(
+                                title = "移除目录（保留已导入的书）",
+                                destructive = true,
+                                onClick = { onRemove(folder.uri) },
+                                position = SettingGroupPosition.Last,
+                            )
                         }
                     }
                     item {

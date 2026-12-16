@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.components
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -53,7 +54,6 @@ import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.basic.DropdownArrowEndAction
-import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -191,7 +191,7 @@ internal fun SettingCard(
 ) {
     val glass = LocalPopupGlass.current
     val bordered = if (glass != null) {
-        modifier.squircleBorder(Dimens.strokeThin, glass.innerCardBorder, AppShapes.radiusLarge)
+        modifier.squircleOverlayBorder(Dimens.strokeThin, glass.innerCardBorder, AppShapes.radiusLarge)
     } else {
         modifier
     }
@@ -321,7 +321,7 @@ fun SpinnerSettingRow(
     BasicComponent(
         modifier = chrome.clickable(
             interactionSource = interactionSource,
-            indication = null,
+            indication = LocalIndication.current,
             enabled = actualEnabled,
             role = Role.DropdownList,
         ) {

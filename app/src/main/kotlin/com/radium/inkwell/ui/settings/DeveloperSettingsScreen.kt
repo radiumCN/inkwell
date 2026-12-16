@@ -138,6 +138,7 @@ fun DeveloperSettingsScreen(
             text = "删除已保存的运行日志。正在录制的这一份会保留。",
             confirmText = "清除",
             confirmEnabled = !exporting,
+            closeOnConfirm = true,
             onConfirm = {
                 confirmClear = false
                 viewModel.clear()

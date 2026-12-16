@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.components
 
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -30,14 +33,15 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.theme.AppShapes
+import com.radium.inkwell.ui.theme.AppTheme
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SearchClearButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.basic.TextFieldDefaults
 import top.yukonga.miuix.kmp.squircle.squircleBackground
-import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -50,19 +54,28 @@ private class FieldStyle(
     val content: Color,
     val placeholder: Color,
     val focusedBorder: Color?,
+    val idleBorder: Color?,
 )
 
 @Composable
 private fun rememberFieldStyle(
     interactionSource: MutableInteractionSource,
-    container: Color = MiuixTheme.colorScheme.secondaryContainer,
+    container: Color = Color.Unspecified,
     placeholder: Color = MiuixTheme.colorScheme.onSecondaryContainer,
     isError: Boolean = false,
 ): FieldStyle {
     val scheme = MiuixTheme.colorScheme
+    val glass = LocalPopupGlass.current
     val focused by interactionSource.collectIsFocusedAsState()
+    val effectiveContainer = if (container != Color.Unspecified) {
+        container
+    } else if (glass != null) {
+        scheme.secondaryContainer.copy(alpha = if (glass.dark) 0.72f else 0.78f)
+    } else {
+        scheme.secondaryContainer
+    }
     return FieldStyle(
-        container = container,
+        container = effectiveContainer,
         cursor = scheme.primary,
         content = scheme.onSurface,
         placeholder = placeholder,
@@ -71,18 +84,31 @@ private fun rememberFieldStyle(
             focused -> scheme.primary
             else -> null
         },
+        idleBorder = glass?.pillButtonBorder,
     )
 }
 
 /**
- * squircle 底 + 聚焦描边。描边也走 squircle（`squircleBorder`，按 path 画、不要着色器，比底色那层还便宜）：
- * 从前描边是普通圆弧，和 squircle 的底差一点点弯法，聚焦时圆角那一段描边和底色边缘错开一线。
+ * squircle 底 + 聚焦/报错描边。描边宽度对齐 Miuix `TextFieldDefaults.BorderWidth`（2dp）并带平滑过渡，
+ * 使用 [squircleOverlayBorder] 画在内容上方，避免被底色盖住。
  */
 @Composable
 private fun Modifier.fieldChrome(style: FieldStyle, radius: Dp): Modifier {
+    val motion = AppTheme.motionScheme
+    val active = style.focusedBorder != null
+    val activeWidth by animateDpAsState(
+        targetValue = if (active) Dimens.strokeThick else 0.dp,
+        animationSpec = if (active) motion.defaultEffectsSpec() else motion.fastEffectsSpec(),
+        label = "fieldBorderWidth",
+    )
     val base = squircleBackground(style.container, radius)
-    val border = style.focusedBorder ?: return base
-    return base.squircleBorder(Dimens.strokeThin, border, radius)
+    val withIdle = if (style.idleBorder != null && !active) {
+        base.squircleOverlayBorder(Dimens.strokeThin, style.idleBorder, radius)
+    } else {
+        base
+    }
+    val borderColor = style.focusedBorder ?: return withIdle
+    return withIdle.squircleOverlayBorder(activeWidth, borderColor, radius)
 }
 
 /**
@@ -105,13 +131,22 @@ fun SearchField(
      * 框的底色。默认「页面上的搜索栏」那一档；搜索框若坐在别的底上（阅读目录面板 —— 浅纸上浮层恰好也是
      * surfaceContainerHigh，框会整个隐身），传它所在那层的上一档，比如卡片色
      */
-    containerColor: Color = MiuixTheme.colorScheme.surfaceContainerHigh,
+    containerColor: Color = Color.Unspecified,
 ) {
+    val scheme = MiuixTheme.colorScheme
+    val glass = LocalPopupGlass.current
+    val resolvedContainer = when {
+        containerColor != Color.Unspecified -> containerColor
+        glass != null -> scheme.surfaceContainerHigh.copy(alpha = if (glass.dark) 0.72f else 0.78f)
+        else -> scheme.surfaceContainerHigh
+    }
     val interactionSource = remember { MutableInteractionSource() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     val style = rememberFieldStyle(
         interactionSource,
-        container = containerColor,
-        placeholder = MiuixTheme.colorScheme.onSurfaceContainerHigh,
+        container = resolvedContainer,
+        placeholder = scheme.onSurfaceContainerHigh,
     )
     val textStyle = MiuixTheme.textStyles.body2.copy(color = style.content)
     BasicTextField(
@@ -124,7 +159,13 @@ fun SearchField(
         keyboardOptions = KeyboardOptions(
             imeAction = if (onSearch != null) ImeAction.Search else ImeAction.Done,
         ),
-        keyboardActions = KeyboardActions(onSearch = { onSearch?.invoke() }),
+        keyboardActions = KeyboardActions(
+            onSearch = { onSearch?.invoke() },
+            onDone = {
+                keyboard?.hide()
+                focusManager.clearFocus()
+            },
+        ),
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = Dimens.searchFieldHeight)
@@ -143,7 +184,13 @@ fun SearchField(
                 // 上下留一点：字号大到撑高整个框时，文字别贴着边
                 Box(Modifier.weight(1f).padding(horizontal = Dimens.gapS, vertical = Dimens.gapXS)) {
                     if (value.isEmpty()) {
-                        Text(placeholder, style = textStyle, color = style.placeholder, maxLines = 1)
+                        Text(
+                            placeholder,
+                            style = textStyle,
+                            color = style.placeholder,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     innerTextField()
                 }
@@ -177,9 +224,35 @@ fun CompactTextField(
     label: String? = null,
     onDone: (() -> Unit)? = null,
     readOnly: Boolean = false,
+    enabled: Boolean = true,
+    isError: Boolean = false,
+    keyboardOptions: KeyboardOptions? = null,
 ) {
     val scheme = MiuixTheme.colorScheme
+    val glass = LocalPopupGlass.current
     val textStyle = MiuixTheme.textStyles.body2.copy(color = scheme.onSurface)
+    val cornerRadius = TextFieldDefaults.CornerRadius
+    val fieldBg = if (glass != null) {
+        scheme.secondaryContainer.copy(alpha = if (glass.dark) 0.72f else 0.78f)
+    } else {
+        scheme.secondaryContainer
+    }
+    val colors = TextFieldDefaults.textFieldColors(
+        backgroundColor = fieldBg,
+        borderColor = if (isError) scheme.error else scheme.primary,
+    )
+    val resolvedKeyboardOptions = when {
+        keyboardOptions != null && onDone != null && keyboardOptions.imeAction == ImeAction.Unspecified ->
+            keyboardOptions.copy(imeAction = ImeAction.Done)
+        keyboardOptions != null -> keyboardOptions
+        onDone != null -> KeyboardOptions(imeAction = ImeAction.Done)
+        else -> KeyboardOptions.Default
+    }
+    val borderOverlay = when {
+        isError -> Modifier.squircleOverlayBorder(Dimens.strokeThick, scheme.error, cornerRadius)
+        glass != null -> Modifier.squircleOverlayBorder(Dimens.strokeThin, glass.pillButtonBorder, cornerRadius)
+        else -> Modifier
+    }
     Box(modifier.fillMaxWidth()) {
         TextField(
             value = value,
@@ -187,14 +260,17 @@ fun CompactTextField(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = Dimens.compactFieldHeight)
+                .then(borderOverlay)
                 // 写入 semantics.text 会让空框在 Android 读屏树中变成静态 TextView。
                 .semantics { if (value.isEmpty() && placeholder.isNotBlank()) contentDescription = placeholder },
+            colors = colors,
             insideMargin = DpSize(Dimens.gapM, Dimens.gapXS),
-            cornerRadius = AppShapes.radiusMedium,
+            cornerRadius = cornerRadius,
             singleLine = true,
+            enabled = enabled,
             readOnly = readOnly,
             textStyle = textStyle,
-            keyboardOptions = if (onDone != null) KeyboardOptions(imeAction = ImeAction.Done) else KeyboardOptions.Default,
+            keyboardOptions = resolvedKeyboardOptions,
             keyboardActions = if (onDone != null) KeyboardActions(onDone = { onDone() }) else KeyboardActions.Default,
             leadingIcon = if (label == null) null else {
                 {
@@ -320,15 +396,21 @@ fun AppFormField(
     isError: Boolean = false,
     supportingText: String? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     trailingIcon: @Composable (() -> Unit)? = null,
 ) {
     val scheme = MiuixTheme.colorScheme
-    val colors = if (isError) {
-        TextFieldDefaults.textFieldColors(borderColor = scheme.error)
+    val glass = LocalPopupGlass.current
+    val fieldBg = if (glass != null) {
+        scheme.secondaryContainer.copy(alpha = if (glass.dark) 0.72f else 0.78f)
     } else {
-        TextFieldDefaults.textFieldColors()
+        scheme.secondaryContainer
     }
+    val colors = TextFieldDefaults.textFieldColors(
+        backgroundColor = fieldBg,
+        borderColor = if (isError) scheme.error else scheme.primary,
+    )
     Column(modifier.fillMaxWidth()) {
         if (placeholder != null) {
             Text(
@@ -343,12 +425,12 @@ fun AppFormField(
             onValueChange = onValueChange,
             modifier = Modifier
                 .fillMaxWidth()
-                // 线宽对齐 Miuix 聚焦描边（2dp）：聚焦时两圈叠在同一处，看着就是一圈
+                // 线宽对齐 Miuix 聚焦描边（2dp），用 squircleOverlayBorder 绘在内容上层确保失焦时仍可见。
                 .then(
-                    if (isError) {
-                        Modifier.squircleBorder(Dimens.strokeThick, scheme.error, TextFieldDefaults.CornerRadius)
-                    } else {
-                        Modifier
+                    when {
+                        isError -> Modifier.squircleOverlayBorder(Dimens.strokeThick, scheme.error, TextFieldDefaults.CornerRadius)
+                        glass != null -> Modifier.squircleOverlayBorder(Dimens.strokeThin, glass.pillButtonBorder, TextFieldDefaults.CornerRadius)
+                        else -> Modifier
                     },
                 ),
             colors = colors,
@@ -357,6 +439,7 @@ fun AppFormField(
             useLabelAsPlaceholder = placeholder != null,
             enabled = enabled,
             keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
             singleLine = singleLine,
             minLines = minLines,
             maxLines = maxLines,

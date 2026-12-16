@@ -53,6 +53,7 @@ import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.AppTopBar
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.components.LocalPopupGlass
 import com.radium.inkwell.ui.components.NO_BROWSER_MESSAGE
 import com.radium.inkwell.ui.components.PrimaryButton
 import com.radium.inkwell.ui.components.ReadingProgressMeter
@@ -211,6 +212,7 @@ fun WebDavSettingsScreen(onBack: () -> Unit, viewModel: WebDavViewModel) {
             title = "改为自备 WebDAV？",
             text = "将退出官方登录。已保存的地址与应用码会留在本页，方便改成自备盘或继续用同一套连接。",
             confirmText = "切换",
+            closeOnConfirm = true,
             onConfirm = viewModel::confirmSwitchToCustom,
         )
     }
@@ -220,6 +222,7 @@ fun WebDavSettingsScreen(onBack: () -> Unit, viewModel: WebDavViewModel) {
             title = "退出官方同步？",
             text = "本机上的官方连接信息会被清除。云端文件还在，重新登录即可继续同步。",
             confirmText = "退出",
+            closeOnConfirm = true,
             onConfirm = viewModel::disconnectOfficial,
         )
     }
@@ -229,6 +232,7 @@ fun WebDavSettingsScreen(onBack: () -> Unit, viewModel: WebDavViewModel) {
             title = "重新生成应用码？",
             text = "旧应用码会立刻失效。其他已填过旧码的设备需要重新登录一次。",
             confirmText = "生成",
+            closeOnConfirm = true,
             onConfirm = viewModel::regenerateAppPassword,
         )
     }
@@ -240,6 +244,7 @@ fun WebDavSettingsScreen(onBack: () -> Unit, viewModel: WebDavViewModel) {
             text = "${certificate.origin}\n\n" +
                 "请与服务器上查看到的 SHA-256 指纹核对。一致后继续测试并保存。\n\n$fingerprint",
             confirmText = "指纹一致，继续",
+            closeOnConfirm = true,
             onConfirm = viewModel::confirmCertificate,
         )
     }
@@ -251,6 +256,7 @@ fun WebDavSettingsScreen(onBack: () -> Unit, viewModel: WebDavViewModel) {
             text = "这个地址在局域网里（比如家里的 NAS）。从 Android 17 起，连接局域网里的设备要先授予" +
                 "「附近设备」权限，否则连接会一直超时。\n\n只用于连接你填写的这个 WebDAV 地址。",
             confirmText = "去授权",
+            closeOnConfirm = true,
             onConfirm = {
                 viewModel.confirmLocalNetwork()
                 localNetworkPermission.launch(LocalNetworkAccess.PERMISSION)
@@ -598,6 +604,7 @@ private fun CodeRow(state: WebDavUiState, viewModel: WebDavViewModel) {
             onValueChange = viewModel::setCode,
             label = "验证码",
             singleLine = true,
+            enabled = !state.busy,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f),
         )
@@ -623,6 +630,7 @@ private fun SecretField(
         label = label,
         singleLine = true,
         enabled = enabled,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
         trailingIcon = {
             AppIconButton(onClick = { visible = !visible }) {
@@ -659,12 +667,15 @@ private fun ConnectionInfoDialog(state: WebDavUiState, onDismiss: () -> Unit) {
         text = "网页版与其他设备填同一套即可。密码是应用码，不能用登录密码。",
         confirmText = "关闭",
         dismissText = null,
+        closeOnConfirm = true,
         onConfirm = onDismiss,
     ) {
-        // 弹窗底是 background，面板用页面底色，深 / 暗一档（同更新弹窗的说明面板）
+        // 玻璃对话框下采用提亮玻璃内卡 + 细高光边；实色弹窗沿用页面底色，深 / 暗一档。
+        val glass = LocalPopupGlass.current
         AppSurface(
             cornerRadius = AppShapes.radiusLarge,
-            color = MiuixTheme.colorScheme.surface,
+            color = glass?.innerCardColor ?: MiuixTheme.colorScheme.surface,
+            borderColor = glass?.innerCardBorder,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column {

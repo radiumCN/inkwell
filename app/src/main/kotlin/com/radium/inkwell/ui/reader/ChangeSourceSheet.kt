@@ -37,6 +37,7 @@ import com.radium.inkwell.ui.components.ContentListDefaults
 import com.radium.inkwell.ui.components.ContentListItem
 import com.radium.inkwell.ui.components.DeterminateProgressBar
 import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.components.LocalPopupGlass
 import com.radium.inkwell.ui.components.compactWhitespace
 import com.radium.inkwell.ui.components.EmptyState
 import com.radium.inkwell.ui.components.cardMargin
@@ -212,9 +213,10 @@ private fun StatusRow(overlay: ReaderOverlayUi, found: Int, onToggleCheckAuthor:
 @Composable
 private fun SearchProgress(overlay: ReaderOverlayUi) {
     val shown = overlay.searchingSources && overlay.sourcesTotal > 0
+    val motion = AppTheme.motionScheme
     val alpha by animateFloatAsState(
-        if (shown) 1f else 0f,
-        AppTheme.motionScheme.defaultEffectsSpec(),
+        targetValue = if (shown) 1f else 0f,
+        animationSpec = if (shown) motion.defaultEffectsSpec() else motion.fastEffectsSpec(),
         label = "sourceSearchProgress",
     )
     val progress = if (overlay.sourcesTotal > 0) overlay.sourcesDone.toFloat() / overlay.sourcesTotal else 0f
@@ -374,7 +376,8 @@ private fun ChangeSourceCandidateRow(
         mismatchLine(candidate, bookTitle, bookAuthor, markAuthor)
     }
     // 禁用时行里写死的强调色也得跟着淡（槽位里的 LocalContentColor 由行自己淡掉，写死的颜色它管不着）
-    val accent = MiuixTheme.colorScheme.primary.let { if (enabled || applying) it else it.copy(alpha = DISABLED_ALPHA) }
+    val accentBase = LocalPopupGlass.current?.readablePrimary ?: MiuixTheme.colorScheme.primary
+    val accent = accentBase.let { if (enabled || applying) it else it.copy(alpha = DISABLED_ALPHA) }
     ContentListItem(
         onClick = onClick,
         // 换源中整张列表不可点；正在换的那一行不跟着变灰 —— 一眼看出点的是哪个（再点一下 ViewModel 那道闸会挡掉）

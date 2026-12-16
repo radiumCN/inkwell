@@ -64,6 +64,7 @@ internal fun TranslationEngineInstallAction(
             title = "无法安装翻译引擎",
             text = it,
             confirmText = "知道了",
+            closeOnConfirm = true,
             onDismissRequest = { error = null },
             onConfirm = { error = null },
         )

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -241,6 +242,7 @@ private fun PresetRow(
                 }
             }
             .horizontalScroll(scroll)
+            .selectableGroup()
             // 内缩放在滚动内容里：色板随内容滚到卡片边缘，而不是在内缩线上被截断
             .padding(horizontal = Dimens.listHorizontal),
         horizontalArrangement = Arrangement.spacedBy(Dimens.gapM),
