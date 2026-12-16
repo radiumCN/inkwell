@@ -26,7 +26,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.heading
@@ -135,25 +137,33 @@ fun <T> SheetPages(
     Box(modifier.clipToBounds()) {
         if (rootShown) {
             Box(
-                pageSize
-                    .graphicsLayer {
-                        translationX = rootX.value * size.width
-                        if (isGlass && shownSub != null) {
-                            alpha = subX.value.coerceIn(0f, 1f)
+                pageSize.then(
+                    if (isGlass && shownSub != null) {
+                        // 玻璃态下两页共用底层磨砂，不能靠实色底遮挡，也不能交叉透明（会叠字拖影）：
+                        // 在容器坐标系里把一级页严格裁在二级页左沿之外，两页像素区间完全互斥。
+                        Modifier.drawWithContent {
+                            val splitX = (subX.value * size.width).coerceIn(0f, size.width)
+                            if (splitX > 0f) {
+                                clipRect(right = splitX) {
+                                    this@drawWithContent.drawContent()
+                                }
+                            }
                         }
+                    } else {
+                        Modifier
                     },
-            ) { content(root) }
+                ),
+            ) {
+                Box(
+                    pageSize.graphicsLayer { translationX = rootX.value * size.width },
+                ) { content(root) }
+            }
         }
         if (shownSub != null) {
             key(shownSub) {
                 Box(
                     pageSize
-                        .graphicsLayer {
-                            translationX = subX.value * size.width
-                            if (isGlass && rootShown) {
-                                alpha = (1f - subX.value).coerceIn(0f, 1f)
-                            }
-                        }
+                        .graphicsLayer { translationX = subX.value * size.width }
                         .then(if (rootShown && !isGlass) Modifier.background(background) else Modifier),
                 ) { content(shownSub) }
             }

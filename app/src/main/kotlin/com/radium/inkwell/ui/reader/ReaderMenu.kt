@@ -889,7 +889,7 @@ private fun TypographyPanel(
             page = page,
             root = SettingsPage.Main,
             onBack = back,
-            background = if (glassActive) overlay.copy(alpha = 0.88f) else overlay,
+            background = overlay,
             modifier = Modifier.fillMaxWidth().weight(1f),
         ) { current ->
             Column(Modifier.fillMaxSize()) {
