@@ -241,7 +241,7 @@ fun AppBottomSheet(
                 show = show,
                 modifier = modifier,
                 title = title,
-                cornerRadius = AppShapes.radiusPopup,
+                cornerRadius = AppShapes.radiusExtraLarge,
                 startAction = startAction?.let { action -> { scope.action() } },
                 endAction = endAction?.let { action -> { scope.action() } },
                 backgroundColor = if (enableWindowDim && preferGlass) popupPanelColor(backgroundColor) else backgroundColor,

@@ -285,6 +285,8 @@ fun SettingsScreen(
                             title = "检查更新",
                             icon = AppIcons.Update,
                             value = when {
+                                updateCheck.downloadingPercent != null -> "正在下载 ${updateCheck.downloadingPercent}%"
+                                updateCheck.readyVersion != null -> "${updateCheck.readyVersion} 待安装"
                                 updateCheck.checking -> "正在检查…"
                                 updateCheck.available != null -> "${updateCheck.available} 可更新"
                                 else -> null

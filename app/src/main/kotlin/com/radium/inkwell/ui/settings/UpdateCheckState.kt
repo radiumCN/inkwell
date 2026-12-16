@@ -1,8 +1,8 @@
 package com.radium.inkwell.ui.settings
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -20,14 +20,14 @@ import com.radium.inkwell.ui.components.NO_BROWSER_MESSAGE
 import com.radium.inkwell.ui.components.openExternalLink
 import com.radium.inkwell.update.CheckResult
 import com.radium.inkwell.update.UpdateChannel
+import com.radium.inkwell.update.UpdateDownloadState
+import com.radium.inkwell.update.UpdateDownloader
 import com.radium.inkwell.update.UpdateInfo
 import com.radium.inkwell.update.UpdateManager
 import com.radium.inkwell.update.UpdateNotifier
 import com.radium.inkwell.update.UpdateSource
 import java.text.DateFormat
 import java.util.Date
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -37,6 +37,10 @@ internal class UpdateCheckState(
     val channel: UpdateChannel,
     val source: UpdateSource,
     val checking: Boolean,
+    /** 正在后台下载的进度（0..100），null 表示未在下载。 */
+    val downloadingPercent: Int?,
+    /** 已在后台下载校验完毕等待安装的版本号。 */
+    val readyVersion: String?,
     /** 已经查到、比装着的新的那一版（启动时后台查的、或刚才手动查的），见 [UpdateNotifier.badge] */
     val available: String?,
     /** 「检查更新」那一行亮不亮红点 */
@@ -54,12 +58,14 @@ internal class UpdateCheckState(
 internal fun rememberUpdateCheckState(messages: MessageBus): UpdateCheckState {
     val context = LocalContext.current
     val updateManager = koinInject<UpdateManager>()
+    val downloader = koinInject<UpdateDownloader>()
     val notifier = koinInject<UpdateNotifier>()
     val appPrefs = koinInject<AppPrefs>()
     val scope = rememberCoroutineScope()
 
     val currentVersion = notifier.currentVersion
     val badge by notifier.badge.collectAsStateWithLifecycle()
+    val downloadState by downloader.state.collectAsStateWithLifecycle()
     val channel = appPrefs.updateChannelState.collectAsStateWithLifecycle().value ?: UpdateChannel.STABLE
     val source = appPrefs.updateSourceState.collectAsStateWithLifecycle().value ?: UpdateSource.GITHUB
 
@@ -67,24 +73,36 @@ internal fun rememberUpdateCheckState(messages: MessageBus): UpdateCheckState {
     var denied by remember(source, channel) { mutableStateOf<CheckResult.Failed?>(null) }
     var checking by remember { mutableStateOf(false) }
     var update by remember { mutableStateOf<UpdateInfo?>(null) }
-    var downloading by remember { mutableStateOf(false) }
-    /** 正在跑的下载；「取消下载」掐它（半截的包由下载器自己删掉，见 UpdateInstaller） */
-    var downloadJob by remember { mutableStateOf<Job?>(null) }
-    var downloadProgress by remember { mutableFloatStateOf(0f) }
-    /**
-     * 下载/安装没成的原因，**写在弹窗里**而不是弹 Snackbar：弹窗是模态的，Snackbar 落在它后面根本看不见。
-     * 弹窗留着，用户看完原因可以直接再点一次（比如刚去系统里授了「安装未知应用」权限）。
-     */
-    var downloadError by remember { mutableStateOf<String?>(null) }
+    /** 仅用于展示本地提示（如「已取消下载」或「请先授予安装未知应用权限」），下载状态由应用级 [UpdateDownloader] 持有。 */
+    var localError by remember { mutableStateOf<String?>(null) }
+    var autoInstalledPath by remember { mutableStateOf<String?>(null) }
 
     /** 弹出 [info] 的更新弹窗；看过了，两处红点一起收（见 UpdateNotifier.markSeen） */
     fun showUpdate(info: UpdateInfo, markSeen: Boolean = true) {
-        downloadError = null
+        localError = null
         update = info
         if (markSeen) scope.launch { notifier.markSeen(info.latestVersion) }
     }
 
     fun checkUpdate(useMirror: Boolean = false) {
+        // 已有进行中的后台下载或已下完待安装的包：直接回到对应版本的更新弹窗，不重复查、不重置进度。
+        if (!useMirror) {
+            when (val ds = downloadState) {
+                is UpdateDownloadState.Downloading -> {
+                    showUpdate(ds.info, markSeen = false)
+                    return
+                }
+                is UpdateDownloadState.ReadyToInstall -> {
+                    showUpdate(ds.info, markSeen = false)
+                    return
+                }
+                is UpdateDownloadState.Failed -> {
+                    showUpdate(ds.info, markSeen = false)
+                    return
+                }
+                UpdateDownloadState.Idle -> Unit
+            }
+        }
         val actualSource = if (useMirror) UpdateSource.SERVER else source
         if (checking) return
         // 启动时在后台已经查到了（行上写着「可更新」、亮着红点）：直接弹那一版，不再转一圈重查
@@ -120,7 +138,26 @@ internal fun rememberUpdateCheckState(messages: MessageBus): UpdateCheckState {
 
     fun dismissDialog() {
         update = null
-        downloadError = null
+        localError = null
+        if (downloadState is UpdateDownloadState.Failed) {
+            downloader.clearErrorOrReady()
+        }
+    }
+
+    // 弹窗打开期间后台下载刚完成：自动拉起系统安装器（每份文件只自动拉起一次）。
+    LaunchedEffect(downloadState, update) {
+        val ready = downloadState as? UpdateDownloadState.ReadyToInstall ?: return@LaunchedEffect
+        val shown = update ?: return@LaunchedEffect
+        if (shown.latestVersion != ready.info.latestVersion) return@LaunchedEffect
+        val key = ready.apk.absolutePath
+        if (autoInstalledPath == key) return@LaunchedEffect
+        autoInstalledPath = key
+        if (updateManager.install(context, ready.apk)) {
+            downloader.clearErrorOrReady()
+            dismissDialog()
+        } else {
+            localError = "请先在系统里授予「安装未知应用」权限，再点一次"
+        }
     }
 
     val dialog: @Composable () -> Unit = {
@@ -141,73 +178,82 @@ internal fun rememberUpdateCheckState(messages: MessageBus): UpdateCheckState {
         }
         update?.let { info ->
             val direct = info.directInstall
+            val activeDownloading = (downloadState as? UpdateDownloadState.Downloading)
+                ?.takeIf { it.info.latestVersion == info.latestVersion }
+            val activeReady = (downloadState as? UpdateDownloadState.ReadyToInstall)
+                ?.takeIf { it.info.latestVersion == info.latestVersion }
+            val activeFailed = (downloadState as? UpdateDownloadState.Failed)
+                ?.takeIf { it.info.latestVersion == info.latestVersion }
+            val downloading = activeDownloading != null
+            val downloadProgress = activeDownloading?.progress ?: activeFailed?.progress ?: 0f
+            val displayError = localError ?: activeFailed?.message
+
             AppAlertDialog(
-                onDismissRequest = { if (!downloading) dismissDialog() },
+                // 下载已由应用级前台服务托管：点外面 / 返回键可安全收起弹窗继续后台下载，不丢进度。
+                onDismissRequest = { dismissDialog() },
                 // 头部（图标、标题、版本、标签）和更新说明都由下面的 content 自己画，见 UpdateDialog.kt
                 title = null,
                 scrollable = false,
                 confirmText = when {
-                    direct != null -> if (downloadError != null) "重试" else "下载并安装"
+                    activeReady != null -> "立即安装"
+                    direct != null -> if (displayError != null) "继续下载" else "下载并安装"
                     info.browserIsApk -> "下载 APK"
                     else -> "查看 Release"
                 },
-                // 下载中次按钮变成「取消下载」：镜像慢、包几十 MB 时，从前返回键、点外面、「以后再说」全失效，
-                // 只能干等或杀进程。返回键 / 点外面仍不关（上面的 onDismissRequest），免得误触把下载丢了
                 dismissText = if (downloading) "取消下载" else "以后再说",
                 onDismiss = {
-                    if (downloading) downloadJob?.cancel() else dismissDialog()
+                    if (downloading) {
+                        downloader.cancel("user")
+                        localError = "已取消下载"
+                    } else {
+                        dismissDialog()
+                    }
                 },
                 confirmLoading = downloading,
                 onConfirm = {
-                    if (direct != null) {
-                        downloading = true
-                        downloadProgress = 0f
-                        downloadError = null
-                        downloadJob = scope.launch {
-                            // 转圈先收、再说原因：失败原因写在弹窗里，按钮立刻能点
-                            val error = try {
-                                val apk = updateManager.downloadAndVerify(
-                                    direct, context.cacheDir,
-                                ) { downloadProgress = it }
-                                if (updateManager.install(context, apk)) {
-                                    null
-                                } else {
-                                    "请先在系统里授予「安装未知应用」权限，再点一次"
-                                }
-                            } catch (e: CancellationException) {
-                                // 离开设置页、或点了「取消下载」，都不是「下载失败」。弹窗还在（点的是取消）就说一声，
-                                // 「下载并安装」照样能再点；离开了页面这句也没人看见，无妨
-                                downloadError = "已取消下载"
-                                throw e
-                            } catch (e: Exception) {
-                                "下载失败: ${e.message?.take(80)}"
-                            } finally {
-                                downloading = false
+                    when {
+                        activeReady != null -> {
+                            localError = null
+                            if (updateManager.install(context, activeReady.apk)) {
+                                downloader.clearErrorOrReady()
+                                dismissDialog()
+                            } else {
+                                localError = "请先在系统里授予「安装未知应用」权限，再点一次"
                             }
-                            if (error == null) dismissDialog() else downloadError = error
                         }
-                    } else {
-                        // 先关弹窗：拉不起浏览器时的那句提示才不会被模态弹窗挡住
-                        dismissDialog()
-                        info.browserUrl?.let {
-                            if (!context.openExternalLink(it)) messages.emit(NO_BROWSER_MESSAGE)
+                        direct != null -> {
+                            localError = null
+                            autoInstalledPath = null
+                            downloader.start(info)
+                        }
+                        else -> {
+                            // 先关弹窗：拉不起浏览器时的那句提示才不会被模态弹窗挡住
+                            dismissDialog()
+                            info.browserUrl?.let {
+                                if (!context.openExternalLink(it)) messages.emit(NO_BROWSER_MESSAGE)
+                            }
                         }
                     }
                 },
                 content = {
                     UpdateHero(currentVersion, info, Modifier.padding(bottom = Dimens.gapXS))
                     ReleaseNotesPanel(info.notes)
-                    UpdateDownloadStatus(downloading, downloadProgress, direct?.size, downloadError)
+                    UpdateDownloadStatus(downloading, downloadProgress, direct?.size, displayError)
                 },
             )
         }
     }
+
+    val downloadingPct = (downloadState as? UpdateDownloadState.Downloading)?.let { (it.progress * 100).toInt() }
+    val readyVersion = (downloadState as? UpdateDownloadState.ReadyToInstall)?.info?.latestVersion
 
     return UpdateCheckState(
         currentVersion = currentVersion,
         channel = channel,
         source = source,
         checking = checking,
+        downloadingPercent = downloadingPct,
+        readyVersion = readyVersion,
         available = badge.latest,
         dot = badge.dot,
         check = { checkUpdate() },

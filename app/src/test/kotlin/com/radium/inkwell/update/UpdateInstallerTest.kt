@@ -11,6 +11,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import okio.Buffer
 import java.io.IOException
 import java.nio.file.Files
@@ -285,6 +286,118 @@ class UpdateInstallerTest {
             }
             assertEquals(3, server.requestCount)
             assertTrue(dir.resolve("updates").listFiles().orEmpty().isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `reuses already verified APK without issuing another network request`() = runBlocking {
+        val payload = ByteArray(256 * 1024) { (it * 31).toByte() }
+        val install = installFor(payload)
+        server.enqueue(MockResponse().setBody(Buffer().write(payload)))
+        val dir = Files.createTempDirectory("upd-reuse").toFile()
+        try {
+            val first = installer.downloadAndVerify(install, dir, parallel = true) {}
+            assertEquals(1, server.requestCount)
+            var progress = 0f
+            val second = installer.downloadAndVerify(install, dir, parallel = true) { progress = it }
+            assertEquals(first.canonicalPath, second.canonicalPath)
+            assertEquals(1f, progress)
+            assertEquals(1, server.requestCount)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `mid-stream disconnect resumes via Range without resetting progress to zero`() = runBlocking {
+        val payload = ByteArray(512 * 1024) { ((it * 17) % 251).toByte() }
+        val install = installFor(payload)
+        val cut = payload.size / 2
+        val etag = "\"${install.sha256}\""
+        // 首次响应只发前半段后断链，第二次响应按 Range 补发剩余字节。
+        server.enqueue(
+            MockResponse()
+                .setHeader("ETag", etag)
+                .setHeader("Accept-Ranges", "bytes")
+                .setHeader("Content-Length", payload.size.toLong())
+                .setBody(Buffer().write(payload, 0, cut))
+                .setSocketPolicy(SocketPolicy.DISCONNECT_AT_END),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(206)
+                .setHeader("ETag", etag)
+                .setHeader("Content-Range", "bytes $cut-${payload.lastIndex}/${payload.size}")
+                .setBody(Buffer().write(payload, cut, payload.size - cut)),
+        )
+        val dir = Files.createTempDirectory("upd-resume-auto").toFile()
+        try {
+            val progress = mutableListOf<Float>()
+            val out = installer.downloadAndVerify(install, dir, parallel = false, onProgress = progress::add)
+            assertContentEquals(payload, out.readBytes())
+            assertEquals(1f, progress.last())
+            assertTrue(progress.zipWithNext().all { (a, b) -> a <= b }, "续传期间进度不能回退：$progress")
+            val firstReq = assertNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+            val secondReq = assertNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+            assertEquals(null, firstReq.getHeader("Range"))
+            assertEquals("bytes=$cut-", secondReq.getHeader("Range"))
+            assertEquals(etag, secondReq.getHeader("If-Range"))
+            assertTrue(dir.resolve("update-staging").listFiles().orEmpty().isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `keeps partial file after transient failure and resumes on next retry`() = runBlocking {
+        val payload = ByteArray(512 * 1024) { ((it * 13) % 241).toByte() }
+        val install = installFor(payload)
+        val cut = payload.size / 2
+        val etag = "\"${install.sha256}\""
+        // 第一次请求写完一半断链，随后两次自动重试均遇 503 临时失败；用户再次点击重试时从断点继续。
+        server.enqueue(
+            MockResponse()
+                .setHeader("ETag", etag)
+                .setHeader("Accept-Ranges", "bytes")
+                .setHeader("Content-Length", payload.size.toLong())
+                .setBody(Buffer().write(payload, 0, cut))
+                .setSocketPolicy(SocketPolicy.DISCONNECT_AT_END),
+        )
+        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(206)
+                .setHeader("ETag", etag)
+                .setHeader("Content-Range", "bytes $cut-${payload.lastIndex}/${payload.size}")
+                .setBody(Buffer().write(payload, cut, payload.size - cut)),
+        )
+        val dir = Files.createTempDirectory("upd-resume-manual").toFile()
+        try {
+            assertFailsWith<IOException> { installer.downloadAndVerify(install, dir, parallel = false) {} }
+            assertEquals(0.5f, installer.resumableProgress(install, dir), 0.01f)
+            val retryProgress = mutableListOf<Float>()
+            val out = installer.downloadAndVerify(install, dir, parallel = false, onProgress = retryProgress::add)
+            assertContentEquals(payload, out.readBytes())
+            assertTrue(retryProgress.first() >= 0.49f, "重试应直接从已下进度开始，实际首帧=${retryProgress.first()}")
+            assertEquals(1f, retryProgress.last())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `4xx http failure cleans up staging partial file`() = runBlocking {
+        val payload = ByteArray(128 * 1024) { it.toByte() }
+        val install = installFor(payload)
+        server.enqueue(MockResponse().setResponseCode(404))
+        val dir = Files.createTempDirectory("upd-404").toFile()
+        try {
+            assertFailsWith<IOException> { installer.downloadAndVerify(install, dir, parallel = false) {} }
+            assertEquals(0f, installer.resumableProgress(install, dir))
+            assertTrue(dir.resolve("update-staging").listFiles().orEmpty().isEmpty())
         } finally {
             dir.deleteRecursively()
         }

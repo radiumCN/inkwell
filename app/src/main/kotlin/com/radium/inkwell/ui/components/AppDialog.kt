@@ -172,20 +172,18 @@ fun AppAlertDialog(
                 dimColor = dialogGlassScrim(dark, scheme.onSurface),
                 renderInRootScaffold = false,
                 surface = {
-                    Modifier
-                        .glassOuterShadow(cornerRadius, dark, scheme.onSurface, elevation = 22.dp)
-                        .popupGlassSurface(
-                            backdrop = backdrop,
-                            pageColor = pageColor,
-                            tintColor = panelColor,
-                            inkColor = scheme.onSurface,
-                            topAlpha = topAlpha,
-                            bottomAlpha = bottomAlpha,
-                            blurRadius = POPUP_GLASS_BLUR_LARGE,
-                            topCornerRadius = cornerRadius,
-                            bottomCornerRadius = cornerRadius,
-                            dark = dark,
-                        )
+                    Modifier.popupGlassSurface(
+                        backdrop = backdrop,
+                        pageColor = pageColor,
+                        tintColor = panelColor,
+                        inkColor = scheme.onSurface,
+                        topAlpha = topAlpha,
+                        bottomAlpha = bottomAlpha,
+                        blurRadius = POPUP_GLASS_BLUR_LARGE,
+                        topCornerRadius = cornerRadius,
+                        bottomCornerRadius = cornerRadius,
+                        dark = dark,
+                    )
                 },
                 onDismissRequest = { if (!latestConfirmLoading && latestDismissEnabled) show = false },
                 onDismissFinished = {
@@ -236,7 +234,7 @@ fun AppAlertDialog(
                 show = show,
                 modifier = modifier,
                 title = title,
-                cornerRadius = AppShapes.radiusPopup,
+                cornerRadius = AppShapes.radiusExtraLarge,
                 backgroundColor = if (preferGlass) {
                     popupPanelColor(MiuixTheme.colorScheme.background)
                 } else {

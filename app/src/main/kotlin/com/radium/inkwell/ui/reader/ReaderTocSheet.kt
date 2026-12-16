@@ -78,7 +78,9 @@ import com.radium.inkwell.ui.components.ContentListItem
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.FastScroller
 import com.radium.inkwell.ui.components.LocalCardLayer
+import com.radium.inkwell.ui.components.LocalPopupStyle
 import com.radium.inkwell.ui.components.POPUP_PANEL_ALPHA
+import com.radium.inkwell.ui.components.PopupStyle
 import com.radium.inkwell.ui.components.PrimaryButton
 import com.radium.inkwell.ui.components.SearchField
 import com.radium.inkwell.ui.components.SectionHeader
@@ -227,13 +229,15 @@ internal fun ReaderTocSheet(
     }
 
     val colors = MiuixTheme.colorScheme
-    val controls = remember(colors, pageBackdrop != null) {
-        derivedStateOf { colors.tocHeaderColors(pageBackdrop != null) }
+    val preferGlass = LocalPopupStyle.current == PopupStyle.GLASS
+    val effectiveBackdrop = pageBackdrop.takeIf { preferGlass }
+    val controls = remember(colors, effectiveBackdrop != null) {
+        derivedStateOf { colors.tocHeaderColors(effectiveBackdrop != null) }
     }.value
-    val glass = pageBackdrop != null && controls != null
+    val glass = effectiveBackdrop != null && controls != null
     val header = controls ?: colors.readerControls(onCard = false)
     ReaderTocPanel(
-        pageBackdrop.takeIf { glass }, menuBackdrop.takeIf { glass },
+        effectiveBackdrop.takeIf { glass }, menuBackdrop.takeIf { glass },
         allowDismiss = !saving, onDismiss = onDismiss,
     ) {
         val focus = LocalFocusManager.current
@@ -309,16 +313,18 @@ internal fun ReaderTocSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         MiuixTheme(colors = header, textStyles = MiuixTheme.textStyles) {
-                            AppTextTabs(
-                                labels = listOf("目录", "书签"),
-                                selectedIndex = tab,
-                                onSelect = {
-                                    focus.clearFocus()
-                                    keyboard?.hide()
-                                    if (it == 0) tocStarted = true
-                                    tab = it
-                                },
-                            )
+                            CompositionLocalProvider(LocalContentColor provides header.onSurface) {
+                                AppTextTabs(
+                                    labels = listOf("目录", "书签"),
+                                    selectedIndex = tab,
+                                    onSelect = {
+                                        focus.clearFocus()
+                                        keyboard?.hide()
+                                        if (it == 0) tocStarted = true
+                                        tab = it
+                                    },
+                                )
+                            }
                         }
                         if (tab == 0) {
                             if (inlineSummary) {
@@ -424,7 +430,14 @@ private fun ReaderTocPanel(
     val textStyles = MiuixTheme.textStyles
     val background = readerOverlayColor()
     val sheetColor = if (pageBackdrop != null) background.copy(alpha = POPUP_PANEL_ALPHA) else background
-    val layer = remember(scheme, background) { CardLayer(sheetCardColor(scheme, background), Dimens.gapXL) }
+    val layer = remember(
+        scheme.surfaceContainer,
+        scheme.surfaceContainerHigh,
+        scheme.surfaceContainerHighest,
+        background,
+    ) {
+        CardLayer(sheetCardColor(scheme, background), Dimens.gapXL)
+    }
     val latestContent by rememberUpdatedState(content)
     val latestDismiss by rememberUpdatedState(onDismiss)
     val dimColor = scheme.windowDimming
@@ -445,7 +458,7 @@ private fun ReaderTocPanel(
         show = open,
         modifier = Modifier.blockTouchesBelow(),
         backgroundColor = sheetColor,
-        cornerRadius = AppShapes.radiusPopup,
+        cornerRadius = AppShapes.radiusExtraLarge,
         insideMargin = DpSize.Zero,
         enableWindowDim = true,
         dimColor = dimColor,

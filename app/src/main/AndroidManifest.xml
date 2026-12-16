@@ -55,6 +55,11 @@
             android:foregroundServiceType="dataSync" />
 
         <service
+            android:name=".update.UpdateDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
             android:name=".ui.reader.ReaderSpeechService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />

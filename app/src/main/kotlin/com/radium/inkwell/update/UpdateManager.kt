@@ -66,6 +66,10 @@ class UpdateManager(
         result
     }
 
+    /** 中转服务器源专用：查询本地已有续传进度（0f..1f） */
+    fun resumableProgress(install: DirectInstall, cacheDir: File): Float =
+        installer.resumableProgress(install, cacheDir)
+
     /** 中转服务器源专用：下载 + 校验 sha256，返回 APK 文件 */
     suspend fun downloadAndVerify(
         install: DirectInstall,

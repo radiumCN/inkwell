@@ -359,7 +359,7 @@ class SourceDetailViewModel internal constructor(
         val sessionId = source.loginSessionId ?: return
         val current = url.sourceLoginHttpUrl()?.takeIf { source.allowsLoginReturn(start, it) }
         if (current == null) {
-            showBrowserDiagnostic("请完成网页登录并返回书源站点后再确认")
+            showBrowserDiagnostic("请完成网页登录并返回来源站点后再确认")
             return
         }
         browserCompletion = viewModelScope.launch {

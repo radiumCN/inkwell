@@ -234,8 +234,9 @@ internal fun BatteryIndicator(level: Int, style: BatteryDisplayStyle, color: Col
 
 @Composable
 private fun BatteryIcon(level: Int, showNumber: Boolean, color: Color, background: Color, textStyle: TextStyle) {
-    val numberStyle = remember(textStyle) {
-        textStyle.copy(fontSize = 10.sp, lineHeight = TextUnit.Unspecified, fontWeight = FontWeight.SemiBold)
+    val badgeSize = MiuixTheme.textStyles.footnote2.fontSize
+    val numberStyle = remember(textStyle, badgeSize) {
+        textStyle.copy(fontSize = badgeSize, lineHeight = TextUnit.Unspecified, fontWeight = FontWeight.SemiBold)
     }
     val measurer = rememberTextMeasurer()
     // 三种样式都按满电数字预留空间，电量变化时图标宽度不跳，放大系统字号时也一起撑开。

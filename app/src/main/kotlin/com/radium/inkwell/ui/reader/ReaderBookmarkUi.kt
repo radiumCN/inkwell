@@ -1,7 +1,6 @@
 package com.radium.inkwell.ui.reader
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -16,6 +15,7 @@ import com.radium.inkwell.reader.flip.ScrollPageState
 import com.radium.inkwell.reader.paginate.PageSpec
 import com.radium.inkwell.reader.render.TextSelection
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.theme.AppTheme
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.SnackbarResult
@@ -108,11 +108,12 @@ internal fun bookmarkHighlight(
     val landing by vm.bookmarkLanding.collectAsStateWithLifecycle()
     val target = landing ?: return null
     val opacity = remember(target) { Animatable(.20f) }
+    val fadeSpec = AppTheme.motionScheme.defaultEffectsSpec<Float>()
     LaunchedEffect(target, page) {
         if (page == target.page) {
             scroll.resetOffset()
             delay(1_500)
-            opacity.animateTo(0f, tween(400))
+            opacity.animateTo(0f, fadeSpec)
             vm.clearBookmarkLanding(target)
         }
     }

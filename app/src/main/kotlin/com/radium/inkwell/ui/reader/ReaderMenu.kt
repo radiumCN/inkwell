@@ -263,7 +263,7 @@ internal fun ReaderMenu(
         scheme.readerBarGlassColors(Color(session.settings.theme.textColor))
     }
     val bars = glass ?: scheme
-    val tocMenuBackdrop = if (visible && pageBackdrop != null && rememberCrossWindowBlurEnabled()) {
+    val tocMenuBackdrop = if (visible && pageBackdrop != null && LocalPopupStyle.current == PopupStyle.GLASS && rememberCrossWindowBlurEnabled()) {
         rememberGlassBackdrop()
     } else null
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -549,7 +549,7 @@ internal fun ReaderMenu(
                 showSettings = false
                 dragging = null
             },
-            cornerRadius = if (settingsGlass != null) AppShapes.radiusExtraLarge else AppShapes.radiusPopup,
+            cornerRadius = AppShapes.radiusExtraLarge,
             insideMargin = DpSize.Zero,
             enableWindowDim = false,
             renderInRootScaffold = false,

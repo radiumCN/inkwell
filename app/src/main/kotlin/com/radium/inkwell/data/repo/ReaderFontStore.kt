@@ -79,7 +79,7 @@ class ReaderFontStore(context: Context) {
             temp = tmp
             resolver.openInputStream(uri)?.use { input ->
                 tmp.outputStream().use { out ->
-                    // 字体再大也就二三十 MB；拦住误选的超大文件，免得把存储写满
+                    // 放宽至 100 MiB 以容纳超大 CJK 全字集字体，同时拦住误选的超大文件以免写满存储
                     copyFontBytes(input, out, MAX_FONT_BYTES)
                 }
             } ?: error("无法读取所选文件")
@@ -146,9 +146,9 @@ class ReaderFontStore(context: Context) {
             (displayName ?: "font.ttf") to byteCount
         } ?: ("font.ttf" to null)
 
-    private companion object {
-        const val FONTS_DIR = "fonts"
-        const val MAX_FONT_BYTES = 64L * 1024 * 1024
+    internal companion object {
+        private const val FONTS_DIR = "fonts"
+        const val MAX_FONT_BYTES = 100L * 1024 * 1024
 
         /** 文件名就是界面上的字体名，也会进 fontId 同步出去：去掉路径分隔与控制字符，别的原样保留 */
         fun sanitize(name: String): String =

@@ -42,7 +42,7 @@ class SourceCheckService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         try {
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, "书源校验", NotificationManager.IMPORTANCE_LOW),
+                NotificationChannel(CHANNEL, "来源校验", NotificationManager.IMPORTANCE_LOW),
             )
             // 即使用户拒绝普通通知权限，前台服务仍须提交通知。
             startForeground(ID, notification(initial), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -89,7 +89,7 @@ class SourceCheckService : Service() {
         )
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_inkwell_mark)
-            .setContentTitle("正在校验书源")
+            .setContentTitle("正在校验来源")
             .setContentText("已校验 ${progress.done} / ${progress.total} · 失效 ${progress.failed}")
             .setProgress(progress.total, progress.done, false)
             .setContentIntent(open)

@@ -9,6 +9,7 @@ import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import com.radium.inkwell.core.util.toHex
 import com.radium.inkwell.data.repo.sha256
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -16,6 +17,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -24,6 +26,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import java.io.File
@@ -118,8 +121,22 @@ class UpdateInstaller(
         }
     }
 
+    /** 查询某个目标版本在本地暂存区已有多少连续字节，用于重试前直接展示续传进度，避免先闪回 0%。 */
+    fun resumableProgress(install: DirectInstall, cacheDir: File): Float {
+        if (install.size <= 0L || !SHA256.matches(install.sha256)) return 0f
+        val out = outputFile(install, cacheDir)
+        if (out.isFile && out.length() == install.size) return 1f
+        val partial = stagingFileFor(install, cacheDir) ?: return 0f
+        if (!partial.isFile) return 0f
+        val len = partial.length()
+        return if (len in 1L until install.size) (len.toDouble() / install.size).toFloat().coerceIn(0f, 1f) else 0f
+    }
+
     /**
-     * 下载并校验 sha256、包名与签名，返回落地的 APK 文件。失败或取消时清理本次的临时文件。
+     * 下载并校验 sha256、包名与签名，返回落地的 APK 文件。
+     * - 已有通过校验的同版本成品时直接复用，零重复流量；
+     * - 网络抖动或后台中断（[IOException]）时保留连续已写字节，自动或下次重试走 HTTP Range 断点续传，进度不归零；
+     * - 用户主动取消（[CancellationException]）、sha256/签名不匹配或 4xx 响应时清理临时文件。
      * [onProgress] 回调 0f..1f（Compose State 可跨线程写，这里在 IO 线程回调）。
      */
     suspend fun downloadAndVerify(
@@ -130,28 +147,187 @@ class UpdateInstaller(
         onProgress: (Float) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         downloadLock.withLock {
-            val dir = File(cacheDir, "updates").apply { mkdirs() }
-            // 服务端文件名只取最后一段。临时 APK 在同一缓存分区，验证后原子移入可安装目录。
-            val name = File(install.filename).name.takeIf { it.isNotBlank() && it != "." && it != ".." }
-            val out = File(dir, name ?: "inkwell-update.apk")
-            val partial = File.createTempFile("update-", ".apk", File(cacheDir, STAGING).apply { mkdirs() })
+            val out = outputFile(install, cacheDir)
+            // 已落地的同版本安装包通过校验时直接复用（例如后台刚下完，或去系统页授完「安装未知应用」后再次点击）。
+            if (isVerifiedExisting(out, install)) {
+                onProgress(1f)
+                return@withLock out
+            }
+            val stagingDir = File(cacheDir, STAGING).apply { mkdirs() }
+            val resumableTarget = stagingFileFor(install, cacheDir)
+            val partial = resumableTarget ?: File.createTempFile("update-", ".apk", stagingDir)
+            var keepPartialOnIoError = resumableTarget != null
+            var succeeded = false
             try {
                 val request = Request.Builder().url(install.url).build()
-                val actual = if (parallel && install.size in MIN_PARALLEL_SIZE..maxBytes && SHA256.matches(install.sha256)) {
-                    downloadWithRanges(request, install, partial, maxBytes, onProgress)
-                } else {
-                    withResponse(http.newCall(request)) { writeWhole(it, install, partial, maxBytes, onProgress) }
+                val canResume = resumableTarget != null && install.size in 1L..maxBytes
+                val actual = when {
+                    canResume && partial.isFile && partial.length() in 1L..install.size -> {
+                        if (partial.length() == install.size) {
+                            onProgress(1f)
+                            partial.sha256()
+                        } else {
+                            downloadResumable(request, install, partial, maxBytes, onProgress)
+                        }
+                    }
+                    parallel && install.size in MIN_PARALLEL_SIZE..maxBytes && SHA256.matches(install.sha256) -> {
+                        downloadWithRanges(request, install, partial, maxBytes, onProgress)
+                    }
+                    canResume -> {
+                        downloadResumable(request, install, partial, maxBytes, onProgress)
+                    }
+                    else -> {
+                        withResponse(http.newCall(request)) { writeWhole(it, install, partial, maxBytes, onProgress) }
+                    }
                 }
                 if (!actual.equals(install.sha256, ignoreCase = true)) {
+                    keepPartialOnIoError = false
                     throw IOException("文件校验失败（sha256 不一致）")
                 }
-                authenticity.verify(partial)
+                try {
+                    authenticity.verify(partial)
+                } catch (e: RuntimeException) {
+                    keepPartialOnIoError = false
+                    throw e
+                }
                 ensureActive()
                 Files.move(partial.toPath(), out.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+                succeeded = true
                 out
+            } catch (e: CancellationException) {
+                keepPartialOnIoError = false
+                throw e
+            } catch (e: NonResumableHttpException) {
+                keepPartialOnIoError = false
+                throw e
             } finally {
-                partial.delete()
+                if (!succeeded && !keepPartialOnIoError) {
+                    partial.delete()
+                }
             }
+        }
+    }
+
+    private fun outputFile(install: DirectInstall, cacheDir: File): File {
+        val dir = File(cacheDir, "updates").apply { mkdirs() }
+        // 服务端文件名只取最后一段。临时 APK 在同一缓存分区，验证后原子移入可安装目录。
+        val name = File(install.filename).name.takeIf { it.isNotBlank() && it != "." && it != ".." }
+        return File(dir, name ?: "inkwell-update.apk")
+    }
+
+    private fun stagingFileFor(install: DirectInstall, cacheDir: File): File? =
+        if (SHA256.matches(install.sha256)) {
+            File(File(cacheDir, STAGING), "update-${install.sha256.lowercase()}.part")
+        } else {
+            null
+        }
+
+    private suspend fun isVerifiedExisting(file: File, install: DirectInstall): Boolean {
+        if (!file.isFile || !SHA256.matches(install.sha256)) return false
+        if (install.size > 0L && file.length() != install.size) return false
+        return try {
+            if (!file.sha256().equals(install.sha256, ignoreCase = true)) {
+                file.delete()
+                return false
+            }
+            authenticity.verify(file)
+            true
+        } catch (_: Exception) {
+            file.delete()
+            false
+        }
+    }
+
+    /**
+     * 单流顺序下载并支持 HTTP Range 断点续传：
+     * - 暂存文件已有合法前缀时携带 `Range: bytes=<offset>-` + `If-Range: "<sha256>"` 续传，进度单调递增不归零；
+     * - 遇到瞬时网络断链（如切网、后台唤醒）时保留已落盘前缀，短退避后用新连接续传最多 [MAX_RESUME_ATTEMPTS] 次。
+     */
+    private suspend fun downloadResumable(
+        request: Request,
+        install: DirectInstall,
+        out: File,
+        maxBytes: Long,
+        onProgress: (Float) -> Unit,
+    ): String {
+        val total = install.size
+        val etag = "\"${install.sha256.lowercase()}\""
+        var attempt = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val existing = if (out.isFile) out.length() else 0L
+            if (existing == total) {
+                onProgress(1f)
+                return out.sha256()
+            }
+            val offset = if (existing in 1L until total) existing else 0L
+            if (offset > 0L) {
+                onProgress((offset.toDouble() / total).toFloat().coerceIn(0f, 1f))
+            }
+            val callRequest = if (offset > 0L) {
+                request.newBuilder()
+                    .header("Accept-Encoding", "identity")
+                    .header("Range", "bytes=$offset-")
+                    .header("If-Range", etag)
+                    .build()
+            } else {
+                request
+            }
+            try {
+                val digest = withResponse(http.newCall(callRequest)) { response ->
+                    when {
+                        offset > 0L && response.code == 206 && isValidSuffixRange(response, offset, total, etag) -> {
+                            appendRange(response, out, offset, total, onProgress)
+                            out.sha256()
+                        }
+                        response.code == 416 && offset > 0L -> {
+                            out.delete()
+                            throw RetryFromStartException()
+                        }
+                        response.code in 400..499 -> {
+                            throw NonResumableHttpException("下载失败: HTTP ${response.code}")
+                        }
+                        else -> {
+                            writeWhole(response, install, out, maxBytes, onProgress)
+                        }
+                    }
+                }
+                return digest
+            } catch (_: RetryFromStartException) {
+                if (attempt++ >= MAX_RESUME_ATTEMPTS) throw IOException("断点续传范围校验失败")
+            } catch (e: NonResumableHttpException) {
+                throw e
+            } catch (e: IOException) {
+                currentCoroutineContext().ensureActive()
+                if (attempt >= MAX_RESUME_ATTEMPTS) throw e
+                attempt++
+                delay(RESUME_RETRY_DELAY_MS * attempt)
+            }
+        }
+    }
+
+    private fun isValidSuffixRange(response: Response, offset: Long, total: Long, etag: String): Boolean =
+        response.header("ETag") == etag &&
+            response.header("Content-Range") == "bytes $offset-${total - 1}/$total" &&
+            response.header("Content-Encoding")?.equals("identity", ignoreCase = true) != false
+
+    private suspend fun appendRange(
+        response: Response,
+        out: File,
+        offset: Long,
+        total: Long,
+        onProgress: (Float) -> Unit,
+    ) {
+        val expected = total - offset
+        var written = offset
+        RandomAccessFile(out, "rw").use { file ->
+            file.seek(offset)
+            val copied = copyBytes(response.body.byteStream(), expected) { buffer, n ->
+                file.write(buffer, 0, n)
+                written += n
+                onProgress((written.toDouble() / total).toFloat().coerceIn(0f, 1f))
+            }
+            if (copied != expected) throw IOException("断点续传长度不一致")
         }
     }
 
@@ -174,6 +350,7 @@ class UpdateInstaller(
 
         val progressLock = Any()
         var written = 0L
+        var contiguousPrefix = 0L
         fun reportProgress(n: Int) {
             synchronized(progressLock) {
                 written += n
@@ -217,14 +394,36 @@ class UpdateInstaller(
         }
 
         var startedRanges = false
+        var supportsRange = false
         return try {
             val firstCall = http.newCall(request)
             withResponse(firstCall) { response ->
-                if (response.code != 200 || response.body.contentLength() != total ||
-                    response.header("ETag") != etag || !"bytes".equals(response.header("Accept-Ranges"), ignoreCase = true) ||
-                    response.header("Content-Encoding")?.equals("identity", ignoreCase = true) == false
-                ) {
-                    return@withResponse writeWhole(response, install, out, maxBytes, onProgress)
+                if (response.code in 400..499) {
+                    throw NonResumableHttpException("下载失败: HTTP ${response.code}")
+                }
+                if (!response.isSuccessful) {
+                    throw IOException("下载失败: HTTP ${response.code}")
+                }
+                val rangeCapable = response.code == 200 && response.body.contentLength() == total &&
+                    response.header("ETag") == etag &&
+                    "bytes".equals(response.header("Accept-Ranges"), ignoreCase = true) &&
+                    response.header("Content-Encoding")?.equals("identity", ignoreCase = true) != false
+                supportsRange = rangeCapable
+                // HTTP/2 多路复用共用单条 TCP 连接：在慢连接上额外起两路 Range 不仅拿不到多条 TCP 带宽，
+                // 还会和主 200 全量流在同一条连接上互相争抢窗口，导致传输量膨胀到 1.67× 且首轮奇慢。
+                // 因此仅在 HTTP/1.1 上并发分段，HTTP/2 直接保持干净单流并走断点续传兜底。
+                val canParallel = rangeCapable && response.protocol == Protocol.HTTP_1_1
+                if (!canParallel) {
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    out.outputStream().use { output ->
+                        copyBytes(response.body.byteStream(), maxBytes) { buffer, n ->
+                            output.write(buffer, 0, n)
+                            digest.update(buffer, 0, n)
+                            contiguousPrefix += n
+                            reportProgress(n)
+                        }
+                    }
+                    return@withResponse digest.digest().toHex()
                 }
                 val input = response.body.byteStream()
                 val digest = MessageDigest.getInstance("SHA-256")
@@ -232,6 +431,7 @@ class UpdateInstaller(
                     fun writeFirstStream(buffer: ByteArray, n: Int) {
                         output.write(buffer, 0, n)
                         digest.update(buffer, 0, n)
+                        contiguousPrefix += n
                         reportProgress(n)
                     }
                     val start = TimeSource.Monotonic.markNow()
@@ -266,18 +466,28 @@ class UpdateInstaller(
                 }
                 digest.digest().toHex()
             }
+        } catch (e: NonResumableHttpException) {
+            throw e
         } catch (e: IOException) {
             currentCoroutineContext().ensureActive()
+            // 无论单流还是分段中途断链，只要已有连续前缀且服务端支持 Range，就截断到连续前缀并直接断点续传，不再重置回 0%。
+            if (supportsRange && contiguousPrefix in 1L until total) {
+                RandomAccessFile(out, "rw").use { it.setLength(contiguousPrefix) }
+                return downloadResumable(request, install, out, maxBytes, onProgress)
+            }
             if (!startedRanges) throw e
-            onProgress(0f)
-            withResponse(http.newCall(request)) { writeWhole(it, install, out, maxBytes, onProgress) }
+            out.delete()
+            downloadResumable(request, install, out, maxBytes, onProgress)
         }
     }
 
     private suspend fun writeWhole(
         response: Response, install: DirectInstall, out: File, maxBytes: Long, onProgress: (Float) -> Unit,
     ): String {
-        if (!response.isSuccessful) throw IOException("下载失败: HTTP ${response.code}")
+        if (!response.isSuccessful) {
+            if (response.code in 400..499) throw NonResumableHttpException("下载失败: HTTP ${response.code}")
+            throw IOException("下载失败: HTTP ${response.code}")
+        }
         val total = install.size.takeIf { it > 0 } ?: response.body.contentLength()
         val digest = MessageDigest.getInstance("SHA-256")
         var written = 0L
@@ -289,8 +499,14 @@ class UpdateInstaller(
                 if (total > 0) onProgress((written.toDouble() / total).toFloat().coerceIn(0f, 1f))
             }
         }
+        if (install.size > 0L && written < install.size) {
+            throw IOException("安装包下载不完整（已下载 $written / ${install.size} 字节）")
+        }
         return digest.digest().toHex()
     }
+
+    private class NonResumableHttpException(message: String) : IOException(message)
+    private class RetryFromStartException : IOException()
 
     private suspend fun copyBytes(
         input: InputStream, maxBytes: Long, expectEnd: Boolean = true, write: (ByteArray, Int) -> Unit,
@@ -328,12 +544,14 @@ class UpdateInstaller(
 
     private companion object {
         const val STAGING = "update-staging"
-        val PARTIAL_NAME = Regex("update-[0-9]{1,20}[.]apk")
+        val PARTIAL_NAME = Regex("update-(?:[0-9]{1,20}[.]apk|[0-9a-f]{64}[.]part)")
         const val STALE_PARTIAL_MS = 24L * 60 * 60 * 1_000
         const val MIN_PARALLEL_SIZE = 8L * 1024 * 1024
         const val SAMPLE_BYTES = 512L * 1024
         const val SLOW_SAMPLE_MS = 600
         const val DOWNLOAD_PARTS = 3
+        const val MAX_RESUME_ATTEMPTS = 2
+        const val RESUME_RETRY_DELAY_MS = 600L
         val SHA256 = Regex("[0-9a-fA-F]{64}")
     }
 

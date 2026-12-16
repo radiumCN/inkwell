@@ -379,7 +379,6 @@ private fun OverlayGlassDropdownPopup(
                             }
                             .widthIn(min = ListPopupDefaults.MinWidth)
                             .blockTouchesBelow()
-                            .glassOuterShadow(AppShapes.radiusPopup, dark, scheme.onSurface)
                             .popupGlassSurface(
                                 backdrop = backdrop,
                                 pageColor = pageColor,

@@ -17,20 +17,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Dp
@@ -363,56 +358,6 @@ internal fun dialogGlassScrim(dark: Boolean, inkColor: Color): Color =
 
 internal fun menuGlassScrim(dark: Boolean, inkColor: Color): Color =
     if (dark) Color.Black.copy(alpha = 0.16f) else inkColor.copy(alpha = 0.07f)
-
-/**
- * 悬浮玻璃弹层（对话框、弹出菜单）的外部柔和投影：用 [ClipOp.Difference] 将投影严格裁切在轮廓外侧，
- * 避免 Android 标准 `Modifier.shadow` 透过半透明玻璃内部把面板压暗发灰；投影色随主题 [inkColor] 走。
- */
-@Composable
-internal fun Modifier.glassOuterShadow(
-    cornerRadius: Dp,
-    dark: Boolean,
-    inkColor: Color,
-    elevation: Dp = 18.dp,
-): Modifier {
-    val squircleEnabled = isSquircleEnabled()
-    return drawWithCache {
-        val radiusPx = cornerRadius.toPx()
-        val blurPx = elevation.toPx()
-        val offsetY = (elevation * 0.35f).toPx()
-        val outline = Path().apply {
-            addSquircleRect(
-                width = size.width,
-                height = size.height,
-                cornerRadius = radiusPx,
-                squircleEnabled = squircleEnabled,
-            )
-        }
-        val androidPath = android.graphics.Path().apply {
-            addRoundRect(
-                0f,
-                offsetY,
-                size.width,
-                size.height + offsetY,
-                radiusPx,
-                radiusPx,
-                android.graphics.Path.Direction.CW,
-            )
-        }
-        val shadowPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            style = android.graphics.Paint.Style.FILL
-            color = (if (dark) Color.Black.copy(alpha = 0.42f) else inkColor.copy(alpha = 0.14f)).toArgb()
-            maskFilter = android.graphics.BlurMaskFilter(blurPx, android.graphics.BlurMaskFilter.Blur.NORMAL)
-        }
-        onDrawBehind {
-            clipPath(outline, ClipOp.Difference) {
-                drawIntoCanvas { canvas ->
-                    canvas.nativeCanvas.drawPath(androidPath, shadowPaint)
-                }
-            }
-        }
-    }
-}
 
 internal fun sheetGlassTopAlpha(dark: Boolean): Float = if (dark) SHEET_GLASS_TOP_DARK else SHEET_GLASS_TOP_LIGHT
 internal fun sheetGlassBottomAlpha(dark: Boolean): Float = if (dark) SHEET_GLASS_BOTTOM_DARK else SHEET_GLASS_BOTTOM_LIGHT

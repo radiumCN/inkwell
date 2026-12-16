@@ -1,8 +1,10 @@
 package com.radium.inkwell.ui.settings
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -118,7 +121,7 @@ internal fun PopupStyleCard(
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = Dimens.touchTarget)
-                .padding(horizontal = Dimens.listHorizontal, vertical = Dimens.gapXS),
+                .padding(horizontal = Dimens.listHorizontal),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -127,7 +130,7 @@ internal fun PopupStyleCard(
                 style = MiuixTheme.textStyles.body2,
                 color = scheme.onSurfaceVariantSummary,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(Dimens.gapS)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Dimens.gapXS)) {
                 PreviewTriggerChip("面板") { previewSheet = true }
                 PreviewTriggerChip("弹窗") { previewDialog = true }
                 Box {
@@ -266,7 +269,7 @@ private fun StylePreviewOption(
             )
             Box(
                 Modifier
-                    .size(18.dp)
+                    .size(Dimens.iconSm)
                     .clip(CircleShape)
                     .then(
                         if (selected) {
@@ -281,7 +284,7 @@ private fun StylePreviewOption(
                     Icon(
                         AppIcons.Ok,
                         contentDescription = null,
-                        modifier = Modifier.size(12.dp),
+                        modifier = Modifier.size(Dimens.gapM),
                         tint = scheme.onPrimary,
                     )
                 }
@@ -472,24 +475,35 @@ private fun MiniBookshelfBackdrop(modifier: Modifier = Modifier) {
 @Composable
 private fun PreviewTriggerChip(label: String, onClick: () -> Unit) {
     val scheme = MiuixTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
+    // 外层保底 48dp 触控区，按压压暗只画在 32dp 胶囊内（同 ChipRow）。
     Box(
         Modifier
-            .clip(CircleShape)
-            .background(scheme.tertiaryContainer, CircleShape)
+            .heightIn(min = Dimens.touchTarget)
+            .widthIn(min = Dimens.touchTarget)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
                 role = Role.Button,
                 onClick = onClick,
-            )
-            .padding(horizontal = Dimens.gapM, vertical = Dimens.gapXS + 2.dp),
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            label,
-            style = MiuixTheme.textStyles.footnote1,
-            fontWeight = FontWeight.SemiBold,
-            color = scheme.onTertiaryContainer,
-        )
+        Box(
+            Modifier
+                .heightIn(min = Dimens.chipHeight)
+                .clip(CircleShape)
+                .background(scheme.tertiaryContainer, CircleShape)
+                .indication(interactionSource, LocalIndication.current)
+                .padding(horizontal = Dimens.gapM),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                label,
+                style = MiuixTheme.textStyles.footnote1,
+                fontWeight = FontWeight.SemiBold,
+                color = scheme.onTertiaryContainer,
+            )
+        }
     }
 }
