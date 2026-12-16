@@ -14,8 +14,11 @@ $apks = foreach ($path in $Apk) {
     if ($item.Extension -ne '.apk') { throw "Expected APK: $path" }
     $item.FullName
 }
-$rhino = (Get-ChildItem -LiteralPath "$GradleCache\caches\modules-2\files-2.1\org.mozilla\rhino\1.9.2" -Recurse -Filter 'rhino-1.9.2.jar' | Select-Object -First 1).FullName
-if (!$rhino) { throw 'Rhino 1.9.2 missing from local cache' }
+$catalog = Get-Content -LiteralPath "$PSScriptRoot\..\..\gradle\libs.versions.toml" -Raw
+if ($catalog -notmatch '(?m)^rhino\s*=\s*"([^"]+)"') { throw 'Missing Rhino version in libs.versions.toml' }
+$rhinoVersion = $Matches[1]
+$rhino = (Get-ChildItem -LiteralPath "$GradleCache\caches\modules-2\files-2.1\org.mozilla\rhino\$rhinoVersion" -Recurse -Filter "rhino-$rhinoVersion.jar" | Select-Object -First 1).FullName
+if (!$rhino) { throw "Rhino $rhinoVersion missing from local cache" }
 $out = Join-Path $work 'classes'
 [void][System.IO.Directory]::CreateDirectory($out)
 & "$Jdk\bin\javac.exe" --release 11 -encoding UTF-8 -cp $rhino -d $out "$PSScriptRoot\RhinoSmoke.java"

@@ -1,6 +1,10 @@
 package com.radium.inkwell.ui.sourcemanage
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -103,6 +108,9 @@ fun SourceManageScreen(
     sharedSource: Uri? = null,
     onSharedSourceHandled: () -> Unit = {},
 ) {
+    val context = LocalContext.current
+    // 校验已启动。拒绝权限只影响通知栏展示，仍可回到此页停止。
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     val sources by viewModel.sources.collectAsStateWithLifecycle()
     val sourcesLoaded by viewModel.sourcesLoaded.collectAsStateWithLifecycle()
     val visible by viewModel.visibleSources.collectAsStateWithLifecycle()
@@ -402,6 +410,15 @@ fun SourceManageScreen(
                 viewModel.setOptions(draft)
                 showCheckOptions = false
                 viewModel.validate(selected)
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    val prefs = context.getSharedPreferences("source_check", Context.MODE_PRIVATE)
+                    if (!prefs.getBoolean("asked_notifications", false)) {
+                        prefs.edit().putBoolean("asked_notifications", true).apply()
+                        notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
             },
             content = {
                 CompactTextField(

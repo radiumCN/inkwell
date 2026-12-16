@@ -1,9 +1,13 @@
 package com.radium.inkwell.ui.sourcemanage
 
+import android.content.Context
+import android.content.Intent
+import android.os.SystemClock
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.source.BookSourceEngine
 import com.radium.inkwell.data.repo.BookSourceRepository
 import com.radium.inkwell.data.repo.NetBookRepository
+import com.radium.inkwell.util.UsageLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
@@ -31,11 +35,12 @@ import kotlinx.coroutines.withTimeout
  * 中途退出书源管理页（NavEntry 出栈、ViewModel 清掉）校验就被取消，已经跑完的一半白跑。
  * 现在离开页面照跑，回来接着看进度、照常能停；结果本来就逐条落库，页面不在也不丢。
  *
- * 只活在进程里：App 被系统回收（长时间息屏、内存紧张）校验仍会中断 —— 要扛住那种情况得上
- * WorkManager + 前台通知，代价是新依赖、前台服务类型与通知权限，目前不值。
+ * 用户启动时同步请求 [SourceCheckService]，让系统知道退到后台仍在抓取数据。
+ * 队列只活在进程里，强行停止后保留已落库的结果，不自动重跑。
  * 选项也放在这里：一次会话里改过的关键词、超时，下次进页还在。
  */
 class SourceChecker(
+    private val context: Context,
     private val sourceRepo: BookSourceRepository,
     private val netBookRepo: NetBookRepository,
     private val engine: BookSourceEngine,
@@ -54,16 +59,27 @@ class SourceChecker(
     }
 
     private val _finished = MutableSharedFlow<String>(extraBufferCapacity = 1)
-    /** 一轮跑完的那句总结。页面不在时没人收就算了 —— 结果已经落库，进页一看列表就知道 */
+    /** 校验总结与服务异常提示。页面不在时结果仍逐条落库。 */
     val finished: SharedFlow<String> = _finished
 
     /** 当前这一轮。只有它能写 [_progress]：停了再立刻重开时，旧那轮还在收尾，别让它把新一轮的进度清掉 */
-    @Volatile
     private var job: Job? = null
 
-    fun cancel() {
+    @Synchronized
+    fun cancel(reason: String = "user") {
+        val current = _progress.value ?: return
+        UsageLog.event("source.check.stop", "reason" to reason, "done" to current.done, "total" to current.total)
         job?.cancel()
+        job = null
         _progress.value = null
+        if (reason == "timeout") {
+            _finished.tryEmit("已达到系统后台运行时限，已保存 ${current.done} 个来源的校验结果")
+        }
+    }
+
+    internal fun foregroundUnavailable(error: RuntimeException) {
+        UsageLog.event("source.check.foreground_failed", "error" to error.javaClass.simpleName)
+        _finished.tryEmit("后台校验服务无法启动，请保持应用在前台")
     }
 
     /**
@@ -80,20 +96,22 @@ class SourceChecker(
         if (job?.isActive == true) return false
         if (targets.isEmpty()) return true
         val opts = _options.value
-        _progress.value = CheckProgress(0, targets.size, pending = targets.toSet())
+        val runId = SystemClock.elapsedRealtimeNanos()
+        _progress.value = CheckProgress(runId, 0, targets.size, pending = targets.toSet())
+        UsageLog.event("source.check.start", "total" to targets.size)
         // LAZY：先把 job 记好再开跑，协程里拿它跟自己比才有意义
         val run = scope.launch(start = CoroutineStart.LAZY) {
             val self = coroutineContext[Job]
             // 计数和两张名单（正在跑的、还没出结果的）一起改、一起发：后台作用域是多线程的，
             // 分开的几个原子量拼不出一致的一帧（页面上会出现「done 涨了、那一行还在转圈」）
-            val lock = Any()
+            val lock = this@SourceChecker
             val running = HashSet<String>()
             val pending = HashSet(targets)
             var done = 0
             var bad = 0
             fun publishLocked() {
                 if (job === self) {
-                    _progress.value = CheckProgress(done, targets.size, bad, running.toSet(), pending.toSet())
+                    _progress.value = CheckProgress(runId, done, targets.size, bad, running.toSet(), pending.toSet())
                 }
             }
             val limiter = Semaphore(CHECK_CONCURRENCY)
@@ -121,13 +139,24 @@ class SourceChecker(
                 }
                 // 按这一轮的实际结果计数：从前数的是列表流里的 checkStatus，最后几条 saveCheck
                 // 还没回流到 sources 时就少算了失效数
-                val failed = synchronized(lock) { bad }
-                _finished.tryEmit("校验完成：可用 ${targets.size - failed}，失效 $failed")
+                synchronized(lock) {
+                    if (job === self) {
+                        UsageLog.event("source.check.end", "total" to done, "failed" to bad)
+                        _finished.tryEmit("校验完成：可用 ${targets.size - bad}，失效 $bad")
+                    }
+                }
             } finally {
-                if (job === self) _progress.value = null
+                synchronized(lock) {
+                    if (job === self) _progress.value = null
+                }
             }
         }
         job = run
+        try {
+            context.startForegroundService(Intent(context, SourceCheckService::class.java))
+        } catch (e: RuntimeException) {
+            foregroundUnavailable(e)
+        }
         run.start()
         return true
     }

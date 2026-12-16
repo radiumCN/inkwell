@@ -40,6 +40,7 @@ data class SourceCheck(val ok: Boolean, val message: String, val respondMs: Long
 
 /** 校验进度；null = 没在校验 */
 data class CheckProgress(
+    val runId: Long,
     val done: Int,
     val total: Int,
     /** 这一轮已经判成失效的个数：概况行跟着涨，不用等跑完才知道坏了多少 */
