@@ -172,16 +172,16 @@ class CoverGlassTest {
         assertVeil("弹出列表", POPUP_GLASS_ALPHA_LIGHT, POPUP_GLASS_ALPHA_DARK) { s, dark ->
             minAlpha(s.surfaceContainer, listOf(s.onSurfaceContainer), dark)
         }
-        // 说明小字、选中项的强调色是按这块最坏的底现推的（GlassDropdownPopup），推完必须够
+        // 说明小字按 4.5:1、选中项强调色按 UI 档 3.0:1 在最坏的底上现推（GlassDropdownPopup），推完必须达标
         schemes.forEach { (s, dark) ->
             val floor = popupGlassFloor(s.surfaceContainer, dark)
             listOf(
-                "正文" to s.onSurfaceContainer,
-                "说明" to s.onSurfaceVariantSummary,
-                "选中项" to s.primary,
-            ).forEach { (name, color) ->
-                val pushed = AppThemes.readableOn(color, floor)
-                assertTrue(contrast(pushed, floor) >= 4.5f, "弹出列表$name 推不到 4.5:1 dark=$dark")
+                Triple("正文", s.onSurfaceContainer, 4.5f),
+                Triple("说明", s.onSurfaceVariantSummary, 4.5f),
+                Triple("选中项", s.primary, GLASS_ACCENT_MIN_CONTRAST),
+            ).forEach { (name, color, minRatio) ->
+                val pushed = AppThemes.readableOn(color, floor, minRatio = minRatio)
+                assertTrue(contrast(pushed, floor) >= minRatio, "弹出列表$name 推不到 $minRatio:1 dark=$dark")
             }
         }
     }
@@ -212,16 +212,16 @@ class CoverGlassTest {
                 val adjusted = glassAdjustedScheme(s, base, alpha, dark)
                 val style = popupGlassStyle(s, base, alpha, dark)
                 listOf(
-                    "正文" to adjusted.onSurface,
-                    "副文" to adjusted.onSurfaceSecondary,
-                    "摘要" to adjusted.onSurfaceVariantSummary,
-                    "分组标题" to adjusted.onBackgroundVariant,
-                    "文字按钮" to style.readablePrimary,
-                    "危险操作" to adjusted.error,
-                ).forEach { (slot, color) ->
+                    Triple("正文", adjusted.onSurface, 4.5f),
+                    Triple("副文", adjusted.onSurfaceSecondary, 4.5f),
+                    Triple("摘要", adjusted.onSurfaceVariantSummary, 4.5f),
+                    Triple("分组标题", adjusted.onBackgroundVariant, 4.5f),
+                    Triple("文字按钮", style.readablePrimary, GLASS_ACCENT_MIN_CONTRAST),
+                    Triple("危险操作", adjusted.error, 4.5f),
+                ).forEach { (slot, color, minRatio) ->
                     assertTrue(
-                        contrast(over(color, floor), floor) >= 4.5f,
-                        "$name $slot 对比度不足 dark=$dark floor=$floor color=$color",
+                        contrast(over(color, floor), floor) >= minRatio,
+                        "$name $slot 对比度不足 dark=$dark floor=$floor color=$color min=$minRatio",
                     )
                 }
             }

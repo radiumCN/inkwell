@@ -181,13 +181,12 @@ private fun UpdateTag(text: String, accent: Boolean) {
     val scheme = MiuixTheme.colorScheme
     val glass = LocalPopupGlass.current
     val bg = when {
-        accent && glass != null -> scheme.primary.copy(alpha = if (glass.dark) 0.22f else 0.12f)
+        accent && glass != null -> scheme.tertiaryContainer.copy(alpha = if (glass.dark) 0.85f else 0.90f)
         accent -> scheme.tertiaryContainer
         glass != null -> glass.pillButtonColor
         else -> scheme.surface
     }
     val fg = when {
-        accent && glass != null -> glass.readablePrimary
         accent -> scheme.onTertiaryContainer
         else -> scheme.onSurfaceVariantSummary
     }

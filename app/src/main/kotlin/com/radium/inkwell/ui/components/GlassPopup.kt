@@ -169,7 +169,7 @@ internal fun GlassDropdownPopup(
             // Miuix 的 Colors 原地改值，以具体槽位作 key。
             val content = remember(scheme.onSurfaceContainer, floor) { AppThemes.readableOn(scheme.onSurfaceContainer, floor) }
             val summary = remember(scheme.onSurfaceVariantSummary, floor) { AppThemes.readableOn(scheme.onSurfaceVariantSummary, floor) }
-            val accent = remember(scheme.primary, floor) { AppThemes.readableOn(scheme.primary, floor) }
+            val accent = remember(scheme.primary, floor) { AppThemes.readableOn(scheme.primary, floor, minRatio = GLASS_ACCENT_MIN_CONTRAST) }
             val colors = DropdownDefaults.dropdownColors(
                 contentColor = content,
                 summaryColor = summary,
@@ -285,7 +285,7 @@ private fun OverlayGlassDropdownPopup(
     }
     // 对齐 Miuix DropdownDefaults.dropdownColors()：无通栏选中色带，以鲜明主题蓝字与勾选标识标示当前项。
     val accentColor = remember(scheme.primary, floor) {
-        AppThemes.readableOn(scheme.primary, floor)
+        AppThemes.readableOn(scheme.primary, floor, minRatio = GLASS_ACCENT_MIN_CONTRAST)
     }
     val dropdownColors = DropdownDefaults.dropdownColors(
         contentColor = contentColor,

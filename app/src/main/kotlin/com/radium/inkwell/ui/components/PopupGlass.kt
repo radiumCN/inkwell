@@ -367,7 +367,7 @@ internal fun popupGlassStyle(scheme: Colors, panelColor: Color, topAlpha: Float,
     val floor = hardestGlassFloor(scheme, panelColor, topAlpha, dark)
     return PopupGlassStyle(
         dark = dark,
-        readablePrimary = AppThemes.readableOn(scheme.primary, floor),
+        readablePrimary = AppThemes.readableOn(scheme.primary, floor, minRatio = GLASS_ACCENT_MIN_CONTRAST),
         innerCardColor = innerCard,
         innerCardBorder = Color.White.copy(alpha = if (dark) 0.14f else 0.88f),
         pillButtonColor = if (dark) {
@@ -447,5 +447,8 @@ private const val GLASS_RIM_TOP_LIGHT = 0.94f
 private const val GLASS_RIM_BOTTOM_LIGHT = 0.32f
 private const val GLASS_RIM_TOP_DARK = 0.30f
 private const val GLASS_RIM_BOTTOM_DARK = 0.06f
+
+/** 玻璃弹层上强调色（选中项、文字按钮等 UI 强调元素）在最差垫底下的最低对比度（对标 Miuix 原生主色在白底 3.63:1 的 UI 档）。 */
+internal const val GLASS_ACCENT_MIN_CONTRAST = 3.0f
 
 internal fun isDarkTheme(scheme: Colors): Boolean = scheme.surface.luminance() < 0.5f
