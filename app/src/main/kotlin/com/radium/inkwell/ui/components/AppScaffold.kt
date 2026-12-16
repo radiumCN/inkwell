@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
@@ -105,13 +106,29 @@ fun AppScaffold(
     } else {
         null
     }
+    val overlayRegistry = LocalOverlayBackdropRegistry.current
+    DisposableEffect(overlayRegistry, backdrop, containerColor) {
+        if (overlayRegistry != null) {
+            overlayRegistry.backdrop = backdrop
+            overlayRegistry.pageColor = containerColor
+        }
+        onDispose {
+            if (overlayRegistry != null && overlayRegistry.backdrop === backdrop) {
+                overlayRegistry.backdrop = null
+            }
+        }
+    }
     val ime = WindowInsets.ime
     val density = LocalDensity.current
     val keyboardOpen = avoidIme && remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }.value
     val systemBars = WindowInsets.systemBars
     // 键盘已经盖住底部导航栏，滚动内容和浮动控件都不用再为它垫一截。
     val contentInsets = if (keyboardOpen) systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal) else systemBars
-    CompositionLocalProvider(LocalBarBackdrop provides backdrop) {
+    CompositionLocalProvider(
+        LocalBarBackdrop provides backdrop,
+        LocalOverlayBackdrop provides backdrop,
+        LocalOverlayPageColor provides containerColor,
+    ) {
         Scaffold(
             modifier = if (avoidIme) modifier.fillMaxSize().imeViewport() else modifier,
             topBar = topBar,

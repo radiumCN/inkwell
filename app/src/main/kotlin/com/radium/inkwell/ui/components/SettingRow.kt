@@ -53,6 +53,7 @@ import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.basic.DropdownArrowEndAction
+import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -188,8 +189,14 @@ internal fun SettingCard(
     color: Color = settingsCardColor(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val glass = LocalPopupGlass.current
+    val bordered = if (glass != null) {
+        modifier.squircleBorder(Dimens.strokeThin, glass.innerCardBorder, AppShapes.radiusLarge)
+    } else {
+        modifier
+    }
     Card(
-        modifier = modifier,
+        modifier = bordered,
         cornerRadius = AppShapes.radiusLarge,
         insideMargin = PaddingValues(0.dp),
         colors = CardDefaults.defaultColors(color = color),

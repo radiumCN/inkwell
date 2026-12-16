@@ -194,6 +194,69 @@ class CoverGlassTest {
     }
 
     @Test
+    fun `同窗口磨砂弹层（面板、对话框、菜单）在最差背景下文字与操作色均够 4点5 比 1`() {
+        val cases = listOf(
+            Triple("磨砂底部面板", SHEET_GLASS_TOP_LIGHT, SHEET_GLASS_TOP_DARK),
+            Triple("磨砂对话框", DIALOG_GLASS_TOP_LIGHT, DIALOG_GLASS_TOP_DARK),
+            Triple("磨砂弹出菜单", MENU_GLASS_TOP_LIGHT, MENU_GLASS_TOP_DARK),
+        )
+        cases.forEach { (name, lightAlpha, darkAlpha) ->
+            assertVeil(name, lightAlpha, darkAlpha) { s, dark ->
+                val base = if (name == "磨砂弹出菜单") s.surfaceContainer else s.background
+                minAlpha(base, listOf(s.onSurface), dark)
+            }
+            schemes.forEach { (s, dark) ->
+                val base = if (name == "磨砂弹出菜单") s.surfaceContainer else s.background
+                val alpha = if (dark) darkAlpha else lightAlpha
+                val floor = overlayGlassFloor(base, alpha, dark)
+                val adjusted = glassAdjustedScheme(s, base, alpha, dark)
+                val style = popupGlassStyle(s, base, alpha, dark)
+                listOf(
+                    "正文" to adjusted.onSurface,
+                    "副文" to adjusted.onSurfaceSecondary,
+                    "摘要" to adjusted.onSurfaceVariantSummary,
+                    "分组标题" to adjusted.onBackgroundVariant,
+                    "文字按钮" to style.readablePrimary,
+                    "危险操作" to adjusted.error,
+                ).forEach { (slot, color) ->
+                    assertTrue(
+                        contrast(over(color, floor), floor) >= 4.5f,
+                        "$name $slot 对比度不足 dark=$dark floor=$floor color=$color",
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `磨砂弹层内卡与玻璃次按钮在最差底色上文字对比度够 4点5 比 1`() {
+        schemes.forEach { (s, dark) ->
+            val topAlpha = sheetGlassTopAlpha(dark)
+            val sheetFloor = overlayGlassFloor(s.background, topAlpha, dark)
+            val style = popupGlassStyle(s, s.background, topAlpha, dark)
+            val cardFloor = over(style.innerCardColor, sheetFloor)
+            val adjusted = glassAdjustedScheme(s, s.background, topAlpha, dark)
+            assertTrue(
+                contrast(over(adjusted.onSurface, cardFloor), cardFloor) >= 4.5f,
+                "玻璃内卡正文对比不足 dark=$dark",
+            )
+            assertTrue(
+                contrast(over(adjusted.onSurfaceVariantSummary, cardFloor), cardFloor) >= 4.5f,
+                "玻璃内卡摘要对比不足 dark=$dark",
+            )
+            val dialogTopAlpha = dialogGlassTopAlpha(dark)
+            val dialogFloor = overlayGlassFloor(s.background, dialogTopAlpha, dark)
+            val dialogStyle = popupGlassStyle(s, s.background, dialogTopAlpha, dark)
+            val pillFloor = over(dialogStyle.pillButtonColor, dialogFloor)
+            val dialogAdjusted = glassAdjustedScheme(s, s.background, dialogTopAlpha, dark)
+            assertTrue(
+                contrast(over(dialogAdjusted.onSurface, pillFloor), pillFloor) >= 4.5f,
+                "玻璃次按钮对比不足 dark=$dark",
+            )
+        }
+    }
+
+    @Test
     fun `玻璃的 squircle 形状把圆角半径交给边缘高光`() {
         // miuix-blur 的边缘高光只从 CornerBasedShape 读圆角半径，认不出的 Shape 按短边的一半画 ——
         // 卡片中间多出一个胶囊形的椭圆（0.5.1-beta.1 的「继续阅读」卡）

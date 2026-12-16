@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
+import androidx.navigation3.runtime.NavEntryDecorator
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
@@ -55,6 +56,7 @@ import com.radium.inkwell.ui.bookshelf.BookshelfScreen
 import com.radium.inkwell.ui.bookshelf.BookshelfViewModel
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.Motion
+import com.radium.inkwell.ui.components.ScreenOverlayHost
 import com.radium.inkwell.ui.components.animationsEnabled
 import com.radium.inkwell.ui.detail.BookDetailScreen
 import com.radium.inkwell.ui.detail.BookDetailViewModel
@@ -264,6 +266,7 @@ fun InkwellNavDisplay(
             rememberSaveableStateHolderNavEntryDecorator(),
             rememberViewModelStoreNavEntryDecorator(),
             rememberPageSlideDecorator(pageSlide, gestures?.collectAsState()),
+            remember { NavEntryDecorator<NavKey> { entry -> ScreenOverlayHost { entry.Content() } } },
         ),
         // 窄屏的分栏策略最终也会回退到单页，直接用默认单页，省去构造预览时的分栏计算。
         sceneStrategies = if (dualPane) listOf(listDetailStrategy) else emptyList(),

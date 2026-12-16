@@ -18,6 +18,7 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -49,7 +50,8 @@ fun PrimaryButton(
 }
 
 /**
- * 次按钮：Miuix 默认的浅灰实心按钮（`buttonColors`，底是 `secondaryVariant`）。
+ * 次按钮：Miuix 默认的浅灰实心按钮（`buttonColors`，底是 `secondaryVariant`）；
+ * 在磨砂玻璃对话框内自动切换为提亮半透玻璃胶囊配细亮边。
  *
  * 对话框里与 [PrimaryButton] 并排使用，分别对应取消和确认。
  */
@@ -61,12 +63,28 @@ fun SecondaryButton(
     enabled: Boolean = true,
     loading: Boolean = false,
 ) {
+    val glass = LocalPopupGlass.current
+    val colors = if (glass != null) {
+        ButtonDefaults.buttonColors(
+            color = glass.pillButtonColor,
+            disabledColor = glass.pillButtonColor.copy(alpha = glass.pillButtonColor.alpha * DISABLED_ALPHA),
+            contentColor = MiuixTheme.colorScheme.onSurface,
+            disabledContentColor = MiuixTheme.colorScheme.onSurface.copy(alpha = DISABLED_ALPHA),
+        )
+    } else {
+        ButtonDefaults.buttonColors()
+    }
+    val decorated = if (glass != null) {
+        modifier.squircleBorder(Dimens.strokeThin, glass.pillButtonBorder, ButtonDefaults.CornerRadius)
+    } else {
+        modifier
+    }
     Button(
         onClick = onClick,
         enabled = enabled && !loading,
         minHeight = Dimens.buttonMinHeight,
-        colors = ButtonDefaults.buttonColors(),
-        modifier = modifier,
+        colors = colors,
+        modifier = decorated,
     ) {
         ButtonContent(text, loading)
     }
@@ -147,7 +165,7 @@ fun AppTextButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(horizontal = Dimens.gapM),
-    contentColor: Color = MiuixTheme.colorScheme.primary,
+    contentColor: Color = LocalPopupGlass.current?.readablePrimary ?: MiuixTheme.colorScheme.primary,
     content: @Composable RowScope.() -> Unit,
 ) {
     Button(
@@ -180,7 +198,7 @@ fun AppTextButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(horizontal = Dimens.gapM),
-    contentColor: Color = MiuixTheme.colorScheme.primary,
+    contentColor: Color = LocalPopupGlass.current?.readablePrimary ?: MiuixTheme.colorScheme.primary,
 ) {
     AppTextButton(
         onClick = onClick,

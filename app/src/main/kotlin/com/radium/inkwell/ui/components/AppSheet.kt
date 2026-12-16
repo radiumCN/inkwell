@@ -1,11 +1,16 @@
 package com.radium.inkwell.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
@@ -14,14 +19,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppThemes
 import top.yukonga.miuix.kmp.layout.BottomSheetDefaults
+import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.theme.Colors
+import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowBottomSheet
 
@@ -38,9 +47,9 @@ interface AppSheetScope {
 }
 
 /**
- * 底部面板的统一出口：Miuix [WindowBottomSheet]（HyperOS 的圆角上沿 + 拖动条 + 居中标题）。
- *
- * 用 `Window*` 的理由同 [AppAlertDialog]：开独立窗口，不依赖 Miuix `Scaffold` 的弹层宿主。
+ * 底部面板的统一出口：在 [AppScaffold] 内且开启玻璃效果（Android 13+ 与系统模糊开启）时使用同窗口
+ * [OverlayBottomSheet] 局部磨砂玻璃（上方页面保持清晰、面板内卡提亮）；其余场景退回独立窗口
+ * [WindowBottomSheet]（HyperOS 的圆角上沿 + 拖动条 + 居中标题）。
  *
  * **调用方式与 M3 `ModalBottomSheet` 一样是条件组合**：`if (show) AppBottomSheet(onDismissRequest = { show = false }) { … }`。
  * 这里自己持有可见状态 —— 下滑、点蒙层、返回键、[AppSheetScope.dismiss] 都先播退场动画，播完才回调
@@ -52,10 +61,8 @@ interface AppSheetScope {
  *
  * **面板里怎么排**（照 Miuix 示例 App 的底部面板）：内容离面板两边 24dp（Miuix 面板默认的内边距）；列表、开关这类行
  * 一律装进卡片（[SettingGroup] / [groupedCardItem]），卡上面要标题就用 [SectionHeader]；输入框直接放在面板上。
- * 卡片换一档颜色：Miuix 默认配色里面板底 `background` 和卡片色 `surfaceContainer` 是同一个白（深色同一个 #242424），
- * 卡片放进面板就看不见了 —— 从前面板里一条一卡的行就是这样，平时整片白，按下、选中时才冒出一块块 16dp 圆角的色块。
- * 这两样由这里经 [LocalCardLayer] 给到内容（见 [sheetCardColor]），内容里照常写 SettingGroup、groupedCardItem、
- * SectionHeader，不用自己传色、算边距。
+ * 卡片颜色由这里经 [LocalCardLayer] 给到内容（实色态见 [sheetCardColor]，玻璃态见 [glassInnerCardColor]），
+ * 内容里照常写 SettingGroup、groupedCardItem、SectionHeader，不用自己传色、算边距。
  *
  * @param title 居中标题（Miuix 面板自带的那一行）。要放自定义抬头（书名 + 副标题）就传 null，在内容里自己排
  * @param backgroundColor 面板底色。默认 Miuix 的 `background`（与卡片同色，浅色白、深色亮一档）；
@@ -87,6 +94,9 @@ fun AppBottomSheet(
     var show by remember { mutableStateOf(true) }
     var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
     val latestDismiss by rememberUpdatedState(onDismissRequest)
+    val latestContent by rememberUpdatedState(content)
+    val latestStartAction by rememberUpdatedState(startAction)
+    val latestEndAction by rememberUpdatedState(endAction)
     val scope = remember {
         object : AppSheetScope {
             override fun dismiss(then: () -> Unit) {
@@ -95,46 +105,197 @@ fun AppBottomSheet(
             }
         }
     }
-    // 弹层在自己的窗口里，却继承调用处的 CompositionLocal：面板若声明在顶栏的 actions 里，
-    // 标题行的 × / ✓ 会被排成顶栏玻璃组里的一格（见 BarButtonGroup）
-    CompositionLocalProvider(LocalBarButtonGroup provides null) {
-        WindowBottomSheet(
-            show = show,
-            modifier = modifier,
-            title = title,
-            cornerRadius = AppShapes.radiusPopup,
-            startAction = startAction?.let { action -> { scope.action() } },
-            endAction = endAction?.let { action -> { scope.action() } },
-            backgroundColor = if (enableWindowDim) popupPanelColor(backgroundColor) else backgroundColor,
-            enableWindowDim = enableWindowDim,
-            allowDismiss = allowDismiss,
-            dragHandleColor = dragHandleColor,
-            // 左右边距由内容按 cardMargin() 自己留（见上面「面板里怎么排」）：输入框、卡片离面板边 24dp，
-            // 卡里的行再自带 16dp。交给 Miuix 留的话，分组卡、groupedCardItem 自带的外边距会再叠一层
-            insideMargin = DpSize(0.dp, 0.dp),
-            onDismissRequest = { show = false },
-            onDismissFinished = {
-                // 先让调用方摘掉面板，再办事：事情若是「打开另一个面板」，两个面板不会叠着同时在组合树里
-                latestDismiss()
-                pending?.invoke()
-                pending = null
-            },
-        ) {
-            // 窗口遮罩同时控制背后的模糊。
-            if (enableWindowDim) DialogWindowBlur(visible = show)
-            val layer = CardLayer(
-                color = sheetCardColor(MiuixTheme.colorScheme, backgroundColor),
-                margin = SHEET_MARGIN,
-            )
-            CompositionLocalProvider(LocalCardLayer provides layer) {
-                Column(Modifier.fillMaxWidth()) {
-                    scope.content()
-                    if (padNavigationBar) {
-                        Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+    val overlayBackdrop = currentOverlayBackdrop()
+    val pageColor = currentOverlayPageColor()
+    val useOverlayGlass = enableWindowDim &&
+        overlayBackdrop != null &&
+        backgroundColor.alpha == 1f &&
+        rememberCrossWindowBlurEnabled()
+
+    // 弹层在自己的窗口或宿主里，清掉顶栏玻璃组标记；进门也清掉取样图层，避免面板内再弹层时递归或叠层错位。
+    CompositionLocalProvider(
+        LocalBarButtonGroup provides null,
+        LocalOverlayBackdrop provides null,
+        LocalOverlayBackdropRegistry provides null,
+    ) {
+        if (useOverlayGlass) {
+            val backdrop = overlayBackdrop
+            val scheme = MiuixTheme.colorScheme
+            val textStyles = MiuixTheme.textStyles
+            val dark = isDarkTheme(scheme)
+            val topAlpha = sheetGlassTopAlpha(dark)
+            val bottomAlpha = sheetGlassBottomAlpha(dark)
+            val glassScheme = remember(
+                scheme.primary,
+                scheme.surface,
+                scheme.background,
+                scheme.onSurface,
+                scheme.onSurfaceSecondary,
+                scheme.onSurfaceVariantSummary,
+                scheme.onBackgroundVariant,
+                scheme.error,
+                backgroundColor,
+                topAlpha,
+                dark,
+            ) {
+                glassAdjustedScheme(scheme, backgroundColor, topAlpha, dark)
+            }
+            val glassStyle = remember(
+                scheme.primary,
+                scheme.surfaceContainer,
+                scheme.surfaceContainerHigh,
+                scheme.surfaceContainerHighest,
+                backgroundColor,
+                topAlpha,
+                dark,
+            ) {
+                popupGlassStyle(scheme, backgroundColor, topAlpha, dark)
+            }
+            val layer = remember(glassStyle.innerCardColor) {
+                CardLayer(color = glassStyle.innerCardColor, margin = SHEET_MARGIN)
+            }
+            val glassHandleColor = remember(dark) {
+                if (dark) Color.White.copy(alpha = 0.28f) else Color(0xFF191B21).copy(alpha = 0.22f)
+            }
+            val effectiveHandleColor = if (dragHandleColor == BottomSheetDefaults.dragHandleColor()) {
+                glassHandleColor
+            } else {
+                dragHandleColor
+            }
+            OverlayBottomSheet(
+                show = show,
+                modifier = modifier.blockTouchesBelow(),
+                title = title,
+                cornerRadius = AppShapes.radiusExtraLarge,
+                startAction = latestStartAction?.let {
+                    {
+                        SheetGlassHeaderAction(glassStyle, glassScheme.onSurface) {
+                            latestStartAction?.invoke(scope)
+                        }
+                    }
+                },
+                endAction = latestEndAction?.let {
+                    {
+                        SheetGlassHeaderAction(glassStyle, glassScheme.onSurface) {
+                            latestEndAction?.invoke(scope)
+                        }
+                    }
+                },
+                backgroundColor = backgroundColor.copy(alpha = bottomAlpha),
+                enableWindowDim = true,
+                dimColor = sheetGlassScrim(dark),
+                allowDismiss = allowDismiss,
+                dragHandleColor = effectiveHandleColor,
+                insideMargin = DpSize(0.dp, 0.dp),
+                renderInRootScaffold = false,
+                surface = {
+                    if (isOverscroll) {
+                        Modifier.background(backgroundColor.copy(alpha = bottomAlpha))
+                    } else {
+                        Modifier.popupGlassSurface(
+                            backdrop = backdrop,
+                            pageColor = pageColor,
+                            tintColor = backgroundColor,
+                            topAlpha = topAlpha,
+                            bottomAlpha = bottomAlpha,
+                            blurRadius = POPUP_GLASS_BLUR_LARGE,
+                            topCornerRadius = cornerRadius,
+                            bottomCornerRadius = 0.dp,
+                            dark = dark,
+                            bottomDocked = true,
+                        )
+                    }
+                },
+                onDismissRequest = { show = false },
+                onDismissFinished = {
+                    latestDismiss()
+                    pending?.invoke()
+                    pending = null
+                },
+            ) {
+                MiuixTheme(colors = glassScheme, textStyles = textStyles) {
+                    CompositionLocalProvider(
+                        LocalContentColor provides glassScheme.onSurface,
+                        LocalCardLayer provides layer,
+                        LocalPopupGlass provides glassStyle,
+                        LocalBarButtonGroup provides null,
+                        LocalOverlayBackdrop provides null,
+                        LocalOverlayBackdropRegistry provides null,
+                    ) {
+                        Column(Modifier.fillMaxWidth()) {
+                            latestContent(scope)
+                            if (padNavigationBar) {
+                                Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            WindowBottomSheet(
+                show = show,
+                modifier = modifier,
+                title = title,
+                cornerRadius = AppShapes.radiusPopup,
+                startAction = startAction?.let { action -> { scope.action() } },
+                endAction = endAction?.let { action -> { scope.action() } },
+                backgroundColor = if (enableWindowDim) popupPanelColor(backgroundColor) else backgroundColor,
+                enableWindowDim = enableWindowDim,
+                allowDismiss = allowDismiss,
+                dragHandleColor = dragHandleColor,
+                // 左右边距由内容按 cardMargin() 自己留（见上面「面板里怎么排」）：输入框、卡片离面板边 24dp，
+                // 卡里的行再自带 16dp。交给 Miuix 留的话，分组卡、groupedCardItem 自带的外边距会再叠一层
+                insideMargin = DpSize(0.dp, 0.dp),
+                onDismissRequest = { show = false },
+                onDismissFinished = {
+                    // 先让调用方摘掉面板，再办事：事情若是「打开另一个面板」，两个面板不会叠着同时在组合树里
+                    latestDismiss()
+                    pending?.invoke()
+                    pending = null
+                },
+            ) {
+                // 窗口遮罩同时控制背后的模糊。
+                if (enableWindowDim) DialogWindowBlur(visible = show)
+                val layer = CardLayer(
+                    color = sheetCardColor(MiuixTheme.colorScheme, backgroundColor),
+                    margin = SHEET_MARGIN,
+                )
+                CompositionLocalProvider(
+                    LocalCardLayer provides layer,
+                    LocalPopupGlass provides null,
+                ) {
+                    Column(Modifier.fillMaxWidth()) {
+                        scope.content()
+                        if (padNavigationBar) {
+                            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+/** 玻璃底部面板标题栏的 × / ✓ 动作位：外圈保持 48dp 可点区，视觉内圈绘制一枚半透玻璃圆。 */
+@Composable
+private fun SheetGlassHeaderAction(
+    style: PopupGlassStyle,
+    contentColor: Color,
+    content: @Composable () -> Unit,
+) {
+    Box(contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(Dimens.barButton)
+                .clip(CircleShape)
+                .background(style.actionCircleColor)
+                .border(Dimens.strokeThin, style.actionCircleBorder, CircleShape),
+        )
+        CompositionLocalProvider(
+            LocalContentColor provides contentColor,
+            LocalBarButtonGroup provides null,
+            content = content,
+        )
     }
 }
 

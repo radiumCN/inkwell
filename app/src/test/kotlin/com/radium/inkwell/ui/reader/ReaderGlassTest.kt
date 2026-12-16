@@ -1,11 +1,14 @@
 package com.radium.inkwell.ui.reader
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.ui.components.snackbarGlassFloor
 import com.radium.inkwell.ui.theme.AppThemes
 import kotlin.test.Test
+import kotlin.test.assertNull
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -94,6 +97,77 @@ class ReaderGlassTest {
                     assertTrue(action.luminance() >= accent.luminance(), "${paper.label} × $name：深纸上被压暗了")
                 } else {
                     assertTrue(action.luminance() <= accent.luminance(), "${paper.label} × $name：浅纸上被提亮了")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `阅读设置全板磨砂与玻璃内卡在全部纸色与主题下均满足 4_5 比 1，极端中灰纸回退实色`() {
+        val midGray = ReaderTheme.custom(0xFF606060, 0xFFFFFFFF)
+        val grayPanel = readerColorScheme(midGray, presets.first().scheme).readerControls(onCard = false)
+        assertNull(
+            readerSettingsGlass(grayPanel, Color(midGray.textColor), Color(midGray.background)),
+            "极端中灰纸应自动回退实色面板",
+        )
+
+        for (paper in ReaderTheme.ALL) {
+            val paperColor = Color(paper.background)
+            val ink = Color(paper.textColor)
+            for (preset in presets) {
+                val panel = readerColorScheme(paper, preset.scheme).readerControls(onCard = false)
+                val glass = assertNotNull(
+                    readerSettingsGlass(panel, ink, paperColor),
+                    "${paper.label} × ${preset.label} 不应回退实色",
+                )
+                val overlay = panel.background
+                val sheetOverInk = readerSettingsGlassFloor(overlay, glass.topAlpha, ink)
+                val sheetOverPaper = readerSettingsGlassFloor(overlay, glass.topAlpha, paperColor)
+                val sheetSurfaces = listOf(overlay, sheetOverInk, sheetOverPaper)
+
+                for (surface in sheetSurfaces) {
+                    assertTrue(
+                        contrast(glass.sheetScheme.onSurface, surface) >= 4.5f,
+                        "${paper.label} × ${preset.label} 面板正文对比度不足",
+                    )
+                    assertTrue(
+                        contrast(glass.sheetScheme.onSurfaceVariantSummary, surface) >= 4.5f,
+                        "${paper.label} × ${preset.label} 面板次要文字对比度不足",
+                    )
+                    assertTrue(
+                        contrast(glass.sheetScheme.onTertiaryContainer, surface) >= 4.5f,
+                        "${paper.label} × ${preset.label} 面板页签强调色对比度不足",
+                    )
+                    assertTrue(
+                        contrast(glass.popupStyle.readablePrimary, surface) >= 4.5f,
+                        "${paper.label} × ${preset.label} 面板文字按钮对比度不足",
+                    )
+                }
+                assertTrue(
+                    glass.sheetScheme.primary == panel.primary,
+                    "${paper.label} × ${preset.label} 滑轨与开关强调色不应被推淡",
+                )
+
+                val cardScheme = glass.sheetScheme.readerControls(onCard = true)
+                val glassCard = glass.popupStyle.innerCardColor
+                val cardSurfaces = listOf(
+                    panel.surfaceContainer,
+                    glassCard.compositeOver(sheetOverInk),
+                    glassCard.compositeOver(sheetOverPaper),
+                )
+                for (surface in cardSurfaces) {
+                    assertTrue(
+                        contrast(cardScheme.onSurface, surface) >= 4.5f,
+                        "${paper.label} × ${preset.label} 玻璃内卡正文对比度不足",
+                    )
+                    assertTrue(
+                        contrast(cardScheme.onSurfaceVariantSummary, surface) >= 4.5f,
+                        "${paper.label} × ${preset.label} 玻璃内卡摘要对比度不足",
+                    )
+                    assertTrue(
+                        contrast(glass.popupStyle.readablePrimary, surface) >= 4.5f,
+                        "${paper.label} × ${preset.label} 玻璃内卡文字按钮对比度不足",
+                    )
                 }
             }
         }

@@ -1,154 +1,396 @@
 package com.radium.inkwell.ui.reader
 
-import android.graphics.BlendMode
-import android.graphics.LinearGradient
-import android.graphics.RenderEffect
-import android.graphics.Shader
-import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import com.radium.inkwell.ui.components.supportsGlassEffects
+import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.components.PopupGlassStyle
+import com.radium.inkwell.ui.components.rememberCrossWindowBlurEnabled
 import com.radium.inkwell.ui.components.squircleShape
+import com.radium.inkwell.ui.components.supportsGlassEffects
 import com.radium.inkwell.ui.theme.AppShapes
+import com.radium.inkwell.ui.theme.AppThemes
+import kotlin.math.abs
 import kotlin.math.ceil
-import top.yukonga.miuix.kmp.blur.BlendColorEntry
-import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
-import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.squircle.addSquircleRect
+import top.yukonga.miuix.kmp.squircle.isSquircleEnabled
 import top.yukonga.miuix.kmp.squircle.squircleClip
+import top.yukonga.miuix.kmp.theme.Colors
 
+/**
+ * 阅读设置弹出层处于全板磨砂玻璃态时的配色与内卡上下文。
+ *
+ * 与全站 [PopupGlassStyle] 保持一致的分层语言，但完全跟随 [ReaderThemeScope] 纸色体系：
+ * - 面板底板按纸色浮层 [readerOverlayColor] 叠柔和纵向渐变，顶缘到侧缘绘玻璃高光；
+ * - 面板内分组卡（[ReaderGroup]）采用半透明提亮内卡 + `strokeThin` 玻璃细边；
+ * - 任意自定义纸色若无法在「玻璃透字 / 玻璃透纸 / 实色降级」三种底上同时满足 ≥ 4.5:1，
+ *   [readerSettingsGlass] 返回 null，自动退回实色面板与实色卡片。
+ */
+@Immutable
+internal data class ReaderSettingsGlass(
+    val sheetScheme: Colors,
+    val popupStyle: PopupGlassStyle,
+    val topAlpha: Float,
+    val bottomAlpha: Float,
+    val dark: Boolean,
+)
+
+/**
+ * 为阅读设置面板计算兼顾「磨砂透正文、磨砂透纸面、实色降级」的文字与卡片配色。
+ * 找不到同时满足 ≥ 4.5:1 的方案（如中灰自定义纸）时返回 null，调用方无痕回退实色面板。
+ */
+internal fun readerSettingsGlass(panel: Colors, ink: Color, paper: Color): ReaderSettingsGlass? {
+    val dark = paper.luminance() <= 0.5f
+    val topAlpha = if (dark) READER_SHEET_GLASS_TOP_DARK else READER_SHEET_GLASS_TOP_LIGHT
+    val bottomAlpha = if (dark) READER_SHEET_GLASS_BOTTOM_DARK else READER_SHEET_GLASS_BOTTOM_LIGHT
+    val cardAlpha = if (dark) READER_CARD_GLASS_ALPHA_DARK else READER_CARD_GLASS_ALPHA_LIGHT
+
+    val overlay = panel.background
+    val solidCard = panel.surfaceContainer
+    val glassCard = solidCard.copy(alpha = cardAlpha)
+
+    val sheetOverInk = readerSettingsGlassFloor(overlay, topAlpha, ink)
+    val sheetOverPaper = readerSettingsGlassFloor(overlay, topAlpha, paper)
+    val sheetSurfaces = listOf(overlay, sheetOverInk, sheetOverPaper)
+
+    val cardOverInk = glassCard.compositeOver(sheetOverInk)
+    val cardOverPaper = glassCard.compositeOver(sheetOverPaper)
+    val cardSurfaces = listOf(solidCard, cardOverInk, cardOverPaper)
+
+    fun hardest(surfaces: List<Color>): Color = if (dark) {
+        surfaces.maxBy { it.luminance() }
+    } else {
+        surfaces.minBy { it.luminance() }
+    }
+
+    fun readableOnAll(color: Color, surfaces: List<Color>): Color? {
+        val anchor = hardest(surfaces)
+        val opaque = if (color.alpha < 1f) color.compositeOver(anchor) else color
+        val pushed = AppThemes.readableOn(opaque, anchor)
+        return pushed.takeIf { candidate -> surfaces.all { AppThemes.contrast(candidate, it) >= 4.5f } }
+    }
+
+    val sheetOnSurface = readableOnAll(panel.onSurface, sheetSurfaces) ?: return null
+    val sheetSummary = readableOnAll(panel.onSurfaceVariantSummary, sheetSurfaces) ?: return null
+    val sheetAccent = readableOnAll(panel.primary, sheetSurfaces) ?: return null
+
+    val cardOnSurface = readableOnAll(panel.onSurfaceContainer, cardSurfaces) ?: return null
+    val cardSummary = readableOnAll(panel.onSurfaceContainerVariant, cardSurfaces) ?: return null
+    val allSurfaces = sheetSurfaces + cardSurfaces
+    val readablePrimary = readableOnAll(panel.primary, allSurfaces) ?: return null
+
+    // 保留 primary / onPrimary 原色，让滑轨、开关与选中色块圈保持鲜明的纸张/强调色；
+    // 落在玻璃底上的页签读 onTertiaryContainer，文字按钮与数值读 PopupGlassStyle.readablePrimary 保对比度。
+    val sheetScheme = panel.copy(
+        onSurface = sheetOnSurface,
+        onBackground = sheetOnSurface,
+        onSurfaceVariantSummary = sheetSummary,
+        onBackgroundVariant = sheetSummary,
+        onSurfaceVariantActions = sheetSummary,
+        onTertiaryContainer = sheetAccent,
+        onSurfaceContainer = cardOnSurface,
+        onSurfaceContainerVariant = cardSummary,
+    )
+    val popupStyle = PopupGlassStyle(
+        dark = dark,
+        readablePrimary = readablePrimary,
+        innerCardColor = glassCard,
+        innerCardBorder = Color.White.copy(alpha = if (dark) READER_CARD_BORDER_DARK else READER_CARD_BORDER_LIGHT),
+        pillButtonColor = solidCard.copy(alpha = if (dark) READER_CARD_GLASS_ALPHA_DARK else READER_CARD_GLASS_ALPHA_LIGHT),
+        pillButtonBorder = if (dark) Color.White.copy(alpha = 0.16f) else Color(0xFF0F172A).copy(alpha = 0.08f),
+        actionCircleColor = if (dark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.72f),
+        actionCircleBorder = Color.White.copy(alpha = if (dark) 0.18f else 0.90f),
+    )
+    return ReaderSettingsGlass(
+        sheetScheme = sheetScheme,
+        popupStyle = popupStyle,
+        topAlpha = topAlpha,
+        bottomAlpha = bottomAlpha,
+        dark = dark,
+    )
+}
+
+internal fun readerSettingsGlassFloor(overlay: Color, alpha: Float, under: Color): Color =
+    overlay.copy(alpha = alpha).compositeOver(under)
+
+/**
+ * 阅读设置弹出层的全板磨砂玻璃表面：
+ * - 复用全站弹层的 **1/6 降采样 + 单次烘焙静态离屏 `GraphicsLayer`**，仅在画布尺寸或 [contentRevision]
+ *   （纸色 / 正文重排）变化时重绘一次；面板进退场、内部长列表 60fps 滚动、页签横滑与拖动收起全程零重模糊。
+ * - [shown] 由拖动亮度/字号滑轨驱动（1f → 0f）：淡出时直接通过硬件图层 alpha 与渐变透明度平滑让出整屏正文，
+ *   不触发重组也不重新烘焙。
+ * - [backdrop] 为 null（轻量显示）或 [glass] 为 null（系统关模糊 / 极端中灰纸色）时回退纯实色 [overlayColor]。
+ */
 @Composable
-internal fun Modifier.readerSettingsSurface(backdrop: LayerBackdrop?, color: Color, radius: Dp): Modifier {
-    val glass = backdrop != null && color.alpha > 0f
-    val sample = if (glass) rememberGraphicsLayer() else null
-    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null, neverEqualPolicy()) }
-    val position = if (glass) Modifier.onGloballyPositioned { coordinates = it } else Modifier
+internal fun Modifier.readerSettingsSurface(
+    backdrop: LayerBackdrop?,
+    paperColor: Color,
+    overlayColor: Color,
+    shown: () -> Float,
+    radius: Dp,
+    glass: ReaderSettingsGlass?,
+    contentRevision: Any,
+): Modifier {
+    val activeGlass = glass?.takeIf { backdrop != null && supportsGlassEffects() }
+    val rawSample = if (activeGlass != null) rememberGraphicsLayer() else null
+    val bakedSample = if (activeGlass != null) rememberGraphicsLayer() else null
+    val squircleEnabled = isSquircleEnabled()
+
     return squircleClip(topStart = radius, topEnd = radius, bottomStart = 0.dp, bottomEnd = 0.dp)
-        .then(position)
         .drawWithCache {
-            // 只有上沿透出毛玻璃。到渐隐带底部恢复面板底色，设置分组仍落在实色上。
-            val bandHeight = SettingsBandHeight.toPx().coerceAtMost(size.height).coerceAtLeast(1f)
-            val fill = Brush.verticalGradient(
-                listOf(color.copy(alpha = color.alpha * SheetGlassTint), color),
-                endY = bandHeight,
-            )
-            val blurRadius = SettingsBlurRadius.dp.toPx() * color.alpha
-            val padding = ceil(blurRadius * 3)
-            val sampleSize = IntSize(
-                ceil((size.width + padding * 2) * SettingsSampleScale).toInt(),
-                ceil((bandHeight + padding * 2) * SettingsSampleScale).toInt(),
-            )
-            if (sample != null && supportsGlassEffects()) {
-                val radiusPx = blurRadius * SettingsSampleScale
-                val blur = RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)
-                val fade = RenderEffect.createShaderEffect(
-                    LinearGradient(
-                        0f, (padding + bandHeight / 2) * SettingsSampleScale,
-                        0f, (padding + bandHeight) * SettingsSampleScale,
-                        AndroidColor.BLACK, AndroidColor.TRANSPARENT, Shader.TileMode.CLAMP,
+            val outline = Path().apply {
+                addSquircleRect(
+                    width = size.width,
+                    height = size.height,
+                    cornerRadius = radius.toPx(),
+                    squircleEnabled = squircleEnabled,
+                )
+            }
+            val dark = activeGlass?.dark ?: (overlayColor.luminance() < 0.5f)
+            val veilBrush = if (activeGlass != null) {
+                Brush.verticalGradient(
+                    listOf(
+                        overlayColor.copy(alpha = activeGlass.topAlpha),
+                        overlayColor.copy(alpha = activeGlass.bottomAlpha),
                     ),
                 )
-                sample.renderEffect = RenderEffect.createBlendModeEffect(blur, fade, BlendMode.DST_IN)
-                    .asComposeRenderEffect()
+            } else {
+                null
             }
+            val rimTop = Color.White.copy(alpha = if (dark) READER_RIM_TOP_DARK else READER_RIM_TOP_LIGHT)
+            val rimEndY = (size.height * 0.45f).coerceAtLeast(1f)
+            val rimBrush = Brush.verticalGradient(listOf(rimTop, Color.Transparent), endY = rimEndY)
+            val rimStroke = Stroke(width = Dimens.strokeThick.toPx())
+            val outerEdgeColor = if (dark) Color.Transparent else Color(0xFF0F172A).copy(alpha = 0.08f)
+            val outerEdgeStroke = Stroke(width = Dimens.strokeThin.toPx())
+            val sampleBlurPx = READER_GLASS_BLUR_SHEET.toPx() / READER_GLASS_DOWNSCALE
+            var recordedSize = IntSize.Zero
+            var recordedRevision: Any? = null
 
-            val highlight = glassHighlight(color)
-            val rim = Brush.verticalGradient(
-                listOf(highlight.copy(alpha = highlight.alpha * color.alpha), Color.Transparent),
-                endY = bandHeight,
-            )
-            val outline = Path().apply { addSquircleRect(size.width, size.height, radius.toPx()) }
             onDrawWithContent {
-                val anchor = coordinates
-                if (backdrop != null && sample != null && anchor?.isAttached == true &&
-                    backdrop.backdropCoordinates?.isAttached == true && size.width > 0f && size.height > 0f
-                ) {
-                    // 玻璃图层只记录上沿和滤镜取样余量，并以半分辨率模糊。文字与轮廓继续按原尺寸绘制。
-                    sample.record(size = sampleSize) {
-                        scale(SettingsSampleScale, SettingsSampleScale, pivot = Offset.Zero) {
-                            translate(padding, padding) {
-                                with(backdrop) { drawBackdrop(this@translate, anchor) }
+                val opacity = shown().coerceIn(0f, 1f)
+                if (opacity <= 0.001f) {
+                    drawContent()
+                    return@onDrawWithContent
+                }
+                val bCoords = backdrop?.backdropCoordinates
+                val canSample = activeGlass != null && veilBrush != null && rawSample != null && bakedSample != null &&
+                    bCoords?.isAttached == true &&
+                    bCoords.size.width > 0 && bCoords.size.height > 0 &&
+                    size.width > 0f && size.height > 0f
+
+                if (canSample) {
+                    val bSize = bCoords.size
+                    if (recordedSize != bSize || recordedRevision != contentRevision) {
+                        val sampleSize = IntSize(
+                            ceil(bSize.width / READER_GLASS_DOWNSCALE).toInt().coerceAtLeast(1),
+                            ceil(bSize.height / READER_GLASS_DOWNSCALE).toInt().coerceAtLeast(1),
+                        )
+                        rawSample.renderEffect = BlurEffect(sampleBlurPx, sampleBlurPx, TileMode.Clamp)
+                        rawSample.record(density = this, layoutDirection = layoutDirection, size = sampleSize) {
+                            // pageBackdrop 仅录正文笔迹，不带外层纸色，先铺纸色再叠正文图层。
+                            drawRect(paperColor)
+                            scale(1f / READER_GLASS_DOWNSCALE, 1f / READER_GLASS_DOWNSCALE, pivot = Offset.Zero) {
+                                drawLayer(backdrop.graphicsLayer)
                             }
                         }
+                        bakedSample.compositingStrategy = CompositingStrategy.Offscreen
+                        bakedSample.record(density = this, layoutDirection = layoutDirection, size = sampleSize) {
+                            drawLayer(rawSample)
+                        }
+                        recordedSize = bSize
+                        recordedRevision = contentRevision
                     }
-                    clipRect(bottom = bandHeight) {
-                        translate(-padding, -padding) {
-                            scale(1f / SettingsSampleScale, 1f / SettingsSampleScale, pivot = Offset.Zero) {
-                                drawLayer(sample)
-                            }
+                    bakedSample.alpha = opacity
+                    val offsetX = ((bSize.width - size.width) / 2f).coerceAtLeast(0f)
+                    val offsetY = (bSize.height - size.height).coerceAtLeast(0f)
+                    translate(-offsetX, -offsetY) {
+                        scale(READER_GLASS_DOWNSCALE, READER_GLASS_DOWNSCALE, pivot = Offset.Zero) {
+                            drawLayer(bakedSample)
                         }
                     }
-                    drawRect(fill)
+                    drawRect(veilBrush, alpha = opacity)
                 } else {
-                    drawRect(color)
+                    drawRect(overlayColor, alpha = overlayColor.alpha * opacity)
                 }
                 drawContent()
-                drawPath(outline, rim, style = Stroke(2.dp.toPx()))
+                drawPath(outline, rimBrush, alpha = opacity, style = rimStroke)
+                if (activeGlass != null && outerEdgeColor.alpha > 0f) {
+                    drawPath(outline, outerEdgeColor, alpha = opacity, style = outerEdgeStroke)
+                }
             }
         }
 }
 
+/**
+ * 拖动亮度 / 字号滑轨时的悬浮玻璃胶囊：
+ * 面板淡出后仅保留当前滑轨浮在清晰正文上方，同样使用 1/6 降采样单次烘焙层，拖动期间 0 逐帧模糊开销。
+ */
 @Composable
 internal fun ReaderSettingsSlider(
     backdrop: LayerBackdrop?,
+    paperColor: Color,
     color: Color,
     sheetShown: Float,
     active: Boolean,
+    dark: Boolean,
     content: @Composable () -> Unit,
 ) {
-    Box(Modifier.alpha(if (active) 1f else sheetShown)) {
+    val canGlass = backdrop != null && supportsGlassEffects() && rememberCrossWindowBlurEnabled()
+    val rawSample = if (canGlass) rememberGraphicsLayer() else null
+    val bakedSample = if (canGlass) rememberGraphicsLayer() else null
+    var anchorOffset by remember { mutableStateOf(Offset.Unspecified) }
+    val squircleEnabled = isSquircleEnabled()
+
+    Box(
+        Modifier
+            .graphicsLayer { alpha = if (active) 1f else sheetShown }
+            .then(
+                if (canGlass) {
+                    Modifier.onGloballyPositioned { coords ->
+                        val bCoords = backdrop.backdropCoordinates
+                        if (coords.isAttached && bCoords?.isAttached == true) {
+                            val next = bCoords.localPositionOf(coords, Offset.Zero)
+                            val prev = anchorOffset
+                            if (prev == Offset.Unspecified ||
+                                abs(next.x - prev.x) > 1f ||
+                                abs(next.y - prev.y) > 1f
+                            ) {
+                                anchorOffset = next
+                            }
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
         val glassAlpha = 1f - sheetShown
         if (active && glassAlpha > 0f) {
             val radius = AppShapes.radiusLarge
             val shape = remember(radius) { squircleShape(radius) }
-            // 与阅读菜单的栏一样，先铺实色再取样。设备跳过模糊时，正文不会透到滑轨和读数上。
-            val base = Modifier.background(color, shape)
-            val material = if (backdrop == null) base else {
-                base.textureBlur(
-                    backdrop = backdrop,
-                    shape = shape,
-                    blurRadius = SettingsBlurRadius,
-                    colors = BlurDefaults.blurColors(
-                        blendColors = listOf(BlendColorEntry(color = color.copy(alpha = SliderGlassTint))),
-                    ),
-                )
+            val pillModifier = if (canGlass && rawSample != null && bakedSample != null) {
+                Modifier
+                    .squircleClip(radius)
+                    .drawWithCache {
+                        val outline = Path().apply {
+                            addSquircleRect(
+                                width = size.width,
+                                height = size.height,
+                                cornerRadius = radius.toPx(),
+                                squircleEnabled = squircleEnabled,
+                            )
+                        }
+                        val topAlpha = if (dark) READER_SLIDER_GLASS_TOP_DARK else READER_SLIDER_GLASS_TOP_LIGHT
+                        val bottomAlpha = if (dark) READER_SLIDER_GLASS_BOTTOM_DARK else READER_SLIDER_GLASS_BOTTOM_LIGHT
+                        val veil = Brush.verticalGradient(
+                            listOf(color.copy(alpha = topAlpha), color.copy(alpha = bottomAlpha)),
+                        )
+                        val rimTop = Color.White.copy(alpha = if (dark) READER_RIM_TOP_DARK else READER_RIM_TOP_LIGHT)
+                        val rim = Brush.verticalGradient(
+                            listOf(rimTop, Color.Transparent),
+                            endY = size.height.coerceAtLeast(1f),
+                        )
+                        val rimStroke = Stroke(width = Dimens.strokeThin.toPx())
+                        val outerEdge = if (dark) Color.Transparent else Color(0xFF0F172A).copy(alpha = 0.08f)
+                        val sampleBlurPx = READER_GLASS_BLUR_SLIDER.toPx() / READER_GLASS_DOWNSCALE
+                        var recordedSize = IntSize.Zero
+                        var recordedPaper = Color.Unspecified
+
+                        onDrawBehind {
+                            val bCoords = backdrop.backdropCoordinates
+                            val offset = anchorOffset
+                            if (bCoords?.isAttached == true &&
+                                bCoords.size.width > 0 && bCoords.size.height > 0 &&
+                                offset != Offset.Unspecified
+                            ) {
+                                val bSize = bCoords.size
+                                if (recordedSize != bSize || recordedPaper != paperColor) {
+                                    val sampleSize = IntSize(
+                                        ceil(bSize.width / READER_GLASS_DOWNSCALE).toInt().coerceAtLeast(1),
+                                        ceil(bSize.height / READER_GLASS_DOWNSCALE).toInt().coerceAtLeast(1),
+                                    )
+                                    rawSample.renderEffect = BlurEffect(sampleBlurPx, sampleBlurPx, TileMode.Clamp)
+                                    rawSample.record(density = this, layoutDirection = layoutDirection, size = sampleSize) {
+                                        drawRect(paperColor)
+                                        scale(1f / READER_GLASS_DOWNSCALE, 1f / READER_GLASS_DOWNSCALE, pivot = Offset.Zero) {
+                                            drawLayer(backdrop.graphicsLayer)
+                                        }
+                                    }
+                                    bakedSample.compositingStrategy = CompositingStrategy.Offscreen
+                                    bakedSample.record(density = this, layoutDirection = layoutDirection, size = sampleSize) {
+                                        drawLayer(rawSample)
+                                    }
+                                    recordedSize = bSize
+                                    recordedPaper = paperColor
+                                }
+                                translate(-offset.x, -offset.y) {
+                                    scale(READER_GLASS_DOWNSCALE, READER_GLASS_DOWNSCALE, pivot = Offset.Zero) {
+                                        drawLayer(bakedSample)
+                                    }
+                                }
+                                drawRect(veil)
+                            } else {
+                                drawRect(color)
+                            }
+                            drawPath(outline, rim, style = rimStroke)
+                            if (outerEdge.alpha > 0f) {
+                                drawPath(outline, outerEdge, style = rimStroke)
+                            }
+                        }
+                    }
+            } else {
+                Modifier
+                    .background(color, shape)
+                    .drawWithCache {
+                        val outline = Path().apply {
+                            addSquircleRect(
+                                width = size.width,
+                                height = size.height,
+                                cornerRadius = radius.toPx(),
+                                squircleEnabled = squircleEnabled,
+                            )
+                        }
+                        val rimTop = Color.White.copy(alpha = if (dark) READER_RIM_TOP_DARK else READER_RIM_TOP_LIGHT)
+                        val rim = Brush.verticalGradient(
+                            listOf(rimTop, Color.Transparent),
+                            endY = size.height.coerceAtLeast(1f),
+                        )
+                        onDrawBehind { drawPath(outline, rim, style = Stroke(Dimens.strokeThin.toPx())) }
+                    }
             }
             Box(
-                Modifier.matchParentSize().alpha(glassAlpha).then(material).drawWithCache {
-                    val outline = Path().apply { addSquircleRect(size.width, size.height, radius.toPx()) }
-                    val rim = Brush.verticalGradient(
-                        listOf(glassHighlight(color), Color.Transparent),
-                        endY = size.height.coerceAtLeast(1f),
-                    )
-                    onDrawBehind { drawPath(outline, rim, style = Stroke(1.dp.toPx())) }
-                },
+                Modifier
+                    .matchParentSize()
+                    .graphicsLayer { alpha = glassAlpha }
+                    .then(pillModifier),
             )
         }
         // 滑杆本体始终留在原位，拖动中继续接收同一手势。
@@ -156,11 +398,24 @@ internal fun ReaderSettingsSlider(
     }
 }
 
-private fun glassHighlight(color: Color): Color =
-    Color.White.copy(alpha = if (color.luminance() < 0.5f) 0.24f else 0.78f)
+private const val READER_GLASS_DOWNSCALE = 6f
+private val READER_GLASS_BLUR_SHEET = 30.dp
+private val READER_GLASS_BLUR_SLIDER = 24.dp
 
-private val SettingsBandHeight = 36.dp
-private const val SettingsBlurRadius = 16f
-private const val SettingsSampleScale = 0.5f
-private const val SheetGlassTint = 0.78f
-private const val SliderGlassTint = 0.92f
+internal const val READER_SHEET_GLASS_TOP_LIGHT = 0.64f
+internal const val READER_SHEET_GLASS_BOTTOM_LIGHT = 0.80f
+internal const val READER_SHEET_GLASS_TOP_DARK = 0.72f
+internal const val READER_SHEET_GLASS_BOTTOM_DARK = 0.84f
+
+internal const val READER_CARD_GLASS_ALPHA_LIGHT = 0.80f
+internal const val READER_CARD_GLASS_ALPHA_DARK = 0.74f
+
+private const val READER_SLIDER_GLASS_TOP_LIGHT = 0.74f
+private const val READER_SLIDER_GLASS_BOTTOM_LIGHT = 0.86f
+private const val READER_SLIDER_GLASS_TOP_DARK = 0.76f
+private const val READER_SLIDER_GLASS_BOTTOM_DARK = 0.86f
+
+private const val READER_CARD_BORDER_LIGHT = 0.88f
+private const val READER_CARD_BORDER_DARK = 0.14f
+private const val READER_RIM_TOP_LIGHT = 0.92f
+private const val READER_RIM_TOP_DARK = 0.30f

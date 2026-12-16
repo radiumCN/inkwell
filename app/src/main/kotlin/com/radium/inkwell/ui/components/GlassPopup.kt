@@ -1,11 +1,22 @@
 package com.radium.inkwell.ui.components
 
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -13,55 +24,73 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.round
+import androidx.compose.ui.unit.roundToIntRect
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import com.radium.inkwell.ui.theme.AppShapes
+import com.radium.inkwell.ui.theme.AppTheme
 import com.radium.inkwell.ui.theme.AppThemes
 import java.util.function.Consumer
 import top.yukonga.miuix.kmp.basic.DropdownDefaults
 import top.yukonga.miuix.kmp.basic.DropdownImpl
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.ListPopupColumn
+import top.yukonga.miuix.kmp.basic.ListPopupDefaults
 import top.yukonga.miuix.kmp.basic.PopupPositionProvider
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.squircle.addSquircleRect
 import top.yukonga.miuix.kmp.squircle.isSquircleEnabled
 import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.squircle.squircleSurface
+import top.yukonga.miuix.kmp.theme.Colors
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.LocalDismissState
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.TextStyles
+import top.yukonga.miuix.kmp.utils.MiuixPopupUtils
 import top.yukonga.miuix.kmp.window.WindowListPopup
 
 /**
  * 锚在某个按钮 / 某一行上的弹出列表，**毛玻璃**版：[AppDropdownMenu] 和 [SpinnerSettingRow] 都从这里弹。
  *
- * Miuix 的弹出列表（`WindowListPopup`）是一块实心的卡片色，压在一层压暗上。这里换成 HyperOS 的玻璃：
- * - **背后整页糊掉**：弹层是 Miuix 开的一个全屏 Dialog 窗口，在它里面调 [DialogWindowBlur] —— 系统合成器把后面的应用窗口
- *   糊掉（同对话框、底部面板背后那层），Miuix 自己的压暗照旧叠在上面。
- * - **卡片半透明**：外轮廓与对话框、面板共用 [AppShapes.radiusPopup]，底色透出已经模糊的页面。
- *   Miuix 自带的卡片底和各行底色设为透明，实际背景由统一圆角的曲面绘制。
- * - **一道上亮下淡的细边**（[GlassRim]）：模仿顶栏玻璃圆、底部胶囊那种边缘高光的「顶光」，深色下尤其靠它分出卡片的轮廓。
+ * - **同窗口局部磨砂（首选，Android 13+ 且位于 [AppScaffold] 内）**：经 [MiuixPopupUtils.PopupLayout]
+ *   渲染到 `Scaffold` 顶部的同窗口宿主，沿用 [ListPopupDefaults.ContextMenuPositionProvider] 锚点定位，
+ *   卡片本身用 [popupGlassSurface] 对页面图层做 1/4 降采样局部模糊，底层页面保持清晰不糊、仅叠极轻遮罩与顶缘高光。
+ * - **跨窗口与实色降级**：不在 `AppScaffold` 内、Android 12 及以下、WebView 页、系统关闭模糊或
+ *   `enableWindowBackdrop = false`（阅读设置内菜单）时，沿用 [WindowListPopup]；支持跨窗口模糊时叠 [DialogWindowBlur]，
+ *   关闭模糊时退回实色卡片。
  *
  * 字读不读得清按**最坏的页面**算（同 CoverGlassTest 里的玻璃卡）：浅色主题卡片下面一片纯黑、深色主题一片纯白。
- * 叠色厚度保证正文够 4.5:1；说明小字和选中项的强调色在这块最坏的底上现推（[AppThemes.readableOn]），
- * 推完同样够 —— 代价是玻璃上的说明字比实色卡片上深 / 亮一档。
- *
- * 系统关了跨窗口模糊（省电模式、部分机型、开发者选项「停用窗口级模糊」）时退回实色卡片：没有模糊垫着，
- * 半透明的卡片底下就是一行行清清楚楚的字，读不了。
+ * 叠色厚度保证正文够 4.5:1；说明小字和选中项的强调色在这块最坏的底上现推（[AppThemes.readableOn]）。
  *
  * 用法与 Miuix 弹层一样：**和锚点放进同一个父布局**，弹层按那个父布局的位置定位、靠右对齐（[PopupPositionProvider.Align.End]）。
  * 点了某项先轻震、执行它的 onClick，再收起（收起走 [onDismissRequest]，退场动画播完调 [onDismissFinished]）。
- * [enableWindowBackdrop] 控制整屏压暗和模糊。阅读设置关闭它，只在行尾绘制一张随纸色变化的实色菜单。
  */
 @Composable
 internal fun GlassDropdownPopup(
@@ -71,17 +100,59 @@ internal fun GlassDropdownPopup(
     enableWindowBackdrop: Boolean = true,
     onDismissFinished: () -> Unit = {},
 ) {
-    // 先取宿主配色，窗口内部的 surfaceContainer 会被设为透明。
+    // 锚点一直留在页面，只有在展开或退场动画期间才监听系统模糊开关、选择同窗口/跨窗口路径。
+    var active by remember { mutableStateOf(show) }
+    if (show) active = true
+    val overlayBackdrop = currentOverlayBackdrop()
+    val canQueryBlur = active && enableWindowBackdrop && overlayBackdrop != null
+    val overlayGlassNow = canQueryBlur && rememberCrossWindowBlurEnabled()
+    var latchedOverlayGlass by remember { mutableStateOf(false) }
+    if (show) {
+        latchedOverlayGlass = overlayGlassNow
+    }
+
     val scheme = MiuixTheme.colorScheme
+    val textStyles = MiuixTheme.textStyles
+    val pageColor = currentOverlayPageColor()
+    val contentColor = LocalContentColor.current
     val haptic = LocalHapticFeedback.current
     val currentItems by rememberUpdatedState(items)
-    TransparentPopupBackground {
+    val latestDismissRequest by rememberUpdatedState(onDismissRequest)
+    val latestDismissFinished by rememberUpdatedState(onDismissFinished)
+    val finishDismiss: () -> Unit = remember {
+        {
+            active = false
+            latestDismissFinished()
+        }
+    }
+
+    if (latchedOverlayGlass && overlayBackdrop != null) {
+        OverlayGlassDropdownPopup(
+            show = show,
+            active = active,
+            backdrop = overlayBackdrop,
+            pageColor = pageColor,
+            scheme = scheme,
+            textStyles = textStyles,
+            items = currentItems,
+            onDismissRequest = { latestDismissRequest() },
+            onDismissFinished = finishDismiss,
+            onItemClick = { i ->
+                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                currentItems.getOrNull(i)?.onClick?.invoke()
+                latestDismissRequest()
+            },
+        )
+        return
+    }
+
+    TransparentPopupBackground(base = scheme, textStyles = textStyles, contentColor = contentColor) {
         WindowListPopup(
             show = show,
             alignment = PopupPositionProvider.Align.End,
             enableWindowDim = enableWindowBackdrop,
             onDismissRequest = onDismissRequest,
-            onDismissFinished = onDismissFinished,
+            onDismissFinished = finishDismiss,
         ) {
             // 锚点一直留在页面，只有窗口实际存在时才监听系统模糊开关、推算文字对比度。
             // 侧滑露出书架和设置页时，关闭的菜单无需做这些工作。退场期间窗口仍在组合中。
@@ -131,6 +202,201 @@ internal fun GlassDropdownPopup(
                         Modifier.matchParentSize()
                             .squircleBorder(Dimens.strokeThin, scheme.dividerLine, AppShapes.radiusPopup),
                     )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 同窗口局部磨砂弹出菜单：不经过 Miuix 内置 16dp 实底卡片，直接把 [popupGlassSurface] 放进
+ * `Scaffold` 顶部的 [MiuixPopupUtils.PopupLayout]，保留锚点定位、RTL 镜像、返回键关闭与春簧进退场。
+ */
+@Composable
+private fun OverlayGlassDropdownPopup(
+    show: Boolean,
+    active: Boolean,
+    backdrop: LayerBackdrop,
+    pageColor: Color,
+    scheme: Colors,
+    textStyles: TextStyles,
+    items: List<DropdownItem>,
+    onDismissRequest: () -> Unit,
+    onDismissFinished: () -> Unit,
+    onItemClick: (Int) -> Unit,
+) {
+    var parentBounds by remember { mutableStateOf(IntRect.Zero) }
+    // 与锚点放进同一个父 Box，测量父容器在窗口中的位置供 ContextMenuPositionProvider 定位。
+    Box(
+        Modifier.onGloballyPositioned { coords ->
+            val anchor = coords.parentLayoutCoordinates ?: coords
+            parentBounds = anchor.boundsInWindow().roundToIntRect()
+        },
+    )
+    if (!active) return
+
+    val visibleState = remember { mutableStateOf(true) }
+    val progress = remember { Animatable(0f) }
+    val enterSpec = AppTheme.motionScheme.defaultSpatialSpec<Float>()
+    val exitSpec = AppTheme.motionScheme.fastSpatialSpec<Float>()
+    val latestDismissRequest by rememberUpdatedState(onDismissRequest)
+    val latestDismissFinished by rememberUpdatedState(onDismissFinished)
+    val latestItems by rememberUpdatedState(items)
+    val latestOnItemClick by rememberUpdatedState(onItemClick)
+
+    LaunchedEffect(show) {
+        if (show) {
+            visibleState.value = true
+            progress.animateTo(1f, enterSpec)
+        } else {
+            progress.animateTo(0f, exitSpec)
+            visibleState.value = false
+            latestDismissFinished()
+        }
+    }
+
+    val dark = isDarkTheme(scheme)
+    val topAlpha = menuGlassTopAlpha(dark)
+    val bottomAlpha = menuGlassBottomAlpha(dark)
+    val container = scheme.surfaceContainer
+    val floor = overlayGlassFloor(container, topAlpha, dark)
+    val contentColor = remember(scheme.onSurfaceContainer, floor) {
+        val opaque = if (scheme.onSurfaceContainer.alpha < 1f) scheme.onSurfaceContainer.compositeOver(floor) else scheme.onSurfaceContainer
+        AppThemes.readableOn(opaque, floor)
+    }
+    val summaryColor = remember(scheme.onSurfaceVariantSummary, floor) {
+        val opaque = if (scheme.onSurfaceVariantSummary.alpha < 1f) scheme.onSurfaceVariantSummary.compositeOver(floor) else scheme.onSurfaceVariantSummary
+        AppThemes.readableOn(opaque, floor)
+    }
+    val accentColor = remember(scheme.primary, floor) {
+        AppThemes.readableOn(scheme.primary, floor)
+    }
+    val selectedBg = if (dark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.72f)
+    val dropdownColors = DropdownDefaults.dropdownColors(
+        contentColor = contentColor,
+        summaryColor = summaryColor,
+        containerColor = Color.Transparent,
+        selectedContentColor = accentColor,
+        selectedSummaryColor = accentColor,
+        selectedContainerColor = selectedBg,
+        selectedIndicatorColor = accentColor,
+    )
+    val scrimBase = menuGlassScrim(dark)
+
+    MiuixPopupUtils.PopupLayout(
+        visible = visibleState,
+        enterTransition = EnterTransition.None,
+        exitTransition = ExitTransition.None,
+        enableWindowDim = false,
+        enableBackHandler = false,
+        dimEnterTransition = null,
+        dimExitTransition = null,
+        renderInRootScaffold = false,
+    ) {
+        BackHandler(enabled = show) { latestDismissRequest() }
+        val density = LocalDensity.current
+        val layoutDirection = LocalLayoutDirection.current
+        val systemBars = WindowInsets.systemBars
+        val positionProvider = ListPopupDefaults.ContextMenuPositionProvider
+        val margins = positionProvider.getMargins()
+        var hostOrigin by remember { mutableStateOf(IntOffset.Zero) }
+        var hostSize by remember { mutableStateOf(IntSize.Zero) }
+        var popupSize by remember { mutableStateOf(IntSize.Zero) }
+
+        val popupMargin = with(density) {
+            IntRect(
+                left = margins.calculateLeftPadding(layoutDirection).roundToPx() + systemBars.getLeft(this, layoutDirection),
+                top = margins.calculateTopPadding().roundToPx() + systemBars.getTop(this),
+                right = margins.calculateRightPadding(layoutDirection).roundToPx() + systemBars.getRight(this, layoutDirection),
+                bottom = margins.calculateBottomPadding().roundToPx() + systemBars.getBottom(this),
+            )
+        }
+        val anchorInHost = IntRect(
+            left = parentBounds.left - hostOrigin.x,
+            top = parentBounds.top - hostOrigin.y,
+            right = parentBounds.right - hostOrigin.x,
+            bottom = parentBounds.bottom - hostOrigin.y,
+        )
+        val displayBounds = IntRect(IntOffset.Zero, hostSize)
+        val offset = if (hostSize.width > 0 && hostSize.height > 0 && popupSize.width > 0 && popupSize.height > 0) {
+            positionProvider.calculatePosition(
+                anchorBounds = anchorInHost,
+                windowBounds = displayBounds,
+                layoutDirection = layoutDirection,
+                popupContentSize = popupSize,
+                popupMargin = popupMargin,
+                alignment = PopupPositionProvider.Align.End,
+            )
+        } else {
+            IntOffset.Zero
+        }
+        val pivotX = if (layoutDirection == LayoutDirection.Ltr) 1f else 0f
+        val pivotY = if (popupSize.height > 0 && offset.y + popupSize.height <= anchorInHost.top + 8) 1f else 0f
+
+        MiuixTheme(colors = scheme, textStyles = textStyles) {
+            CompositionLocalProvider(
+                LocalContentColor provides contentColor,
+                LocalDismissState provides { latestDismissRequest() },
+                LocalOverlayBackdrop provides null,
+                LocalOverlayBackdropRegistry provides null,
+                LocalBarButtonGroup provides null,
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned { coords ->
+                            hostOrigin = coords.positionInWindow().round()
+                            hostSize = coords.size
+                        }
+                        // 在绘制阶段读取动画进度，开合期间零重组。
+                        .drawBehind {
+                            val a = scrimBase.alpha * progress.value.coerceIn(0f, 1f)
+                            if (a > 0f) drawRect(scrimBase.copy(alpha = a))
+                        }
+                        .pointerInput(Unit) {
+                            detectTapGestures { latestDismissRequest() }
+                        },
+                ) {
+                    Box(
+                        Modifier
+                            .offset { offset }
+                            .onSizeChanged { popupSize = it }
+                            .graphicsLayer {
+                                val clamped = progress.value.coerceIn(0f, 1f)
+                                alpha = if (popupSize.width > 0) clamped else 0f
+                                val s = 0.86f + 0.14f * clamped
+                                scaleX = s
+                                scaleY = s
+                                transformOrigin = TransformOrigin(pivotX, pivotY)
+                            }
+                            .widthIn(min = ListPopupDefaults.MinWidth)
+                            .blockTouchesBelow()
+                            .popupGlassSurface(
+                                backdrop = backdrop,
+                                pageColor = pageColor,
+                                tintColor = container,
+                                topAlpha = topAlpha,
+                                bottomAlpha = bottomAlpha,
+                                blurRadius = POPUP_GLASS_BLUR_MENU,
+                                topCornerRadius = AppShapes.radiusPopup,
+                                bottomCornerRadius = AppShapes.radiusPopup,
+                                dark = dark,
+                            ),
+                    ) {
+                        ListPopupColumn {
+                            latestItems.forEachIndexed { index, item ->
+                                DropdownImpl(
+                                    item = item,
+                                    optionSize = latestItems.size,
+                                    isSelected = item.selected,
+                                    index = index,
+                                    dropdownColors = dropdownColors,
+                                    enabled = item.enabled,
+                                    onSelectedIndexChange = { i -> latestOnItemClick(i) },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -188,13 +454,20 @@ private fun GlassRim(dark: Boolean, modifier: Modifier) {
 /**
  * Miuix 的 `ListPopupContent` 从 `surfaceContainer` 画固定 16dp 的底。
  * 底色交给内容层绘制，窗口依然沿用 Miuix 的定位和展开动画。
- * colors 版的 MiuixTheme 不提供 LocalContentColor（见 ReaderThemeScope），照外层的补上
+ * colors 版的 MiuixTheme 不提供 LocalContentColor（见 ReaderThemeScope），照外层的补上。
  */
 @Composable
-private fun TransparentPopupBackground(content: @Composable () -> Unit) {
-    val base = MiuixTheme.colorScheme
-    val contentColor = LocalContentColor.current
-    MiuixTheme(colors = base.copy(surfaceContainer = Color.Transparent), textStyles = MiuixTheme.textStyles) {
+private fun TransparentPopupBackground(
+    base: Colors,
+    textStyles: TextStyles,
+    contentColor: Color,
+    dimColor: Color = base.windowDimming,
+    content: @Composable () -> Unit,
+) {
+    MiuixTheme(
+        colors = base.copy(surfaceContainer = Color.Transparent, windowDimming = dimColor),
+        textStyles = textStyles,
+    ) {
         CompositionLocalProvider(LocalContentColor provides contentColor, content = content)
     }
 }

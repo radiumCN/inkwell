@@ -118,9 +118,11 @@ import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.components.CardLayer
 import com.radium.inkwell.ui.components.ChipRow
 import com.radium.inkwell.ui.components.LocalCardLayer
+import com.radium.inkwell.ui.components.LocalPopupGlass
 import com.radium.inkwell.ui.components.recordGlassBackdrop
 import com.radium.inkwell.ui.components.rememberCrossWindowBlurEnabled
 import com.radium.inkwell.ui.components.rememberGlassBackdrop
+import com.radium.inkwell.ui.components.supportsGlassEffects
 import com.radium.inkwell.ui.components.IconLabelButton
 import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.Dimens
@@ -508,6 +510,33 @@ internal fun ReaderMenu(
         val sheetColor = overlayColor.copy(alpha = overlayColor.alpha * settingsShown)
         // 浮层在独立宿主里组合，显示期间从 State 读取最新设置。
         val currentSession by rememberUpdatedState(session)
+        val currentPageUi by rememberUpdatedState(pageUi)
+        val paperColor = Color(currentSession.settings.theme.background)
+        val inkColor = Color(currentSession.settings.theme.textColor)
+        val glassEnabled = pageBackdrop != null && supportsGlassEffects() && rememberCrossWindowBlurEnabled()
+        val settingsGlass = if (!glassEnabled) {
+            null
+        } else {
+            remember(scheme, currentSession.settings.theme) {
+                readerSettingsGlass(scheme, inkColor, paperColor)
+            }
+        }
+        // 拖滑轨期间冻结重烘焙，避免每像素拖动反复重绘模糊层；松手或点选纸色/排版项后自动同步一次。
+        var backdropRevision by remember {
+            mutableStateOf<Any>(Triple(currentSession.settings.theme, currentPageUi.page, currentPageUi.layout))
+        }
+        if (dragging == null) {
+            val nextRevision = Triple(currentSession.settings.theme, currentPageUi.page, currentPageUi.layout)
+            if (backdropRevision != nextRevision) backdropRevision = nextRevision
+        }
+        val sheetScheme = settingsGlass?.sheetScheme ?: scheme
+        val sheetPopupGlass = settingsGlass?.popupStyle?.let { style ->
+            if (settingsShown >= 0.999f) {
+                style
+            } else {
+                style.copy(innerCardBorder = style.innerCardBorder.copy(alpha = style.innerCardBorder.alpha * settingsShown))
+            }
+        }
         OverlayBottomSheet(
             show = sheetOpen,
             onDismissRequest = { sheetOpen = false },
@@ -515,21 +544,39 @@ internal fun ReaderMenu(
                 showSettings = false
                 dragging = null
             },
-            cornerRadius = AppShapes.radiusPopup,
+            cornerRadius = if (settingsGlass != null) AppShapes.radiusExtraLarge else AppShapes.radiusPopup,
             insideMargin = DpSize.Zero,
             enableWindowDim = false,
             renderInRootScaffold = false,
             dragHandleColor = handleColor.copy(alpha = handleColor.alpha * settingsShown),
             surface = {
-                if (isOverscroll) Modifier.background(sheetColor)
-                else Modifier.readerSettingsSurface(pageBackdrop, sheetColor, cornerRadius)
+                if (isOverscroll) {
+                    Modifier.background(
+                        if (settingsGlass != null) {
+                            overlayColor.copy(alpha = settingsGlass.bottomAlpha * settingsShown)
+                        } else {
+                            sheetColor
+                        },
+                    )
+                } else {
+                    Modifier.readerSettingsSurface(
+                        backdrop = pageBackdrop,
+                        paperColor = paperColor,
+                        overlayColor = overlayColor,
+                        shown = { settingsShown },
+                        radius = cornerRadius,
+                        glass = settingsGlass,
+                        contentRevision = backdropRevision,
+                    )
+                }
             },
         ) {
             // Overlay 的内容在 Scaffold 的宿主里组合，显式带上阅读主题的颜色。
-            MiuixTheme(colors = scheme, textStyles = textStyles) {
+            MiuixTheme(colors = sheetScheme, textStyles = textStyles) {
                 CompositionLocalProvider(
-                    LocalContentColor provides scheme.onSurface,
-                    LocalCardLayer provides CardLayer(scheme.surfaceContainer, Dimens.gapXL),
+                    LocalContentColor provides sheetScheme.onSurface,
+                    LocalCardLayer provides CardLayer(sheetScheme.surfaceContainer, Dimens.gapXL),
+                    LocalPopupGlass provides sheetPopupGlass,
                 ) {
                     TypographyPanel(
                         page = page,
@@ -817,11 +864,13 @@ private fun TypographyPanel(
             .height(pageHeight + bottomInset),
     ) {
         val overlay = readerOverlayColor()
+        val glassActive = LocalPopupGlass.current != null
+        val fadeBackground = if (glassActive) null else overlay
         SheetPages(
             page = page,
             root = SettingsPage.Main,
             onBack = back,
-            background = overlay,
+            background = if (glassActive) overlay.copy(alpha = 0.88f) else overlay,
             modifier = Modifier.fillMaxWidth().weight(1f),
         ) { current ->
             Column(Modifier.fillMaxSize()) {
@@ -842,7 +891,7 @@ private fun TypographyPanel(
                 if (current == SettingsPage.Typeset || current == SettingsPage.More) {
                     val scroll = if (current == SettingsPage.Typeset) typesetScroll else moreScroll
                     LazyColumn(
-                        modifier = viewport.settingsFade(scroll, overlay).pageScroll(),
+                        modifier = viewport.settingsFade(scroll, fadeBackground).pageScroll(),
                         state = scroll,
                         contentPadding = PaddingValues(start = margin, end = margin, top = Dimens.gapS, bottom = Dimens.gapM),
                         verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
@@ -860,7 +909,7 @@ private fun TypographyPanel(
                 } else {
                     val scroll = rememberScrollState()
                     Column(
-                        viewport.settingsFade(scroll, if (current == SettingsPage.Main) null else overlay).pageScroll()
+                        viewport.settingsFade(scroll, if (current == SettingsPage.Main) null else fadeBackground).pageScroll()
                             .verticalScroll(scroll, overscrollEffect = null)
                             .padding(horizontal = margin)
                             .padding(
@@ -944,7 +993,7 @@ private fun Modifier.settingsFade(scroll: ScrollableState, background: Color?): 
 internal fun ReaderGroup(
     title: String? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
-    color: Color = readerCardColor(),
+    color: Color = LocalPopupGlass.current?.innerCardColor ?: readerCardColor(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column {
@@ -1059,7 +1108,7 @@ private fun ReaderControlRow(
                         modifier = Modifier.alignByBaseline(),
                         style = MiuixTheme.textStyles.body2,
                         fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.primary,
+                        color = LocalPopupGlass.current?.readablePrimary ?: MiuixTheme.colorScheme.primary,
                     )
                 }
             }
@@ -1142,9 +1191,12 @@ private fun MainPage(
     // 松手后 dragging 立刻变回 null，面板却还在淡回来：留住刚才拖的是哪一条，淡回来的这段它别跟着闪没
     var active by remember { mutableStateOf<SettingsSlider?>(null) }
     if (dragging != null && active != dragging) active = dragging
-    val card = readerCardColor()
+    val solidCard = readerCardColor()
+    val card = LocalPopupGlass.current?.innerCardColor ?: solidCard
+    val paperColor = Color(settings.theme.background)
+    val darkPaper = settings.theme.isDark
     ReaderGroup(color = card.copy(alpha = card.alpha * shown)) {
-        ReaderSettingsSlider(pageBackdrop, card, shown, active == SettingsSlider.Brightness) {
+        ReaderSettingsSlider(pageBackdrop, paperColor, solidCard, shown, active == SettingsSlider.Brightness, darkPaper) {
             BrightnessRow(
                 settings = settings,
                 onPreview = onPreview,
@@ -1152,7 +1204,7 @@ private fun MainPage(
                 onDragging = { onDragging(if (it) SettingsSlider.Brightness else null) },
             )
         }
-        ReaderSettingsSlider(pageBackdrop, card, shown, active == SettingsSlider.FontSize) {
+        ReaderSettingsSlider(pageBackdrop, paperColor, solidCard, shown, active == SettingsSlider.FontSize, darkPaper) {
             FontSizeRow(
                 settings = settings,
                 onAdjust = typography.onAdjust,

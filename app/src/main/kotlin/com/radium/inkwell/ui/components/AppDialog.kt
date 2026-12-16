@@ -24,17 +24,18 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.theme.AppShapes
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
 
 /**
- * 确认 / 表单弹窗的统一出口：Miuix [WindowDialog]（HyperOS 的居中标题弹窗，窄屏贴底、宽屏居中），
- * 标题 → 正文/内容 → 等宽「次要 | 主要」两块实心按钮。
- *
- * 用 `Window*` 不用 `Overlay*`：Overlay 系列要挂在 Miuix `Scaffold` 的弹层宿主上，而我们的页面是 Nav3
- * 多个 entry 各自一个 Scaffold、阅读器浮层又不在 Scaffold 里 —— Window 系列开独立窗口，放在哪都能弹。
+ * 确认 / 表单弹窗的统一出口：在 [AppScaffold] 内且开启玻璃效果（Android 13+ 与系统模糊开启）时使用同窗口
+ * [OverlayDialog] 局部磨砂玻璃浮卡（背景清晰不糊、提亮次按钮与内块）；其余场景退回独立窗口 [WindowDialog]
+ * （HyperOS 的居中标题弹窗，窄屏贴底、宽屏居中），标题 → 正文/内容 → 等宽「次要 | 主要」两块实心按钮。
  *
  * **调用方式不变**：调用方照旧 `if (show) AppAlertDialog(onDismissRequest = { show = false }, …)`。
  * Miuix 的弹窗是 `show` 驱动、自带退场动画的；若调用方一关就把它从组合树摘掉，退场动画会被掐断。
@@ -91,6 +92,13 @@ fun AppAlertDialog(
     val latestConfirm by rememberUpdatedState(onConfirm)
     val canConfirm by rememberUpdatedState(confirmEnabled && !confirmLoading)
     val closesOnConfirm by rememberUpdatedState(closeOnConfirm)
+    val latestConfirmText by rememberUpdatedState(confirmText)
+    val latestDismissText by rememberUpdatedState(dismissText)
+    val latestConfirmEnabled by rememberUpdatedState(confirmEnabled)
+    val latestConfirmLoading by rememberUpdatedState(confirmLoading)
+    val latestDismissEnabled by rememberUpdatedState(dismissEnabled)
+    val latestText by rememberUpdatedState(text)
+    val latestContent by rememberUpdatedState(content)
     // 确认键和内容里的「完成」键（LocalDialogConfirm）走同一条：收起中、禁用、加载中都吞掉
     val confirm: () -> Unit = remember {
         {
@@ -104,100 +112,247 @@ fun AppAlertDialog(
             }
         }
     }
-    // 同 AppBottomSheet：声明在顶栏 actions 里的弹窗别继承顶栏玻璃组（见 BarButtonGroup）
-    CompositionLocalProvider(LocalBarButtonGroup provides null) {
-        WindowDialog(
-            show = show,
-            modifier = modifier,
-            title = title,
-            cornerRadius = AppShapes.radiusPopup,
-            backgroundColor = popupPanelColor(MiuixTheme.colorScheme.background),
-            // 加载中、或调用方禁了取消（加入书架落库中）时，不让点外面 / 返回键把它关掉 ——
-            // 否则保存到一半弹窗没了，结果提示落在别的页面上。取消键灰着，外面那条路也得一起关
-            onDismissRequest = { if (!confirmLoading && dismissEnabled) show = false },
-            onDismissFinished = {
-                when (exit) {
-                    DialogExit.Request -> latestRequest()
-                    DialogExit.Cancel -> latestCancel()
-                    DialogExit.Confirm -> latestConfirm()
-                }
-            },
-        ) {
-            DialogWindowBlur(visible = show)
-            // 放在弹窗内容里：键盘和焦点是弹窗这个窗口的，外面那份组合里拿到的是页面的
-            val keyboard = LocalSoftwareKeyboardController.current
-            val focusManager = LocalFocusManager.current
-            LaunchedEffect(show) {
-                if (!show) {
-                    keyboard?.hide()
-                    focusManager.clearFocus(force = true)
-                }
+    val overlayBackdrop = currentOverlayBackdrop()
+    val pageColor = currentOverlayPageColor()
+    val useOverlayGlass = overlayBackdrop != null && rememberCrossWindowBlurEnabled()
+
+    // 同 AppBottomSheet：声明在顶栏 actions 里的弹窗别继承顶栏玻璃组，同时清掉取样图层防止嵌套叠层。
+    CompositionLocalProvider(
+        LocalBarButtonGroup provides null,
+        LocalOverlayBackdrop provides null,
+        LocalOverlayBackdropRegistry provides null,
+    ) {
+        if (useOverlayGlass) {
+            val backdrop = overlayBackdrop
+            val scheme = MiuixTheme.colorScheme
+            val textStyles = MiuixTheme.textStyles
+            val panelColor = scheme.background
+            val dark = isDarkTheme(scheme)
+            val topAlpha = dialogGlassTopAlpha(dark)
+            val bottomAlpha = dialogGlassBottomAlpha(dark)
+            val glassScheme = remember(
+                scheme.primary,
+                scheme.surface,
+                scheme.background,
+                scheme.onSurface,
+                scheme.onSurfaceSecondary,
+                scheme.onSurfaceVariantSummary,
+                scheme.onBackgroundVariant,
+                scheme.error,
+                panelColor,
+                topAlpha,
+                dark,
+            ) {
+                glassAdjustedScheme(scheme, panelColor, topAlpha, dark)
             }
-            Column(Modifier.fillMaxWidth()) {
-                if (text != null || content != null) {
-                    val bodyScroll = rememberScrollState()
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .then(
-                                if (scrollable) {
-                                    // 键盘展开或字号较大时，先给页脚留足高度，余下的正文在弹窗内滚动。
-                                    Modifier.weight(1f, fill = false)
-                                        .heightIn(max = bodyMaxHeight)
-                                        .verticalScroll(bodyScroll)
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                        verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
-                    ) {
-                        if (text != null) {
-                            // 字号/颜色照 Miuix 弹窗的 summary：居中、body1、onSurfaceSecondary
-                            Text(
-                                text,
-                                modifier = Modifier.fillMaxWidth(),
-                                fontSize = MiuixTheme.textStyles.body1.fontSize,
-                                color = MiuixTheme.colorScheme.onSurfaceSecondary,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                        if (content != null) {
-                            CompositionLocalProvider(LocalDialogConfirm provides confirm) { content() }
-                        }
+            val glassStyle = remember(
+                scheme.primary,
+                scheme.surfaceContainer,
+                scheme.surfaceContainerHigh,
+                scheme.surfaceContainerHighest,
+                panelColor,
+                topAlpha,
+                dark,
+            ) {
+                popupGlassStyle(scheme, panelColor, topAlpha, dark)
+            }
+            val dialogLayer = remember(glassStyle.innerCardColor) {
+                CardLayer(color = glassStyle.innerCardColor, margin = 0.dp)
+            }
+            OverlayDialog(
+                show = show,
+                modifier = modifier.blockTouchesBelow(),
+                title = title,
+                titleColor = glassScheme.onSurface,
+                cornerRadius = AppShapes.radiusExtraLarge,
+                backgroundColor = panelColor.copy(alpha = bottomAlpha),
+                enableWindowDim = true,
+                dimColor = dialogGlassScrim(dark),
+                renderInRootScaffold = false,
+                surface = {
+                    Modifier.popupGlassSurface(
+                        backdrop = backdrop,
+                        pageColor = pageColor,
+                        tintColor = panelColor,
+                        topAlpha = topAlpha,
+                        bottomAlpha = bottomAlpha,
+                        blurRadius = POPUP_GLASS_BLUR_LARGE,
+                        topCornerRadius = cornerRadius,
+                        bottomCornerRadius = cornerRadius,
+                        dark = dark,
+                    )
+                },
+                onDismissRequest = { if (!latestConfirmLoading && latestDismissEnabled) show = false },
+                onDismissFinished = {
+                    when (exit) {
+                        DialogExit.Request -> latestRequest()
+                        DialogExit.Cancel -> latestCancel()
+                        DialogExit.Confirm -> latestConfirm()
                     }
-                    Spacer(Modifier.height(Dimens.gapXL))
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(Dimens.gapM),
-                ) {
-                    if (dismissText != null) {
-                        SecondaryButton(
-                            text = dismissText,
-                            // 收起中的点击只吞掉、不把按钮置灰：置灰的话两个按钮会在退场动画里闪一下禁用色
-                            onClick = {
+                },
+            ) {
+                MiuixTheme(colors = glassScheme, textStyles = textStyles) {
+                    CompositionLocalProvider(
+                        LocalContentColor provides glassScheme.onSurface,
+                        LocalCardLayer provides dialogLayer,
+                        LocalPopupGlass provides glassStyle,
+                        LocalBarButtonGroup provides null,
+                        LocalOverlayBackdrop provides null,
+                        LocalOverlayBackdropRegistry provides null,
+                    ) {
+                        DialogBodyContent(
+                            show = show,
+                            text = latestText,
+                            scrollable = scrollable,
+                            bodyMaxHeight = bodyMaxHeight,
+                            confirmText = latestConfirmText,
+                            dismissText = latestDismissText,
+                            confirmEnabled = latestConfirmEnabled,
+                            confirmLoading = latestConfirmLoading,
+                            dismissEnabled = latestDismissEnabled,
+                            confirm = confirm,
+                            onCancelClick = {
                                 when {
                                     !show -> Unit
-                                    confirmLoading -> latestCancel()
+                                    latestConfirmLoading -> latestCancel()
                                     else -> {
                                         exit = DialogExit.Cancel
                                         show = false
                                     }
                                 }
                             },
-                            enabled = dismissEnabled,
-                            modifier = Modifier.weight(1f),
+                            content = latestContent,
                         )
                     }
-                    PrimaryButton(
-                        text = confirmText,
-                        onClick = confirm,
-                        enabled = confirmEnabled,
-                        loading = confirmLoading,
-                        modifier = if (dismissText != null) Modifier.weight(1f) else Modifier.fillMaxWidth(),
+                }
+            }
+        } else {
+            WindowDialog(
+                show = show,
+                modifier = modifier,
+                title = title,
+                cornerRadius = AppShapes.radiusPopup,
+                backgroundColor = popupPanelColor(MiuixTheme.colorScheme.background),
+                // 加载中、或调用方禁了取消（加入书架落库中）时，不让点外面 / 返回键把它关掉 ——
+                // 否则保存到一半弹窗没了，结果提示落在别的页面上。取消键灰着，外面那条路也得一起关
+                onDismissRequest = { if (!confirmLoading && dismissEnabled) show = false },
+                onDismissFinished = {
+                    when (exit) {
+                        DialogExit.Request -> latestRequest()
+                        DialogExit.Cancel -> latestCancel()
+                        DialogExit.Confirm -> latestConfirm()
+                    }
+                },
+            ) {
+                DialogWindowBlur(visible = show)
+                CompositionLocalProvider(LocalPopupGlass provides null) {
+                    DialogBodyContent(
+                        show = show,
+                        text = text,
+                        scrollable = scrollable,
+                        bodyMaxHeight = bodyMaxHeight,
+                        confirmText = confirmText,
+                        dismissText = dismissText,
+                        confirmEnabled = confirmEnabled,
+                        confirmLoading = confirmLoading,
+                        dismissEnabled = dismissEnabled,
+                        confirm = confirm,
+                        onCancelClick = {
+                            when {
+                                !show -> Unit
+                                confirmLoading -> latestCancel()
+                                else -> {
+                                    exit = DialogExit.Cancel
+                                    show = false
+                                }
+                            }
+                        },
+                        content = content,
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DialogBodyContent(
+    show: Boolean,
+    text: String?,
+    scrollable: Boolean,
+    bodyMaxHeight: Dp,
+    confirmText: String,
+    dismissText: String?,
+    confirmEnabled: Boolean,
+    confirmLoading: Boolean,
+    dismissEnabled: Boolean,
+    confirm: () -> Unit,
+    onCancelClick: () -> Unit,
+    content: @Composable (ColumnScope.() -> Unit)?,
+) {
+    // 放在弹窗内容里：键盘和焦点是弹窗所在窗口的。
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(show) {
+        if (!show) {
+            keyboard?.hide()
+            focusManager.clearFocus(force = true)
+        }
+    }
+    Column(Modifier.fillMaxWidth()) {
+        if (text != null || content != null) {
+            val bodyScroll = rememberScrollState()
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (scrollable) {
+                            // 键盘展开或字号较大时，先给页脚留足高度，余下的正文在弹窗内滚动。
+                            Modifier.weight(1f, fill = false)
+                                .heightIn(max = bodyMaxHeight)
+                                .verticalScroll(bodyScroll)
+                        } else {
+                            Modifier
+                        },
+                    ),
+                verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
+            ) {
+                if (text != null) {
+                    // 字号/颜色照 Miuix 弹窗的 summary：居中、body1、onSurfaceSecondary
+                    Text(
+                        text,
+                        modifier = Modifier.fillMaxWidth(),
+                        fontSize = MiuixTheme.textStyles.body1.fontSize,
+                        color = MiuixTheme.colorScheme.onSurfaceSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                if (content != null) {
+                    CompositionLocalProvider(LocalDialogConfirm provides confirm) { content() }
+                }
+            }
+            Spacer(Modifier.height(Dimens.gapXL))
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Dimens.gapM),
+        ) {
+            if (dismissText != null) {
+                SecondaryButton(
+                    text = dismissText,
+                    // 收起中的点击只吞掉、不把按钮置灰：置灰的话两个按钮会在退场动画里闪一下禁用色
+                    onClick = onCancelClick,
+                    enabled = dismissEnabled,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            PrimaryButton(
+                text = confirmText,
+                onClick = confirm,
+                enabled = confirmEnabled,
+                loading = confirmLoading,
+                modifier = if (dismissText != null) Modifier.weight(1f) else Modifier.fillMaxWidth(),
+            )
         }
     }
 }
