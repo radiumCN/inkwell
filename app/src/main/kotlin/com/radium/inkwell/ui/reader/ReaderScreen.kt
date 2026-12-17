@@ -49,7 +49,9 @@ import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import com.radium.inkwell.core.model.LinkTarget
 import com.radium.inkwell.reader.render.DialogueHighlight
+import com.radium.inkwell.reader.render.PageAnnotationHit
 import com.radium.inkwell.reader.render.TextSelection
 import com.radium.inkwell.reader.render.RenderablePage
 import com.radium.inkwell.reader.render.SelectionEnd
@@ -62,13 +64,17 @@ import com.radium.inkwell.reader.render.extendSelection
 import com.radium.inkwell.reader.render.selectWordAt
 import com.radium.inkwell.reader.render.readableSelectionText
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.text.style.TextAlign
+import com.radium.inkwell.ui.components.AppIconButton
+import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.ErrorState
 import com.radium.inkwell.ui.components.AppSurface
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.FloatingGlassBar
+import top.yukonga.miuix.kmp.basic.Icon
 import com.radium.inkwell.ui.components.LocalBarBackdrop
 import com.radium.inkwell.ui.components.rememberGlassBackdrop
 import com.radium.inkwell.ui.theme.AppThemes
@@ -114,6 +120,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.reader.api.FlipDirection
+import com.radium.inkwell.reader.api.PageInfoItem
 import com.radium.inkwell.reader.api.ReaderSettings
 import com.radium.inkwell.reader.flip.FlipController
 import com.radium.inkwell.reader.flip.PageFlipContainer
@@ -125,6 +132,7 @@ import com.radium.inkwell.reader.measure.ComposeTextMeasureFacade
 import com.radium.inkwell.data.repo.ReaderFontStore
 import com.radium.inkwell.reader.paginate.LayoutSpec
 import com.radium.inkwell.reader.paginate.PageSpec
+import com.radium.inkwell.reader.paginate.RaisedHeaderSpan
 import com.radium.inkwell.reader.paginate.RaisedReaderHeader
 import com.radium.inkwell.util.KeyEventBus
 import kotlinx.coroutines.delay
@@ -227,8 +235,12 @@ internal fun ReaderScreen(
     }
     val speechSelection = speechParagraph?.takeIf {
         speechChapter == pageUi.chapterIndex && speechState.status != SpeechStatus.LOADING
+    }?.let { paragraph ->
+        val start = speechState.chunkStart.coerceIn(0, paragraph.text.length)
+        val end = speechState.chunkEnd.coerceIn(start, paragraph.text.length)
+        if (end > start) TextSelection(paragraph.elementIndex, start, end, paragraph.text.substring(start, end))
+        else TextSelection(paragraph.elementIndex, 0, paragraph.text.length, paragraph.text)
     }
-        ?.let { TextSelection(it.elementIndex, 0, it.text.length, it.text) }
     val textMatch by viewModel.textMatch.collectAsStateWithLifecycle()
     val searchDestination by viewModel.textSearchDestination.collectAsStateWithLifecycle()
     val onSearchResultPage = searchDestination?.isOnPage(pageUi.page?.spec) == true
@@ -246,6 +258,47 @@ internal fun ReaderScreen(
         val style = session.settings.dialogueHighlightStyle
         remember(theme, custom, style) { DialogueHighlight(style, dialogueInk(theme, custom)) }
     } else null
+    val scope = rememberCoroutineScope()
+    val jumpBackHint by viewModel.jumpBackHint.collectAsStateWithLifecycle()
+    var activeFootnote by remember { mutableStateOf<ActiveFootnote?>(null) }
+    val openExternalLink = com.radium.inkwell.ui.components.rememberExternalLinkOpener(
+        onNoBrowser = { viewModel.showMessage(com.radium.inkwell.ui.components.NO_BROWSER_MESSAGE) },
+    )
+    LaunchedEffect(pageUi.chapterIndex, pageUi.pageInChapter) {
+        activeFootnote = null
+    }
+    val onAnnotationTap: (PageAnnotationHit) -> Boolean = { hit ->
+        when (hit) {
+            is PageAnnotationHit.Footnote -> {
+                val chapterIndex = pageUi.chapterIndex
+                viewModel.stopAutoFlip()
+                scope.launch {
+                    val body = viewModel.resolveFootnote(chapterIndex, hit.ref)
+                    if (body != null) {
+                        activeFootnote = ActiveFootnote(
+                            body = body,
+                            anchorRect = hit.anchorRect,
+                            fallbackTarget = hit.ref.fallbackTarget as? LinkTarget.Internal,
+                        )
+                    } else if (hit.ref.fallbackTarget is LinkTarget.Internal) {
+                        viewModel.jumpToInternalLink(hit.ref.fallbackTarget as LinkTarget.Internal, pageUi.chapterTitle)
+                    } else {
+                        viewModel.showMessage("无法读取该条注释内容")
+                    }
+                }
+                true
+            }
+            is PageAnnotationHit.Link -> {
+                activeFootnote = null
+                when (val target = hit.link.target) {
+                    is LinkTarget.Internal -> viewModel.jumpToInternalLink(target, pageUi.chapterTitle)
+                    is LinkTarget.External -> openExternalLink.open(target.url)
+                }
+                true
+            }
+        }
+    }
+
     val density = LocalDensity.current
     val fontFamilyResolver = LocalFontFamilyResolver.current
     val keyBus = koinInject<KeyEventBus>()
@@ -423,7 +476,6 @@ internal fun ReaderScreen(
     var quickAdjust by remember { mutableStateOf<QuickAdjust?>(null) }
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
     var addShelfPrompt by remember { mutableStateOf(false) }
     var settlingShelf by remember { mutableStateOf(false) }
 
@@ -474,11 +526,12 @@ internal fun ReaderScreen(
     // 试读未上架时再拦一层，弹出加入书架的确认。
     BackHandler(
         enabled = !overlay.readerSheetOpen && !showTextSearch && !translationModal && (
-            overlay.menuVisible || selection != null || overlay.sourceCandidates != null ||
+            activeFootnote != null || overlay.menuVisible || selection != null || overlay.sourceCandidates != null ||
                 (!session.inShelf && !addShelfPrompt)
             ),
     ) {
         when {
+            activeFootnote != null -> activeFootnote = null
             translationExpanded -> translationExpanded = false
             translationSelection != null -> selectionTranslation = null
             selection != null -> clearSelection()
@@ -517,8 +570,10 @@ internal fun ReaderScreen(
     // 毛玻璃出现时把纸色和正文录到同一层，供屏幕绘制和玻璃取样。收起后再录一小段给退场动画
     // （见 PAGE_GLASS_LINGER_MS）。lingering 在亮起时就置上 ——
     // 否则收起那一帧 needsGlass 已经是 false、lingering 还没被协程置上，录制会断一帧，栏闪一下透明。
-    val needsGlass = speechState.active || overlay.menuVisible || selection != null ||
-        overlay.autoChangedTo != null || showRefreshHint || onSearchResultPage || bookmarks.notice != null
+    val showJumpBack = jumpBackHint != null && footerAvailable && !onSearchResultPage &&
+        overlay.autoChangedTo == null && !showRefreshHint && activeFootnote == null
+    val needsGlass = speechState.active || overlay.menuVisible || selection != null || activeFootnote != null ||
+        showJumpBack || overlay.autoChangedTo != null || showRefreshHint || onSearchResultPage || bookmarks.notice != null
     var glassLingering by remember { mutableStateOf(false) }
     LaunchedEffect(needsGlass) {
         if (needsGlass) {
@@ -734,6 +789,7 @@ internal fun ReaderScreen(
                             onTrace = viewModel::traceInteraction,
                             highlight = readingHighlight,
                             dialogue = dialogue,
+                            showBookTextColor = session.settings.showBookTextColor,
                             selectedPage = scrollPageSpec,
                             textSelection = selection,
                             onTextSelection = if (!session.textSelectionEnabled || overlay.menuVisible) null else { page, offsetY, selected ->
@@ -767,6 +823,7 @@ internal fun ReaderScreen(
                                 }
                             },
                             onImageTap = onImageTap.takeUnless { overlay.menuVisible },
+                            onAnnotationTap = onAnnotationTap.takeUnless { overlay.menuVisible || activeFootnote != null },
                             onImageLongPress = if (!session.settings.showImages || overlay.menuVisible) null else { box ->
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 viewingImage = box.resourceId
@@ -868,7 +925,9 @@ internal fun ReaderScreen(
                             // 朗读到的那一段只画不拦：传进 selection 会被当成在选字，菜单上滑动翻页没反应
                             highlight = readingHighlight,
                             dialogue = dialogue,
+                            showBookTextColor = session.settings.showBookTextColor,
                             onImageTap = onImageTap,
+                            onAnnotationTap = onAnnotationTap.takeUnless { overlay.menuVisible || activeFootnote != null },
                         )
                         PageInfoBar(pageUi, session, layout, showRaisedHeader, menuProgress)
                         SelectionHandles(selectionHandles, Color(session.settings.theme.textColor), Modifier.matchParentSize())
@@ -1007,6 +1066,62 @@ internal fun ReaderScreen(
                         "返回结果",
                         onClick = { showTextSearch = true },
                         contentColor = AppThemes.readableOn(scheme.primary, floor),
+                    )
+                }
+            }
+        }
+        val lastJumpLabel = remember { mutableStateOf("") }
+        jumpBackHint?.let { lastJumpLabel.value = it.fromLabel }
+        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = hintBottom)) {
+            CompositionLocalProvider(LocalBarBackdrop provides pageBackdrop) {
+                FloatingGlassBar(visible = showJumpBack && !showSearchReturn, onHeightChange = {}) { floor ->
+                    val scheme = MiuixTheme.colorScheme
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "已从「${lastJumpLabel.value}」跳转",
+                            color = AppThemes.readableOn(scheme.onSurface, floor),
+                            style = MiuixTheme.textStyles.footnote1,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = Dimens.gapM, end = Dimens.gapXS).weight(1f, fill = false),
+                        )
+                        AppTextButton(
+                            "返回原处",
+                            onClick = viewModel::returnFromJump,
+                            contentColor = AppThemes.readableOn(scheme.primary, floor),
+                        )
+                        AppIconButton(onClick = viewModel::dismissJumpBack) {
+                            Icon(AppIcons.Close, contentDescription = "关闭跳转提示", tint = AppThemes.readableOn(scheme.onSurface, floor))
+                        }
+                    }
+                }
+            }
+        }
+        activeFootnote?.let { note ->
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(note) { detectTapGestures { activeFootnote = null } },
+            ) {
+                ReaderThemeScope(session.settings.theme) {
+                    ReaderFootnoteCard(
+                        footnote = note,
+                        pageBackdrop = pageBackdrop,
+                        onCopy = { copied ->
+                            scope.launch {
+                                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("footnote", copied)))
+                                viewModel.showMessage("已复制注释")
+                                activeFootnote = null
+                            }
+                        },
+                        onJump = note.fallbackTarget?.let { target ->
+                            {
+                                activeFootnote = null
+                                viewModel.jumpToInternalLink(target, pageUi.chapterTitle)
+                            }
+                        },
+                        onDismiss = { activeFootnote = null },
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
@@ -1318,14 +1433,21 @@ internal fun buildLayoutSpec(
     val rightMargin = settings.marginHorizontalDp.dp.toPx() + cutout.right
     val raisedHeader = if (settings.usesRaisedHeader) {
         raisedReaderHeader(
-            viewport.width, leftMargin, rightMargin, cutout.top, statusArea, layoutDirection,
-            infoLinePx,
+            viewportWidthPx = viewport.width,
+            leftMarginPx = leftMargin,
+            rightMarginPx = rightMargin,
+            cutoutTopPx = cutout.top,
+            statusArea = statusArea,
+            layoutDirection = layoutDirection,
+            lineHeightPx = infoLinePx,
+            hasLeftSlot = settings.headerLeft != PageInfoItem.NONE,
+            hasRightSlot = settings.headerRight != PageInfoItem.NONE,
         )
     } else null
     val preferredTop = (settings.effectiveHeaderTopSpacingDp.dp.toPx() + cutout.top).coerceAtLeast(0f)
     val marginTop = when {
         raisedHeader != null -> maxOf(preferredTop, cutout.top.toFloat(), raisedHeader.topPx + infoLinePx + Dimens.gapS.toPx())
-        settings.showStatusBar || settings.showHeader -> maxOf(preferredTop, cutout.top.toFloat(), statusArea.heightPx.toFloat())
+        settings.showStatusBar || settings.hasVisibleHeader -> maxOf(preferredTop, cutout.top.toFloat(), statusArea.heightPx.toFloat())
         else -> preferredTop
     }
     // 挖孔折进边距：视口铺满全屏，靠加大这一侧的留白把页眉/正文推开摄像头，而不是把整页缩进去。
@@ -1337,8 +1459,8 @@ internal fun buildLayoutSpec(
         marginTopPx = marginTop,
         marginBottomPx = settings.marginVerticalDp.coerceAtLeast(0f).dp.toPx() + cutout.bottom + speechInsetPx,
         // 页眉上移后已经由 marginTop 让开，正文无需再留一条页眉带。
-        headerHeightPx = if (settings.showHeader && raisedHeader == null) maxOf(26.dp.toPx(), infoLinePx + Dimens.gapS.toPx()) else 0f,
-        footerHeightPx = if (settings.showFooter) maxOf(18.dp.toPx(), infoLinePx) else 0f,
+        headerHeightPx = if (settings.hasVisibleHeader && raisedHeader == null) maxOf(26.dp.toPx(), infoLinePx + Dimens.gapS.toPx()) else 0f,
+        footerHeightPx = if (settings.hasVisibleFooter) maxOf(18.dp.toPx(), infoLinePx) else 0f,
         fontSizePx = fontSizePx,
         lineHeightPx = fontSizePx * settings.lineSpacingMult,
         paragraphSpacingPx = fontSizePx * settings.paragraphSpacingEm,
@@ -1373,8 +1495,10 @@ private fun Density.raisedReaderHeader(
     statusArea: ReaderStatusArea,
     layoutDirection: LayoutDirection,
     lineHeightPx: Float,
+    hasLeftSlot: Boolean = true,
+    hasRightSlot: Boolean = false,
 ): RaisedReaderHeader? {
-    if (statusArea.heightPx <= 0) return null
+    if (statusArea.heightPx <= 0 || (!hasLeftSlot && !hasRightSlot)) return null
     val availableHeight = maxOf(statusArea.heightPx, cutoutTopPx) - statusArea.waterfallTopPx
     if (availableHeight < lineHeightPx) return null
     // 已知顶部有挖孔却拿不到它的横向位置时，退回安全区下方。
@@ -1388,14 +1512,44 @@ private fun Density.raisedReaderHeader(
         it.top < top + lineHeightPx && it.bottom > top &&
             it.left - clearancePx < right && it.right + clearancePx > leftMarginPx
     }
-    val leftEdge = if (layoutDirection == LayoutDirection.Rtl) {
-        obstacles.maxOfOrNull { it.right + clearancePx } ?: leftMarginPx
-    } else leftMarginPx
-    val rightEdge = if (layoutDirection == LayoutDirection.Ltr) {
-        obstacles.minOfOrNull { it.left - clearancePx } ?: right
-    } else right
-    if (rightEdge - leftEdge < maxOf((Dimens.touchTarget * 2).toPx(), lineHeightPx * 4)) return null
-    return RaisedReaderHeader(top, leftEdge, viewportWidthPx - rightEdge)
+    val minWidth = maxOf((Dimens.touchTarget * 2).toPx(), lineHeightPx * 4)
+    if (obstacles.isEmpty()) {
+        if (right - leftMarginPx < minWidth) return null
+        return RaisedReaderHeader(top, leftMarginPx, rightMarginPx)
+    }
+
+    val physicalLeftStart = leftMarginPx
+    val physicalLeftEnd = obstacles.minOf { it.left - clearancePx }
+    val physicalRightStart = obstacles.maxOf { it.right + clearancePx }
+    val physicalRightEnd = right
+
+    val startSpan = if (layoutDirection == LayoutDirection.Rtl) {
+        physicalRightStart to physicalRightEnd
+    } else {
+        physicalLeftStart to physicalLeftEnd
+    }
+    val endSpan = if (layoutDirection == LayoutDirection.Rtl) {
+        physicalLeftStart to physicalLeftEnd
+    } else {
+        physicalRightStart to physicalRightEnd
+    }
+
+    if (hasLeftSlot && startSpan.second - startSpan.first < minWidth) return null
+    if (hasRightSlot && endSpan.second - endSpan.first < minWidth) return null
+
+    val trailing = if (hasRightSlot) {
+        RaisedHeaderSpan(
+            leftInsetPx = endSpan.first,
+            rightInsetPx = viewportWidthPx - endSpan.second,
+        )
+    } else null
+    val primary = if (hasLeftSlot) startSpan else endSpan
+    return RaisedReaderHeader(
+        topPx = top,
+        leftInsetPx = primary.first,
+        rightInsetPx = viewportWidthPx - primary.second,
+        trailingSpan = if (hasLeftSlot) trailing else null,
+    )
 }
 
 @Composable

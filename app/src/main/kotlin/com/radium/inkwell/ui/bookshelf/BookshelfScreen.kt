@@ -494,13 +494,27 @@ fun BookshelfScreen(
      */
     val bookMenu: @Composable (BookEntity) -> Unit = { book ->
         var openDetailAfterDismiss by remember(book.id) { mutableStateOf(false) }
+        val expanded = actionTarget?.id == book.id && book.stillVisible()
+        val platformContext = coil3.compose.LocalPlatformContext.current
+        // 长按展开菜单时顺手预热封面取色，点进「书籍详情」首帧即可直接命中缓存、零取色动画重绘。
+        LaunchedEffect(expanded, book.displayCoverPath) {
+            if (expanded && book.displayCoverPath != null) {
+                com.radium.inkwell.ui.detail.prefetchCoverSeed(platformContext, book.displayCoverPath)
+            }
+        }
         AppDropdownMenu(
-            expanded = actionTarget?.id == book.id && book.stillVisible(),
+            expanded = expanded,
             onDismissRequest = { if (actionTarget?.id == book.id) actionTarget = null },
             onDismissFinished = {
                 if (openDetailAfterDismiss) {
                     openDetailAfterDismiss = false
-                    if (actionTarget == null && book.stillVisible()) onOpenDetail(book.id)
+                    if (actionTarget == null && book.stillVisible()) {
+                        // 等弹出层销毁落定后再延 1 帧进详情页，避开与 BookDetail 首帧冷组合同帧碰撞。
+                        scope.launch {
+                            androidx.compose.runtime.withFrameNanos { }
+                            if (actionTarget == null && book.stillVisible()) onOpenDetail(book.id)
+                        }
+                    }
                 }
             },
             items = buildList {
@@ -527,7 +541,7 @@ fun BookshelfScreen(
                 add(
                     AppMenuItem(
                         "移出书架",
-                        summary = if (book.type == com.radium.inkwell.data.db.entity.BookType.NET) "保留阅读记录，可选清除章节缓存" else "保留本地文件",
+                        summary = "可选清理文件或彻底删除",
                         onClick = { deleteTarget = book },
                     ),
                 )
@@ -1008,8 +1022,8 @@ fun BookshelfScreen(
         RemoveFromShelfDialog(
             books = listOf(book),
             onDismiss = { deleteTarget = null },
-            onRemove = { clearFiles ->
-                viewModel.removeBooks(listOf(book.id), clearFiles)
+            onRemove = { clearFiles, deleteCompletely ->
+                viewModel.removeBooks(listOf(book.id), clearFiles, deleteCompletely)
                 deleteTarget = null
             },
         )
@@ -1020,8 +1034,8 @@ fun BookshelfScreen(
         RemoveFromShelfDialog(
             books = selectedBooks,
             onDismiss = { confirmBatchDelete = false },
-            onRemove = { clearFiles ->
-                viewModel.removeBooks(selectedBooks.map { it.id }, clearFiles)
+            onRemove = { clearFiles, deleteCompletely ->
+                viewModel.removeBooks(selectedBooks.map { it.id }, clearFiles, deleteCompletely)
                 confirmBatchDelete = false
             },
         )

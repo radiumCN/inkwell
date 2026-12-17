@@ -12,17 +12,24 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
@@ -217,29 +224,47 @@ fun CoverMosaicGlassCard(
 @Composable
 fun CoverHeaderBackground(title: String, artwork: Painter?, modifier: Modifier = Modifier) {
     val page = MiuixTheme.colorScheme.surface
-    val backdrop = rememberGlassBackdrop(page)
-    if (backdrop == null) {
+    if (!supportsGlassEffects()) {
         Box(modifier.background(page))
         return
     }
     val dark = page.luminance() < 0.5f
     val veil = coverHeaderVeil(page, dark)
+    val bakedLayer = rememberGraphicsLayer()
+    val bakedState = remember(title, artwork, page, dark) {
+        object {
+            var size: IntSize = IntSize.Zero
+            var baked: Boolean = false
+        }
+    }
+    // 静态单次烘焙 1/6 降采样模糊头图：不再在 AppScaffold 的 LayerBackdrop 内嵌套第二层实时 progressiveTextureBlur，
+    // 彻底消除 120Hz 进场与滚动期间的嵌套双遍 GPU 模糊开销。
     Box(modifier) {
-        Box(Modifier.matchParentSize().headerBlurLayer()) {
-            Box(Modifier.matchParentSize().layerBackdrop(backdrop)) {
-                // 模糊底和前景共用一份封面缩略图。
-                if (artwork == null) {
-                    BookCover(title, null, Modifier.fillMaxSize(), placeholderChars = 0, contentDescription = null)
-                } else {
-                    Image(artwork, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                }
+        Box(
+            Modifier
+                .matchParentSize()
+                .headerBlurLayer()
+                .drawWithContent {
+                    val targetSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1))
+                    if (!bakedState.baked || bakedState.size != targetSize) {
+                        val radiusPx = (HEADER_BLUR_RADIUS / HEADER_BLUR_SCALE).dp.toPx().coerceAtLeast(1f)
+                        bakedLayer.renderEffect = BlurEffect(radiusPx, radiusPx, TileMode.Clamp)
+                        bakedLayer.record(size = targetSize) {
+                            drawRect(page)
+                            this@drawWithContent.drawContent()
+                        }
+                        bakedState.size = targetSize
+                        bakedState.baked = true
+                    }
+                    drawLayer(bakedLayer)
+                },
+        ) {
+            // 模糊底和前景共用一份封面缩略图。
+            if (artwork == null) {
+                BookCover(title, null, Modifier.fillMaxSize(), placeholderChars = 0, contentDescription = null)
+            } else {
+                Image(artwork, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
-            Box(Modifier.matchParentSize().progressiveTextureBlur(
-                backdrop = backdrop,
-                shape = RectangleShape,
-                blurRadius = HEADER_BLUR_RADIUS / HEADER_BLUR_SCALE,
-                gradient = ProgressiveBlur.Top,
-            ))
         }
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(veil, page))))
     }

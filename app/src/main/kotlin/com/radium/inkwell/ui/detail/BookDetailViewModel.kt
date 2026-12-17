@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.radium.inkwell.core.source.BookSourceEngine
+import com.radium.inkwell.core.util.htmlToPlainText
 import com.radium.inkwell.data.db.dao.ChapterDao
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
@@ -22,13 +23,16 @@ import com.radium.inkwell.data.repo.OfflineRange
 import com.radium.inkwell.data.repo.LocalSeriesVolume
 import com.radium.inkwell.ui.components.MessageBus
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.map
@@ -51,6 +55,11 @@ data class BookDetailUiState(
     /** 正在追更（顶栏转圈、空目录时的「正在获取目录…」） */
     val refreshing: Boolean = false,
     val missingLocalFile: Boolean = false,
+    /** 在 Default 线程预解析的纯文本简介，避免主线程首帧同步调 Jsoup 掉帧。 */
+    val plainIntro: String = "",
+    /** 在 Default 线程预统计的已缓存章数与正序当前章下标，避免主线程 O(N) 扫描数千章目录。 */
+    val cachedCount: Int = 0,
+    val currentChapterPos: Int = -1,
 )
 
 internal sealed interface CoverSelection {
@@ -112,15 +121,26 @@ class BookDetailViewModel(
         chapterDao.observeDetailChapters(bookId).map<List<DetailChapter>, List<DetailChapter>?> { it }.onStart { emit(null) },
         refreshing,
     ) { book, chapters, refreshing ->
+        val chapterList = chapters.orEmpty()
+        val missingLocal = if (book != null && book.type != BookType.NET && book.type != BookType.LOCAL_SERIES) {
+            bookRepo.needsLocalFile(book)
+        } else {
+            false
+        }
         BookDetailUiState(
             book = book,
             loaded = true,
-            chapters = chapters.orEmpty(),
+            chapters = chapterList,
             chaptersLoaded = chapters != null,
             refreshing = refreshing,
-            missingLocalFile = book?.let { bookRepo.needsLocalFile(it) } ?: false,
+            missingLocalFile = missingLocal,
+            plainIntro = book?.intro?.htmlToPlainText().orEmpty(),
+            cachedCount = if (chapters != null) chapterList.count { it.isCached } else 0,
+            currentChapterPos = if (book != null && book.readAt > 0 && chapters != null) {
+                chapterList.indexOfFirst { it.index == book.readChapterIndex }
+            } else -1,
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookDetailUiState())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookDetailUiState())
 
     val messages = MessageBus()
 
@@ -324,7 +344,11 @@ class BookDetailViewModel(
     val openReader: SharedFlow<Unit> = _openReader
 
     init {
-        viewModelScope.launch { downloader.restore(bookId) }
+        // 略微让开 350ms 进场滑入窗口再恢复离线任务状态，避免冷进场时与书架退场抢占主线程/IO。
+        viewModelScope.launch {
+            delay(380L)
+            downloader.restore(bookId)
+        }
         // WebDAV 只同步书行、不同步章节表。同步下来的网络书进详情时目录是空的 ——
         // 以前要等进阅读器才补抓，详情页自己却装聋作哑（菜单还写着「目录」）。
         // 进页发现章节表为空就自动追更一次；失败不弹提示打扰，留给空态里的「重新获取」。

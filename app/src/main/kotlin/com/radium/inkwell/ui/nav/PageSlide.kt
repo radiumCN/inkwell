@@ -13,7 +13,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -24,6 +27,7 @@ import androidx.navigation3.runtime.NavEntryDecorator
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import androidx.navigationevent.NavigationEventTransitionState
+import com.radium.inkwell.ui.components.LocalPageSettled
 import com.radium.inkwell.ui.components.Motion
 import com.radium.inkwell.ui.components.animationsEnabled
 import com.radium.inkwell.ui.components.blockTouchesBelow
@@ -111,6 +115,12 @@ internal fun rememberPageSlideDecorator(
             }
             val from = transition.currentState
             val predictive = animate && mode == PageSlideMode.Predictive && from != target
+            val settled by remember(transition) {
+                derivedStateOf {
+                    transition.currentState == EnterExitState.Visible &&
+                        transition.targetState == EnterExitState.Visible
+                }
+            }
             // 保持内外两层的位置和类型不变。起手时替换整条修饰符会让已显示页的玻璃、列表
             // 和文字在预览页首次组合的同一帧重录。内层只保留当前组合的绘制指令，照常响应内容更新。
             val slide = Modifier
@@ -127,7 +137,9 @@ internal fun rememberPageSlideDecorator(
                 }
             Box(slide, propagateMinConstraints = true) {
                 Box(Modifier.graphicsLayer(), propagateMinConstraints = true) {
-                    entry.Content()
+                    CompositionLocalProvider(LocalPageSettled provides settled) {
+                        entry.Content()
+                    }
                 }
                 // 画布位移不移动触控区域。挡触层放在内容层之外，插入和移除不影响内层绘制指令。
                 if (predictive) Box(Modifier.matchParentSize().blockTouchesBelow())

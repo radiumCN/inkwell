@@ -15,11 +15,14 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -45,17 +48,28 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
  */
 internal val LocalBarBackdrop = compositionLocalOf<LayerBackdrop?> { null }
 
+/**
+ * 当前导航页面是否已结束进场转场并稳定停留在前台（由 [rememberPageSlideDecorator] 提供）。
+ * 120Hz 下单帧预算仅 8.33ms，延迟顶栏模糊、封面取色动画与退场页陀螺仪高光都以它为准，避免在 350ms 滑入窗口内叠加重绘。
+ */
+internal val LocalPageSettled = compositionLocalOf { true }
+
 @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.TIRAMISU)
 internal fun supportsGlassEffects(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
 @Composable
 private fun rememberDeferredBarBlur(): Boolean {
     if (!supportsGlassEffects()) return false
-    return produceState(false) {
-        // 先绘制顶栏和内容，再开始录制毛玻璃取样图层。
-        repeat(2) { withFrameNanos { } }
-        value = true
-    }.value
+    val settled = LocalPageSettled.current
+    var ready by remember { mutableStateOf(false) }
+    LaunchedEffect(settled) {
+        if (!ready && settled) {
+            // 等导航滑入真正落定后再留 1 帧开始录制毛玻璃图层，避免在 120Hz 第 2 帧（16.7ms）就拉起 3 路实时模糊。
+            withFrameNanos { }
+            ready = true
+        }
+    }
+    return ready
 }
 
 @Composable

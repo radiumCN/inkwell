@@ -17,6 +17,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.radium.inkwell.reader.api.BatteryDisplayStyle
 import com.radium.inkwell.reader.api.DialogueHighlightStyle
 import com.radium.inkwell.reader.api.FlipAnimation
+import com.radium.inkwell.reader.api.PageInfoItem
 import com.radium.inkwell.reader.api.ReaderSettings
 import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.reader.api.TapZones
@@ -128,11 +129,16 @@ class ReaderPrefs internal constructor(
         val DIALOGUE_HIGHLIGHT = booleanPreferencesKey("dialogue_highlight")
         val DIALOGUE_HIGHLIGHT_STYLE = stringPreferencesKey("dialogue_highlight_style")
         val DIALOGUE_HIGHLIGHT_COLOR = longPreferencesKey("dialogue_highlight_color")
+        val SHOW_BOOK_TEXT_COLOR = booleanPreferencesKey("show_book_text_color")
         val SHOW_HEADER = booleanPreferencesKey("show_header")
         val SHOW_STATUS_BAR = booleanPreferencesKey("show_status_bar")
         val RAISE_HEADER = booleanPreferencesKey("raise_header")
         val LIGHTWEIGHT_EFFECTS = booleanPreferencesKey("lightweight_reader_effects")
         val SHOW_FOOTER = booleanPreferencesKey("show_footer")
+        val HEADER_LEFT = stringPreferencesKey("header_left")
+        val HEADER_RIGHT = stringPreferencesKey("header_right")
+        val FOOTER_LEFT = stringPreferencesKey("footer_left")
+        val FOOTER_RIGHT = stringPreferencesKey("footer_right")
         val VOLUME_KEY_FLIP = booleanPreferencesKey("volume_key_flip")
         val FLIP_HAPTIC = booleanPreferencesKey("flip_haptic")
         val SCROLL_CLICK_TO_FLIP = booleanPreferencesKey("scroll_click_to_flip")
@@ -223,11 +229,18 @@ class ReaderPrefs internal constructor(
             dialogueHighlightStyle = decodeDialogueHighlightStyle(p[Keys.DIALOGUE_HIGHLIGHT_STYLE])
                 ?: DialogueHighlightStyle.COLOR,
             dialogueHighlightColor = p[Keys.DIALOGUE_HIGHLIGHT_COLOR]?.takeIf { it in OPAQUE_ARGB }?.toInt(),
+            showBookTextColor = p[Keys.SHOW_BOOK_TEXT_COLOR] ?: true,
             showHeader = p[Keys.SHOW_HEADER] ?: true,
             showStatusBar = p[Keys.SHOW_STATUS_BAR] ?: false,
             raiseHeader = p[Keys.RAISE_HEADER] ?: false,
             lightweightEffects = p[Keys.LIGHTWEIGHT_EFFECTS] ?: false,
             showFooter = p[Keys.SHOW_FOOTER] ?: true,
+            headerLeft = decodePageInfoItem(p[Keys.HEADER_LEFT]) ?: PageInfoItem.CHAPTER_TITLE,
+            headerRight = decodePageInfoItem(p[Keys.HEADER_RIGHT]) ?: PageInfoItem.NONE,
+            footerLeft = decodePageInfoItem(p[Keys.FOOTER_LEFT]) ?: PageInfoItem.PAGE,
+            // 旧版用户关过「页脚显示电量」但没有 footer_right 键时，无损迁移为「进度与时间」。
+            footerRight = decodePageInfoItem(p[Keys.FOOTER_RIGHT])
+                ?: if (p[Keys.SHOW_BATTERY] == false) PageInfoItem.PROGRESS_AND_TIME else PageInfoItem.PROGRESS_TIME_BATTERY,
             volumeKeyFlip = p[Keys.VOLUME_KEY_FLIP] ?: true,
             flipHaptic = p[Keys.FLIP_HAPTIC] ?: false,
             scrollClickToFlip = p[Keys.SCROLL_CLICK_TO_FLIP] ?: false,
@@ -249,16 +262,21 @@ class ReaderPrefs internal constructor(
             p[Keys.FLIP] = settings.flipAnimation.name
             p[Keys.BRIGHTNESS] = settings.brightnessOverride ?: -1f
             p[Keys.KEEP_SCREEN_ON] = settings.keepScreenOn
-            p[Keys.SHOW_BATTERY] = settings.showBattery
+            p[Keys.SHOW_BATTERY] = settings.showsBatteryInChrome
             p[Keys.BATTERY_DISPLAY_STYLE] = settings.batteryDisplayStyle.name
             p[Keys.DIALOGUE_HIGHLIGHT] = settings.dialogueHighlight
             p[Keys.DIALOGUE_HIGHLIGHT_STYLE] = settings.dialogueHighlightStyle.name
             settings.dialogueHighlightColor?.let { p[Keys.DIALOGUE_HIGHLIGHT_COLOR] = it.toUInt().toLong() }
                 ?: p.remove(Keys.DIALOGUE_HIGHLIGHT_COLOR)
+            p[Keys.SHOW_BOOK_TEXT_COLOR] = settings.showBookTextColor
             p[Keys.SHOW_HEADER] = settings.showHeader
             p[Keys.SHOW_STATUS_BAR] = settings.showStatusBar
             p[Keys.LIGHTWEIGHT_EFFECTS] = settings.lightweightEffects
             p[Keys.SHOW_FOOTER] = settings.showFooter
+            p[Keys.HEADER_LEFT] = settings.headerLeft.name
+            p[Keys.HEADER_RIGHT] = settings.headerRight.name
+            p[Keys.FOOTER_LEFT] = settings.footerLeft.name
+            p[Keys.FOOTER_RIGHT] = settings.footerRight.name
             p[Keys.VOLUME_KEY_FLIP] = settings.volumeKeyFlip
             p[Keys.FLIP_HAPTIC] = settings.flipHaptic
             p[Keys.SCROLL_CLICK_TO_FLIP] = settings.scrollClickToFlip
@@ -443,15 +461,20 @@ class ReaderPrefs internal constructor(
                 "flip" to s.flipAnimation.name,
                 "brightness" to (s.brightnessOverride ?: -1f).toString(),
                 "keep_screen_on" to s.keepScreenOn.toString(),
-                Keys.SHOW_BATTERY.name to s.showBattery.toString(),
+                Keys.SHOW_BATTERY.name to s.showsBatteryInChrome.toString(),
                 Keys.BATTERY_DISPLAY_STYLE.name to s.batteryDisplayStyle.name,
                 Keys.DIALOGUE_HIGHLIGHT.name to s.dialogueHighlight.toString(),
                 Keys.DIALOGUE_HIGHLIGHT_STYLE.name to s.dialogueHighlightStyle.name,
                 Keys.DIALOGUE_HIGHLIGHT_COLOR.name to s.dialogueHighlightColor?.toUInt()?.toString().orEmpty(),
+                Keys.SHOW_BOOK_TEXT_COLOR.name to s.showBookTextColor.toString(),
                 "show_header" to s.showHeader.toString(),
                 Keys.SHOW_STATUS_BAR.name to s.showStatusBar.toString(),
                 Keys.RAISE_HEADER.name to s.raiseHeader.toString(),
                 "show_footer" to s.showFooter.toString(),
+                Keys.HEADER_LEFT.name to s.headerLeft.name,
+                Keys.HEADER_RIGHT.name to s.headerRight.name,
+                Keys.FOOTER_LEFT.name to s.footerLeft.name,
+                Keys.FOOTER_RIGHT.name to s.footerRight.name,
                 "volume_key_flip" to s.volumeKeyFlip.toString(),
                 "flip_haptic" to s.flipHaptic.toString(),
                 "scroll_click_to_flip" to s.scrollClickToFlip.toString(),
@@ -483,6 +506,9 @@ class ReaderPrefs internal constructor(
 
 private fun decodeBatteryDisplayStyle(value: String?): BatteryDisplayStyle? =
     BatteryDisplayStyle.entries.firstOrNull { it.name == value }
+
+private fun decodePageInfoItem(value: String?): PageInfoItem? =
+    PageInfoItem.entries.firstOrNull { it.name == value }
 
 private fun decodeDialogueHighlightStyle(value: String?): DialogueHighlightStyle? =
     DialogueHighlightStyle.entries.firstOrNull { it.name == value }
@@ -615,10 +641,13 @@ internal object ReaderBackupImport {
         }
         listOf(keys.JUSTIFY, keys.KEEP_SCREEN_ON, keys.SHOW_BATTERY, keys.SHOW_HEADER, keys.SHOW_STATUS_BAR, keys.RAISE_HEADER,
             keys.SHOW_FOOTER, keys.VOLUME_KEY_FLIP, keys.FLIP_HAPTIC, keys.SCROLL_CLICK_TO_FLIP, keys.PINCH_FONT_SIZE,
-            keys.EDGE_BRIGHTNESS, keys.SHOW_IMAGES, keys.LOCAL_SHOW_IMAGES, keys.DIALOGUE_HIGHLIGHT).forEach { key ->
+            keys.EDGE_BRIGHTNESS, keys.SHOW_IMAGES, keys.LOCAL_SHOW_IMAGES, keys.DIALOGUE_HIGHLIGHT, keys.SHOW_BOOK_TEXT_COLOR).forEach { key ->
             v[key.name]?.toBooleanStrictOrNull()?.let { p[key] = it }
         }
         decodeBatteryDisplayStyle(v[keys.BATTERY_DISPLAY_STYLE.name])?.let { p[keys.BATTERY_DISPLAY_STYLE] = it.name }
+        listOf(keys.HEADER_LEFT, keys.HEADER_RIGHT, keys.FOOTER_LEFT, keys.FOOTER_RIGHT).forEach { key ->
+            decodePageInfoItem(v[key.name])?.let { p[key] = it.name }
+        }
         decodeDialogueHighlightStyle(v[keys.DIALOGUE_HIGHLIGHT_STYLE.name])?.let { p[keys.DIALOGUE_HIGHLIGHT_STYLE] = it.name }
         restoreOpaqueColor(p, keys.DIALOGUE_HIGHLIGHT_COLOR, v[keys.DIALOGUE_HIGHLIGHT_COLOR.name])
         v["font_id"]?.takeIf(fontAvailable)?.let { p[keys.FONT_ID] = it }

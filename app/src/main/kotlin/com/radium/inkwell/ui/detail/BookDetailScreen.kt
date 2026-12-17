@@ -240,13 +240,11 @@ fun BookDetailScreen(
                 return@AppScaffold
             }
 
-            // 当前章在目录里的位置；没读过、或目录里找不到就是 -1（不给「定位当前章」）
-            val currentPos = remember(shownChapters, b.readAt > 0, b.readChapterIndex) {
-                if (b.readAt > 0) shownChapters.indexOfFirst { it.index == b.readChapterIndex } else -1
-            }
-            val cachedCount = remember(chapters, state.chaptersLoaded) {
-                if (state.chaptersLoaded) chapters.count { it.isCached } else 0
-            }
+            // 当前章在目录里的位置由 ViewModel 在后台算好正序下标，倒序时 O(1) 映射，避免主线程 O(N) 扫描。
+            val currentPos = if (state.currentChapterPos < 0) -1
+            else if (tocReversed) shownChapters.lastIndex - state.currentChapterPos
+            else state.currentChapterPos
+            val cachedCount = state.cachedCount
             // 只让开两侧：内容滚到玻璃顶栏与手势条下面（见 AppScaffold）。顶栏高度不进 contentPadding，
             // 而是垫在头部的**封面底里面**（Header 的 topInset）—— 封面一直铺到顶栏底下，顶栏糊的就是它，
             // 停在顶部时栏和头部之间不是一道页面底色的空白
@@ -259,6 +257,7 @@ fun BookDetailScreen(
                 item {
                     Header(
                         book = b,
+                        plainIntro = state.plainIntro,
                         titleModifier = reveal.title,
                         topInset = padding.calculateTopPadding(),
                         chapterCount = chapters.size.takeIf { it > 0 } ?: b.totalChapters,
@@ -435,6 +434,7 @@ private fun offlineRangeHint(range: OfflineRange): String = when (range) {
 @Composable
 private fun Header(
     book: BookEntity,
+    plainIntro: String,
     /** 挂在书名上：它滚到栏底下以后，栏里才淡出书名（ToolbarTitleReveal） */
     titleModifier: Modifier,
     topInset: Dp,
@@ -473,6 +473,8 @@ private fun Header(
                     ),
                     placeholderChars = 4,
                     fixedSize = DpSize(Dimens.coverDetailWidth, Dimens.coverDetailHeight),
+                    // 磁盘命中直接显示，不在 120Hz 进场滑入途中跑逐帧淡入动画、反复触发页面重绘。
+                    shelfThumbnail = true,
                     onCoverResult = { artwork = (it as? AsyncImagePainter.State.Success)?.painter },
                     // 书名就在右边，封面不再进读屏
                     contentDescription = null,
@@ -544,8 +546,7 @@ private fun Header(
             } else {
                 PrimaryButton(text = readLabel, onClick = onRead, enabled = !recovering, modifier = Modifier.fillMaxWidth())
             }
-            val intro = remember(book.intro) { book.intro?.htmlToPlainText().orEmpty() }
-            if (intro.isNotBlank()) BookIntro(intro)
+            if (plainIntro.isNotBlank()) BookIntro(plainIntro)
         }
     }
 }

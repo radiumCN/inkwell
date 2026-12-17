@@ -142,6 +142,7 @@ import com.radium.inkwell.reader.api.BatteryDisplayStyle
 import com.radium.inkwell.reader.api.DialogueHighlightStyle
 import com.radium.inkwell.reader.api.FlipAnimation
 import com.radium.inkwell.reader.api.FlipDirection
+import com.radium.inkwell.reader.api.PageInfoItem
 import com.radium.inkwell.reader.api.ReaderSettings
 import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.reader.api.TapAction
@@ -1525,8 +1526,23 @@ private fun Modifier.reportDragging(onDragging: (Boolean) -> Unit): Modifier {
     }
 }
 
-private fun LazyListScope.settingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
-    item(key = title) { ReaderGroup(title, content = content) }
+private fun LazyListScope.settingsGroup(
+    title: String,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    item(key = title) { ReaderGroup(title, trailing = trailing, content = content) }
+}
+
+private fun pageInfoBarSummary(
+    enabled: Boolean,
+    left: PageInfoItem,
+    right: PageInfoItem,
+    hiddenSummary: String,
+): String {
+    if (!enabled) return hiddenSummary
+    val parts = listOf(left, right).filter { it != PageInfoItem.NONE }.map { it.label }
+    return if (parts.isEmpty()) "左右均为空，已自动隐藏" else parts.joinToString(" · ")
 }
 
 /**
@@ -2016,7 +2032,7 @@ private fun LazyListScope.moreTab(
             subtitle = "突出显示引号内的文字",
             checked = settings.dialogueHighlight,
             onCheckedChange = { onUpdate(settings.copy(dialogueHighlight = it)) },
-            position = if (settings.dialogueHighlight) SettingGroupPosition.Middle else SettingGroupPosition.Last,
+            position = SettingGroupPosition.Middle,
         )
         AnimatedVisibility(visible = settings.dialogueHighlight, enter = expandEnter(), exit = expandExit()) {
             val selected = settings.dialogueHighlightStyle
@@ -2026,6 +2042,14 @@ private fun LazyListScope.moreTab(
                 DialogueColorSetting(settings) { onUpdate(settings.copy(dialogueHighlightColor = it)) }
             }
         }
+        SwitchRow(
+            compact = true,
+            title = "原书文字颜色",
+            subtitle = "保留电子书 CSS 标注的彩色文字，并按当前纸色自动调整对比度",
+            checked = settings.showBookTextColor,
+            onCheckedChange = { onUpdate(settings.copy(showBookTextColor = it)) },
+            position = SettingGroupPosition.Last,
+        )
     }
     settingsGroup("性能") {
         SwitchRow(
@@ -2057,11 +2081,48 @@ private fun LazyListScope.moreTab(
         )
         SwitchRow(
             compact = true,
+            title = "阅读时保持屏幕常亮",
+            checked = settings.keepScreenOn,
+            onCheckedChange = { onUpdate(settings.copy(keepScreenOn = it)) },
+            position = SettingGroupPosition.Last,
+        )
+    }
+
+    val pageInfoOptions = PageInfoItem.entries.map { PickerOption(it.name, it.label) }
+    val headerSummary = pageInfoBarSummary(settings.showHeader, settings.headerLeft, settings.headerRight, "已隐藏，正文向上多排一行左右")
+    val footerSummary = pageInfoBarSummary(settings.showFooter, settings.footerLeft, settings.footerRight, "已隐藏，正文向下多排一行左右")
+    settingsGroup(
+        title = "页眉页脚",
+        trailing = if (settings.hasCustomPageInfo) {
+            {
+                AppTextButton(
+                    "恢复默认",
+                    onClick = {
+                        onUpdate(
+                            settings.copy(
+                                showHeader = true,
+                                showFooter = true,
+                                raiseHeader = false,
+                                showBattery = true,
+                                headerLeft = PageInfoItem.CHAPTER_TITLE,
+                                headerRight = PageInfoItem.NONE,
+                                footerLeft = PageInfoItem.PAGE,
+                                footerRight = PageInfoItem.PROGRESS_TIME_BATTERY,
+                                batteryDisplayStyle = BatteryDisplayStyle.ICON,
+                            ),
+                        )
+                    },
+                )
+            }
+        } else null,
+    ) {
+        SwitchRow(
+            compact = true,
             title = "显示页眉",
-            subtitle = "显示当前章节名",
+            subtitle = headerSummary,
             checked = settings.showHeader,
             onCheckedChange = { onUpdate(settings.copy(showHeader = it)) },
-            position = SettingGroupPosition.Middle,
+            position = SettingGroupPosition.First,
         )
         if (settings.showHeader) {
             SpinnerSettingRow(
@@ -2081,55 +2142,73 @@ private fun LazyListScope.moreTab(
                     )
                 }
             }
+            SpinnerSettingRow(
+                title = "页眉左侧",
+                options = pageInfoOptions,
+                selectedId = settings.headerLeft.name,
+                onSelect = { onUpdate(settings.copy(headerLeft = PageInfoItem.valueOf(it.id))) },
+                position = SettingGroupPosition.Middle,
+                enablePopupBackdrop = false,
+            )
+            SpinnerSettingRow(
+                title = "页眉右侧",
+                options = pageInfoOptions,
+                selectedId = settings.headerRight.name,
+                onSelect = { onUpdate(settings.copy(headerRight = PageInfoItem.valueOf(it.id))) },
+                position = SettingGroupPosition.Middle,
+                enablePopupBackdrop = false,
+            )
         }
         SwitchRow(
             compact = true,
             title = "显示页脚",
-            subtitle = if (settings.showFooter) "正文下方的页码、进度和时间" else "已隐藏，正文向下多排一行左右",
+            subtitle = footerSummary,
             checked = settings.showFooter,
             onCheckedChange = { onUpdate(settings.copy(showFooter = it)) },
-            position = SettingGroupPosition.Middle,
+            position = if (settings.showFooter || settings.showsBatteryInChrome) SettingGroupPosition.Middle else SettingGroupPosition.Last,
         )
         if (settings.showFooter) {
-            SwitchRow(
-                compact = true,
-                title = "页脚显示电量",
-                checked = settings.showBattery,
-                onCheckedChange = { onUpdate(settings.copy(showBattery = it)) },
+            SpinnerSettingRow(
+                title = "页脚左侧",
+                options = pageInfoOptions,
+                selectedId = settings.footerLeft.name,
+                onSelect = { onUpdate(settings.copy(footerLeft = PageInfoItem.valueOf(it.id))) },
                 position = SettingGroupPosition.Middle,
+                enablePopupBackdrop = false,
             )
-            if (settings.showBattery) {
-                SpinnerSettingRow(
-                    title = "电量样式",
-                    options = BatteryDisplayStyle.entries.map { PickerOption(it.name, it.label) },
-                    selectedId = settings.batteryDisplayStyle.name,
-                    onSelect = { onUpdate(settings.copy(batteryDisplayStyle = BatteryDisplayStyle.valueOf(it.id))) },
-                    position = SettingGroupPosition.Middle,
-                    enablePopupBackdrop = false,
-                    optionIcon = { option, modifier ->
-                        val scheme = MiuixTheme.colorScheme
-                        Box(
-                            modifier.widthIn(min = Dimens.readerBatteryPreviewMinWidth).clearAndSetSemantics {},
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            BatteryIndicator(
-                                level = 75,
-                                style = BatteryDisplayStyle.valueOf(option.id),
-                                color = scheme.onSurfaceContainer,
-                                background = scheme.surfaceContainer,
-                            )
-                        }
-                    },
-                )
-            }
+            SpinnerSettingRow(
+                title = "页脚右侧",
+                options = pageInfoOptions,
+                selectedId = settings.footerRight.name,
+                onSelect = { onUpdate(settings.copy(footerRight = PageInfoItem.valueOf(it.id))) },
+                position = if (settings.showsBatteryInChrome) SettingGroupPosition.Middle else SettingGroupPosition.Last,
+                enablePopupBackdrop = false,
+            )
         }
-        SwitchRow(
-            compact = true,
-            title = "阅读时保持屏幕常亮",
-            checked = settings.keepScreenOn,
-            onCheckedChange = { onUpdate(settings.copy(keepScreenOn = it)) },
-            position = SettingGroupPosition.Last,
-        )
+        if (settings.showsBatteryInChrome) {
+            SpinnerSettingRow(
+                title = "电量样式",
+                options = BatteryDisplayStyle.entries.map { PickerOption(it.name, it.label) },
+                selectedId = settings.batteryDisplayStyle.name,
+                onSelect = { onUpdate(settings.copy(batteryDisplayStyle = BatteryDisplayStyle.valueOf(it.id))) },
+                position = SettingGroupPosition.Last,
+                enablePopupBackdrop = false,
+                optionIcon = { option, modifier ->
+                    val scheme = MiuixTheme.colorScheme
+                    Box(
+                        modifier.widthIn(min = Dimens.readerBatteryPreviewMinWidth).clearAndSetSemantics {},
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        BatteryIndicator(
+                            level = 75,
+                            style = BatteryDisplayStyle.valueOf(option.id),
+                            color = scheme.onSurfaceContainer,
+                            background = scheme.surfaceContainer,
+                        )
+                    }
+                },
+            )
+        }
     }
 
     settingsGroup("操作手势") {

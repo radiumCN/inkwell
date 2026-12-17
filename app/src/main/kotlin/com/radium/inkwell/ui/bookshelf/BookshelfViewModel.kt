@@ -500,18 +500,29 @@ class BookshelfViewModel(
 
     // ---- 单本操作（长按菜单） ----
 
-    fun removeBooks(ids: List<String>, clearFiles: Boolean) {
-        UsageLog.event("bookshelf.remove", "count" to ids.size, "clear_files" to clearFiles)
+    fun removeBooks(ids: List<String>, clearFiles: Boolean, deleteCompletely: Boolean = false) {
+        UsageLog.event(
+            "bookshelf.remove",
+            "count" to ids.size,
+            "clear_files" to clearFiles,
+            "delete_completely" to deleteCompletely,
+        )
         if (ids.isEmpty()) return
         viewModelScope.launch {
             try {
-                bookRepo.removeFromShelf(ids, clearFiles)
-                clearSelection()
-                messages.emit("已移出书架${if (ids.size > 1) " ${ids.size} 本" else ""}，阅读记录已保留")
+                if (deleteCompletely) {
+                    bookRepo.deleteBooks(ids)
+                    clearSelection()
+                    messages.emit("已彻底删除${if (ids.size > 1) " ${ids.size} 本" else ""}")
+                } else {
+                    bookRepo.removeFromShelf(ids, clearFiles)
+                    clearSelection()
+                    messages.emit("已移出书架${if (ids.size > 1) " ${ids.size} 本" else ""}，阅读记录已保留")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                messages.emit("移出书架或清理文件失败：${e.message ?: "请重试"}")
+                messages.emit("${if (deleteCompletely) "彻底删除" else "移出书架或清理文件"}失败：${e.message ?: "请重试"}")
             }
         }
     }

@@ -96,8 +96,8 @@ internal fun ContinueReadingCard(
         coverTitle = book.displayTitle,
         coverModel = book.displayCoverPath.takeUnless { artwork is AsyncImagePainter.State.Error },
         modifier = modifier.fillMaxWidth().tiltOnPress(press),
-        // 只有真正显示封面时才订阅倾斜传感器。等待、无图和加载失败时仍保留按压反馈。
-        tiltHighlight = image != null,
+        // 只有真正显示封面且页面稳态停留时才订阅倾斜传感器；退场滑出时立即暂停，避免拖累进页 120Hz 帧率。
+        tiltHighlight = image != null && com.radium.inkwell.ui.components.LocalPageSettled.current,
         coverBackdrop = {
             key(book.id, book.displayCoverPath) {
                 // 和前景缩略图共用显示策略，侧滑回书架命中缓存时不再逐帧淡入、重画整块玻璃。

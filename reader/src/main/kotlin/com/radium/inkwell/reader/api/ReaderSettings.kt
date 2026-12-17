@@ -33,11 +33,16 @@ data class ReaderSettings(
     val showHeader: Boolean = true,
     /** 正文阅读时是否常驻顶部系统状态栏。 */
     val showStatusBar: Boolean = false,
-    /**
-     * 正文下方画不画「页码 · 进度 · 时间 · 电量」（页脚）。关掉后页脚那条带让给正文，「下边距」照旧；
-     * [batteryDisplayStyle] 在页脚关闭时保留，重新开启页脚后继续使用。默认开。
-     */
+    /** 正文下方画不画页脚。关掉后页脚那条带让给正文，「下边距」照旧；[batteryDisplayStyle] 保留。默认开。 */
     val showFooter: Boolean = true,
+    /** 页眉左侧显示内容（默认章节名）。 */
+    val headerLeft: PageInfoItem = PageInfoItem.CHAPTER_TITLE,
+    /** 页眉右侧显示内容（默认无）。 */
+    val headerRight: PageInfoItem = PageInfoItem.NONE,
+    /** 页脚左侧显示内容（默认页码）。 */
+    val footerLeft: PageInfoItem = PageInfoItem.PAGE,
+    /** 页脚右侧显示内容（默认进度、时间与电量）。 */
+    val footerRight: PageInfoItem = PageInfoItem.PROGRESS_TIME_BATTERY,
     val volumeKeyFlip: Boolean = true,
     /**
      * 翻页时震一下。**默认关** —— 读小说是连续翻页，每页都震很烦，而且费电。
@@ -91,13 +96,32 @@ data class ReaderSettings(
     val dialogueHighlightStyle: DialogueHighlightStyle = DialogueHighlightStyle.COLOR,
     /** 用户选择的不透明 sRGB ARGB 原色。null 表示自动，纸张适配后的颜色只用于绘制。 */
     val dialogueHighlightColor: Int? = null,
+    /** 是否启用电子书 CSS 原书文字颜色（绘制期自适应纸色对比度，不触发重排）。 */
+    val showBookTextColor: Boolean = true,
 ) {
     fun paperPreset(preset: ReaderTheme): ReaderTheme = paperPresets[preset.id] ?: preset
 
     val renderedFlipAnimation: FlipAnimation
         get() = if (lightweightEffects && flipAnimation == FlipAnimation.CURL) FlipAnimation.COVER else flipAnimation
 
-    val usesRaisedHeader: Boolean get() = showHeader && !showStatusBar && raiseHeader
+    val hasVisibleHeader: Boolean
+        get() = showHeader && (headerLeft != PageInfoItem.NONE || headerRight != PageInfoItem.NONE)
+    val hasVisibleFooter: Boolean
+        get() = showFooter && (footerLeft != PageInfoItem.NONE || footerRight != PageInfoItem.NONE)
+    val usesRaisedHeader: Boolean get() = hasVisibleHeader && !showStatusBar && raiseHeader
+    val showsTimeInChrome: Boolean
+        get() = (hasVisibleHeader && (headerLeft.usesTime || headerRight.usesTime)) ||
+            (hasVisibleFooter && (footerLeft.usesTime || footerRight.usesTime))
+    val showsBatteryInChrome: Boolean
+        get() = (hasVisibleHeader && (headerLeft.usesBattery || headerRight.usesBattery)) ||
+            (hasVisibleFooter && (footerLeft.usesBattery || footerRight.usesBattery))
+    val hasCustomPageInfo: Boolean
+        get() = !showHeader || !showFooter || raiseHeader ||
+            headerLeft != PageInfoItem.CHAPTER_TITLE ||
+            headerRight != PageInfoItem.NONE ||
+            footerLeft != PageInfoItem.PAGE ||
+            footerRight != PageInfoItem.PROGRESS_TIME_BATTERY ||
+            batteryDisplayStyle != BatteryDisplayStyle.ICON
     val effectiveHeaderTopSpacingDp: Float
         get() = headerTopSpacingDp ?: if (usesRaisedHeader) 8f else 12f
     val effectiveTitleTopSpacingDp: Float
@@ -150,6 +174,26 @@ enum class BatteryDisplayStyle(val label: String) {
     PERCENT_INSIDE("百分比在图标内"),
     PERCENT_OUTSIDE("百分比在图标外"),
     PERCENT_ONLY("仅百分比"),
+}
+
+/** 页眉/页脚单个槽位可显示的信息项，四个槽位共享同一套选项并支持自由组合。 */
+enum class PageInfoItem(
+    val label: String,
+    val usesTime: Boolean = false,
+    val usesBattery: Boolean = false,
+    val flexible: Boolean = false,
+) {
+    NONE("无"),
+    BOOK_TITLE("书名", flexible = true),
+    CHAPTER_TITLE("章节名", flexible = true),
+    PAGE("页码"),
+    PROGRESS("进度"),
+    PAGE_AND_PROGRESS("页码与进度"),
+    TIME("时间", usesTime = true),
+    BATTERY("电量", usesBattery = true),
+    TIME_AND_BATTERY("时间与电量", usesTime = true, usesBattery = true),
+    PROGRESS_AND_TIME("进度与时间", usesTime = true),
+    PROGRESS_TIME_BATTERY("进度、时间与电量", usesTime = true, usesBattery = true),
 }
 
 enum class FlipAnimation(val label: String) {

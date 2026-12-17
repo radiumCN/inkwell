@@ -3,8 +3,13 @@ package com.radium.inkwell.core.parser.html
 import com.radium.inkwell.core.model.BookParagraphStyle
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.FootnoteBody
+import com.radium.inkwell.core.model.FootnoteRef
 import com.radium.inkwell.core.model.InlineImage
+import com.radium.inkwell.core.model.LinkTarget
 import com.radium.inkwell.core.model.RubyAnnotation
+import com.radium.inkwell.core.model.TextColorSpan
+import com.radium.inkwell.core.model.TextLink
 import com.radium.inkwell.core.model.textOrNull
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
@@ -18,7 +23,15 @@ internal fun hasBlockDisplay(declarations: String): Boolean = blockDisplay.conta
 internal interface BookLayout {
     fun paragraphStyle(node: Element): BookParagraphStyle?
     fun rubyFontScale(rt: Element): Float
+    fun textColor(node: Element): Int? = null
+    fun isHidden(node: Element): Boolean = false
 }
+
+/** 弹注引用候选，由解析器按 EPUB3 / 多看 / EPUB2 规范识别后传给 [HtmlToElements]。 */
+data class FootnoteCandidate(
+    val noteId: String,
+    val fallbackTarget: LinkTarget? = null,
+)
 
 /**
  * HTML → 段落流转换器。EPUB 章节、MOBI 正文、书源抓取的正文三方共用。
@@ -49,22 +62,29 @@ class HtmlToElements(
     private val keepInlineImages: Boolean = false,
     private val blockImages: Set<Element> = emptySet(),
     private val preserveLineBreaks: Boolean = false,
+    private val resolveLink: ((Element) -> LinkTarget?)? = null,
+    private val resolveFootnote: ((Element) -> FootnoteCandidate?)? = null,
+    private val omittedFootnotes: Set<Element> = emptySet(),
+    private val chapterFootnotes: Map<String, FootnoteBody> = emptyMap(),
 ) {
 
     fun convert(body: Element, anchors: MutableMap<String, Int>? = null): List<ContentElement> =
         convert(body, anchors, formatBook = false)
 
     /** 保存被移出正文的节点。旧字符流仍按原始 DOM 遍历，便于逐字映射阅读位置。 */
-    private class BookMarkup(val layout: BookLayout?) {
+    private class BookMarkup(val layout: BookLayout?, omittedFootnotes: Set<Element>) {
         val omittedNumbers = mutableSetOf<Element>()
         val omittedRuby = mutableSetOf<Element>()
+        val omittedFootnotes: MutableSet<Element> = omittedFootnotes.toMutableSet()
     }
 
     internal fun convertBook(body: Element, trackAnchors: Boolean = false, layout: BookLayout? = null): ChapterContent {
         val anchors = if (trackAnchors) mutableMapOf<String, Int>() else null
-        val markup = BookMarkup(layout)
-        val elements = convert(body, anchors, formatBook = true, markup = markup)
+        val anchorOffsets = if (trackAnchors) mutableMapOf<String, Int>() else null
+        val markup = BookMarkup(layout, omittedFootnotes)
+        val elements = convert(body, anchors, formatBook = true, markup = markup, anchorOffsets = anchorOffsets)
         val legacyElements = if (markup.omittedRuby.isNotEmpty() ||
+            markup.omittedFootnotes.isNotEmpty() ||
             elements.any {
                 it is ContentElement.Code || it is ContentElement.TableCell ||
                     (it is ContentElement.Paragraph && it.isTableCaption)
@@ -73,7 +93,13 @@ class HtmlToElements(
             // EPUB 记录锚点时也会切段。用和旧解析相同的选项，连代码块前后粘连的段落也照旧恢复。
             convert(body, if (trackAnchors) mutableMapOf() else null, formatBook = false, markup = markup)
         } else null
-        return ChapterContent(elements, anchors.orEmpty(), legacyElements)
+        return ChapterContent(
+            elements = elements,
+            anchors = anchors.orEmpty(),
+            legacyElements = legacyElements,
+            footnotes = chapterFootnotes,
+            anchorOffsets = anchorOffsets.orEmpty(),
+        )
     }
 
     private fun convert(
@@ -81,8 +107,9 @@ class HtmlToElements(
         anchors: MutableMap<String, Int>?,
         formatBook: Boolean,
         markup: BookMarkup? = null,
+        anchorOffsets: MutableMap<String, Int>? = null,
     ): List<ContentElement> {
-        val run = Run(anchors, formatBook, markup)
+        val run = Run(anchors, anchorOffsets, formatBook, markup)
         run.recordAnchors(body)
         run.walkBlock(body)
         return run.out
@@ -91,6 +118,7 @@ class HtmlToElements(
     /** 一次转换的状态。写成类而不是 convert 里的局部函数：遍历、列表、引用要互相递归调用 */
     private inner class Run(
         private val anchors: MutableMap<String, Int>?,
+        private val anchorOffsets: MutableMap<String, Int>?,
         private val formatBook: Boolean,
         private val markup: BookMarkup?,
     ) {
@@ -101,36 +129,92 @@ class HtmlToElements(
         private var inLineNumber = false
         private val layout = if (formatBook) markup?.layout else null
         private var paragraphStyle: BookParagraphStyle? = null
+        private var activeColor: Int? = null
         private val rawRuby = mutableListOf<RubyAnnotation>()
         private val legacyRuby = mutableListOf<IntRange>()
+        private val rawColorSpans = mutableListOf<TextColorSpan>()
+        private val rawLinks = mutableListOf<TextLink>()
+        private val rawFootnotes = mutableListOf<FootnoteRef>()
+        private val pendingImageFootnotes = mutableMapOf<Int, FootnoteCandidate>()
+        private val rawAnchors = mutableListOf<Pair<String, Int>>()
 
         fun recordAnchors(element: Element, includeChildren: Boolean = false) {
             val targets = anchors ?: return
             fun record(node: Element) {
-                node.id().takeIf(String::isNotEmpty)?.let { targets.putIfAbsent(it, out.size) }
+                val rawPos = textBuf.length
+                node.id().takeIf(String::isNotEmpty)?.let { id ->
+                    if (targets.putIfAbsent(id, out.size) == null && rawPos > 0 && anchorOffsets != null) {
+                        rawAnchors += id to rawPos
+                    }
+                }
                 if (node.normalName() == "a") {
-                    node.attr("name").takeIf(String::isNotEmpty)?.let { targets.putIfAbsent(it, out.size) }
+                    node.attr("name").takeIf(String::isNotEmpty)?.let { name ->
+                        if (targets.putIfAbsent(name, out.size) == null && rawPos > 0 && anchorOffsets != null) {
+                            rawAnchors += name to rawPos
+                        }
+                    }
                 }
             }
             if (includeChildren) element.getAllElements().forEach(::record) else record(element)
         }
 
         fun flushText() {
-            if (textBuf.isEmpty()) return
+            if (textBuf.isEmpty()) {
+                rawAnchors.clear()
+                return
+            }
             val raw = textBuf.toString()
             textBuf.setLength(0)
             val numbers = if (rawLineNumbers.isEmpty()) null else RawPositions(raw, rawLineNumbers, splitOnSpace = true)
             val omitted = if (legacyRuby.isEmpty()) null else RawPositions(raw, legacyRuby)
             val readings = if (rawRuby.isEmpty()) null else RawPositions(raw, rawRuby.map { it.start until it.endExclusive })
-            fun emit(text: String, images: List<InlineImage> = emptyList()) {
+            val colors = if (rawColorSpans.isEmpty()) null else RawPositions(raw, rawColorSpans.map { it.start until it.endExclusive })
+            val linksPos = if (rawLinks.isEmpty()) null else RawPositions(raw, rawLinks.map { it.start until it.endExclusive })
+            val notesPos = if (rawFootnotes.isEmpty()) null else RawPositions(raw, rawFootnotes.map { it.start until it.endExclusive })
+            val anchorPos = if (rawAnchors.isEmpty() || anchorOffsets == null) null else RawPositions(
+                raw,
+                rawAnchors.map { (_, pos) -> pos.coerceAtMost(raw.lastIndex).let { it..it } },
+            )
+            fun emit(text: String, images: List<InlineImage> = emptyList(), imageBaseIndex: Int = 0) {
+                val projectedNotes = notesPos?.project(text) { i, span ->
+                    rawFootnotes[i].copy(start = span.first, endExclusive = span.last + 1)
+                }.orEmpty()
+                val iconNotes = if (pendingImageFootnotes.isEmpty() || images.isEmpty()) emptyList() else {
+                    images.mapIndexedNotNull { localIdx, img ->
+                        val cand = pendingImageFootnotes[imageBaseIndex + localIdx] ?: return@mapIndexedNotNull null
+                        FootnoteRef(
+                            start = img.offset,
+                            endExclusive = img.offset,
+                            noteId = cand.noteId,
+                            inlineImageIndex = localIdx,
+                            fallbackTarget = cand.fallbackTarget,
+                        )
+                    }
+                }
+                if (anchorPos != null && anchorOffsets != null) {
+                    val elemIdx = out.size
+                    anchorPos.project(text) { i, span ->
+                        val id = rawAnchors[i].first
+                        anchors?.put(id, elemIdx)
+                        if (span.first > 0) anchorOffsets[id] = span.first
+                    }
+                }
                 out += ContentElement.Paragraph(
-                    text, images,
+                    text = text,
+                    inlineImages = images,
                     legacyLineNumbers = numbers?.ranges(text).orEmpty(),
                     bookStyle = paragraphStyle,
                     ruby = readings?.project(text) { i, span ->
                         rawRuby[i].copy(start = span.first, endExclusive = span.last + 1)
                     }.orEmpty(),
                     legacyRubyRanges = omitted?.ranges(text).orEmpty(),
+                    colorSpans = colors?.project(text) { i, span ->
+                        rawColorSpans[i].copy(start = span.first, endExclusive = span.last + 1)
+                    }.orEmpty(),
+                    links = linksPos?.project(text) { i, span ->
+                        rawLinks[i].copy(start = span.first, endExclusive = span.last + 1)
+                    }.orEmpty(),
+                    footnotes = if (iconNotes.isEmpty()) projectedNotes else projectedNotes + iconNotes,
                 )
             }
             // 有的站点正文既不用 <p> 也不用 <br>：靠原始换行分段，每段开头全角空格（或 &nbsp;）缩进。
@@ -146,6 +230,7 @@ class HtmlToElements(
                 }
                 val parts = text.split(INLINE_IMAGE_MARKER)
                 val paragraph = StringBuilder()
+                val baseImgIdx = imageIndex
                 val images = ArrayList<InlineImage>(parts.lastIndex)
                 for ((index, part) in parts.withIndex()) {
                     // 图两侧的文字以前各自去掉首尾留白。留白单独交给排版，使旧书进度仍按同一串字符定位。
@@ -160,12 +245,17 @@ class HtmlToElements(
                     }
                 }
                 if (paragraph.isEmpty()) images.forEach { out += it.image }
-                else emit(restoreLineBreaks(paragraph.toString()), images)
+                else emit(restoreLineBreaks(paragraph.toString()), images, baseImgIdx)
             }
             inlineImages.clear()
             rawLineNumbers.clear()
             rawRuby.clear()
             legacyRuby.clear()
+            rawColorSpans.clear()
+            rawLinks.clear()
+            rawFootnotes.clear()
+            pendingImageFootnotes.clear()
+            rawAnchors.clear()
         }
 
         fun walk(node: Node) {
@@ -174,13 +264,24 @@ class HtmlToElements(
                 // 上面那类源的段落结构在这一步就没了，再也救不回来
                 is TextNode -> appendText(node.wholeText)
                 is Element -> {
+                    if (formatBook && markup?.omittedFootnotes?.contains(node) == true) {
+                        recordAnchors(node, includeChildren = true)
+                        return
+                    }
                     val previous = inLineNumber
                     if (!formatBook && markup?.omittedNumbers?.contains(node) == true) inLineNumber = true
+                    val prevColor = activeColor
+                    if (formatBook && layout != null) {
+                        activeColor = layout.textColor(node)
+                    }
                     val start = textBuf.length
                     walkElement(node)
-                    if (!formatBook && textBuf.length > start && markup?.omittedRuby?.contains(node) == true) {
+                    if (!formatBook && textBuf.length > start &&
+                        (markup?.omittedRuby?.contains(node) == true || markup?.omittedFootnotes?.contains(node) == true)
+                    ) {
                         legacyRuby += start until textBuf.length
                     }
+                    activeColor = prevColor
                     inLineNumber = previous
                 }
             }
@@ -190,7 +291,18 @@ class HtmlToElements(
             var text = raw
             if (keepInlineImages) text = text.replace(INLINE_IMAGE_MARKER, '\uFFFD')
             if (preserveLineBreaks) text = text.replace(LINE_BREAK_MARKER, '\uFFFD')
-            if (inLineNumber && text.isNotEmpty()) rawLineNumbers += textBuf.length until textBuf.length + text.length
+            val start = textBuf.length
+            val end = start + text.length
+            if (inLineNumber && text.isNotEmpty()) rawLineNumbers += start until end
+            val color = activeColor
+            if (formatBook && color != null && text.isNotEmpty()) {
+                val last = rawColorSpans.lastOrNull()
+                if (last != null && last.argb == color && last.endExclusive == start) {
+                    rawColorSpans[rawColorSpans.lastIndex] = last.copy(endExclusive = end)
+                } else {
+                    rawColorSpans += TextColorSpan(start, end, color)
+                }
+            }
             textBuf.append(text)
         }
 
@@ -284,18 +396,51 @@ class HtmlToElements(
                     "h1", "h2", "h3", "h4", "h5", "h6" -> {
                         flushText()
                         val level = node.tagName()[1].digitToInt()
-                        if (markup?.layout != null && node.selectFirst("ruby") != null) {
-                            // 小标题也可能带读音。共用正文的空白归一化和注音定位。
+                        if (markup?.layout != null && (node.selectFirst("ruby, a[href], span, font") != null || layout?.textColor(node) != null)) {
+                            // 小标题也可能带读音、文字颜色或超链接。共用正文的空白归一化与范围投影。
                             val first = out.size
                             node.childNodes().forEach(::walk)
                             flushText()
                             for (i in first until out.size) {
                                 val p = out[i] as? ContentElement.Paragraph ?: continue
-                                out[i] = ContentElement.Heading(level, p.text, p.ruby, p.legacyRubyRanges)
+                                out[i] = ContentElement.Heading(level, p.text, p.ruby, p.legacyRubyRanges, p.colorSpans, p.links)
                             }
                         } else {
                             val text = headingText(node)
                             if (text.isNotEmpty()) out += ContentElement.Heading(level, text)
+                        }
+                    }
+                    "a" -> {
+                        if (!formatBook || (resolveFootnote == null && resolveLink == null)) {
+                            node.childNodes().forEach(::walk)
+                        } else {
+                            val fn = resolveFootnote?.invoke(node)
+                            if (fn != null) {
+                                val start = textBuf.length
+                                val imgStart = inlineImages.size
+                                node.childNodes().forEach(::walk)
+                                val hasVisibleChars = (start until textBuf.length).any {
+                                    val c = textBuf[it]
+                                    !c.isWhitespace() && c != INLINE_IMAGE_MARKER
+                                }
+                                if (hasVisibleChars) {
+                                    rawFootnotes += FootnoteRef(start, textBuf.length, fn.noteId, fallbackTarget = fn.fallbackTarget)
+                                } else if (inlineImages.size > imgStart) {
+                                    // 多看无字小图标注标：<a class="duokan-footnote"><img .../></a>
+                                    pendingImageFootnotes[imgStart] = fn
+                                }
+                            } else {
+                                val link = resolveLink?.invoke(node)
+                                if (link != null) {
+                                    val start = textBuf.length
+                                    node.childNodes().forEach(::walk)
+                                    if (textBuf.length > start) {
+                                        rawLinks += TextLink(start, textBuf.length, link)
+                                    }
+                                } else {
+                                    node.childNodes().forEach(::walk)
+                                }
+                            }
                         }
                     }
                     "img", "image" -> {

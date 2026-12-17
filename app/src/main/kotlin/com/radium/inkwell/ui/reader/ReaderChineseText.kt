@@ -52,6 +52,12 @@ internal fun simplifyReaderChapter(
         }
     }
 
+    fun remapSpan(startInElem: Int, endInElem: Int, offsets: ChapterTextOffsets, oldStart: Int, newStart: Int): Pair<Int, Int>? {
+        val start = offsets.toDisplay(oldStart + startInElem) - newStart
+        val end = offsets.toDisplay(oldStart + endInElem) - newStart
+        return if (start < end) start to end else null
+    }
+
     val simplifiedTitle = convertText(title)
     val elements = content.elements.map { source ->
         checkActive()
@@ -61,15 +67,45 @@ internal fun simplifyReaderChapter(
                 val newStart = displayOffset
                 val changeStart = changes.size
                 val text = convertText(element.text)
-                val images = if (changes.size == changeStart || element.inlineImages.isEmpty()) {
+                val offsets = if (changes.size == changeStart) null else ChapterTextOffsets(changes)
+                val images = if (offsets == null || element.inlineImages.isEmpty()) {
                     element.inlineImages
                 } else {
-                    val offsets = ChapterTextOffsets(changes)
                     element.inlineImages.map { it.copy(offset = offsets.toDisplay(oldStart + it.offset) - newStart) }
                 }
+                val colors = if (offsets == null || element.colorSpans.isEmpty()) element.colorSpans else {
+                    element.colorSpans.mapNotNull { span ->
+                        remapSpan(span.start, span.endExclusive, offsets, oldStart, newStart)?.let { (s, e) ->
+                            span.copy(start = s, endExclusive = e)
+                        }
+                    }
+                }
+                val links = if (offsets == null || element.links.isEmpty()) element.links else {
+                    element.links.mapNotNull { link ->
+                        remapSpan(link.start, link.endExclusive, offsets, oldStart, newStart)?.let { (s, e) ->
+                            link.copy(start = s, endExclusive = e)
+                        }
+                    }
+                }
+                val footnotes = if (offsets == null || element.footnotes.isEmpty()) element.footnotes else {
+                    element.footnotes.mapNotNull { note ->
+                        if (note.inlineImageIndex != null && note.start == note.endExclusive) {
+                            val pos = offsets.toDisplay(oldStart + note.start) - newStart
+                            note.copy(start = pos, endExclusive = pos)
+                        } else {
+                            remapSpan(note.start, note.endExclusive, offsets, oldStart, newStart)?.let { (s, e) ->
+                                note.copy(start = s, endExclusive = e)
+                            }
+                        }
+                    }
+                }
                 if (text == element.text) element else element.copy(
-                    text = text, inlineImages = images,
+                    text = text,
+                    inlineImages = images,
                     ruby = remapRuby(element.ruby, changeStart, oldStart, newStart),
+                    colorSpans = colors,
+                    links = links,
+                    footnotes = footnotes,
                 )
             }
             is ContentElement.Heading -> {
@@ -77,8 +113,26 @@ internal fun simplifyReaderChapter(
                 val newStart = displayOffset
                 val changeStart = changes.size
                 val text = convertText(element.text)
+                val offsets = if (changes.size == changeStart) null else ChapterTextOffsets(changes)
+                val colors = if (offsets == null || element.colorSpans.isEmpty()) element.colorSpans else {
+                    element.colorSpans.mapNotNull { span ->
+                        remapSpan(span.start, span.endExclusive, offsets, oldStart, newStart)?.let { (s, e) ->
+                            span.copy(start = s, endExclusive = e)
+                        }
+                    }
+                }
+                val links = if (offsets == null || element.links.isEmpty()) element.links else {
+                    element.links.mapNotNull { link ->
+                        remapSpan(link.start, link.endExclusive, offsets, oldStart, newStart)?.let { (s, e) ->
+                            link.copy(start = s, endExclusive = e)
+                        }
+                    }
+                }
                 if (text == element.text) element else element.copy(
-                    text = text, ruby = remapRuby(element.ruby, changeStart, oldStart, newStart),
+                    text = text,
+                    ruby = remapRuby(element.ruby, changeStart, oldStart, newStart),
+                    colorSpans = colors,
+                    links = links,
                 )
             }
             is ContentElement.TableCell -> {

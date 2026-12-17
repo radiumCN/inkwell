@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import com.radium.inkwell.core.webdav.BackupSettings
 import com.radium.inkwell.reader.api.BatteryDisplayStyle
 import com.radium.inkwell.reader.api.DialogueHighlightStyle
+import com.radium.inkwell.reader.api.PageInfoItem
 import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.reader.api.ReaderSettings
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -284,6 +285,36 @@ class BackupPreferencesTest {
         assertEquals(true, p[keys.SHOW_STATUS_BAR])
         assertTrue(ReaderBackupImport.apply(p, BackupSettings(300, mapOf("show_status_bar" to "false"))) { true })
         assertEquals(false, p[keys.SHOW_STATUS_BAR])
+    }
+
+    @Test fun `header and footer custom slots round-trip and migrate legacy show_battery`() = runTest {
+        val prefs = readerPrefs()
+        val restored = readerPrefs()
+        val custom = ReaderSettings(
+            headerLeft = PageInfoItem.BOOK_TITLE,
+            headerRight = PageInfoItem.TIME_AND_BATTERY,
+            footerLeft = PageInfoItem.CHAPTER_TITLE,
+            footerRight = PageInfoItem.PAGE_AND_PROGRESS,
+        )
+        prefs.update(custom, bookId = "book")
+        val snapshot = prefs.backupSnapshot()
+        assertEquals("BOOK_TITLE", snapshot.values["header_left"])
+        assertEquals("TIME_AND_BATTERY", snapshot.values["header_right"])
+        assertEquals("CHAPTER_TITLE", snapshot.values["footer_left"])
+        assertEquals("PAGE_AND_PROGRESS", snapshot.values["footer_right"])
+        assertEquals("true", snapshot.values["show_battery"])
+
+        assertTrue(restored.restoreBackup(snapshot))
+        testScheduler.runCurrent()
+        assertEquals(PageInfoItem.BOOK_TITLE, restored.settings.value.headerLeft)
+        assertEquals(PageInfoItem.TIME_AND_BATTERY, restored.settings.value.headerRight)
+        assertEquals(PageInfoItem.CHAPTER_TITLE, restored.settings.value.footerLeft)
+        assertEquals(PageInfoItem.PAGE_AND_PROGRESS, restored.settings.value.footerRight)
+
+        val legacy = readerPrefs()
+        assertTrue(legacy.restoreBackup(BackupSettings(100, mapOf("show_battery" to "false"))))
+        testScheduler.runCurrent()
+        assertEquals(PageInfoItem.PROGRESS_AND_TIME, legacy.settings.value.footerRight)
     }
 
     @Test fun `reader backup distinguishes saved zero spacing, defaults, and omitted values`() {

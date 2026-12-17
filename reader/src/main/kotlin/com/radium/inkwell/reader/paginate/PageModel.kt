@@ -37,7 +37,15 @@ data class LayoutSpec(
         viewportHeightPx - marginTopPx - marginBottomPx - headerHeightPx - footerHeightPx
 }
 
-data class RaisedReaderHeader(val topPx: Float, val leftInsetPx: Float, val rightInsetPx: Float)
+data class RaisedHeaderSpan(val leftInsetPx: Float, val rightInsetPx: Float)
+
+data class RaisedReaderHeader(
+    val topPx: Float,
+    val leftInsetPx: Float,
+    val rightInsetPx: Float,
+    /** 顶部存在居中挖孔且右侧槽位有内容时，独立给右侧槽位分配的避孔区间。 */
+    val trailingSpan: RaisedHeaderSpan? = null,
+)
 
 /** 轻量分页结果：纯数据，可缓存 */
 data class PageSpec(

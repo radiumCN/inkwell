@@ -53,6 +53,7 @@ class RenderablePage(
 ) {
     // 几何只随本页的测量结果变化。拖选、朗读和切换样式时复用，离开这页就可释放。
     private var dialogueCache: MutableMap<Int, DialoguePaths?>? = null
+    private var annotationCache: MutableMap<Int, SliceAnnotationPaths?>? = null
 
     internal fun dialoguePaths(
         slice: PageItem.TextSlice,
@@ -64,6 +65,19 @@ class RenderablePage(
         val cache = dialogueCache ?: mutableMapOf<Int, DialoguePaths?>().also { dialogueCache = it }
         val index = slice.elementIndex
         if (index !in cache) cache[index] = result.dialoguePaths(paragraph, slice, fontSizePx)
+        return cache[index]
+    }
+
+    internal fun annotationPaths(
+        slice: PageItem.TextSlice,
+        paragraph: MeasuredParagraph,
+        result: TextLayoutResult,
+        fontSizePx: Float,
+    ): SliceAnnotationPaths? {
+        if (paragraph.colorSpans.isEmpty() && paragraph.links.isEmpty() && paragraph.footnotes.isEmpty()) return null
+        val cache = annotationCache ?: mutableMapOf<Int, SliceAnnotationPaths?>().also { annotationCache = it }
+        val index = slice.elementIndex
+        if (index !in cache) cache[index] = result.annotationPaths(paragraph, slice, fontSizePx)
         return cache[index]
     }
 }
@@ -81,11 +95,12 @@ fun DrawScope.drawPage(
     theme: ReaderTheme,
     selection: TextSelection? = null,
     dialogue: DialogueHighlight? = null,
+    showBookTextColor: Boolean = true,
 ) {
     val bg = Color(theme.background)
     drawRect(bg)
     if (page == null) return
-    drawPageContent(page, layout, theme, selection, dialogue)
+    drawPageContent(page, layout, theme, selection, dialogue, showBookTextColor)
 }
 
 internal fun DrawScope.drawPageContent(
@@ -94,10 +109,16 @@ internal fun DrawScope.drawPageContent(
     theme: ReaderTheme,
     selection: TextSelection? = null,
     dialogue: DialogueHighlight? = null,
+    showBookTextColor: Boolean = true,
 ) {
     val contentTop = layout.marginTopPx + layout.headerHeightPx
-    drawPageItems(page, layout, theme, originY = contentTop + page.loneImageShift(layout),
-        selection = selection, dialogue = dialogue)
+    drawPageItems(
+        page, layout, theme,
+        originY = contentTop + page.loneImageShift(layout),
+        selection = selection,
+        dialogue = dialogue,
+        showBookTextColor = showBookTextColor,
+    )
 }
 
 /**
@@ -111,9 +132,11 @@ fun DrawScope.drawPageItems(
     originY: Float,
     selection: TextSelection? = null,
     dialogue: DialogueHighlight? = null,
+    showBookTextColor: Boolean = true,
 ) {
     val text = Color(theme.textColor)
     val title = Color(theme.titleColor)
+    val linkAccent = Color(BookColorAdapter.linkAccentColor(theme))
     val contentLeft = layout.marginLeftPx
     page.spec.items.forEach { item ->
         when (item) {
@@ -134,10 +157,15 @@ fun DrawScope.drawPageItems(
                 val paths = if (dialogue != null) {
                     page.dialoguePaths(item, measured, handle, layout.fontSizePx)
                 } else null
+                val annotations = page.annotationPaths(item, measured, handle, layout.fontSizePx)
                 drawTextSlice(
                     handle, item,
                     left = contentLeft + item.textLeft, top = originY,
                     color = if (item.isTitle) title else text,
+                    theme = theme,
+                    linkAccent = linkAccent,
+                    showBookTextColor = showBookTextColor,
+                    annotations = annotations,
                     selection = selected,
                     selectionColor = selection?.highlightTint?.invoke() ?: text.copy(alpha = .25f),
                     keepDialogueInk = selection?.highlightTint != null,
@@ -240,8 +268,9 @@ fun PageCanvas(
     modifier: Modifier = Modifier,
     selection: TextSelection? = null,
     dialogue: DialogueHighlight? = null,
+    showBookTextColor: Boolean = true,
 ) {
-    Spacer(modifier.fillMaxSize().drawBehind { drawPage(page, layout, theme, selection, dialogue) })
+    Spacer(modifier.fillMaxSize().drawBehind { drawPage(page, layout, theme, selection, dialogue, showBookTextColor) })
 }
 
 /**
@@ -274,6 +303,10 @@ private fun DrawScope.drawTextSlice(
     left: Float,
     top: Float,
     color: Color,
+    theme: ReaderTheme,
+    linkAccent: Color,
+    showBookTextColor: Boolean,
+    annotations: SliceAnnotationPaths?,
     selection: Path?,
     selectionColor: Color,
     keepDialogueInk: Boolean,
@@ -287,14 +320,20 @@ private fun DrawScope.drawTextSlice(
     translate(left = left, top = top + slice.yTopInPage - sliceTopInParagraph) {
         // 整段落都在本页：clip 是空操作，paint 也不必被裁掉几百行
         if (fullParagraph && slice.tableCell == null) {
-            paintParagraph(layoutResult, color, selection, selectionColor, keepDialogueInk, dialogue, paths)
+            paintParagraph(
+                layoutResult, color, theme, linkAccent, showBookTextColor, annotations,
+                selection, selectionColor, keepDialogueInk, dialogue, paths,
+            )
         } else {
             clipRect(
                 top = sliceTopInParagraph,
                 right = if (slice.tableCell != null) layoutResult.size.width.toFloat() else size.width,
                 bottom = layoutResult.getLineBottom(slice.endLine),
             ) {
-                paintParagraph(layoutResult, color, selection, selectionColor, keepDialogueInk, dialogue, paths)
+                paintParagraph(
+                    layoutResult, color, theme, linkAccent, showBookTextColor, annotations,
+                    selection, selectionColor, keepDialogueInk, dialogue, paths,
+                )
             }
         }
         if (ruby != null) drawIntoCanvas {
@@ -306,6 +345,10 @@ private fun DrawScope.drawTextSlice(
 private fun DrawScope.paintParagraph(
     layout: TextLayoutResult,
     color: Color,
+    theme: ReaderTheme,
+    linkAccent: Color,
+    showBookTextColor: Boolean,
+    annotations: SliceAnnotationPaths?,
     selection: Path?,
     selectionColor: Color,
     keepDialogueInk: Boolean,
@@ -313,13 +356,86 @@ private fun DrawScope.paintParagraph(
     paths: DialoguePaths?,
 ) {
     if (selection != null) drawPath(selection, selectionColor)
-    if (paths != null && dialogue != null && dialogue.style != DialogueHighlightStyle.WAVE) {
-        // 两块互补裁切共用原始排版，每个字只着墨一次。临时选区沿用原字色，避免降低对比度。
-        val ink = if (selection == null || keepDialogueInk) paths.ink else Path.combine(PathOperation.Difference, paths.ink, selection)
-        clipPath(ink, ClipOp.Difference) { drawIntoCanvas { layout.multiParagraph.paint(it, color = color) } }
-        clipPath(ink) { drawIntoCanvas { layout.multiParagraph.paint(it, color = dialogue.color) } }
-    } else {
+    if (annotations != null) {
+        val pillBg = linkAccent.copy(alpha = 0.14f)
+        for (pill in annotations.footnotePills) {
+            drawRoundRect(
+                color = pillBg,
+                topLeft = pill.topLeft,
+                size = pill.size,
+                cornerRadius = CornerRadius(pill.height / 2f),
+            )
+        }
+        for (marker in annotations.iconFootnoteMarkers) {
+            drawRoundRect(
+                color = pillBg,
+                topLeft = marker.topLeft,
+                size = marker.size,
+                cornerRadius = CornerRadius(marker.height * 0.35f),
+            )
+            drawCircle(
+                color = linkAccent,
+                radius = (marker.minDimension * 0.22f).coerceAtLeast(2f),
+                center = marker.center,
+            )
+        }
+    }
+
+    val colorGroups = if (showBookTextColor) annotations?.colorGroups.orEmpty() else emptyList()
+    val linkInk = annotations?.linkInk
+    val footnoteInk = annotations?.footnoteInk
+    val dialogueInk = if (paths != null && dialogue != null && dialogue.style != DialogueHighlightStyle.WAVE) {
+        if (selection == null || keepDialogueInk) paths.ink else Path.combine(PathOperation.Difference, paths.ink, selection)
+    } else null
+
+    val hasAnyOverride = colorGroups.isNotEmpty() || linkInk != null || footnoteInk != null || dialogueInk != null
+    if (!hasAnyOverride) {
         drawIntoCanvas { layout.multiParagraph.paint(it, color = color) }
+    } else {
+        // 先汇总所有覆写着墨区域，基础字色只画差集，避免字形边缘重复着墨发粗。
+        var exclude = Path()
+        for ((_, p) in colorGroups) exclude = Path.combine(PathOperation.Union, exclude, p)
+        if (linkInk != null) exclude = Path.combine(PathOperation.Union, exclude, linkInk)
+        if (footnoteInk != null) exclude = Path.combine(PathOperation.Union, exclude, footnoteInk)
+        if (dialogueInk != null) exclude = Path.combine(PathOperation.Union, exclude, dialogueInk)
+
+        clipPath(exclude, ClipOp.Difference) { drawIntoCanvas { layout.multiParagraph.paint(it, color = color) } }
+
+        // 按优先级由低到高绘出各局部色，高优先级区从低优先级裁剪掉，确保每像素仅着墨一次。
+        var higher = Path()
+        if (dialogueInk != null) {
+            clipPath(dialogueInk) { drawIntoCanvas { layout.multiParagraph.paint(it, color = dialogue!!.color) } }
+            higher = Path.combine(PathOperation.Union, higher, dialogueInk)
+        }
+        if (footnoteInk != null) {
+            val clipped = if (higher.isEmpty) footnoteInk else Path.combine(PathOperation.Difference, footnoteInk, higher)
+            if (!clipped.isEmpty) {
+                clipPath(clipped) { drawIntoCanvas { layout.multiParagraph.paint(it, color = linkAccent) } }
+            }
+            higher = Path.combine(PathOperation.Union, higher, footnoteInk)
+        }
+        if (linkInk != null) {
+            val clipped = if (higher.isEmpty) linkInk else Path.combine(PathOperation.Difference, linkInk, higher)
+            if (!clipped.isEmpty) {
+                clipPath(clipped) { drawIntoCanvas { layout.multiParagraph.paint(it, color = linkAccent) } }
+            }
+            higher = Path.combine(PathOperation.Union, higher, linkInk)
+        }
+        for ((argb, p) in colorGroups) {
+            val clipped = if (higher.isEmpty) p else Path.combine(PathOperation.Difference, p, higher)
+            if (!clipped.isEmpty) {
+                val adapted = Color(BookColorAdapter.adaptTextColor(argb, theme))
+                clipPath(clipped) { drawIntoCanvas { layout.multiParagraph.paint(it, color = adapted) } }
+            }
+        }
+    }
+
+    annotations?.linkUnderline?.let { underline ->
+        drawPath(
+            path = underline,
+            color = linkAccent.copy(alpha = 0.55f),
+            style = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round),
+        )
     }
     if (paths != null && dialogue != null && dialogue.style != DialogueHighlightStyle.COLOR) {
         drawPath(paths.wave(), dialogue.color, style = paths.stroke)

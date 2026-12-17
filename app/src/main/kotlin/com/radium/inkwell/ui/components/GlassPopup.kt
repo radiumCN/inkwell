@@ -9,9 +9,12 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -45,6 +48,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -81,7 +86,7 @@ import top.yukonga.miuix.kmp.window.WindowListPopup
  * 锚在某个按钮 / 某一行上的弹出列表，**毛玻璃**版：[AppDropdownMenu] 和 [SpinnerSettingRow] 都从这里弹。
  *
  * - **同窗口局部磨砂（首选，Android 13+ 且位于 [AppScaffold] 内）**：经 [MiuixPopupUtils.PopupLayout]
- *   渲染到 `Scaffold` 顶部的同窗口宿主，沿用 [ListPopupDefaults.ContextMenuPositionProvider] 锚点定位，
+ *   渲染到 `Scaffold` 顶部的同窗口宿主，沿用 [ListPopupDefaults.DropdownPositionProvider] 锚点定位，
  *   卡片本身用 [popupGlassSurface] 对页面图层做 1/4 降采样局部模糊，底层页面保持清晰不糊、仅叠极轻遮罩与顶缘高光。
  * - **跨窗口与实色降级**：不在 `AppScaffold` 内、Android 12 及以下、WebView 页、系统关闭模糊或
  *   `enableWindowBackdrop = false`（阅读设置内菜单）时，沿用 [WindowListPopup]；支持跨窗口模糊时叠 [DialogWindowBlur]，
@@ -311,8 +316,11 @@ private fun OverlayGlassDropdownPopup(
         BackHandler(enabled = show) { latestDismissRequest() }
         val density = LocalDensity.current
         val layoutDirection = LocalLayoutDirection.current
-        val systemBars = WindowInsets.systemBars
-        val positionProvider = ListPopupDefaults.ContextMenuPositionProvider
+        val windowSize = LocalWindowInfo.current.containerSize
+        val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+        // 与 WindowListPopup 保持一致的 8dp 锚点垂直间距，不再把系统栏高度混进 popupMargin：
+        // Miuix 的 PopupPositionProvider 把 popupMargin 用作「菜单与锚点的空隙」，系统栏与挖孔应扣在 displayBounds 上。
+        val positionProvider = ListPopupDefaults.DropdownPositionProvider
         val margins = positionProvider.getMargins()
         var hostOrigin by remember { mutableStateOf(IntOffset.Zero) }
         var hostSize by remember { mutableStateOf(IntSize.Zero) }
@@ -320,10 +328,10 @@ private fun OverlayGlassDropdownPopup(
 
         val popupMargin = with(density) {
             IntRect(
-                left = margins.calculateLeftPadding(layoutDirection).roundToPx() + systemBars.getLeft(this, layoutDirection),
-                top = margins.calculateTopPadding().roundToPx() + systemBars.getTop(this),
-                right = margins.calculateRightPadding(layoutDirection).roundToPx() + systemBars.getRight(this, layoutDirection),
-                bottom = margins.calculateBottomPadding().roundToPx() + systemBars.getBottom(this),
+                left = margins.calculateLeftPadding(layoutDirection).roundToPx(),
+                top = margins.calculateTopPadding().roundToPx(),
+                right = margins.calculateRightPadding(layoutDirection).roundToPx(),
+                bottom = margins.calculateBottomPadding().roundToPx(),
             )
         }
         val anchorInHost = IntRect(
@@ -332,8 +340,22 @@ private fun OverlayGlassDropdownPopup(
             right = parentBounds.right - hostOrigin.x,
             bottom = parentBounds.bottom - hostOrigin.y,
         )
-        val displayBounds = IntRect(IntOffset.Zero, hostSize)
-        val offset = if (hostSize.width > 0 && hostSize.height > 0 && popupSize.width > 0 && popupSize.height > 0) {
+        val displayBounds = with(density) {
+            overlayDropdownDisplayBounds(
+                hostOrigin = hostOrigin,
+                hostSize = hostSize,
+                windowSize = windowSize,
+                safeLeft = safeInsets.getLeft(this, layoutDirection),
+                safeTop = safeInsets.getTop(this),
+                safeRight = safeInsets.getRight(this, layoutDirection),
+                safeBottom = safeInsets.getBottom(this),
+                edgeHorizontal = Dimens.gapM.roundToPx(),
+            )
+        }
+        val positioned = parentBounds != IntRect.Zero &&
+            hostSize.width > 0 && hostSize.height > 0 &&
+            popupSize.width > 0 && popupSize.height > 0
+        val offset = if (positioned) {
             positionProvider.calculatePosition(
                 anchorBounds = anchorInHost,
                 windowBounds = displayBounds,
@@ -345,13 +367,17 @@ private fun OverlayGlassDropdownPopup(
         } else {
             IntOffset.Zero
         }
-        val pivotX = if (popupSize.width > 0) {
+        val maxPopupHeight = with(density) {
+            val available = (displayBounds.height - popupMargin.top - popupMargin.bottom).coerceAtLeast(0)
+            if (available > 0) available.toDp() else Dp.Unspecified
+        }
+        val pivotX = if (positioned) {
             val anchorCenterX = (anchorInHost.left + anchorInHost.right) / 2f
             ((anchorCenterX - offset.x) / popupSize.width.toFloat()).coerceIn(0f, 1f)
         } else {
             1f
         }
-        val pivotY = if (popupSize.height > 0 && offset.y + popupSize.height <= anchorInHost.top + 8) 1f else 0f
+        val pivotY = if (positioned && offset.y + popupSize.height <= anchorInHost.top + 8) 1f else 0f
 
         MiuixTheme(colors = scheme, textStyles = textStyles) {
             CompositionLocalProvider(
@@ -384,13 +410,14 @@ private fun OverlayGlassDropdownPopup(
                             .graphicsLayer {
                                 val fade = effectsProgress.value.coerceIn(0f, 1f)
                                 val scaleVal = scaleProgress.value.coerceIn(0f, 1.05f)
-                                alpha = if (popupSize.width > 0) fade else 0f
+                                alpha = if (positioned) fade else 0f
                                 val s = 0.86f + 0.14f * scaleVal
                                 scaleX = s
                                 scaleY = s
                                 transformOrigin = TransformOrigin(pivotX, pivotY)
                             }
                             .widthIn(min = ListPopupDefaults.MinWidth)
+                            .then(if (maxPopupHeight != Dp.Unspecified) Modifier.heightIn(max = maxPopupHeight) else Modifier)
                             .blockTouchesBelow()
                             .popupGlassSurface(
                                 backdrop = backdrop,
@@ -549,6 +576,34 @@ internal const val POPUP_GLASS_ALPHA_DARK = 0.85f
  * 卡片边那道线的上下两头：上头亮（顶光照着的那条边），往下渐渐淡下去。浅色下卡片本身就白，线只是把边磨亮一点；
  * 深色下靠它分出卡片的轮廓。平均下来和从前那道匀称的线（浅 0.6 / 深 0.14）差不多亮
  */
+/**
+ * 计算同窗口锚点菜单在宿主坐标系里的可用边界：把窗口级系统栏 / 挖孔留白折算到宿主局部坐标，
+ * 再给左右两侧补一点屏幕安全边距，避免靠边网格书封的菜单直接贴在 x=0 上。
+ */
+internal fun overlayDropdownDisplayBounds(
+    hostOrigin: IntOffset,
+    hostSize: IntSize,
+    windowSize: IntSize,
+    safeLeft: Int,
+    safeTop: Int,
+    safeRight: Int,
+    safeBottom: Int,
+    edgeHorizontal: Int,
+): IntRect {
+    if (hostSize.width <= 0 || hostSize.height <= 0) return IntRect.Zero
+    val winW = windowSize.width.takeIf { it > 0 } ?: (hostOrigin.x + hostSize.width)
+    val winH = windowSize.height.takeIf { it > 0 } ?: (hostOrigin.y + hostSize.height)
+    val insetLeft = (safeLeft - hostOrigin.x).coerceAtLeast(0)
+    val insetTop = (safeTop - hostOrigin.y).coerceAtLeast(0)
+    val insetRight = (safeRight - (winW - hostOrigin.x - hostSize.width)).coerceAtLeast(0)
+    val insetBottom = (safeBottom - (winH - hostOrigin.y - hostSize.height)).coerceAtLeast(0)
+    val left = (insetLeft + edgeHorizontal).coerceAtMost(hostSize.width)
+    val right = (hostSize.width - insetRight - edgeHorizontal).coerceAtLeast(left)
+    val top = insetTop.coerceAtMost(hostSize.height)
+    val bottom = (hostSize.height - insetBottom).coerceAtLeast(top)
+    return IntRect(left = left, top = top, right = right, bottom = bottom)
+}
+
 private const val POPUP_RIM_TOP_ALPHA_LIGHT = 0.9f
 private const val POPUP_RIM_BOTTOM_ALPHA_LIGHT = 0.35f
 private const val POPUP_RIM_TOP_ALPHA_DARK = 0.24f

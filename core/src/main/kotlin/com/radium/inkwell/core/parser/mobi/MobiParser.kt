@@ -7,6 +7,7 @@ import com.radium.inkwell.core.model.BookParser
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ChapterRef
 import com.radium.inkwell.core.model.ImageBlob
+import com.radium.inkwell.core.model.LinkTarget
 import com.radium.inkwell.core.model.TocEntry
 import com.radium.inkwell.core.parser.html.HtmlToElements
 import org.jsoup.Jsoup
@@ -58,14 +59,39 @@ private class MobiBookHandle(
     private val mobi7ImageBase: Long,
     /** KF8 的 kindle:embed 资源 1 对应的 PDB 记录号 */
     private val kf8ResourceBase: Long,
+    /** MOBI7 各物理章节在原始字节流中的起始偏移，用于解析正文内 `<a filepos="N">` 目录跳转。 */
+    private val mobi7ChapterStarts: List<Int> = emptyList(),
 ) : BookHandle {
 
     override fun loadChapter(index: Int): ChapterContent {
         val html = chapterHtml.getOrNull(index) ?: return ChapterContent(emptyList())
         val doc = Jsoup.parse(html)
         // 插图照收（阅读页显示不显示是阅读设置的事，见 HtmlToElements）
-        val converter = HtmlToElements(keepImages = true, keepBlocks = false, resolveImage = ::resolveImage)
-        return converter.convertBook(doc.body())
+        val converter = HtmlToElements(
+            keepImages = true,
+            keepBlocks = false,
+            resolveImage = ::resolveImage,
+            resolveLink = { a -> resolveMobiLink(a, index) },
+        )
+        return converter.convertBook(doc.body(), trackAnchors = true)
+    }
+
+    private fun resolveMobiLink(a: Element, chapterIndex: Int): LinkTarget? {
+        val filepos = a.attr("filepos").trim().toIntOrNull()
+        if (filepos != null && mobi7ChapterStarts.isNotEmpty()) {
+            val pos = mobi7ChapterStarts.binarySearch(filepos)
+            val idx = if (pos >= 0) pos else (-pos - 2).coerceIn(0, mobi7ChapterStarts.lastIndex)
+            return LinkTarget.Internal(idx)
+        }
+        val href = a.attr("href").trim()
+        if (href.startsWith("http://", true) || href.startsWith("https://", true)) {
+            return LinkTarget.External(href)
+        }
+        if (href.startsWith("#")) {
+            val anchor = href.substring(1).takeIf(String::isNotBlank) ?: return null
+            return LinkTarget.Internal(chapterIndex, anchor)
+        }
+        return null
     }
 
     /** img 的 recindex（MOBI7）或 kindle:embed 地址（KF8）→ `rec:<PDB 记录号>`，[loadResource] 认这个 */
@@ -223,6 +249,7 @@ private class MobiBookHandle(
                 pdb, metadata, chapters,
                 toc.ifEmpty { chapters.map { TocEntry(it.title, it.index) } },
                 chapterHtml, imageBase, imageBase,
+                mobi7ChapterStarts = starts,
             )
         }
 

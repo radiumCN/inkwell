@@ -32,6 +32,46 @@ data class ChapterRef(
     val title: String,
 )
 
+/** EPUB/电子书行内或段级文字颜色，按段内 UTF-16 半开区间保存；渲染期按当前纸色动态适配对比度，不触发重排。 */
+data class TextColorSpan(
+    val start: Int,
+    val endExclusive: Int,
+    val argb: Int,
+)
+
+/** 电子书内链或外链目标。 */
+sealed interface LinkTarget {
+    /** 书内跳转：指向物理章节下标 + 可选锚点 id。 */
+    data class Internal(val chapterIndex: Int, val anchor: String? = null) : LinkTarget
+    /** 外部网页地址：由 app 层经确认弹窗后打开。 */
+    data class External(val url: String) : LinkTarget
+}
+
+/** 正文或书内目录页里的可点击超链接范围（段内 UTF-16 半开区间）。 */
+data class TextLink(
+    val start: Int,
+    val endExclusive: Int,
+    val target: LinkTarget,
+)
+
+/**
+ * 文本弹注引用：支持文字注标（如 `[1]`/`①`，命中 `[start, endExclusive)`）与多看无字图标注标
+ * （`start == endExclusive`，关联 [inlineImageIndex]）。
+ */
+data class FootnoteRef(
+    val start: Int,
+    val endExclusive: Int,
+    val noteId: String,
+    val inlineImageIndex: Int? = null,
+    val fallbackTarget: LinkTarget? = null,
+)
+
+/** 解析出的弹注正文内容。 */
+data class FootnoteBody(
+    val title: String? = null,
+    val paragraphs: List<String>,
+)
+
 /** EPUB 注音只附着于基字，范围是段内 UTF-16 半开区间，字号相对于基字。 */
 data class RubyAnnotation(
     val start: Int,
@@ -65,12 +105,17 @@ sealed interface ContentElement {
         val bookStyle: BookParagraphStyle? = null,
         /** 只在旧版字符流中记录新版转为注音的文字与回退括号，按段内 UTF-16 偏移计。 */
         val legacyRubyRanges: List<IntRange> = emptyList(),
+        val colorSpans: List<TextColorSpan> = emptyList(),
+        val links: List<TextLink> = emptyList(),
+        val footnotes: List<FootnoteRef> = emptyList(),
     ) : ContentElement
     data class Heading(
         val level: Int,
         val text: String,
         val ruby: List<RubyAnnotation> = emptyList(),
         val legacyRubyRanges: List<IntRange> = emptyList(),
+        val colorSpans: List<TextColorSpan> = emptyList(),
+        val links: List<TextLink> = emptyList(),
     ) : ContentElement
     /** resourceId 对本地书是解析器内部标识，对网络书是图片绝对 URL */
     data class Image(
@@ -154,6 +199,10 @@ data class ChapterContent(
     val anchors: Map<String, Int> = emptyMap(),
     /** 新排版改变了正文结构时，保留旧版解析结果，用于读写已保存的章内偏移。 */
     val legacyElements: List<ContentElement>? = null,
+    /** 同章抽取的弹注正文（id → 内容）；跨文件尾注通过 [BookHandle.resolveFootnote] 按需解析。 */
+    val footnotes: Map<String, FootnoteBody> = emptyMap(),
+    /** 锚点落在段落中间时的段内 UTF-16 偏移（0 或缺省表示段首）。 */
+    val anchorOffsets: Map<String, Int> = emptyMap(),
 )
 
 /** 已打开的书；章节内容惰性加载 */
@@ -163,6 +212,8 @@ interface BookHandle : Closeable {
     val toc: List<TocEntry>
     fun loadChapter(index: Int): ChapterContent
     fun loadResource(resourceId: String): ImageBlob?
+    /** 跨文件尾注按需解析（如 EPUB `notes.xhtml#fn1`）；默认不支持返回 null。 */
+    fun resolveFootnote(noteId: String): FootnoteBody? = null
 }
 
 interface BookParser {

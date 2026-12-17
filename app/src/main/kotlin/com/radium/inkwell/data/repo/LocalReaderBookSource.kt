@@ -2,6 +2,7 @@ package com.radium.inkwell.data.repo
 
 import com.radium.inkwell.core.model.BookHandle
 import com.radium.inkwell.core.model.ChapterContent
+import com.radium.inkwell.core.model.FootnoteBody
 import com.radium.inkwell.reader.api.ReaderBookSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -35,6 +36,10 @@ class LocalReaderBookSource private constructor(private val shared: SharedHandle
 
     override suspend fun loadImage(resourceId: String): ByteArray? = withContext(Dispatchers.IO) {
         retain().use { it.handle.loadResource(resourceId)?.data }
+    }
+
+    suspend fun resolveFootnote(noteId: String): FootnoteBody? = withContext(Dispatchers.IO) {
+        retain().use { it.handle.resolveFootnote(noteId) }
     }
 
     /**

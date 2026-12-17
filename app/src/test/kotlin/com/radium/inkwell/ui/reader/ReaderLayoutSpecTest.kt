@@ -6,12 +6,14 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import com.radium.inkwell.reader.api.BatteryDisplayStyle
+import com.radium.inkwell.reader.api.PageInfoItem
 import com.radium.inkwell.reader.api.ReaderSettings
 import com.radium.inkwell.reader.paginate.ChapterTextOffsets
 import com.radium.inkwell.reader.paginate.PageItem
 import com.radium.inkwell.reader.paginate.PageSpec
 import com.radium.inkwell.reader.paginate.PaginatedChapter
 import com.radium.inkwell.reader.paginate.Paginator
+import com.radium.inkwell.reader.paginate.RaisedHeaderSpan
 import com.radium.inkwell.reader.paginate.RaisedReaderHeader
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -199,5 +201,50 @@ class ReaderLayoutSpecTest {
         val withInsets = spec(settings, IntInsets(0, 90, 0, 42), speechInsetPx = 60f)
         assertEquals(102f, withInsets.marginBottomPx)
         assertEquals(0f, withInsets.footerHeightPx)
+    }
+
+    @Test
+    fun `页眉页脚自定义槽位支持挖孔左右分栏、双空自动隐藏且非空切换零重排`() {
+        val defaultSpec = spec(ReaderSettings())
+        val customSlots = ReaderSettings(
+            headerLeft = PageInfoItem.BOOK_TITLE,
+            headerRight = PageInfoItem.TIME_AND_BATTERY,
+            footerLeft = PageInfoItem.CHAPTER_TITLE,
+            footerRight = PageInfoItem.PAGE_AND_PROGRESS,
+        )
+        assertEquals(defaultSpec, spec(customSlots))
+        assertTrue(customSlots.showsTimeInChrome)
+        assertTrue(customSlots.showsBatteryInChrome)
+
+        // 居中挖孔 + 页眉左右双槽：左右两槽各自避开摄像头居中挖孔。
+        val raised = buildLayoutSpec(
+            viewport = IntSize(1080, 2400),
+            settings = customSlots.copy(raiseHeader = true),
+            density = Density(3f),
+            cutout = IntInsets(0, 90, 0, 0),
+            infoLineHeight = 18.sp,
+            speechInsetPx = 0f,
+            statusArea = ReaderStatusArea(heightPx = 90, cutoutBounds = listOf(IntRect(516, 0, 564, 90))),
+        )
+        assertEquals(
+            RaisedReaderHeader(
+                topPx = 18f,
+                leftInsetPx = 72f,
+                rightInsetPx = 588f,
+                trailingSpan = RaisedHeaderSpan(leftInsetPx = 588f, rightInsetPx = 72f),
+            ),
+            raised.raisedHeader,
+        )
+
+        // 左右均设为「无」时自动收回带高，不留空带。
+        val emptyHeader = spec(ReaderSettings(headerLeft = PageInfoItem.NONE, headerRight = PageInfoItem.NONE))
+        assertEquals(0f, emptyHeader.headerHeightPx)
+        val emptyFooter = spec(ReaderSettings(footerLeft = PageInfoItem.NONE, footerRight = PageInfoItem.NONE))
+        assertEquals(0f, emptyFooter.footerHeightPx)
+
+        // 双长文本宽度自适应分配
+        assertEquals(120 to 180, allocateTwoFlexibleWidths(120, 180, 400))
+        assertEquals(100 to 300, allocateTwoFlexibleWidths(100, 380, 400))
+        assertEquals(200 to 200, allocateTwoFlexibleWidths(320, 340, 400))
     }
 }

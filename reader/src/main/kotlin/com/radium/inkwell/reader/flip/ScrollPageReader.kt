@@ -41,8 +41,10 @@ import com.radium.inkwell.reader.paginate.LayoutSpec
 import com.radium.inkwell.reader.paginate.PageItem
 import com.radium.inkwell.reader.paginate.PageSpec
 import com.radium.inkwell.reader.render.DialogueHighlight
+import com.radium.inkwell.reader.render.PageAnnotationHit
 import com.radium.inkwell.reader.render.RenderablePage
 import com.radium.inkwell.reader.render.TextSelection
+import com.radium.inkwell.reader.render.annotationAt
 import com.radium.inkwell.reader.render.drawPageItems
 import com.radium.inkwell.reader.render.extendSelection
 import com.radium.inkwell.reader.render.imageAt
@@ -83,6 +85,7 @@ fun ScrollPageReader(
      * 点在真图上照旧翻页 / 开菜单，由调用方返回 false。
      */
     onImageTap: ((PageItem.ImageBox) -> Boolean)? = null,
+    onAnnotationTap: ((PageAnnotationHit) -> Boolean)? = null,
     /** 长按一张图（看大图）。null = 不接长按 */
     onImageLongPress: ((PageItem.ImageBox) -> Unit)? = null,
     onTrace: (ReaderTrace) -> Unit = {},
@@ -96,6 +99,7 @@ fun ScrollPageReader(
     onScroll: () -> Unit = {},
     afterNext: RenderablePage? = null,
     dialogue: DialogueHighlight? = null,
+    showBookTextColor: Boolean = true,
     scrollState: ScrollPageState = remember { ScrollPageState() },
 ) {
     val traceLatest = rememberUpdatedState(onTrace)
@@ -128,6 +132,7 @@ fun ScrollPageReader(
     val waitingForPageLatest = rememberUpdatedState(waitingForPage)
     val onScrollLatest = rememberUpdatedState(onScroll)
     val onImageTapLatest = rememberUpdatedState(onImageTap)
+    val onAnnotationTapLatest = rememberUpdatedState(onAnnotationTap)
     val onImageLongPressLatest = rememberUpdatedState(onImageLongPress)
     val onTextSelectionLatest = rememberUpdatedState(onTextSelection)
     val onClearSelectionLatest = rememberUpdatedState(onClearSelection)
@@ -378,6 +383,10 @@ fun ScrollPageReader(
                         it.page.imageAt(pos.x, pos.y, spec, originY = scrollContentTop(spec) + scrollOffset + it.offsetY)
                     }
                     if (image != null && onImageTapLatest.value?.invoke(image) == true) return@awaitEachGesture
+                    val annotation = placement?.let {
+                        it.page.annotationAt(pos.x, pos.y, spec, originY = scrollContentTop(spec) + scrollOffset + it.offsetY)
+                    }
+                    if (annotation != null && onAnnotationTapLatest.value?.invoke(annotation) == true) return@awaitEachGesture
                     tapAction(
                         pos.x, pos.y, size.width.toFloat(), size.height.toFloat(),
                         tapZonesLatest.value, enabled = clickToFlipLatest.value,
@@ -407,6 +416,7 @@ fun ScrollPageReader(
                         ScrollPageLayer(
                             page, layout, theme, baseY = contentTop + placement.offsetY, offset = offset,
                             dialogue = dialogue,
+                            showBookTextColor = showBookTextColor,
                             selection = when {
                                 page.spec == selectedPage -> textSelection
                                 !selectionActive && page.spec == current.spec -> highlight
@@ -437,13 +447,14 @@ private fun ScrollPageLayer(
     offset: FloatState,
     selection: TextSelection? = null,
     dialogue: DialogueHighlight? = null,
+    showBookTextColor: Boolean = true,
 ) {
     Spacer(
         Modifier
             .fillMaxSize()
             .graphicsLayer { translationY = baseY + offset.floatValue }
             .drawBehind {
-                drawPageItems(page, layout, theme, originY = 0f, selection = selection, dialogue = dialogue)
+                drawPageItems(page, layout, theme, originY = 0f, selection = selection, dialogue = dialogue, showBookTextColor = showBookTextColor)
             },
     )
 }

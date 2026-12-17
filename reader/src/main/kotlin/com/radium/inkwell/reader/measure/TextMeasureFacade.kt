@@ -1,6 +1,9 @@
 package com.radium.inkwell.reader.measure
 
+import com.radium.inkwell.core.model.FootnoteRef
 import com.radium.inkwell.core.model.RubyAnnotation
+import com.radium.inkwell.core.model.TextColorSpan
+import com.radium.inkwell.core.model.TextLink
 import com.radium.inkwell.reader.api.ReaderSettings
 
 /**
@@ -58,6 +61,12 @@ interface MeasuredParagraph {
     val renderHandle: Any?
     /** 段落内的对白范围（原文偏移，含引号）。按需识别，跨页共用，不参与断行。 */
     val dialogueRanges: List<IntRange> get() = emptyList()
+    /** 电子书 CSS 文字颜色范围（不进 LayoutSpec，零重排）。 */
+    val colorSpans: List<TextColorSpan> get() = emptyList()
+    /** 书内目录/正文超链接范围。 */
+    val links: List<TextLink> get() = emptyList()
+    /** 电子书文本弹注引用。 */
+    val footnotes: List<FootnoteRef> get() = emptyList()
     val inlineImages: List<InlineImagePlacement> get() = emptyList()
     /** 包含隐藏或未加载的行内图，文本操作也需要保留原来的词边界。 */
     val inlineImageSpaceOffsets: List<Int> get() = emptyList()

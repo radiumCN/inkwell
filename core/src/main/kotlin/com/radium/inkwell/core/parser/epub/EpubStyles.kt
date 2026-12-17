@@ -17,6 +17,7 @@ internal class EpubStyles(sheets: Sequence<MatchResult>) : BookLayout {
         val number: Float,
         val unit: String,
         val rank: Long,
+        val colorArgb: Int? = null,
     )
 
     private data class Rule(val target: String, val selector: Evaluator, val values: List<Declaration>)
@@ -44,6 +45,9 @@ internal class EpubStyles(sheets: Sequence<MatchResult>) : BookLayout {
     }.groupBy(Rule::target)
 
     private val computed = mutableMapOf<Element, BookParagraphStyle>()
+    private val computedColors = mutableMapOf<Element, Int>()
+    private val hasColorRules = rules.values.any { list -> list.any { r -> r.values.any { it.name == "color" } } }
+    private val hasDisplayNoneRules = rules.values.any { list -> list.any { r -> r.values.any { it.name == "display" } } }
     private var group = 0
 
     override fun paragraphStyle(node: Element): BookParagraphStyle? = resolve(node).takeUnless { it == DEFAULT }
@@ -51,6 +55,39 @@ internal class EpubStyles(sheets: Sequence<MatchResult>) : BookLayout {
     override fun rubyFontScale(rt: Element): Float {
         val size = winners(rt)["font-size"] ?: return 0.42f
         return size.number.coerceIn(0.3f, 0.75f)
+    }
+
+    override fun textColor(node: Element): Int? {
+        val resolved = resolveColor(node)
+        return if (resolved == NO_COLOR) null else resolved
+    }
+
+    override fun isHidden(node: Element): Boolean {
+        if (!hasDisplayNoneRules && !node.hasAttr("style")) return false
+        return winners(node)["display"]?.unit == "none"
+    }
+
+    private fun resolveColor(node: Element?): Int {
+        if (node == null || node is Document) return NO_COLOR
+        val tag = node.normalName()
+        // body / html 上的基础字色按文档默认墨色处理，不覆盖阅读器纸张主题。
+        if (tag == "body" || tag == "html") return NO_COLOR
+        return computedColors.getOrPut(node) {
+            val own = ownColor(node)
+            if (own != UNSET_COLOR) own else resolveColor(node.parent())
+        }
+    }
+
+    private fun ownColor(node: Element): Int {
+        val fontAttr = if (node.normalName() == "font" && node.hasAttr("color")) CssColor.parse(node.attr("color")) else null
+        val cssDecl = if (hasColorRules || node.hasAttr("style")) winners(node)["color"] else null
+        val raw = when {
+            cssDecl != null -> cssDecl.colorArgb
+            fontAttr != null -> fontAttr
+            else -> return UNSET_COLOR
+        } ?: return NO_COLOR
+        // 过滤普通黑字（如 #000/#333），避免出版社默认黑字盖掉暖纸/深色主题墨色。
+        return if (CssColor.isDefaultDocumentBlack(raw)) NO_COLOR else raw
     }
 
     private fun resolve(node: Element?): BookParagraphStyle {
@@ -119,6 +156,19 @@ internal class EpubStyles(sheets: Sequence<MatchResult>) : BookLayout {
             val rank = if (important) IMPORTANT_WEIGHT else 0L
             val value = if (important) text.substringBefore('!').trim() else text
             when (key) {
+                "color" -> {
+                    val parsed = CssColor.parse(value)
+                    if (parsed != null) {
+                        result.consider(Declaration("color", 0f, "", rank, colorArgb = parsed))
+                    } else if (value == "initial" || value == "unset" || value == "currentcolor") {
+                        result.consider(Declaration("color", 0f, "reset", rank, colorArgb = null))
+                    }
+                }
+                "display" -> if (value == "none") {
+                    result.consider(Declaration("display", 0f, "none", rank))
+                } else {
+                    result.consider(Declaration("display", 0f, value, rank))
+                }
                 "page-break-inside", "break-inside" -> when (value) {
                     "avoid", "avoid-page" -> result.consider(Declaration("break-inside", 1f, "", rank))
                     "auto" -> result.consider(Declaration("break-inside", 0f, "", rank))
@@ -153,8 +203,12 @@ internal class EpubStyles(sheets: Sequence<MatchResult>) : BookLayout {
 
     private companion object {
         val DEFAULT = BookParagraphStyle()
-        val ACCEPTED = setOf("font-size", "line-height", "letter-spacing", "margin", "margin-top", "margin-bottom",
-            "break-inside", "page-break-inside")
+        const val NO_COLOR = 0
+        const val UNSET_COLOR = 1
+        val ACCEPTED = setOf(
+            "font-size", "line-height", "letter-spacing", "margin", "margin-top", "margin-bottom",
+            "break-inside", "page-break-inside", "color", "display",
+        )
         val IMPORTANT = Regex("""!\s*important$""")
         val LENGTH = Regex("""(\d+(?:\.\d*)?|\.\d+)(em|%)?""")
         val SIMPLE = Regex("""[\p{L}\p{N}_#.*>\s-]+""")

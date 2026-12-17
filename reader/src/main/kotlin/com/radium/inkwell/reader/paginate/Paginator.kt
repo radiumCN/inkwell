@@ -3,11 +3,16 @@ package com.radium.inkwell.reader.paginate
 import com.radium.inkwell.core.model.BookParagraphStyle
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.FootnoteRef
+import com.radium.inkwell.core.model.TextColorSpan
+import com.radium.inkwell.core.model.TextLink
 import com.radium.inkwell.core.model.asParagraph
 import com.radium.inkwell.reader.api.ReaderSettings
 import com.radium.inkwell.reader.measure.MeasuredParagraph
 import com.radium.inkwell.reader.measure.InlineImageSpan
 import com.radium.inkwell.reader.measure.ResolvedTextStyle
+import com.radium.inkwell.reader.measure.RubyLayout
+import com.radium.inkwell.reader.measure.RubyParagraph
 import com.radium.inkwell.reader.measure.TextMeasureFacade
 
 /**
@@ -96,7 +101,9 @@ class Paginator(private val measurer: TextMeasureFacade) {
             PaginatedChapter(
                 chapterIndex, displayTitle, pages.toList(),
                 if (complete) charOffset else maxOf(charOffset, pages.lastOrNull()?.endCharOffset ?: 0),
-                if (complete) content.anchors.mapValues { (_, index) -> elementOffsets[index + 1] } else emptyMap(),
+                if (complete) content.anchors.mapValues { (id, index) ->
+                    elementOffsets[index + 1] + (content.anchorOffsets[id] ?: 0)
+                } else emptyMap(),
                 if (complete) content.anchors else emptyMap(),
             ),
             // 完整结果不再拷测量表：paginate 返回后不会再往里写。中途回调必须拷一份，
@@ -129,11 +136,12 @@ class Paginator(private val measurer: TextMeasureFacade) {
             val style = base.withBookStyle(element.bookStyle)
             val inline = if (element.inlineImages.isEmpty()) emptyList() else inlineImageSpans(element, spec, style, images)
             if (element.text.isBlank() && inline.isEmpty()) return null
-            return if (element.ruby.isEmpty()) {
+            val raw = if (element.ruby.isEmpty()) {
                 measurer.measureParagraph(element.text, style, spec.contentWidthPx, inline)
             } else {
                 measurer.measureParagraph(element.text, style, spec.contentWidthPx, inline, element.ruby)
             }
+            return raw.withAnnotations(element.colorSpans, element.links, element.footnotes)
         }
 
         // 书内的段距以正文字号为基准。用户调成「无」时也应能消掉书内间距。
@@ -197,11 +205,12 @@ class Paginator(private val measurer: TextMeasureFacade) {
                 }
                 is ContentElement.Heading -> {
                     if (element.text.isNotBlank()) {
-                        val mp = if (element.ruby.isEmpty()) {
+                        val raw = if (element.ruby.isEmpty()) {
                             measurer.measureParagraph(element.text, headingStyle, spec.contentWidthPx)
                         } else {
                             measurer.measureParagraph(element.text, headingStyle, spec.contentWidthPx, emptyList(), element.ruby)
                         }
+                        val mp = raw.withAnnotations(element.colorSpans, element.links, emptyList())
                         measured[idx] = mp
                         placeParagraph(idx, element.text.length, mp, spec, cursor, charOffset,
                             isTitle = true, onSeal = ::seal, currentCursor = { cursor })
@@ -602,4 +611,23 @@ internal class PageCursor(private val spec: LayoutSpec) {
     private companion object {
         const val EPSILON = 0.5f
     }
+}
+
+private fun MeasuredParagraph.withAnnotations(
+    colorSpans: List<TextColorSpan>,
+    links: List<TextLink>,
+    footnotes: List<FootnoteRef>,
+): MeasuredParagraph {
+    if (colorSpans.isEmpty() && links.isEmpty() && footnotes.isEmpty()) return this
+    return AnnotatedMeasuredParagraph(this, colorSpans, links, footnotes)
+}
+
+private class AnnotatedMeasuredParagraph(
+    private val delegate: MeasuredParagraph,
+    override val colorSpans: List<TextColorSpan>,
+    override val links: List<TextLink>,
+    override val footnotes: List<FootnoteRef>,
+) : MeasuredParagraph by delegate, RubyParagraph {
+    override val rubyLayout: RubyLayout?
+        get() = (delegate as? RubyParagraph)?.rubyLayout
 }

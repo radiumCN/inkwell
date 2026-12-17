@@ -58,7 +58,10 @@ interface BookDao {
      * 软删除：打标记而不是删行，并**同时更新 updatedAt** —— 合并靠它做 LWW 裁决，
      * 不更新的话远端那份旧副本会比墓碑还"新"，删除又被覆盖回来。
      */
-    @Query("UPDATE book SET deleted = 1, updatedAt = :now, customCoverPath = NULL, customTitle = NULL WHERE id = :id")
+    @Query(
+        "UPDATE book SET deleted = 1, inShelf = 0, removedFromShelf = 0, newChapterCount = 0, " +
+            "updatedAt = :now, localPath = NULL, coverPath = NULL, customCoverPath = NULL, customTitle = NULL WHERE id = :id",
+    )
     suspend fun softDelete(id: String, now: Long)
 
     @Query("UPDATE book SET inShelf = 0, removedFromShelf = 1, newChapterCount = 0, updatedAt = :now WHERE id = :id AND deleted = 0")

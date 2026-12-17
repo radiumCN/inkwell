@@ -6,6 +6,9 @@ import android.util.Log
 import com.radium.inkwell.util.UsageLog
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.radium.inkwell.core.model.FootnoteBody
+import com.radium.inkwell.core.model.FootnoteRef
+import com.radium.inkwell.core.model.LinkTarget
 import com.radium.inkwell.core.source.BookSourceEngine
 import com.radium.inkwell.core.source.SearchResult
 import com.radium.inkwell.core.source.SourceVariables
@@ -340,6 +343,11 @@ private class ImageOnlyChapterException :
  * 阅读会话：持有数据源、3 章分页窗口、页游标。
  * 进度真身 = (chapterIndex, charOffset)，页码只是当前排版下的投影。
  */
+internal data class JumpBackHint(
+    val fromLabel: String,
+    val position: ReadPosition,
+)
+
 class ReaderViewModel(
     private val bookId: String,
     private val bookRepo: BookRepository,
@@ -441,6 +449,11 @@ class ReaderViewModel(
 
     // 分页缓存：chapterIndex → 结果；spec 变化即整体作废
     private val paginated = java.util.concurrent.ConcurrentHashMap<Int, Paginator.Result>()
+    /** 同章抽取的弹注正文缓存：chapterIndex → (noteId → FootnoteBody)。 */
+    private val chapterFootnotes = java.util.concurrent.ConcurrentHashMap<Int, Map<String, FootnoteBody>>()
+    private val _jumpBackHint = MutableStateFlow<JumpBackHint?>(null)
+    internal val jumpBackHint: StateFlow<JumpBackHint?> = _jumpBackHint.asStateFlow()
+    private val jumpHistory = ArrayDeque<JumpBackHint>()
     private data class RecentChapterCrossing(val from: Int, val to: Int, val at: TimeSource.Monotonic.ValueTimeMark)
     private var recentChapterCrossing: RecentChapterCrossing? = null
     private val engineMutex = Mutex()
@@ -1056,6 +1069,54 @@ class ReaderViewModel(
         progressHeld = false
         releaseSpeechPosition()
         navigate(tocAnchor = anchor) { ReadPosition(item.index, 0) }
+    }
+
+    /** 正文内目录页或交叉引用超链接跳转：记下跳转前位置供底部「返回原处」胶囊一键回跳。 */
+    internal fun jumpToInternalLink(target: LinkTarget.Internal, fromLabel: String) {
+        val state = _state.value
+        if (sourceChanging || target.chapterIndex !in 0 until state.chapterCount) {
+            messageBus.emit("目标章节不存在")
+            return
+        }
+        val currentPos = currentAnchorPosition()
+        val hint = JumpBackHint(fromLabel = fromLabel.ifBlank { "原位置" }, position = currentPos)
+        jumpHistory.addLast(hint)
+        if (jumpHistory.size > 16) jumpHistory.removeFirst()
+        _jumpBackHint.value = hint
+        progressHeld = false
+        releaseSpeechPosition()
+        navigate(tocAnchor = target.anchor) { ReadPosition(target.chapterIndex, 0) }
+    }
+
+    internal fun returnFromJump() {
+        val last = jumpHistory.removeLastOrNull() ?: _jumpBackHint.value ?: return
+        _jumpBackHint.value = jumpHistory.lastOrNull()
+        progressHeld = false
+        releaseSpeechPosition()
+        navigate { last.position }
+    }
+
+    internal fun dismissJumpBack() {
+        _jumpBackHint.value = null
+    }
+
+    internal fun showMessage(text: String) {
+        messageBus.emit(text)
+    }
+
+    /** 优先命中同章已抽取的弹注正文，跨文件尾注按点击懒加载解析。 */
+    internal suspend fun resolveFootnote(chapterIndex: Int, ref: FootnoteRef): FootnoteBody? {
+        chapterFootnotes[chapterIndex]?.get(ref.noteId)?.let { return it }
+        return (source as? LocalReaderBookSource)?.resolveFootnote(ref.noteId)
+    }
+
+    private fun currentAnchorPosition(): ReadPosition {
+        val page = _state.value.page
+        val idx = page?.spec?.chapterIndex ?: position.chapterIndex
+        val result = paginated[idx]
+        val displayOffset = page?.spec?.startCharOffset ?: position.charOffset
+        val originalOffset = result?.textOffsets?.toOriginal(displayOffset) ?: displayOffset
+        return ReadPosition(idx, originalOffset)
     }
 
     /** 滚动选字可能落在下一章。用选区所在的页查排版和地址，切勿套用当前章的偏移。 */
@@ -2713,6 +2774,8 @@ class ReaderViewModel(
             }
             val text = chapterText(title, prepareChapter(purified, title), simplify)
             val content = text.content
+            if (content.footnotes.isNotEmpty()) chapterFootnotes[chapterIndex] = content.footnotes
+            else chapterFootnotes.remove(chapterIndex)
             // 与目录一样解析当前展示文字。分页仍接收完整标题和偏移映射。
             val displayTitle = if (shortenTitle) VolumeChapterTitle.parse(text.title)?.chapter ?: text.title else text.title
             val displayTarget = text.offsets.toDisplay(notifyAfterChar)

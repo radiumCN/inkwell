@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 internal val speechRates = (5..60).map { it / 10f }
+internal const val SPEECH_MAX_SENTENCE_CHARS = 240
 private const val ESTIMATED_MS_PER_CHARACTER = 200.0
 
 internal fun Float.speechRateLabel(): String = "${this}×"
@@ -79,6 +80,79 @@ internal data class SpeechChapter(
 internal fun speechChunkEnd(text: String, start: Int, limit: Int): Int {
     val end = (start + limit).coerceAtMost(text.length)
     return if (end < text.length && text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) end - 1 else end
+}
+
+/**
+ * 按句号等自然句界切分单次送入 TTS 引擎的文本，防止超长段落（如千字无换行段）超过引擎合成上限或
+ * 在闭屏降频时触发超时卡死：
+ * 1. 优先在句末标点（`。！？`、换行及非小数/版本号的 ASCII `.!?`）断句，并把紧随的连续标点与右引号吸收进本句；
+ * 2. 若上限 [maxChars] 内无句末标点，依次回退到次级停顿（`；…——：`）、逗号（`，、`）、空白，再做代理对安全硬切。
+ */
+internal fun speechSentenceEnd(text: String, start: Int, maxChars: Int = SPEECH_MAX_SENTENCE_CHARS): Int {
+    if (start >= text.length) return text.length
+    val safeLimit = maxChars.coerceAtLeast(1)
+    val hardEnd = speechChunkEnd(text, start, safeLimit)
+    // 1. 查找上限内的首个句末标点
+    var i = start
+    while (i < hardEnd) {
+        val c = text[i]
+        val isSentenceEnd = c == '。' || c == '！' || c == '？' || c == '\n' ||
+            (c == '!' || c == '?') ||
+            (c == '.' && isSafeAsciiPeriod(text, i))
+        if (isSentenceEnd) {
+            var end = i + 1
+            // 吸收连续句末标点（如 ！？、……、...）与紧跟的右引号/括号（如 。”」』）），避免把引号甩到下一句开头
+            val quoteCap = speechChunkEnd(text, start, safeLimit + 6)
+            while (end < quoteCap && isSentenceTrailer(text[end])) end++
+            while (end < quoteCap && (text[end] == ' ' || text[end] == '\t' || text[end] == '　')) end++
+            return end
+        }
+        i++
+    }
+    if (hardEnd >= text.length) return text.length
+
+    // 2. 超过单句上限仍无句末标点：在后半段向前找次级停顿 → 逗号 → 空白
+    val minBreak = start + (safeLimit / 2).coerceAtLeast(1)
+    findLastBreak(text, minBreak, hardEnd) { c ->
+        c == '；' || c == ';' || c == '…' || c == '—' || c == '：' || c == ':'
+    }?.let { return it }
+    findLastBreak(text, minBreak, hardEnd) { c ->
+        c == '，' || c == '、' || c == ','
+    }?.let { return it }
+    findLastBreak(text, minBreak, hardEnd) { c ->
+        c == ' ' || c == '\t' || c == '　'
+    }?.let { return it }
+
+    return hardEnd
+}
+
+/** 仅含标点或空白的片段部分 TTS 引擎返回 SUCCESS 却永不回调 onDone，切句时跳过。 */
+internal fun hasSpeakableContent(text: String): Boolean =
+    text.any { it.isLetterOrDigit() }
+
+private fun isSafeAsciiPeriod(text: String, index: Int): Boolean {
+    val prev = text.getOrNull(index - 1)
+    val next = text.getOrNull(index + 1)
+    // 排除小数（3.14）、版本号（v0.6.7）与缩写/域名中间点（e.g. / foo.bar）
+    if (prev != null && next != null && prev.isAsciiWord() && next.isAsciiWord()) return false
+    // 排除省略号中间点（只在最后一个点处触发，让后续吸收逻辑一起带走）
+    if (next == '.') return false
+    return next == null || next.isWhitespace() || isSentenceTrailer(next) || !next.isAsciiWord()
+}
+
+private fun Char.isAsciiWord(): Boolean = this in '0'..'9' || this in 'a'..'z' || this in 'A'..'Z'
+
+private fun isSentenceTrailer(c: Char): Boolean = c in "。！？!?….”’」』》）】〉\"')]~"
+
+private fun findLastBreak(text: String, minBreak: Int, hardEnd: Int, predicate: (Char) -> Boolean): Int? {
+    for (idx in hardEnd - 1 downTo minBreak) {
+        if (predicate(text[idx])) {
+            var end = idx + 1
+            while (end < hardEnd && isSentenceTrailer(text[end])) end++
+            return end
+        }
+    }
+    return null
 }
 
 internal fun speechChapter(
@@ -150,6 +224,9 @@ internal data class SpeechState(
     val chapter: SpeechChapter? = null,
     val paragraphIndex: Int = 0,
     val paragraphStart: Int = 0,
+    /** 当前朗读句在段落原文中的起止 UTF-16 偏移；chunkEnd <= chunkStart 时退回整段高亮。 */
+    val chunkStart: Int = 0,
+    val chunkEnd: Int = 0,
     val engines: List<SpeechEngine> = emptyList(),
     val enginePackage: String? = null,
     val systemEngine: String? = null,
@@ -218,6 +295,13 @@ internal class ReaderSpeech(val bookId: String) {
     fun recordPosition(chapter: Int, offset: Int, sourceChapter: ChapterEntity? = null) {
         val latest = ReadPosition(chapter, offset)
         book?.save(latest, sourceChapter)
+        listener?.onPosition?.invoke(chapter, offset)
+        playbackPosition.value = latest
+    }
+
+    /** 仅推进内存与阅读页跟随位置（供长段落内按句自动翻页），不频繁触发 Room 事务。 */
+    fun updateLivePosition(chapter: Int, offset: Int) {
+        val latest = ReadPosition(chapter, offset)
         listener?.onPosition?.invoke(chapter, offset)
         playbackPosition.value = latest
     }
