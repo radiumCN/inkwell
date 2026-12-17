@@ -258,7 +258,7 @@ private fun Header(
                     width = Dimens.coverDetailWidth,
                     height = Dimens.coverDetailHeight,
                 ),
-                placeholderChars = 4,
+                placeholderChars = 8,
                 // 书名就在右边，封面不再进读屏
                 contentDescription = null,
             )

@@ -109,6 +109,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.RectangleShape
@@ -264,11 +265,24 @@ internal fun ReaderMenu(
     // 现在圆角只留给真正弹出来的那一层（目录、设置面板），两条常驻的栏是贴边的平条。
     val scheme = rememberReaderControls(onCard = false)
     val barColor = scheme.background
-    val glass = if (pageBackdrop == null) null else remember(scheme, session.settings.theme.textColor) {
-        scheme.readerBarGlassColors(Color(session.settings.theme.textColor))
+    val menuPopupStyle = LocalPopupStyle.current
+    val useBarGlass = pageBackdrop != null && menuPopupStyle.usesGlass
+    val softBarGlass = useBarGlass && menuPopupStyle.isSoftGlass
+    val glass = if (!useBarGlass) null else remember(scheme, session.settings.theme.textColor, softBarGlass) {
+        scheme.readerBarGlassColors(Color(session.settings.theme.textColor), soft = softBarGlass)
     }
     val bars = glass ?: scheme
-    val tocMenuBackdrop = if (visible && pageBackdrop != null && LocalPopupStyle.current == PopupStyle.GLASS && rememberCrossWindowBlurEnabled()) {
+    val paperInk = Color(session.settings.theme.textColor)
+    val barDark = barColor.luminance() < 0.5f
+    val topBarCorner = READER_TOP_BAR_CORNER
+    val bottomBarCorner = AppShapes.radiusExtraLarge
+    val topBarShape = remember(topBarCorner) {
+        com.radium.inkwell.ui.components.squircleShape(0.dp, 0.dp, topBarCorner, topBarCorner)
+    }
+    val bottomBarShape = remember(bottomBarCorner) {
+        com.radium.inkwell.ui.components.squircleShape(bottomBarCorner, bottomBarCorner, 0.dp, 0.dp)
+    }
+    val tocMenuBackdrop = if (visible && pageBackdrop != null && LocalPopupStyle.current.usesGlass && rememberCrossWindowBlurEnabled()) {
         rememberGlassBackdrop()
     } else null
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -284,10 +298,29 @@ internal fun ReaderMenu(
         val density = LocalDensity.current
         val slopPx = with(density) { FLIP_SLOP_DP.dp.toPx() }
         // 实色铺在玻璃下方。取样层还没就绪或设备没有画出模糊时，页眉页脚也不会透过栏与标题叠字。
-        val barBackground = if (glass == null) Modifier else {
-            Modifier.background(barColor).readerGlass(pageBackdrop, RectangleShape, barColor)
-        }
-        val surfaceColor = if (glass == null) barColor else Color.Transparent
+        val topBarBackground = if (glass == null) {
+            Modifier.background(barColor, topBarShape)
+        } else {
+            Modifier.background(barColor, topBarShape).readerGlass(pageBackdrop, topBarShape, barColor)
+        }.readerDockedDrawerEdge(
+            topDocked = true,
+            cornerRadius = topBarCorner,
+            inkColor = paperInk,
+            dark = barDark,
+            softGlass = softBarGlass,
+        )
+        val bottomBarBackground = if (glass == null) {
+            Modifier.background(barColor, bottomBarShape)
+        } else {
+            Modifier.background(barColor, bottomBarShape).readerGlass(pageBackdrop, bottomBarShape, barColor)
+        }.readerDockedDrawerEdge(
+            topDocked = false,
+            cornerRadius = bottomBarCorner,
+            inkColor = paperInk,
+            dark = barDark,
+            softGlass = softBarGlass,
+        )
+        val surfaceColor = Color.Transparent
         // 目录关闭后菜单还在，录制节点随菜单释放，同一轮再开目录时可直接复用。
         Box(Modifier.fillMaxSize().recordGlassBackdrop(tocMenuBackdrop.takeIf { tocBackdropStarted })) {
             // 翻页模式的透明底层：点一下关菜单，横划收起并翻页。连续滚动由正文直接处理。
@@ -318,7 +351,7 @@ internal fun ReaderMenu(
                     color = surfaceColor,
                     contentColor = bars.onSurface,
                     modifier = topBarMotion
-                        .then(barBackground)
+                        .then(topBarBackground)
                         .blockTouchesBelow(),
                 ) {
                     Row(
@@ -443,14 +476,14 @@ internal fun ReaderMenu(
                     }
                 }
 
-                // 底栏：一条通栏，进度在上、四个操作在下，一直铺到屏幕底（手势条那一截也是玻璃）
+                // 底栏：贴边圆角抽屉（顶角 28dp 与阅读设置/目录同心衔接）+ 0.5dp 微墨界线
                 Surface(
                     color = surfaceColor,
                     contentColor = bars.onSurface,
                     modifier = Modifier
                         .animateEnterExit(bottomBarEnter(), bottomBarExit())
                         .fillMaxWidth()
-                        .then(barBackground)
+                        .then(bottomBarBackground)
                         .blockTouchesBelow(),
                 ) {
                     Column(
@@ -520,15 +553,16 @@ internal fun ReaderMenu(
         val currentPageUi by rememberUpdatedState(pageUi)
         val paperColor = Color(currentSession.settings.theme.background)
         val inkColor = Color(currentSession.settings.theme.textColor)
+        val popupStyle = LocalPopupStyle.current
         val glassEnabled = pageBackdrop != null &&
-            LocalPopupStyle.current == PopupStyle.GLASS &&
+            popupStyle.usesGlass &&
             supportsGlassEffects() &&
             rememberCrossWindowBlurEnabled()
         val settingsGlass = if (!glassEnabled) {
             null
         } else {
-            remember(scheme, currentSession.settings.theme) {
-                readerSettingsGlass(scheme, inkColor, paperColor)
+            remember(scheme, currentSession.settings.theme, popupStyle.isSoftGlass) {
+                readerSettingsGlass(scheme, inkColor, paperColor, soft = popupStyle.isSoftGlass)
             }
         }
         // 拖滑轨期间冻结重烘焙，避免每像素拖动反复重绘模糊层；松手或点选纸色/排版项后自动同步一次。
@@ -2390,6 +2424,9 @@ private const val PANEL_HEIGHT_FRACTION = 0.52f
 
 /** 自动翻页可选间隔（秒）。太快来不及读，太慢不如自己翻 */
 private val AUTO_FLIP_OPTIONS = listOf(5, 10, 15, 20, 30, 45, 60)
+
+/** 阅读顶栏贴边圆角抽屉的下沿圆角；底栏与设置/目录面板统一用 AppShapes.radiusExtraLarge（28dp） */
+private val READER_TOP_BAR_CORNER = 22.dp
 
 /** 预取多少章正文。给多了只是白耗流量：读者不会一口气跳着读十章 */
 private val PRELOAD_OPTIONS = listOf(0, 1, 3, 5, 10)

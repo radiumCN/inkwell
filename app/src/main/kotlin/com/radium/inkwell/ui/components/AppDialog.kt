@@ -114,8 +114,10 @@ fun AppAlertDialog(
     }
     val overlayBackdrop = currentOverlayBackdrop()
     val pageColor = currentOverlayPageColor()
-    val currentPreferGlass = LocalPopupStyle.current == PopupStyle.GLASS
-    val preferGlass = remember { currentPreferGlass }
+    val currentStyle = LocalPopupStyle.current
+    val popupStyle = remember { currentStyle }
+    val preferGlass = popupStyle.usesGlass
+    val softGlass = popupStyle.isSoftGlass
     val useOverlayGlass = preferGlass && overlayBackdrop != null && rememberCrossWindowBlurEnabled()
 
     // 同 AppBottomSheet：声明在顶栏 actions 里的弹窗别继承顶栏玻璃组，同时清掉取样图层防止嵌套叠层。
@@ -130,8 +132,8 @@ fun AppAlertDialog(
             val textStyles = MiuixTheme.textStyles
             val panelColor = scheme.background
             val dark = isDarkTheme(scheme)
-            val topAlpha = dialogGlassTopAlpha(dark)
-            val bottomAlpha = dialogGlassBottomAlpha(dark)
+            val topAlpha = dialogGlassTopAlpha(dark, softGlass)
+            val bottomAlpha = dialogGlassBottomAlpha(dark, softGlass)
             val glassScheme = remember(
                 scheme.primary,
                 scheme.surface,
@@ -144,8 +146,9 @@ fun AppAlertDialog(
                 panelColor,
                 topAlpha,
                 dark,
+                softGlass,
             ) {
-                glassAdjustedScheme(scheme, panelColor, topAlpha, dark)
+                glassAdjustedScheme(scheme, panelColor, topAlpha, dark, softGlass)
             }
             val glassStyle = remember(
                 scheme.primary,
@@ -155,8 +158,9 @@ fun AppAlertDialog(
                 panelColor,
                 topAlpha,
                 dark,
+                softGlass,
             ) {
-                popupGlassStyle(scheme, panelColor, topAlpha, dark)
+                popupGlassStyle(scheme, panelColor, topAlpha, dark, softGlass)
             }
             val dialogLayer = remember(glassStyle.innerCardColor) {
                 CardLayer(color = glassStyle.innerCardColor, margin = 0.dp)
@@ -179,10 +183,11 @@ fun AppAlertDialog(
                         inkColor = scheme.onSurface,
                         topAlpha = topAlpha,
                         bottomAlpha = bottomAlpha,
-                        blurRadius = POPUP_GLASS_BLUR_LARGE,
+                        blurRadius = popupGlassBlurLarge(softGlass),
                         topCornerRadius = cornerRadius,
                         bottomCornerRadius = cornerRadius,
                         dark = dark,
+                        softGlass = softGlass,
                     )
                 },
                 onDismissRequest = { if (!latestConfirmLoading && latestDismissEnabled) show = false },

@@ -1,35 +1,43 @@
 package com.radium.inkwell.ui.reader
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.components.LocalPopupStyle
 import com.radium.inkwell.ui.theme.AppThemes
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
 import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.material.EdgeStroke
+import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
+import top.yukonga.miuix.kmp.material.GlassShape
+import top.yukonga.miuix.kmp.material.GlassStyles
+import top.yukonga.miuix.kmp.material.ShaderBrushCache
+import top.yukonga.miuix.kmp.material.drawGlassEdge
+import top.yukonga.miuix.kmp.material.drawGlassRim
 import top.yukonga.miuix.kmp.material.edgeStroke
+import top.yukonga.miuix.kmp.material.isRenderEffectSupported
+import top.yukonga.miuix.kmp.squircle.addSquircleRect
+import top.yukonga.miuix.kmp.squircle.isSquircleEnabled
 import top.yukonga.miuix.kmp.theme.Colors
 
 /**
- * 阅读菜单的毛玻璃底（HyperOS 的玻璃栏）：对正文取样模糊，再叠一层八成的 [tint]。
- *
- * 正文是 ReaderScreen 录进 [backdrop] 的翻页区 —— 页面全是 Compose 自己画的（PageCanvas、仿真页的位图
- * 也画在 Compose 画布上），图层录得下来；菜单与面板都在录制区**外面**，不会自己糊自己。
- * 叠的颜色仍是浮层色（[readerOverlayColor]，比纸深 / 亮一档）：模糊只让纸上的字隐约透出来，
- * 「盖在纸上的一层」靠的还是那一档色阶和圆角，不是阴影或压暗（理由见 ReaderMenu）。
- *
- * 叠色 80% 与 App 顶栏一致，**模糊半径却大得多**（[READER_GLASS_BLUR_RADIUS]，App 顶栏是 25dp）：
- * App 顶栏底下是滚过去的列表，一片一片的内容糊开是均匀的；阅读菜单底下是**不动**的一页纸，顶栏正好压在页眉那一行
- * 小字上。25dp 只够把那一行字糊成一块边界清楚的灰影，恰好垫在返回键和书名后面，装上后被看成「返回键外面套了个容器」。
- * 半径放大到一行字的好几倍，它就摊成看不出形状的一层薄雾；正文那几行在底栏下面也一样，摊成均匀的一层。
- * [backdrop] 为 null 时原样返回，调用方给实色底。
- *
- * [stroke] 是玻璃边缘的高光，只给**浮起来的**玻璃
- * （选字后的药丸、替换表单），[shape] 要和看得见的轮廓同一条线，高光才不会在角上被裁掉。贴边的通栏（菜单顶栏、底栏）不给 ——
- * 一条通栏四周描一圈亮线，看上去像个框。
+ * 阅读浮层玻璃底（阅读菜单上下抽屉、选字胶囊、划词翻译、文本弹注）：
+ * 统一跟随 [LocalPopupStyle]（柔光玻璃 / 磨砂玻璃 / 实色卡片）：
+ * - 柔光玻璃：更轻透的模糊（24dp）+ 72% 浮层薄底 + 柔和内发光 + Miuix AGSL 光学高光边（浮卡形态）；
+ * - 磨砂玻璃：60dp 重度磨砂 + 80% 浮层薄底 + 原有边缘高光；
+ * - 实色卡片或 [backdrop] 为 null：原样返回，由调用方铺实色底。
  */
 @Composable
 internal fun Modifier.readerGlass(
@@ -37,32 +45,137 @@ internal fun Modifier.readerGlass(
     shape: Shape,
     tint: Color,
     stroke: EdgeStroke? = null,
+    opticalCornerRadius: Dp? = null,
 ): Modifier {
-    if (backdrop == null) return this
+    val popupStyle = LocalPopupStyle.current
+    if (backdrop == null || !popupStyle.usesGlass) return this
+    val softGlass = popupStyle.isSoftGlass
+    val tintAlpha = if (softGlass) READER_SOFT_GLASS_TINT_ALPHA else READER_GLASS_TINT_ALPHA
+    val blurRadius = if (softGlass) READER_SOFT_GLASS_BLUR_RADIUS else READER_GLASS_BLUR_RADIUS
     val colors = BlurDefaults.blurColors(
-        blendColors = listOf(BlendColorEntry(color = tint.copy(alpha = READER_GLASS_TINT_ALPHA))),
+        blendColors = listOf(BlendColorEntry(color = tint.copy(alpha = tintAlpha))),
     )
-    return this.textureBlur(
+    val dark = tint.luminance() < 0.5f
+    val rimCache = remember(softGlass, opticalCornerRadius) {
+        if (softGlass && opticalCornerRadius != null) ShaderBrushCache() else null
+    }
+    val edgeCache = remember(softGlass, opticalCornerRadius) {
+        if (softGlass && opticalCornerRadius != null) ShaderBrushCache() else null
+    }
+    val blurred = this.textureBlur(
         backdrop = backdrop,
         shape = shape,
-        blurRadius = READER_GLASS_BLUR_RADIUS,
+        blurRadius = blurRadius,
         colors = colors,
-    ).then(if (stroke != null) Modifier.edgeStroke(shape, stroke) else Modifier)
+    )
+    if (softGlass && stroke != null && opticalCornerRadius != null && isRenderEffectSupported() && rimCache != null && edgeCache != null) {
+        val glassShape = remember(opticalCornerRadius) { GlassShape(opticalCornerRadius) }
+        val glassStyle = remember(dark) {
+            GlassStyles.forTheme(dark, GlassStyles.CommonSmallRegular, GlassStyles.CommonMediumRegularDark)
+        }
+        val edgeToken = remember(dark) {
+            GlassEdgeStrokes.forTheme(dark, GlassEdgeStrokes.SmallLight, GlassEdgeStrokes.SmallDark)
+        }
+        val glow = Color.White.copy(alpha = if (dark) 0.08f else 0.22f)
+        return blurred.drawWithCache {
+            val glowBrush = Brush.verticalGradient(
+                listOf(glow, Color.Transparent),
+                endY = (size.height * 0.52f).coerceAtLeast(1f),
+            )
+            onDrawWithContent {
+                drawRect(glowBrush)
+                drawContent()
+                drawGlassRim(glassShape, glassStyle, tint, if (dark) 0.88f else 0.94f, rimCache)
+                drawGlassEdge(glassShape, edgeToken, glassStyle, tint, if (dark) 0.86f else 0.92f, edgeCache)
+            }
+        }
+    }
+    val softGlow = if (softGlass) {
+        val glow = Color.White.copy(alpha = if (dark) 0.07f else 0.20f)
+        Modifier.drawWithCache {
+            val glowBrush = Brush.verticalGradient(
+                listOf(glow, Color.Transparent),
+                endY = (size.height * 0.52f).coerceAtLeast(1f),
+            )
+            onDrawWithContent {
+                drawRect(glowBrush)
+                drawContent()
+            }
+        }
+    } else {
+        Modifier
+    }
+    return blurred.then(softGlow).then(if (stroke != null) Modifier.edgeStroke(shape, stroke) else Modifier)
+}
+
+/**
+ * 阅读菜单上下贴边圆角抽屉外轮廓 + 0.5dp 微墨界线：
+ * - 顶栏：底角圆角（[topDocked] = true），底缘画 0.5dp 随纸张墨色的淡界线；
+ * - 底栏：顶角 28dp 圆角（[topDocked] = false，与阅读设置/目录同心衔接），顶缘画 0.5dp 淡墨界线与柔和微光。
+ * 柔光 / 磨砂 / 实色三档统一此柔和收口，告别通栏生硬直白线；背景形状已由调用方按 [squircleShape] 裁剪，此处不再重复套离屏裁剪层。
+ */
+@Composable
+internal fun Modifier.readerDockedDrawerEdge(
+    topDocked: Boolean,
+    cornerRadius: Dp,
+    inkColor: Color,
+    dark: Boolean,
+    softGlass: Boolean,
+): Modifier {
+    val squircleEnabled = isSquircleEnabled()
+    val topR = if (topDocked) 0.dp else cornerRadius
+    val bottomR = if (topDocked) cornerRadius else 0.dp
+    return this.drawWithCache {
+            val tPx = topR.toPx()
+            val bPx = bottomR.toPx()
+            val outline = Path().apply {
+                addSquircleRect(
+                    width = size.width,
+                    height = size.height,
+                    topLeft = tPx,
+                    topRight = tPx,
+                    bottomRight = bPx,
+                    bottomLeft = bPx,
+                    squircleEnabled = squircleEnabled,
+                )
+            }
+            val hairlineColor = if (dark) {
+                Color.White.copy(alpha = if (softGlass) 0.14f else 0.10f)
+            } else {
+                inkColor.copy(alpha = 0.08f)
+            }
+            val hairlineStroke = Stroke(width = Dimens.strokeThin.toPx())
+            val softHighlight = if (softGlass) {
+                val c = Color.White.copy(alpha = if (dark) 0.16f else 0.58f)
+                if (topDocked) {
+                    Brush.verticalGradient(listOf(Color.Transparent, c), startY = (size.height * 0.65f).coerceAtLeast(0f))
+                } else {
+                    Brush.verticalGradient(listOf(c, Color.Transparent), endY = (size.height * 0.35f).coerceAtLeast(1f))
+                }
+            } else {
+                null
+            }
+            onDrawWithContent {
+                drawContent()
+                if (softHighlight != null) {
+                    drawPath(outline, softHighlight, style = Stroke(width = Dimens.strokeThick.toPx()))
+                }
+                drawPath(outline, hairlineColor, style = hairlineStroke)
+            }
+        }
 }
 
 /** dp（miuix-blur 按 dp 收半径，上限 100） */
 private const val READER_GLASS_BLUR_RADIUS = 60f
+private const val READER_SOFT_GLASS_BLUR_RADIUS = 24f
 private const val READER_GLASS_TINT_ALPHA = 0.8f
+private const val READER_SOFT_GLASS_TINT_ALPHA = 0.72f
 
 /**
- * 阅读玻璃最坏时的底色：浮层色 [tint] 叠八成，压在一整片正文色 [ink] 上。
- *
- * 纸面上只有纸和字，糊得再狠，底下也不会比「一整片字的颜色」更深（浅纸）/ 更亮（深纸）——
- * 这比 App 那边按纯黑 / 纯白算（CoverGlassTest）贴实际，又仍是上界：真实的底是纸和字糊在一起，远到不了一整片字。
- * 玻璃上的强调色字（自动换源胶囊的「撤销」）按它推，见 [readerGlassAction]
+ * 阅读玻璃最坏时的底色：浮层色 [tint] 叠八成（柔光模式 72%），压在一整片正文色 [ink] 上。
  */
-internal fun readerGlassFloor(tint: Color, ink: Color): Color {
-    val a = READER_GLASS_TINT_ALPHA
+internal fun readerGlassFloor(tint: Color, ink: Color, soft: Boolean = false): Color {
+    val a = if (soft) READER_SOFT_GLASS_TINT_ALPHA else READER_GLASS_TINT_ALPHA
     return Color(
         red = tint.red * a + ink.red * (1 - a),
         green = tint.green * a + ink.green * (1 - a),
@@ -71,18 +184,15 @@ internal fun readerGlassFloor(tint: Color, ink: Color): Color {
 }
 
 /**
- * 阅读玻璃上的强调色字：纸上够 4.5:1 的强调色（浅纸上的褐），叠到更深一档的玻璃上就不够了（象牙纸约 4.2:1），
- * 按 [readerGlassFloor] 再推一档。
- *
- * 浅纸的玻璃底透进了字色，亮度可能掉到 0.5 以下。按实际叠色校正，避免把褐色错误地往白色推。
+ * 阅读玻璃上的强调色字：纸上够 4.5:1 的强调色，叠到玻璃上按 [readerGlassFloor] 再推一档。
  */
-internal fun readerGlassAction(accent: Color, tint: Color, ink: Color): Color =
-    AppThemes.readableOn(accent, readerGlassFloor(tint, ink))
+internal fun readerGlassAction(accent: Color, tint: Color, ink: Color, soft: Boolean = false): Color =
+    AppThemes.readableOn(accent, readerGlassFloor(tint, ink, soft = soft))
 
 /** 顶栏、底栏既可能透出纸或正文，也可能只画实色。找不到兼顾三种底的字色时保留实色栏。 */
-internal fun Colors.readerBarGlassColors(ink: Color): Colors? {
-    val overInk = readerGlassFloor(background, ink)
-    val overPaper = readerGlassFloor(background, surface)
+internal fun Colors.readerBarGlassColors(ink: Color, soft: Boolean = false): Colors? {
+    val overInk = readerGlassFloor(background, ink, soft = soft)
+    val overPaper = readerGlassFloor(background, surface, soft = soft)
     fun readable(color: Color): Color? = AppThemes.readableOn(color, overInk).takeIf {
         AppThemes.contrast(it, background) >= 4.5f && AppThemes.contrast(it, overPaper) >= 4.5f
     }

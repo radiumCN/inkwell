@@ -346,5 +346,7 @@ class BackupPreferencesTest {
         assertEquals("SOLID", p[keys.POPUP_STYLE])
         assertTrue(AppPrefs.BackupImport.applyBackup(p, BackupSettings(300, mapOf("popup_style" to "GLASS"))))
         assertEquals("GLASS", p[keys.POPUP_STYLE])
+        assertTrue(AppPrefs.BackupImport.applyBackup(p, BackupSettings(400, mapOf("popup_style" to "SOFT_GLASS"))))
+        assertEquals("SOFT_GLASS", p[keys.POPUP_STYLE])
     }
 }

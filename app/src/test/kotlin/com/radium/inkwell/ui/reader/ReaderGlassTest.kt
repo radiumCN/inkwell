@@ -172,4 +172,60 @@ class ReaderGlassTest {
             }
         }
     }
+
+    @Test
+    fun `阅读设置柔光玻璃在全部预设纸张下同样满足对比度要求`() {
+        for (paper in ReaderTheme.ALL) {
+            val paperColor = Color(paper.background)
+            val ink = Color(paper.textColor)
+            for (preset in presets) {
+                val panel = readerColorScheme(paper, preset.scheme).readerControls(onCard = false)
+                val glass = assertNotNull(
+                    readerSettingsGlass(panel, ink, paperColor, soft = true),
+                    "${paper.label} × ${preset.label} 柔光模式不应回退实色",
+                )
+                assertTrue(glass.soft)
+                val overlay = panel.background
+                val sheetOverInk = readerSettingsGlassFloor(overlay, glass.topAlpha, ink)
+                val sheetOverPaper = readerSettingsGlassFloor(overlay, glass.topAlpha, paperColor)
+                for (surface in listOf(overlay, sheetOverInk, sheetOverPaper)) {
+                    assertTrue(
+                        contrast(glass.sheetScheme.onSurface, surface) >= 4.5f,
+                        "${paper.label} × ${preset.label} 柔光面板正文对比度不足",
+                    )
+                    assertTrue(
+                        contrast(glass.popupStyle.readablePrimary, surface) >= 4.5f,
+                        "${paper.label} × ${preset.label} 柔光面板文字按钮对比度不足",
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `顶底栏与浮卡在柔光玻璃下全部预设纸张都满足 4_5 比 1，跨明暗分界回退实色`() {
+        val gray = ReaderTheme.custom(0xFF606060, 0xFFFFFFFF)
+        for (theme in ReaderTheme.ALL + gray) {
+            val panel = readerColorScheme(theme, presets.first().scheme).readerControls(onCard = false)
+            val ink = Color(theme.textColor)
+            val glass = panel.readerBarGlassColors(ink, soft = true)
+            if (theme == gray) {
+                assertNull(glass)
+                continue
+            }
+            assertNotNull(glass, "${theme.label} 柔光顶底栏不应回退实色")
+            val tint = panel.background
+            for (surface in listOf(tint, readerGlassFloor(tint, ink, soft = true), readerGlassFloor(tint, panel.surface, soft = true))) {
+                assertTrue(contrast(glass.onSurface, surface) >= 4.5f, "${theme.label} 柔光顶底栏正文对比度不足")
+                assertTrue(contrast(glass.onSurfaceVariantSummary, surface) >= 4.5f, "${theme.label} 柔光顶底栏次要文字对比度不足")
+                assertTrue(contrast(glass.primary, surface) >= 4.5f, "${theme.label} 柔光顶底栏强调色对比度不足")
+            }
+            for (preset in presets) {
+                val accent = readerColorScheme(theme, preset.scheme).primary
+                val action = readerGlassAction(accent, tint, ink, soft = true)
+                val ratio = contrast(action, readerGlassFloor(tint, ink, soft = true))
+                assertTrue(ratio >= 4.5f, "${theme.label} × ${preset.label} 柔光强调色：%.2f:1".format(ratio))
+            }
+        }
+    }
 }

@@ -16,6 +16,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -28,7 +30,14 @@ import top.yukonga.miuix.kmp.basic.FloatingToolbar
 import top.yukonga.miuix.kmp.basic.FloatingToolbarDefaults
 import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.textureBlur
+import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
+import top.yukonga.miuix.kmp.material.GlassShape
+import top.yukonga.miuix.kmp.material.GlassStyles
+import top.yukonga.miuix.kmp.material.ShaderBrushCache
+import top.yukonga.miuix.kmp.material.drawGlassEdge
+import top.yukonga.miuix.kmp.material.drawGlassRim
 import top.yukonga.miuix.kmp.material.edgeStroke
+import top.yukonga.miuix.kmp.material.isRenderEffectSupported
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.squircle.squircleClip
@@ -147,27 +156,55 @@ fun FloatingGlassBar(
     onHeightChange: ((Dp) -> Unit)? = null,
     content: @Composable (floor: Color) -> Unit,
 ) {
-    val backdrop = LocalBarBackdrop.current
+    val popupStyle = LocalPopupStyle.current
+    val softGlass = popupStyle.isSoftGlass
+    val backdrop = LocalBarBackdrop.current.takeIf { popupStyle.usesGlass }
     val scheme = MiuixTheme.colorScheme
     val dark = scheme.surface.luminance() < 0.5f
     val radius = FloatingToolbarDefaults.CornerRadius
+    val rimCache = remember(softGlass) { if (softGlass) ShaderBrushCache() else null }
+    val edgeCache = remember(softGlass) { if (softGlass) ShaderBrushCache() else null }
     val glass = if (backdrop != null) {
         val shape = remember(radius) { squircleShape(radius) }
-        Modifier
+        val blurRadius = if (softGlass) TOOLBAR_SOFT_BLUR_RADIUS else TOOLBAR_BLUR_RADIUS
+        val base = Modifier
             .squircleClip(radius)
             .textureBlur(
                 backdrop = backdrop,
                 shape = shape,
-                blurRadius = TOOLBAR_BLUR_RADIUS,
+                blurRadius = blurRadius,
                 // 不混色：透不透看的是糊多狠，发灰的那层正出在 Colored Thick 里（见上面 KDoc）。字的对比度只靠下面那层薄底
                 colors = BlurDefaults.blurColors(),
             )
-            .edgeStroke(shape, smallGlassStroke(dark))
-            .background(toolbarGlassVeil(scheme.surfaceContainer, dark))
+            .background(toolbarGlassVeil(scheme.surfaceContainer, dark, soft = softGlass))
+        if (softGlass && isRenderEffectSupported() && rimCache != null && edgeCache != null) {
+            val glassShape = remember(radius) { GlassShape(radius) }
+            val glassStyle = remember(dark) {
+                GlassStyles.forTheme(dark, GlassStyles.CommonSmallRegular, GlassStyles.CommonMediumRegularDark)
+            }
+            val edgeStrokeToken = remember(dark) {
+                GlassEdgeStrokes.forTheme(dark, GlassEdgeStrokes.SmallLight, GlassEdgeStrokes.SmallDark)
+            }
+            val glowColor = Color.White.copy(alpha = if (dark) 0.08f else 0.24f)
+            base.drawWithCache {
+                val glowBrush = Brush.verticalGradient(
+                    listOf(glowColor, Color.Transparent),
+                    endY = (size.height * 0.55f).coerceAtLeast(1f),
+                )
+                onDrawWithContent {
+                    drawRect(glowBrush)
+                    drawContent()
+                    drawGlassRim(glassShape, glassStyle, scheme.surfaceContainer, if (dark) 0.88f else 0.94f, rimCache)
+                    drawGlassEdge(glassShape, edgeStrokeToken, glassStyle, scheme.surfaceContainer, if (dark) 0.86f else 0.92f, edgeCache)
+                }
+            }
+        } else {
+            base.edgeStroke(shape, smallGlassStroke(dark))
+        }
     } else {
         Modifier
     }
-    val floor = if (backdrop != null) toolbarGlassFloor(scheme.surfaceContainer, dark) else scheme.surfaceContainer
+    val floor = if (backdrop != null) toolbarGlassFloor(scheme.surfaceContainer, dark, soft = softGlass) else scheme.surfaceContainer
     AnimatedVisibility(visible = visible, enter = bottomBarEnter(), exit = bottomBarExit()) {
         FloatingToolbar(
             // 量的是连同外边距在内的整块：Scaffold 就按这一块的高度往导航栏上面摆。
@@ -212,18 +249,26 @@ private val FLAT_TOOLBAR_SHADOW = Dimens.gapXS
  * 顶栏的玻璃圆按钮 / 胶囊（[BarButtonGroup]）是同一块玻璃，也读它
  */
 internal const val TOOLBAR_BLUR_RADIUS = 25f
+internal const val TOOLBAR_SOFT_BLUR_RADIUS = 16f
 
 /** 操作条玻璃上那层卡片色（为什么要有它见 [BatchActionBar]） */
-internal fun toolbarGlassVeil(card: Color, dark: Boolean): Color =
-    card.copy(alpha = if (dark) TOOLBAR_VEIL_DARK else TOOLBAR_VEIL_LIGHT)
+internal fun toolbarGlassVeil(card: Color, dark: Boolean, soft: Boolean = false): Color {
+    val alpha = when {
+        soft && dark -> TOOLBAR_SOFT_VEIL_DARK
+        soft -> TOOLBAR_SOFT_VEIL_LIGHT
+        dark -> TOOLBAR_VEIL_DARK
+        else -> TOOLBAR_VEIL_LIGHT
+    }
+    return card.copy(alpha = alpha)
+}
 
 /**
  * 操作条玻璃最坏时的底色：薄底叠在和字反着的一片纯色上（浅色主题纯黑、深色主题纯白，同封面玻璃卡）。
  * 「删除」的红字按它推（玻璃不混色，糊开的底就是这么坏；模糊再小也不会比「一整片纯色」更坏）
  */
-internal fun toolbarGlassFloor(card: Color, dark: Boolean): Color {
+internal fun toolbarGlassFloor(card: Color, dark: Boolean, soft: Boolean = false): Color {
     val under = if (dark) Color.White else Color.Black
-    val a = toolbarGlassVeil(card, dark).alpha
+    val a = toolbarGlassVeil(card, dark, soft).alpha
     return Color(
         red = card.red * a + under.red * (1 - a),
         green = card.green * a + under.green * (1 - a),
@@ -234,3 +279,6 @@ internal fun toolbarGlassFloor(card: Color, dark: Boolean): Color {
 // 薄底厚度：CoverGlassTest 按所有预设算「正文压在最坏的页面上够 4.5:1」最少要多厚，这里往上取整
 internal const val TOOLBAR_VEIL_LIGHT = 0.55f
 internal const val TOOLBAR_VEIL_DARK = 0.75f
+// 柔光档与磨砂档共用最小可读薄底厚度（确保最坏纯黑/纯白底上正文 ≥ 4.5:1），通过更轻的 16dp 模糊、顶部柔光晕与 AGSL 光学边光呈现通透感。
+internal const val TOOLBAR_SOFT_VEIL_LIGHT = TOOLBAR_VEIL_LIGHT
+internal const val TOOLBAR_SOFT_VEIL_DARK = TOOLBAR_VEIL_DARK

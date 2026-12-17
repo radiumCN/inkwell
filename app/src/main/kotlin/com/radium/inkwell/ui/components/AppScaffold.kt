@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -25,10 +26,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
 import top.yukonga.miuix.kmp.blur.BlurDefaults
@@ -37,6 +41,13 @@ import top.yukonga.miuix.kmp.blur.ProgressiveBlur
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.blur.progressiveTextureBlur
+import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
+import top.yukonga.miuix.kmp.material.GlassShape
+import top.yukonga.miuix.kmp.material.GlassStyles
+import top.yukonga.miuix.kmp.material.ShaderBrushCache
+import top.yukonga.miuix.kmp.material.drawGlassEdge
+import top.yukonga.miuix.kmp.material.drawGlassRim
+import top.yukonga.miuix.kmp.material.isRenderEffectSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
@@ -114,8 +125,9 @@ fun AppScaffold(
     content: @Composable (PaddingValues) -> Unit,
 ) {
     // 录下来的内容自己不带底色（页面底是 Scaffold 画的，不在这一层里）：透明处先垫页面底，
-    // 否则模糊时四周会渗进黑边（miuix-blur 文档点名的坑）
-    val backdrop = if (blurBars && (!deferBarBlur || rememberDeferredBarBlur())) {
+    // 否则模糊时四周会渗进黑边（miuix-blur 文档点名的坑）。实色卡片模式下不录制图层，彻底省去实时模糊开销。
+    val popupStyle = LocalPopupStyle.current
+    val backdrop = if (blurBars && popupStyle.usesGlass && (!deferBarBlur || rememberDeferredBarBlur())) {
         rememberGlassBackdrop(containerColor)
     } else {
         null
@@ -157,7 +169,44 @@ fun AppScaffold(
                     content(padding)
                 }
             }
+            if (popupStyle.isSoftGlass) {
+                SoftGlassShaderWarmup(containerColor)
+            }
         }
+    }
+}
+
+/** 进程级 AGSL 柔光边光着色器是否已完成预热；仅在首个稳态页空闲帧执行一次 1dp 离屏绘制以消除首次弹层冷编译尖峰。 */
+private var softGlassShadersWarmed = false
+
+@Composable
+private fun SoftGlassShaderWarmup(surface: Color) {
+    if (softGlassShadersWarmed || !isRenderEffectSupported()) return
+    val settled = LocalPageSettled.current
+    var trigger by remember { mutableStateOf(false) }
+    LaunchedEffect(settled) {
+        if (settled && !softGlassShadersWarmed) {
+            withFrameNanos { }
+            withFrameNanos { }
+            trigger = true
+            withFrameNanos { }
+            softGlassShadersWarmed = true
+            trigger = false
+        }
+    }
+    if (trigger) {
+        val rimCache = remember { ShaderBrushCache() }
+        val edgeCache = remember { ShaderBrushCache() }
+        val shape = remember { GlassShape(1.dp) }
+        Box(
+            Modifier
+                .size(2.dp)
+                .alpha(0.01f)
+                .drawBehind {
+                    drawGlassRim(shape, GlassStyles.CommonSmallRegular, surface, 1f, rimCache)
+                    drawGlassEdge(shape, GlassEdgeStrokes.SmallLight, GlassStyles.CommonSmallRegular, surface, 1f, edgeCache)
+                },
+        )
     }
 }
 
@@ -176,13 +225,19 @@ fun AppScaffold(
  */
 @Composable
 internal fun Modifier.barBlur(tint: Color): Modifier {
+    val popupStyle = LocalPopupStyle.current
+    if (!popupStyle.usesGlass) return this
     val backdrop = LocalBarBackdrop.current ?: return this
-    val colors = BlurDefaults.blurColors(blendColors = listOf(BlendColorEntry(color = tint.copy(alpha = tint.alpha * BAR_TINT_ALPHA))))
+    val soft = popupStyle.isSoftGlass
+    val tintAlpha = if (soft) BAR_SOFT_TINT_ALPHA else BAR_TINT_ALPHA
+    val blurRadius = if (soft) BAR_SOFT_BLUR_RADIUS else BAR_BLUR_RADIUS
+    val gradient = if (soft) BAR_SOFT_GRADIENT else BAR_GRADIENT
+    val colors = BlurDefaults.blurColors(blendColors = listOf(BlendColorEntry(color = tint.copy(alpha = tint.alpha * tintAlpha))))
     return progressiveTextureBlur(
         backdrop = backdrop,
         shape = RectangleShape,
-        blurRadius = BAR_BLUR_RADIUS,
-        gradient = BAR_GRADIENT,
+        blurRadius = blurRadius,
+        gradient = gradient,
         colors = colors,
     )
 }
@@ -190,11 +245,16 @@ internal fun Modifier.barBlur(tint: Color): Modifier {
 /** 当前栏是否走毛玻璃（是的话栏自己的底色要给透明） */
 @Composable
 @ReadOnlyComposable
-internal fun barBlurActive(): Boolean = LocalBarBackdrop.current != null
+internal fun barBlurActive(): Boolean = LocalBarBackdrop.current != null && LocalPopupStyle.current.usesGlass
 
 private const val BAR_BLUR_RADIUS = 20f
 private const val BAR_TINT_ALPHA = 0.3f
 private val BAR_GRADIENT = ProgressiveBlur.Top.copy(curve = 2.2f)
+
+// 柔光玻璃档：更轻的渐进模糊与更薄的叠色，状态栏下缘过渡更通透
+private const val BAR_SOFT_BLUR_RADIUS = 14f
+private const val BAR_SOFT_TINT_ALPHA = 0.2f
+private val BAR_SOFT_GRADIENT = ProgressiveBlur.Top.copy(curve = 2.0f)
 
 /**
  * 页面主滚动区的 HyperOS 手感：拉到头的弹性回弹 + 甩到头轻震一下。挂在 `LazyColumn` / `verticalScroll` 的

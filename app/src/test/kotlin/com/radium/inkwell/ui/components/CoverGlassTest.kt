@@ -257,6 +257,60 @@ class CoverGlassTest {
     }
 
     @Test
+    fun `柔光玻璃弹层（面板、对话框、菜单）与内卡在最差背景下文字与操作色均达标`() {
+        val cases = listOf(
+            Triple("柔光底部面板", SOFT_SHEET_GLASS_TOP_LIGHT, SOFT_SHEET_GLASS_TOP_DARK),
+            Triple("柔光对话框", SOFT_DIALOG_GLASS_TOP_LIGHT, SOFT_DIALOG_GLASS_TOP_DARK),
+            Triple("柔光弹出菜单", SOFT_MENU_GLASS_TOP_LIGHT, SOFT_MENU_GLASS_TOP_DARK),
+        )
+        cases.forEach { (name, lightAlpha, darkAlpha) ->
+            schemes.forEach { (s, dark) ->
+                val base = if (name == "柔光弹出菜单") s.surfaceContainer else s.background
+                val alpha = if (dark) darkAlpha else lightAlpha
+                val floor = overlayGlassFloor(base, alpha, dark)
+                val adjusted = glassAdjustedScheme(s, base, alpha, dark, soft = true)
+                val style = popupGlassStyle(s, base, alpha, dark, soft = true)
+                val cardFloor = over(style.innerCardColor, floor)
+                listOf(
+                    Triple("正文", adjusted.onSurface, 4.5f),
+                    Triple("副文", adjusted.onSurfaceSecondary, 4.5f),
+                    Triple("摘要", adjusted.onSurfaceVariantSummary, 4.5f),
+                    Triple("分组标题", adjusted.onBackgroundVariant, 4.5f),
+                    Triple("文字按钮", style.readablePrimary, GLASS_ACCENT_MIN_CONTRAST),
+                    Triple("危险操作", adjusted.error, 4.5f),
+                ).forEach { (slot, color, minRatio) ->
+                    assertTrue(
+                        contrast(over(color, floor), floor) >= minRatio,
+                        "$name $slot 对比度不足 dark=$dark floor=$floor color=$color min=$minRatio",
+                    )
+                    assertTrue(
+                        contrast(over(color, cardFloor), cardFloor) >= minRatio,
+                        "$name 内卡 $slot 对比度不足 dark=$dark cardFloor=$cardFloor color=$color min=$minRatio",
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `柔光玻璃提示胶囊与悬浮提示条在最差页面上正文和操作键均够 4点5 比 1`() {
+        schemes.forEach { (s, dark) ->
+            val snackFloor = snackbarGlassFloor(s.onSecondaryVariant, soft = true)
+            val snackText = AppThemes.readableOn(s.secondaryVariant, snackFloor)
+            val snackAction = AppThemes.readableOn(s.primary, snackFloor)
+            assertTrue(contrast(snackText, snackFloor) >= 4.5f, "柔光提示胶囊正文对比不足 dark=$dark")
+            assertTrue(contrast(snackAction, snackFloor) >= 4.5f, "柔光提示胶囊操作键对比不足 dark=$dark")
+
+            val barFloor = toolbarGlassFloor(s.surfaceContainer, dark, soft = true)
+            val barDelete = AppThemes.readableOn(s.error, barFloor)
+            val barSummary = AppThemes.readableOn(s.onSurfaceVariantSummary, barFloor)
+            assertTrue(contrast(s.onSurface, barFloor) >= 4.5f, "柔光悬浮条正文对比不足 dark=$dark")
+            assertTrue(contrast(barDelete, barFloor) >= 4.5f, "柔光悬浮条删除键对比不足 dark=$dark")
+            assertTrue(contrast(barSummary, barFloor) >= 4.5f, "柔光悬浮条说明字对比不足 dark=$dark")
+        }
+    }
+
+    @Test
     fun `玻璃的 squircle 形状把圆角半径交给边缘高光`() {
         // miuix-blur 的边缘高光只从 CornerBasedShape 读圆角半径，认不出的 Shape 按短边的一半画 ——
         // 卡片中间多出一个胶囊形的椭圆（0.5.1-beta.1 的「继续阅读」卡）
@@ -265,5 +319,14 @@ class CoverGlassTest {
         val density = Density(3f)
         assertEquals(48f, shape.topStart.toPx(size, density))
         assertEquals(48f, shape.bottomEnd.toPx(size, density))
+    }
+
+    @Test
+    fun `默认封面书名按视觉宽度截断，纯英文书名不再过早截断且不切破代理对`() {
+        assertEquals("冬夜渡口", defaultCoverLabel("冬夜渡口长灯", 4))
+        assertEquals("Benchmark", defaultCoverLabel("Benchmark", 8))
+        assertEquals("Be", defaultCoverLabel("Benchmark", 1))
+        assertEquals("Benc", defaultCoverLabel("Benchmark", 2))
+        assertEquals("📖书", defaultCoverLabel("📖书名很长", 2))
     }
 }

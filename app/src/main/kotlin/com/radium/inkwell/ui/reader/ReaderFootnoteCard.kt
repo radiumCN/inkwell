@@ -73,8 +73,9 @@ internal fun ReaderFootnoteCard(
 ) {
     val scheme = MiuixTheme.colorScheme
     val overlayColor = readerOverlayColor()
-    val useGlass = pageBackdrop != null && LocalPopupStyle.current == PopupStyle.GLASS
-    val floor = if (useGlass) readerGlassFloor(overlayColor, scheme.onSurface) else overlayColor
+    val popupStyle = LocalPopupStyle.current
+    val useGlass = pageBackdrop != null && popupStyle.usesGlass
+    val floor = if (useGlass) readerGlassFloor(overlayColor, scheme.onSurface, soft = popupStyle.isSoftGlass) else overlayColor
     val titleColor = remember(scheme.primary, floor) { AppThemes.readableOn(scheme.primary, floor) }
     val bodyColor = remember(scheme.onBackground, floor) { AppThemes.readableOn(scheme.onBackground, floor) }
     val shape = remember { squircleShape(AppShapes.radiusLarge) }
@@ -165,6 +166,7 @@ internal fun ReaderFootnoteCard(
                     shape = shape,
                     tint = overlayColor,
                     stroke = smallGlassStroke(overlayColor.luminance() < 0.5f),
+                    opticalCornerRadius = AppShapes.radiusLarge,
                 ),
             ) {
                 content()

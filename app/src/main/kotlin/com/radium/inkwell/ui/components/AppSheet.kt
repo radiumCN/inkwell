@@ -101,9 +101,11 @@ fun AppBottomSheet(
     }
     val overlayBackdrop = currentOverlayBackdrop()
     val pageColor = currentOverlayPageColor()
-    val currentPreferGlass = LocalPopupStyle.current == PopupStyle.GLASS
+    val currentStyle = LocalPopupStyle.current
     // 面板已进入组合并播放退场动画时锁定本次样式，避免关闭途中在同窗口与独立窗口之间切换闪跳。
-    val preferGlass = remember { currentPreferGlass }
+    val popupStyle = remember { currentStyle }
+    val preferGlass = popupStyle.usesGlass
+    val softGlass = popupStyle.isSoftGlass
     val useOverlayGlass = preferGlass &&
         enableWindowDim &&
         overlayBackdrop != null &&
@@ -121,8 +123,8 @@ fun AppBottomSheet(
             val scheme = MiuixTheme.colorScheme
             val textStyles = MiuixTheme.textStyles
             val dark = isDarkTheme(scheme)
-            val topAlpha = sheetGlassTopAlpha(dark)
-            val bottomAlpha = sheetGlassBottomAlpha(dark)
+            val topAlpha = sheetGlassTopAlpha(dark, softGlass)
+            val bottomAlpha = sheetGlassBottomAlpha(dark, softGlass)
             val glassScheme = remember(
                 scheme.primary,
                 scheme.surface,
@@ -135,8 +137,9 @@ fun AppBottomSheet(
                 backgroundColor,
                 topAlpha,
                 dark,
+                softGlass,
             ) {
-                glassAdjustedScheme(scheme, backgroundColor, topAlpha, dark)
+                glassAdjustedScheme(scheme, backgroundColor, topAlpha, dark, softGlass)
             }
             val glassStyle = remember(
                 scheme.primary,
@@ -146,8 +149,9 @@ fun AppBottomSheet(
                 backgroundColor,
                 topAlpha,
                 dark,
+                softGlass,
             ) {
-                popupGlassStyle(scheme, backgroundColor, topAlpha, dark)
+                popupGlassStyle(scheme, backgroundColor, topAlpha, dark, softGlass)
             }
             val layer = remember(glassStyle.innerCardColor) {
                 CardLayer(color = glassStyle.innerCardColor, margin = SHEET_MARGIN)
@@ -210,11 +214,12 @@ fun AppBottomSheet(
                                     inkColor = scheme.onSurface,
                                     topAlpha = topAlpha,
                                     bottomAlpha = bottomAlpha,
-                                    blurRadius = POPUP_GLASS_BLUR_LARGE,
+                                    blurRadius = popupGlassBlurLarge(softGlass),
                                     topCornerRadius = cornerRadius,
                                     bottomCornerRadius = 0.dp,
                                     dark = dark,
                                     bottomDocked = true,
+                                    softGlass = softGlass,
                                 )
                             }
                         },

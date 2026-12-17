@@ -234,7 +234,7 @@ internal fun ReaderTocSheet(
     }
 
     val colors = MiuixTheme.colorScheme
-    val preferGlass = LocalPopupStyle.current == PopupStyle.GLASS
+    val preferGlass = LocalPopupStyle.current.usesGlass
     val effectiveBackdrop = pageBackdrop.takeIf { preferGlass }
     val controls = remember(colors, effectiveBackdrop != null) {
         derivedStateOf { colors.tocHeaderColors(effectiveBackdrop != null) }

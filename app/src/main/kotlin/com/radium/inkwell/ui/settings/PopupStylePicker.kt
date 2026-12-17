@@ -93,7 +93,7 @@ internal fun PopupStyleCard(
                 Modifier
                     .fillMaxWidth()
                     .selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(Dimens.gapM),
+                horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
             ) {
                 PopupStyle.entries.forEach { style ->
                     StylePreviewOption(
@@ -105,9 +105,9 @@ internal fun PopupStyleCard(
                 }
             }
             val hint = when {
-                !supportsBlur -> "当前系统版本不支持实时磨砂，将自动使用实色卡片"
-                selected == PopupStyle.GLASS && !systemBlurOn -> "系统已关闭窗口模糊，当前暂以实色卡片显示"
-                else -> "应用于底部面板、对话框、弹出菜单与阅读设置"
+                !supportsBlur -> "当前系统版本不支持实时玻璃效果，将自动使用实色卡片"
+                selected.usesGlass && !systemBlurOn -> "系统已关闭窗口模糊，当前暂以实色卡片显示"
+                else -> "应用于顶栏、底部面板、对话框、弹出菜单、提示胶囊与阅读菜单/设置"
             }
             Text(
                 hint,
@@ -141,7 +141,11 @@ internal fun PopupStyleCard(
                         items = PopupStyle.entries.map { option ->
                             AppMenuItem(
                                 text = option.label,
-                                summary = if (option == PopupStyle.GLASS) "半透明磨砂与边缘高光" else "不透明实色卡片",
+                                summary = when (option) {
+                                    PopupStyle.SOFT_GLASS -> "轻透模糊、柔光与光学边光"
+                                    PopupStyle.GLASS -> "半透明磨砂与边缘高光"
+                                    PopupStyle.SOLID -> "不透明实色卡片"
+                                },
                                 selected = option == selected,
                                 onClick = { onSelect(option) },
                             )
@@ -153,7 +157,7 @@ internal fun PopupStyleCard(
     }
 
     if (previewSheet) {
-        val other = if (selected == PopupStyle.GLASS) PopupStyle.SOLID else PopupStyle.GLASS
+        val next = PopupStyle.entries[(PopupStyle.entries.indexOf(selected) + 1) % PopupStyle.entries.size]
         AppBottomSheet(
             title = "${selected.label}预览",
             onDismissRequest = { previewSheet = false },
@@ -161,18 +165,18 @@ internal fun PopupStyleCard(
             SettingGroup {
                 SettingRow(
                     title = "当前风格：${selected.label}",
-                    subtitle = if (selected == PopupStyle.GLASS) {
-                        "面板透出下方页面柔和色晕，内卡提亮并带高光细边"
-                    } else {
-                        "面板与分组卡均为清晰利落的不透明实色"
+                    subtitle = when (selected) {
+                        PopupStyle.SOFT_GLASS -> "轻透柔光底色配 Miuix 光学边缘高光，层次通透明亮"
+                        PopupStyle.GLASS -> "面板透出下方页面柔和色晕，内卡提亮并带高光细边"
+                        PopupStyle.SOLID -> "面板与分组卡均为清晰利落的不透明实色"
                     },
                     position = SettingGroupPosition.First,
                 )
                 SettingRow(
-                    title = "切换为${other.label}",
-                    subtitle = "关闭后再次试弹即可对比另一种效果",
+                    title = "切换为${next.label}",
+                    subtitle = "关闭后再次试弹即可对比不同效果",
                     onClick = {
-                        onSelect(other)
+                        onSelect(next)
                         dismiss()
                     },
                     position = SettingGroupPosition.Last,
@@ -183,20 +187,20 @@ internal fun PopupStyleCard(
     }
 
     if (previewDialog) {
-        val other = if (selected == PopupStyle.GLASS) PopupStyle.SOLID else PopupStyle.GLASS
+        val next = PopupStyle.entries[(PopupStyle.entries.indexOf(selected) + 1) % PopupStyle.entries.size]
         AppAlertDialog(
             title = "${selected.label}预览",
-            text = if (selected == PopupStyle.GLASS) {
-                "当前为磨砂玻璃风格，底部面板、对话框、弹出菜单与阅读设置均呈现通透磨砂层次。"
-            } else {
-                "当前为实色卡片风格，底部面板、对话框、弹出菜单与阅读设置均以不透明实色卡片呈现。"
+            text = when (selected) {
+                PopupStyle.SOFT_GLASS -> "当前为柔光玻璃风格，顶栏、底部面板、对话框、弹出菜单、提示胶囊与阅读菜单/设置均呈现通透柔光与光学高光边。"
+                PopupStyle.GLASS -> "当前为磨砂玻璃风格，顶栏、底部面板、对话框、弹出菜单、提示胶囊与阅读菜单/设置均呈现通透磨砂层次。"
+                PopupStyle.SOLID -> "当前为实色卡片风格，顶栏、底部面板、对话框、弹出菜单、提示胶囊与阅读菜单/设置均以不透明实色呈现。"
             },
             confirmText = "知道了",
-            dismissText = "切到${other.label}",
+            dismissText = "切到${next.label}",
             closeOnConfirm = true,
             onConfirm = { previewDialog = false },
             onDismiss = {
-                onSelect(other)
+                onSelect(next)
                 previewDialog = false
             },
             onDismissRequest = { previewDialog = false },
@@ -214,12 +218,20 @@ internal fun PopupStyleCard(
                         verticalArrangement = Arrangement.spacedBy(Dimens.gapXS),
                     ) {
                         Text(
-                            if (selected == PopupStyle.GLASS) "• 保留背后页面柔和色晕，层次更轻盈" else "• 清晰利落，高对比度无透底干扰",
+                            when (selected) {
+                                PopupStyle.SOFT_GLASS -> "• 轻透模糊叠加顶部柔光晕，背后色彩更通透"
+                                PopupStyle.GLASS -> "• 保留背后页面柔和色晕，层次更轻盈"
+                                PopupStyle.SOLID -> "• 清晰利落，高对比度无透底干扰"
+                            },
                             style = MiuixTheme.textStyles.footnote1,
                             color = MiuixTheme.colorScheme.onSurfaceSecondary,
                         )
                         Text(
-                            if (selected == PopupStyle.GLASS) "• 静态烘焙模糊，流畅且随主题色联动" else "• 零模糊计算，省电且低端机更流畅",
+                            when (selected) {
+                                PopupStyle.SOFT_GLASS -> "• 结合 Miuix 光学折射高光边，质感更细腻"
+                                PopupStyle.GLASS -> "• 静态烘焙模糊，流畅且随主题色联动"
+                                PopupStyle.SOLID -> "• 零模糊计算，省电且低端机更流畅"
+                            },
                             style = MiuixTheme.textStyles.footnote1,
                             color = MiuixTheme.colorScheme.onSurfaceSecondary,
                         )
@@ -258,15 +270,16 @@ private fun StylePreviewOption(
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = Dimens.gapXS),
+                .padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
                 style.label,
-                style = MiuixTheme.textStyles.body2,
+                style = MiuixTheme.textStyles.footnote1,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 color = if (selected) scheme.onTertiaryContainer else scheme.onSurface,
+                maxLines = 1,
             )
             Box(
                 Modifier
@@ -299,7 +312,8 @@ private fun MiniPopupScene(style: PopupStyle) {
     val scheme = MiuixTheme.colorScheme
     val dark = isDarkTheme(scheme)
     val radius = AppShapes.radiusMedium
-    val isGlass = style == PopupStyle.GLASS
+    val usesGlass = style.usesGlass
+    val isSoft = style.isSoftGlass
     val sheetHeight = 62.dp
 
     Box(
@@ -314,7 +328,7 @@ private fun MiniPopupScene(style: PopupStyle) {
         // 底层：迷你书架彩封场景
         MiniBookshelfBackdrop(Modifier.fillMaxSize())
 
-        // 浮层区域：磨砂样式对底层做真实 BlurEffect 模糊 + 主题薄底 + 顶缘高光；实色样式直接铺不透明面板底。
+        // 浮层区域：柔光玻璃更轻透并叠顶部漫反射柔光与亮边；磨砂玻璃模糊更厚实；实色样式直接铺不透明面板底。
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -322,8 +336,8 @@ private fun MiniPopupScene(style: PopupStyle) {
                 .height(sheetHeight)
                 .squircleClip(topStart = radius, topEnd = radius, bottomStart = 0.dp, bottomEnd = 0.dp),
         ) {
-            if (isGlass) {
-                // 在浮层裁切区内对同一底层施加真实高斯模糊，直观呈现背后书封透光色晕。
+            if (usesGlass) {
+                val blurPx = if (isSoft) 12f else 22f
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -331,23 +345,43 @@ private fun MiniPopupScene(style: PopupStyle) {
                         .align(Alignment.BottomCenter)
                         .graphicsLayer {
                             if (supportsGlassEffects()) {
-                                renderEffect = BlurEffect(20f, 20f, TileMode.Clamp)
+                                renderEffect = BlurEffect(blurPx, blurPx, TileMode.Clamp)
                             }
                         },
                 ) {
                     MiniBookshelfBackdrop(Modifier.fillMaxSize())
                 }
-                val topAlpha = sheetGlassTopAlpha(dark)
-                val bottomAlpha = sheetGlassBottomAlpha(dark)
+                val topAlpha = sheetGlassTopAlpha(dark, isSoft)
+                val bottomAlpha = sheetGlassBottomAlpha(dark, isSoft)
                 val veilTop = scheme.background.copy(alpha = topAlpha)
                 val veilBottom = scheme.background.copy(alpha = bottomAlpha)
-                val rim = Color.White.copy(alpha = if (dark) 0.34f else 0.92f)
+                val rim = Color.White.copy(
+                    alpha = when {
+                        isSoft && dark -> 0.50f
+                        isSoft -> 0.98f
+                        dark -> 0.34f
+                        else -> 0.92f
+                    },
+                )
+                val glow = if (isSoft) {
+                    Color.White.copy(alpha = if (dark) 0.10f else 0.28f)
+                } else {
+                    Color.Transparent
+                }
                 Box(
                     Modifier
                         .fillMaxSize()
                         .drawBehind {
                             drawRect(Brush.verticalGradient(listOf(veilTop, veilBottom)))
-                            drawRect(rim, size = size.copy(height = 1.5.dp.toPx()))
+                            if (glow.alpha > 0f) {
+                                drawRect(
+                                    Brush.verticalGradient(
+                                        listOf(glow, Color.Transparent),
+                                        endY = size.height * 0.55f,
+                                    ),
+                                )
+                            }
+                            drawRect(rim, size = size.copy(height = if (isSoft) 2.dp.toPx() else 1.5.dp.toPx()))
                         },
                 )
             } else {
@@ -368,15 +402,15 @@ private fun MiniPopupScene(style: PopupStyle) {
                         .clip(CircleShape)
                         .background(scheme.onSurface.copy(alpha = if (dark) 0.30f else 0.22f)),
                 )
-                val innerColor = if (isGlass) {
-                    glassInnerCardColor(scheme, scheme.background, dark)
+                val innerColor = if (usesGlass) {
+                    glassInnerCardColor(scheme, scheme.background, dark, isSoft)
                 } else {
                     sheetCardColor(scheme, scheme.background)
                 }
-                val innerBorder = if (isGlass) {
+                val innerBorder = if (usesGlass) {
                     Modifier.squircleBorder(
                         Dimens.strokeThin,
-                        Color.White.copy(alpha = if (dark) 0.16f else 0.90f),
+                        Color.White.copy(alpha = if (dark) (if (isSoft) 0.24f else 0.16f) else 0.94f),
                         AppShapes.radiusSmall,
                     )
                 } else {

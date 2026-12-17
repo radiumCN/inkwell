@@ -324,16 +324,23 @@ private fun DefaultCover(title: String, maxChars: Int) {
     }) {
         // 仅给玻璃取色时不排空文本。小缩略图也按实际书脊宽度居中，避免固定缩进挤走第二个字。
         if (maxChars == 0) return@Box
-        val label = remember(title, maxChars) { coverTitleExcerpt(title, maxChars) }
+        val label = remember(title, maxChars) { defaultCoverLabel(title, maxChars) }
         val subtitle = MiuixTheme.textStyles.subtitle
+        val body2 = MiuixTheme.textStyles.body2
+        val hasLongLatinWord = remember(label) { hasLongAsciiToken(label) }
+        val baseStyle = if (hasLongLatinWord) {
+            remember(body2, subtitle) { body2.copy(fontWeight = subtitle.fontWeight) }
+        } else {
+            subtitle
+        }
         Text(
             label,
             Modifier
                 .align(Alignment.CenterEnd)
                 .fillMaxWidth(1f - COVER_SPINE_FRACTION)
                 .padding(horizontal = Dimens.gapXS),
-            style = if (label.length <= 4) subtitle else remember(subtitle) {
-                subtitle.copy(lineBreak = LineBreak.Heading)
+            style = if (label.length <= 4) baseStyle else remember(baseStyle) {
+                baseStyle.copy(lineBreak = LineBreak.Heading)
             },
             color = COVER_TITLE_INK,
             textAlign = TextAlign.Center,
@@ -344,6 +351,39 @@ private fun DefaultCover(title: String, maxChars: Int) {
 }
 
 private const val COVER_SPINE_FRACTION = 0.07f
+
+/** 是否包含较长的连续 ASCII 词（纯英文书名在窄封面上略微收小字号，减少中途断词）。 */
+private fun hasLongAsciiToken(text: String): Boolean {
+    var run = 0
+    for (ch in text) {
+        if (ch.code in 0x21..0x7E) {
+            run++
+            if (run >= 8) return true
+        } else {
+            run = 0
+        }
+    }
+    return false
+}
+
+/**
+ * 素封面标题按视觉宽度截断：全角/汉字占 2 个半角宽度单位，ASCII 占 1 个单位（预算 = maxChars × 2），
+ * 让纯英文书名在相同封面宽度下也能完整展示（如详情页封面完整显示 "Benchmark" 而非 "Benc"）。
+ */
+internal fun defaultCoverLabel(title: String, maxChars: Int): String {
+    if (maxChars <= 0 || title.isEmpty()) return ""
+    val maxUnits = maxChars * 2
+    var usedUnits = 0
+    var end = 0
+    while (end < title.length) {
+        val cp = title.codePointAt(end)
+        val unit = if (cp <= 0x7F) 1 else 2
+        if (usedUnits + unit > maxUnits) break
+        usedUnits += unit
+        end += Character.charCount(cp)
+    }
+    return if (end == title.length) title else title.substring(0, end).trimEnd()
+}
 
 /** 按码点取字，避免把扩展汉字或 emoji 的代理对截成半个。 */
 internal fun coverTitleExcerpt(title: String, maxChars: Int): String {

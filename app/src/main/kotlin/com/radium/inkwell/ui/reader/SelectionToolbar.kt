@@ -76,7 +76,8 @@ internal fun SelectionToolbar(
     pageBackdrop: LayerBackdrop? = null,
 ) {
     val overlayColor = readerOverlayColor()
-    val fill = if (pageBackdrop != null) Color.Transparent else overlayColor
+    val effectiveBackdrop = pageBackdrop.takeIf { com.radium.inkwell.ui.components.LocalPopupStyle.current.usesGlass }
+    val fill = if (effectiveBackdrop != null) Color.Transparent else overlayColor
     val stroke = smallGlassStroke(dark = overlayColor.luminance() < 0.5f)
     var replacing by remember { mutableStateOf(false) }
 
@@ -91,12 +92,12 @@ internal fun SelectionToolbar(
             // 药丸是 50dp 圆角，比自身高度一半还大，等于两头全圆：模糊区用同一个胶囊形
             // 按钮之间的空隙别漏到纸面：纸面那层「点空白取消选区」会把选区收掉
             modifier = Modifier.background(overlayColor, CircleShape)
-                .readerGlass(pageBackdrop, CircleShape, overlayColor, stroke).blockTouchesBelow(),
+                .readerGlass(effectiveBackdrop, CircleShape, overlayColor, stroke).blockTouchesBelow(),
             color = fill,
             // 位置由调用方垫好；默认的 12/8dp 外边距再叠一层，药丸就离页脚太远
             outSidePadding = PaddingValues(0.dp),
             shadowElevation = 0.dp,
-            showDivider = pageBackdrop == null,
+            showDivider = effectiveBackdrop == null,
         ) {
             Row(
                 Modifier.padding(horizontal = Dimens.gapXS),

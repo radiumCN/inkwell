@@ -41,6 +41,13 @@ import com.radium.inkwell.ui.theme.AppThemes
 import kotlin.math.abs
 import kotlin.math.ceil
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
+import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
+import top.yukonga.miuix.kmp.material.GlassShape
+import top.yukonga.miuix.kmp.material.GlassStyles
+import top.yukonga.miuix.kmp.material.ShaderBrushCache
+import top.yukonga.miuix.kmp.material.drawGlassEdge
+import top.yukonga.miuix.kmp.material.drawGlassRim
+import top.yukonga.miuix.kmp.material.isRenderEffectSupported
 import top.yukonga.miuix.kmp.squircle.addSquircleRect
 import top.yukonga.miuix.kmp.squircle.isSquircleEnabled
 import top.yukonga.miuix.kmp.squircle.squircleClip
@@ -62,17 +69,33 @@ internal data class ReaderSettingsGlass(
     val topAlpha: Float,
     val bottomAlpha: Float,
     val dark: Boolean,
+    val soft: Boolean = false,
 )
 
 /**
- * 为阅读设置面板计算兼顾「磨砂透正文、磨砂透纸面、实色降级」的文字与卡片配色。
+ * 为阅读设置面板计算兼顾「磨砂/柔光透正文、透纸面、实色降级」的文字与卡片配色。
  * 找不到同时满足 ≥ 4.5:1 的方案（如中灰自定义纸）时返回 null，调用方无痕回退实色面板。
  */
-internal fun readerSettingsGlass(panel: Colors, ink: Color, paper: Color): ReaderSettingsGlass? {
+internal fun readerSettingsGlass(panel: Colors, ink: Color, paper: Color, soft: Boolean = false): ReaderSettingsGlass? {
     val dark = paper.luminance() <= 0.5f
-    val topAlpha = if (dark) READER_SHEET_GLASS_TOP_DARK else READER_SHEET_GLASS_TOP_LIGHT
-    val bottomAlpha = if (dark) READER_SHEET_GLASS_BOTTOM_DARK else READER_SHEET_GLASS_BOTTOM_LIGHT
-    val cardAlpha = if (dark) READER_CARD_GLASS_ALPHA_DARK else READER_CARD_GLASS_ALPHA_LIGHT
+    val topAlpha = when {
+        soft && dark -> READER_SOFT_SHEET_GLASS_TOP_DARK
+        soft -> READER_SOFT_SHEET_GLASS_TOP_LIGHT
+        dark -> READER_SHEET_GLASS_TOP_DARK
+        else -> READER_SHEET_GLASS_TOP_LIGHT
+    }
+    val bottomAlpha = when {
+        soft && dark -> READER_SOFT_SHEET_GLASS_BOTTOM_DARK
+        soft -> READER_SOFT_SHEET_GLASS_BOTTOM_LIGHT
+        dark -> READER_SHEET_GLASS_BOTTOM_DARK
+        else -> READER_SHEET_GLASS_BOTTOM_LIGHT
+    }
+    val cardAlpha = when {
+        soft && dark -> READER_SOFT_CARD_GLASS_ALPHA_DARK
+        soft -> READER_SOFT_CARD_GLASS_ALPHA_LIGHT
+        dark -> READER_CARD_GLASS_ALPHA_DARK
+        else -> READER_CARD_GLASS_ALPHA_LIGHT
+    }
 
     val overlay = panel.background
     val solidCard = panel.surfaceContainer
@@ -136,6 +159,7 @@ internal fun readerSettingsGlass(panel: Colors, ink: Color, paper: Color): Reade
         topAlpha = topAlpha,
         bottomAlpha = bottomAlpha,
         dark = dark,
+        soft = soft,
     )
 }
 
@@ -162,9 +186,27 @@ internal fun Modifier.readerSettingsSurface(
     contentRevision: Any,
 ): Modifier {
     val activeGlass = glass?.takeIf { backdrop != null && supportsGlassEffects() }
+    val softGlass = activeGlass?.soft == true
     val rawSample = if (activeGlass != null) rememberGraphicsLayer() else null
     val bakedSample = if (activeGlass != null) rememberGraphicsLayer() else null
+    val rimBrushCache = remember(softGlass) { if (softGlass) ShaderBrushCache() else null }
+    val edgeBrushCache = remember(softGlass) { if (softGlass) ShaderBrushCache() else null }
     val squircleEnabled = isSquircleEnabled()
+    val downscale = if (softGlass) READER_SOFT_GLASS_DOWNSCALE else READER_GLASS_DOWNSCALE
+    val blurDp = if (softGlass) READER_SOFT_GLASS_BLUR_SHEET else READER_GLASS_BLUR_SHEET
+    val miuixGlassShape = remember(softGlass, radius) {
+        if (!softGlass) null else GlassShape(topStart = radius, topEnd = radius, bottomEnd = 0.dp, bottomStart = 0.dp)
+    }
+    val darkFlag = activeGlass?.dark ?: (overlayColor.luminance() < 0.5f)
+    val miuixGlassStyle = remember(softGlass, darkFlag) {
+        if (!softGlass) null else GlassStyles.forTheme(darkFlag, GlassStyles.CommonMediumRegularLowLight, GlassStyles.CommonMediumRegularDark)
+    }
+    val miuixEdgeStroke = remember(softGlass, darkFlag) {
+        if (!softGlass) null else GlassEdgeStrokes.forTheme(darkFlag, GlassEdgeStrokes.BigLight, GlassEdgeStrokes.BigDark)
+    }
+    val useMiuixOpticalRim = softGlass && isRenderEffectSupported() &&
+        miuixGlassShape != null && miuixGlassStyle != null && miuixEdgeStroke != null &&
+        rimBrushCache != null && edgeBrushCache != null
 
     return squircleClip(topStart = radius, topEnd = radius, bottomStart = 0.dp, bottomEnd = 0.dp)
         .drawWithCache {
@@ -191,13 +233,26 @@ internal fun Modifier.readerSettingsSurface(
             } else {
                 null
             }
+            val softGlowBrush = if (softGlass) {
+                val glow = Color.White.copy(alpha = if (dark) 0.08f else 0.22f)
+                Brush.verticalGradient(
+                    listOf(glow, glow.copy(alpha = glow.alpha * 0.25f), Color.Transparent),
+                    endY = (size.height * 0.48f).coerceAtLeast(1f),
+                )
+            } else {
+                null
+            }
             val rimTop = Color.White.copy(alpha = if (dark) READER_RIM_TOP_DARK else READER_RIM_TOP_LIGHT)
             val rimEndY = (size.height * 0.45f).coerceAtLeast(1f)
             val rimBrush = Brush.verticalGradient(listOf(rimTop, Color.Transparent), endY = rimEndY)
             val rimStroke = Stroke(width = Dimens.strokeThick.toPx())
-            val outerEdgeColor = if (dark) Color.Transparent else inkColor.copy(alpha = 0.08f)
+            val outerEdgeColor = if (dark) {
+                if (softGlass) Color.White.copy(alpha = 0.14f) else Color.Transparent
+            } else {
+                inkColor.copy(alpha = 0.08f)
+            }
             val outerEdgeStroke = Stroke(width = Dimens.strokeThin.toPx())
-            val sampleBlurPx = READER_GLASS_BLUR_SHEET.toPx() / READER_GLASS_DOWNSCALE
+            val sampleBlurPx = blurDp.toPx() / downscale
             var recordedSize = IntSize.Zero
             var recordedRevision: Any? = null
 
@@ -217,14 +272,14 @@ internal fun Modifier.readerSettingsSurface(
                     val bSize = bCoords.size
                     if (recordedSize != bSize || recordedRevision != contentRevision) {
                         val sampleSize = IntSize(
-                            ceil(bSize.width / READER_GLASS_DOWNSCALE).toInt().coerceAtLeast(1),
-                            ceil(bSize.height / READER_GLASS_DOWNSCALE).toInt().coerceAtLeast(1),
+                            ceil(bSize.width / downscale).toInt().coerceAtLeast(1),
+                            ceil(bSize.height / downscale).toInt().coerceAtLeast(1),
                         )
                         rawSample.renderEffect = BlurEffect(sampleBlurPx, sampleBlurPx, TileMode.Clamp)
                         rawSample.record(density = this, layoutDirection = layoutDirection, size = sampleSize) {
                             // pageBackdrop 仅录正文笔迹，不带外层纸色，先铺纸色再叠正文图层。
                             drawRect(paperColor)
-                            scale(1f / READER_GLASS_DOWNSCALE, 1f / READER_GLASS_DOWNSCALE, pivot = Offset.Zero) {
+                            scale(1f / downscale, 1f / downscale, pivot = Offset.Zero) {
                                 drawLayer(backdrop.graphicsLayer)
                             }
                         }
@@ -239,16 +294,37 @@ internal fun Modifier.readerSettingsSurface(
                     val offsetX = ((bSize.width - size.width) / 2f).coerceAtLeast(0f)
                     val offsetY = (bSize.height - size.height).coerceAtLeast(0f)
                     translate(-offsetX, -offsetY) {
-                        scale(READER_GLASS_DOWNSCALE, READER_GLASS_DOWNSCALE, pivot = Offset.Zero) {
+                        scale(downscale, downscale, pivot = Offset.Zero) {
                             drawLayer(bakedSample)
                         }
                     }
                     drawRect(veilBrush, alpha = opacity)
+                    if (softGlowBrush != null) {
+                        drawRect(softGlowBrush, alpha = opacity)
+                    }
                 } else {
                     drawRect(overlayColor, alpha = overlayColor.alpha * opacity)
                 }
                 drawContent()
-                drawPath(outline, rimBrush, alpha = opacity, style = rimStroke)
+                if (useMiuixOpticalRim) {
+                    drawGlassRim(
+                        shape = miuixGlassShape,
+                        style = miuixGlassStyle,
+                        surface = overlayColor,
+                        alpha = opacity * (if (dark) 0.88f else 0.94f),
+                        brushCache = rimBrushCache,
+                    )
+                    drawGlassEdge(
+                        shape = miuixGlassShape,
+                        stroke = miuixEdgeStroke,
+                        style = miuixGlassStyle,
+                        surface = overlayColor,
+                        alpha = opacity * (if (dark) 0.84f else 0.90f),
+                        brushCache = edgeBrushCache,
+                    )
+                } else {
+                    drawPath(outline, rimBrush, alpha = opacity, style = rimStroke)
+                }
                 if (activeGlass != null && outerEdgeColor.alpha > 0f) {
                     drawPath(outline, outerEdgeColor, alpha = opacity, style = outerEdgeStroke)
                 }
@@ -272,7 +348,7 @@ internal fun ReaderSettingsSlider(
     content: @Composable () -> Unit,
 ) {
     val canGlass = backdrop != null &&
-        LocalPopupStyle.current == PopupStyle.GLASS &&
+        LocalPopupStyle.current.usesGlass &&
         supportsGlassEffects() &&
         rememberCrossWindowBlurEnabled()
     val rawSample = if (canGlass) rememberGraphicsLayer() else null
@@ -410,7 +486,9 @@ internal fun ReaderSettingsSlider(
 }
 
 private const val READER_GLASS_DOWNSCALE = 6f
+private const val READER_SOFT_GLASS_DOWNSCALE = 4f
 private val READER_GLASS_BLUR_SHEET = 30.dp
+private val READER_SOFT_GLASS_BLUR_SHEET = 20.dp
 private val READER_GLASS_BLUR_SLIDER = 24.dp
 
 internal const val READER_SHEET_GLASS_TOP_LIGHT = 0.64f
@@ -418,8 +496,15 @@ internal const val READER_SHEET_GLASS_BOTTOM_LIGHT = 0.80f
 internal const val READER_SHEET_GLASS_TOP_DARK = 0.72f
 internal const val READER_SHEET_GLASS_BOTTOM_DARK = 0.84f
 
+internal const val READER_SOFT_SHEET_GLASS_TOP_LIGHT = 0.56f
+internal const val READER_SOFT_SHEET_GLASS_BOTTOM_LIGHT = 0.72f
+internal const val READER_SOFT_SHEET_GLASS_TOP_DARK = 0.68f
+internal const val READER_SOFT_SHEET_GLASS_BOTTOM_DARK = 0.78f
+
 internal const val READER_CARD_GLASS_ALPHA_LIGHT = 0.80f
 internal const val READER_CARD_GLASS_ALPHA_DARK = 0.74f
+internal const val READER_SOFT_CARD_GLASS_ALPHA_LIGHT = 0.72f
+internal const val READER_SOFT_CARD_GLASS_ALPHA_DARK = 0.68f
 
 private const val READER_SLIDER_GLASS_TOP_LIGHT = 0.74f
 private const val READER_SLIDER_GLASS_BOTTOM_LIGHT = 0.86f

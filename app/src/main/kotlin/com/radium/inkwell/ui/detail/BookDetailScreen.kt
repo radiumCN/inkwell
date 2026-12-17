@@ -471,7 +471,7 @@ private fun Header(
                         width = Dimens.coverDetailWidth,
                         height = Dimens.coverDetailHeight,
                     ),
-                    placeholderChars = 4,
+                    placeholderChars = 8,
                     fixedSize = DpSize(Dimens.coverDetailWidth, Dimens.coverDetailHeight),
                     // 磁盘命中直接显示，不在 120Hz 进场滑入途中跑逐帧淡入动画、反复触发页面重绘。
                     shelfThumbnail = true,

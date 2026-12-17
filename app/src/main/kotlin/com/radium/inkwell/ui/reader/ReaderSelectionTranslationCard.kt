@@ -75,8 +75,10 @@ internal fun ReaderSelectionTranslationCard(
     val message = if (session.model == null) session.modelStatus() else result.message()
     val scheme = MiuixTheme.colorScheme
     val overlayColor = readerOverlayColor()
-    val glass = pageBackdrop != null
-    val floor = if (glass) readerGlassFloor(overlayColor, scheme.onSurface) else overlayColor
+    val popupStyle = com.radium.inkwell.ui.components.LocalPopupStyle.current
+    val effectiveBackdrop = pageBackdrop.takeIf { popupStyle.usesGlass }
+    val glass = effectiveBackdrop != null
+    val floor = if (glass) readerGlassFloor(overlayColor, scheme.onSurface, soft = popupStyle.isSoftGlass) else overlayColor
     val textColor = remember(scheme.onBackground, floor) { AppThemes.readableOn(scheme.onBackground, floor) }
     val actionColor = remember(scheme.primary, floor) { AppThemes.readableOn(scheme.primary, floor) }
     val shape = remember { squircleShape(AppShapes.radiusLarge) }
@@ -138,7 +140,13 @@ internal fun ReaderSelectionTranslationCard(
                 contentColor = textColor,
                 borderColor = scheme.dividerLine.takeUnless { glass },
                 modifier = Modifier
-                    .readerGlass(pageBackdrop, shape, overlayColor, smallGlassStroke(dark = overlayColor.luminance() < 0.5f))
+                    .readerGlass(
+                        backdrop = effectiveBackdrop,
+                        shape = shape,
+                        tint = overlayColor,
+                        stroke = smallGlassStroke(dark = overlayColor.luminance() < 0.5f),
+                        opticalCornerRadius = AppShapes.radiusLarge,
+                    )
                     .blockTouchesBelow()
                     .onSizeChanged { if (!useExpandedContent) compactHeight = it.height },
             ) {

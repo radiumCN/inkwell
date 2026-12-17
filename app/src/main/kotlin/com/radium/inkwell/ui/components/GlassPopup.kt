@@ -109,14 +109,17 @@ internal fun GlassDropdownPopup(
     // 锚点一直留在页面，只有在展开或退场动画期间才监听系统模糊开关、选择同窗口/跨窗口路径。
     var active by remember { mutableStateOf(show) }
     if (show) active = true
-    val preferGlass = LocalPopupStyle.current == PopupStyle.GLASS
+    val currentPopupStyle = LocalPopupStyle.current
+    val preferGlass = currentPopupStyle.usesGlass
     val overlayBackdrop = currentOverlayBackdrop()
     val canQueryBlur = active && enableWindowBackdrop && preferGlass && overlayBackdrop != null
     val overlayGlassNow = canQueryBlur && rememberCrossWindowBlurEnabled()
     var latchedOverlayGlass by remember { mutableStateOf(false) }
+    var latchedSoftGlass by remember { mutableStateOf(false) }
     var latchedBackdrop by remember { mutableStateOf<LayerBackdrop?>(null) }
     if (show) {
         latchedOverlayGlass = overlayGlassNow
+        latchedSoftGlass = currentPopupStyle.isSoftGlass
         latchedBackdrop = if (overlayGlassNow) overlayBackdrop else null
     }
 
@@ -146,6 +149,7 @@ internal fun GlassDropdownPopup(
             scheme = scheme,
             textStyles = textStyles,
             items = currentItems,
+            softGlass = latchedSoftGlass,
             onDismissRequest = { latestDismissRequest() },
             onDismissFinished = finishDismiss,
             onItemClick = { i ->
@@ -232,6 +236,7 @@ private fun OverlayGlassDropdownPopup(
     scheme: Colors,
     textStyles: TextStyles,
     items: List<DropdownItem>,
+    softGlass: Boolean = false,
     onDismissRequest: () -> Unit,
     onDismissFinished: () -> Unit,
     onItemClick: (Int) -> Unit,
@@ -276,8 +281,8 @@ private fun OverlayGlassDropdownPopup(
     }
 
     val dark = isDarkTheme(scheme)
-    val topAlpha = menuGlassTopAlpha(dark)
-    val bottomAlpha = menuGlassBottomAlpha(dark)
+    val topAlpha = menuGlassTopAlpha(dark, softGlass)
+    val bottomAlpha = menuGlassBottomAlpha(dark, softGlass)
     val container = scheme.surfaceContainer
     val floor = overlayGlassFloor(container, topAlpha, dark)
     val contentColor = remember(scheme.onSurfaceContainer, floor) {
@@ -426,10 +431,11 @@ private fun OverlayGlassDropdownPopup(
                                 inkColor = scheme.onSurface,
                                 topAlpha = topAlpha,
                                 bottomAlpha = bottomAlpha,
-                                blurRadius = POPUP_GLASS_BLUR_MENU,
+                                blurRadius = popupGlassBlurMenu(softGlass),
                                 topCornerRadius = AppShapes.radiusPopup,
                                 bottomCornerRadius = AppShapes.radiusPopup,
                                 dark = dark,
+                                softGlass = softGlass,
                             ),
                     ) {
                         ListPopupColumn {
@@ -524,7 +530,7 @@ private fun TransparentPopupBackground(
 /** 大面积的弹层使用较厚的底色。用户选择实色卡片或系统关闭跨窗口模糊时，直接使用主题底色。 */
 @Composable
 internal fun popupPanelColor(color: Color): Color =
-    if (LocalPopupStyle.current == PopupStyle.GLASS && rememberCrossWindowBlurEnabled() && color.alpha == 1f) {
+    if (LocalPopupStyle.current.usesGlass && rememberCrossWindowBlurEnabled() && color.alpha == 1f) {
         color.copy(alpha = POPUP_PANEL_ALPHA)
     } else {
         color

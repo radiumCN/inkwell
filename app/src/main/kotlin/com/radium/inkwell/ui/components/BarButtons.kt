@@ -20,6 +20,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.Layout
@@ -27,7 +29,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Constraints
 import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.textureBlur
+import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
+import top.yukonga.miuix.kmp.material.GlassShape
+import top.yukonga.miuix.kmp.material.GlassStyles
+import top.yukonga.miuix.kmp.material.ShaderBrushCache
+import top.yukonga.miuix.kmp.material.drawGlassEdge
+import top.yukonga.miuix.kmp.material.drawGlassRim
 import top.yukonga.miuix.kmp.material.edgeStroke
+import top.yukonga.miuix.kmp.material.isRenderEffectSupported
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -59,26 +68,55 @@ internal fun BarButtonGroup(
     content: @Composable RowScope.() -> Unit,
 ) {
     val group = remember { BarButtonGroupState() }
-    val backdrop = LocalBarBackdrop.current
+    val popupStyle = LocalPopupStyle.current
+    val softGlass = popupStyle.isSoftGlass
+    val backdrop = LocalBarBackdrop.current.takeIf { popupStyle.usesGlass }
     val scheme = MiuixTheme.colorScheme
     val dark = scheme.surface.luminance() < 0.5f
     val radius = Dimens.barButton / 2
+    val rimCache = remember(softGlass) { if (softGlass) ShaderBrushCache() else null }
+    val edgeCache = remember(softGlass) { if (softGlass) ShaderBrushCache() else null }
     val surface = if (backdrop != null) {
         val shape = remember(radius) { squircleShape(radius) }
-        Modifier
+        val blurRadius = if (softGlass) TOOLBAR_SOFT_BLUR_RADIUS else TOOLBAR_BLUR_RADIUS
+        val base = Modifier
             .squircleClip(radius)
             .textureBlur(
                 backdrop = backdrop,
                 shape = shape,
-                blurRadius = TOOLBAR_BLUR_RADIUS,
+                blurRadius = blurRadius,
                 colors = BlurDefaults.blurColors(),
             )
-            .edgeStroke(shape, smallGlassStroke(dark))
-            .background(toolbarGlassVeil(scheme.surfaceContainer, dark))
+            .background(toolbarGlassVeil(scheme.surfaceContainer, dark, soft = softGlass))
+        if (softGlass && isRenderEffectSupported() && rimCache != null && edgeCache != null) {
+            val glassShape = remember(radius) { GlassShape(radius) }
+            val glassStyle = remember(dark) {
+                GlassStyles.forTheme(dark, GlassStyles.CommonSmallRegular, GlassStyles.CommonMediumRegularDark)
+            }
+            val edgeStrokeToken = remember(dark) {
+                GlassEdgeStrokes.forTheme(dark, GlassEdgeStrokes.SmallLight, GlassEdgeStrokes.SmallDark)
+            }
+            val glowColor = Color.White.copy(alpha = if (dark) 0.08f else 0.24f)
+            base.drawWithCache {
+                val glowBrush = Brush.verticalGradient(
+                    listOf(glowColor, Color.Transparent),
+                    endY = (size.height * 0.55f).coerceAtLeast(1f),
+                )
+                onDrawWithContent {
+                    drawRect(glowBrush)
+                    drawContent()
+                    drawGlassRim(glassShape, glassStyle, scheme.surfaceContainer, if (dark) 0.88f else 0.94f, rimCache)
+                    drawGlassEdge(glassShape, edgeStrokeToken, glassStyle, scheme.surfaceContainer, if (dark) 0.86f else 0.92f, edgeCache)
+                }
+            }
+        } else {
+            base.edgeStroke(shape, smallGlassStroke(dark))
+        }
     } else {
         Modifier
             .squircleClip(radius)
             .background(scheme.surfaceContainer)
+            .squircleOverlayBorder(Dimens.strokeThin, scheme.dividerLine, radius)
     }
     Layout(
         content = {
