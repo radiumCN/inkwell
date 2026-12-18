@@ -201,7 +201,7 @@ fun BookshelfScreen(
             "duration_ms" to SystemClock.elapsedRealtime() - openedAt,
         )
     }
-    // 阅读页退干净了再放开顺序（见 BookshelfViewModel.frozenOrder）：退出动画是缩回这本书原来的位置，
+    // 阅读页退干净了再放开视觉快照（见 BookshelfViewModel.frozenShelf）：退出动画是缩回这本书原来的位置，
     // 放早了它已经跑到第一格。
     // - 单 Activity 路径：返回栈在转场开始时就去掉了阅读页，需等过 READER_EXIT_MS + PREDICTIVE_BACK_MS；
     // - SharedView Kit 路径：sharedViewReaderOpen 已等到 onAnimationEnd(ANIM_MODE_BACK) 且代理 View 完成交接

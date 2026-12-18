@@ -375,28 +375,31 @@ class BookshelfViewModel(
     private fun shelfIds(): Set<String> = shelf.value.orEmpty().mapTo(HashSet()) { it.id }
 
     /**
-     * 开书那一刻的书架顺序，冻结期间 [content] 照它摆。
+     * 开书那一刻的书架视觉快照，冻结期间 [content] 照它摆。
      *
-     * 书架按「最近读 / 打开」排序，而开书当场就会 markOpened —— 这本书立刻跳到第一位。阅读页的
-     * 退出动画却是缩回「点开它时的位置」（InkwellNavigator.openOrigin）：缩回去的地方已经换成了别的书；
-     * 读满几秒再退出，还会先看见旧顺序、紧接着整架重排一次。冻住顺序，等退出动画播完再放开
-     * （[releaseShelfOrder]），这本书再用 animateItem 滑到最前面 —— 顺带交代了它为什么换了位置。
-     * 冻结期间新冒出来的书排在最后；书本身的增删、改动照常反映。
+     * 书架按「最近读 / 打开」排序，而开书当场就会 markOpened。只冻结 ID 顺序仍会让顶部继续阅读卡片
+     * 和书籍实体在返回动画下方先更新，随后再触发一次网格重排。这里把可见实体、顺序和顶部卡片身份
+     * 一起冻结，等最后一轮返回动画完成后再一次性释放。
      */
-    private val frozenOrder = MutableStateFlow<Lazy<List<String>>?>(null)
+    private val frozenShelf = MutableStateFlow<ShelfVisualSnapshot?>(null)
 
     fun freezeShelfOrder(visibleBooks: List<BookEntity>) {
-        // 点击时只固定这一版不可变列表。首次合并在 Default 取 ID，此后不再持有整份旧书籍。
-        frozenOrder.value = lazy { visibleBooks.map { it.id } }
+        // 快速连续进出时沿用第一轮快照，避免每次点书都重新改变返回中的视觉状态。
+        if (frozenShelf.value == null) {
+            frozenShelf.value = ShelfVisualSnapshot(
+                books = visibleBooks.toList(),
+                continuingBookId = visibleBooks.firstOrNull { it.lastActiveAt() > 0L }?.id,
+            )
+        }
     }
 
     fun releaseShelfOrder() {
-        frozenOrder.value = null
+        frozenShelf.value = null
     }
 
     internal val content: StateFlow<BookshelfContent?> =
-        combine(shelf, _group, _showHidden, frozenOrder) { list, group, showHidden, frozen ->
-            list?.let { bookshelfContent(it, group, showHidden, frozen?.value) }
+        combine(shelf, _group, _showHidden, frozenShelf) { list, group, showHidden, frozen ->
+            list?.let { bookshelfContent(it, group, showHidden, frozen) }
         }
             .flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)

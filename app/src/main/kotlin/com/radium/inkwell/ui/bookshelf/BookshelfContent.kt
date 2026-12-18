@@ -19,11 +19,22 @@ internal data class BookshelfContent(
         if (selected.isEmpty()) emptyList() else books.filter { it.id in selected && (showHidden || !it.hidden) }
 }
 
+/**
+ * 阅读页返回期间保留的书架视觉快照。
+ *
+ * 书籍实体也要一起保留。只冻结 ID 会让阅读进度、封面或章节摘要在返回动画下方先换一遍，
+ * 再和排序及「继续阅读」卡片一起重排，快速进出时会出现多个视觉状态叠在一起。
+ */
+internal data class ShelfVisualSnapshot(
+    val books: List<BookEntity>,
+    val continuingBookId: String?,
+)
+
 internal fun bookshelfContent(
     allBooks: List<BookEntity>,
     group: String?,
     showHidden: Boolean,
-    frozenOrder: List<String>?,
+    frozen: ShelfVisualSnapshot?,
 ): BookshelfContent {
     val accessible = if (showHidden) allBooks else allBooks.filterNot { it.hidden }
     val groups = accessible.asSequence()
@@ -33,27 +44,26 @@ internal fun bookshelfContent(
         .toList()
     // 分组删除或收起隐藏区后也在同一帧回到「全部」，避免中间露出一个空分组。
     val activeGroup = group?.takeIf { it == BookshelfViewModel.UNGROUPED || it in groups }
-    val visible = if (activeGroup == null) accessible else accessible.filter { it.inBookshelfGroup(activeGroup) }
-    val ordered = when {
-        frozenOrder == null -> visible
-        visible.size == frozenOrder.size && visible.indices.all { visible[it].id == frozenOrder[it] } -> visible
-        else -> {
-            // 只从当前可见书里取最新实体。按旧顺序取走后，新增书保持当前的相对顺序。
-            val remaining = visible.associateByTo(LinkedHashMap<String, BookEntity>(visible.size * 2)) { it.id }
-            buildList(visible.size) {
-                for (id in frozenOrder) remaining.remove(id)?.let { add(it) }
-                addAll(remaining.values)
-            }
-        }
+    val currentVisible = if (activeGroup == null) accessible else accessible.filter { it.inBookshelfGroup(activeGroup) }
+    // 返回动画期间只保留快照中仍然属于当前筛选范围的书。正常的数据更新留到动画结束后一次性提交。
+    val visible = if (frozen == null) {
+        currentVisible
+    } else {
+        val currentIds = currentVisible.asSequence().map { it.id }.toHashSet()
+        frozen.books.filter { it.id in currentIds }
     }
+    val ordered = visible
     return BookshelfContent(
         allBooks = allBooks,
         books = ordered,
         groups = groups,
         group = activeGroup,
         allHidden = allBooks.isNotEmpty() && accessible.isEmpty(),
-        // 用冻结后的顺序决定卡片，关书动画仍能缩回原来点开的书位。
-        continuingBook = if (activeGroup == null) ordered.firstOrNull { it.lastActiveAt() > 0L } else null,
+        // 冻结期间沿用快照中的卡片身份，避免顶部卡片和网格同时换位。
+        continuingBook = if (activeGroup == null) {
+            if (frozen == null) ordered.firstOrNull { it.lastActiveAt() > 0L }
+            else frozen.continuingBookId?.let { id -> ordered.firstOrNull { it.id == id } }
+        } else null,
     )
 }
 

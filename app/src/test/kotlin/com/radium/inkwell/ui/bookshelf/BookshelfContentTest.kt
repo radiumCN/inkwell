@@ -13,7 +13,7 @@ class BookshelfContentTest {
     fun `首批书和继续阅读使用同一个可见顺序`() {
         val unread = book("未读", "随笔")
         val recent = book("正在读", "小说", openedAt = 10)
-        val snapshot = bookshelfContent(listOf(unread, recent), null, showHidden = false, frozenOrder = null)
+        val snapshot = bookshelfContent(listOf(unread, recent), null, showHidden = false, frozen = null)
 
         assertEquals(listOf(unread, recent), snapshot.books)
         assertEquals(listOf("小说", "随笔"), snapshot.groups)
@@ -26,17 +26,17 @@ class BookshelfContentTest {
         val hidden = book("私密读物", "私密", openedAt = 10, hidden = true)
         val public = book("公开读物", "公开", openedAt = 5)
         val all = listOf(hidden, public)
-        val revealed = bookshelfContent(all, "私密", showHidden = true, frozenOrder = null)
+        val revealed = bookshelfContent(all, "私密", showHidden = true, frozen = null)
         assertEquals(listOf(hidden), revealed.books)
         assertNull(revealed.continuingBook)
 
-        val collapsed = bookshelfContent(all, "私密", showHidden = false, frozenOrder = null)
+        val collapsed = bookshelfContent(all, "私密", showHidden = false, frozen = null)
         assertEquals(listOf(public), collapsed.books)
         assertEquals(listOf("公开"), collapsed.groups)
         assertNull(collapsed.group)
         assertEquals(public, collapsed.continuingBook)
         assertFalse(collapsed.allHidden)
-        assertTrue(bookshelfContent(listOf(hidden), null, showHidden = false, frozenOrder = null).allHidden)
+        assertTrue(bookshelfContent(listOf(hidden), null, showHidden = false, frozen = null).allHidden)
     }
 
     @Test
@@ -46,7 +46,7 @@ class BookshelfContentTest {
         val other = book("其他", "小说")
         val books = listOf(hidden, public, other)
         val selected = books.mapTo(mutableSetOf()) { it.id }
-        val old = bookshelfContent(books, "随笔", showHidden = true, frozenOrder = null)
+        val old = bookshelfContent(books, "随笔", showHidden = true, frozen = null)
 
         assertEquals(listOf(hidden, public), old.selectedBooks(selected, showHidden = true))
         assertEquals(listOf(public), old.selectedBooks(selected, showHidden = false))
@@ -58,27 +58,56 @@ class BookshelfContentTest {
         val original = book("上一轮在读", "小说", openedAt = 5)
         val opened = book("刚打开", "小说", openedAt = 10)
         val books = listOf(opened, original)
-        val frozen = bookshelfContent(books, null, showHidden = false, frozenOrder = listOf(original.id, opened.id))
+        val frozen = bookshelfContent(
+            books,
+            null,
+            showHidden = false,
+            frozen = ShelfVisualSnapshot(listOf(original, opened), original.id),
+        )
 
         assertEquals(listOf(original, opened), frozen.books)
         assertEquals(original, frozen.continuingBook)
-        assertEquals(opened, bookshelfContent(books, null, showHidden = false, frozenOrder = null).continuingBook)
+        assertEquals(opened, bookshelfContent(books, null, showHidden = false, frozen = null).continuingBook)
     }
 
     @Test
-    fun `冻结五千本书期间改名删书和收起隐藏区仍按原书位排列并在末尾追加新书`() {
+    fun `冻结五千本书期间保留原实体和原书位`() {
         val before = List(5_000) { book("原书$it", "小说", openedAt = 1) }
-        val frozen = before.map { it.id }
+        val frozen = ShelfVisualSnapshot(before, before.first().id)
         val updated = before.drop(1).mapIndexed { i, b ->
             b.copy(title = "新书名$i", hidden = i % 11 == 0)
         }
         val added = listOf(book("新书乙", "小说"), book("新书甲", "小说"))
         val now = listOf(added.first()) + updated.asReversed() + added.last()
-        val snapshot = bookshelfContent(now, null, showHidden = false, frozenOrder = frozen)
-        val expected = updated.filterNot { it.hidden } + added
+        val snapshot = bookshelfContent(now, null, showHidden = false, frozen = frozen)
+        val visibleIds = updated.filterNot { it.hidden }.mapTo(HashSet()) { it.id }
+        val expected = before.filter { it.id in visibleIds }
         assertEquals(expected, snapshot.books)
-        assertEquals(expected.first(), snapshot.continuingBook)
-        assertEquals(expected.drop(1), snapshot.booksBelowContinueCard)
+        assertNull(snapshot.continuingBook)
+        assertEquals(expected, snapshot.booksBelowContinueCard)
+    }
+
+    @Test
+    fun `快速连续进出期间沿用同一份卡片和网格实体`() {
+        val first = book("第一本", "小说", openedAt = 10)
+        val second = book("第二本", "小说", openedAt = 5)
+        val third = book("第三本", "小说", openedAt = 1)
+        val frozen = ShelfVisualSnapshot(listOf(first, second, third), first.id)
+
+        val changed = listOf(
+            third.copy(openedAt = 30, title = "第三本·最新"),
+            second.copy(openedAt = 20, title = "第二本·最新"),
+            first.copy(openedAt = 40, title = "第一本·最新"),
+        )
+        val duringReturn = bookshelfContent(changed, null, showHidden = false, frozen = frozen)
+
+        assertEquals(listOf(first, second, third), duringReturn.books)
+        assertEquals(first, duringReturn.continuingBook)
+        assertEquals(listOf(second, third), duringReturn.booksBelowContinueCard)
+
+        val afterReturn = bookshelfContent(changed, null, showHidden = false, frozen = null)
+        assertEquals(changed, afterReturn.books)
+        assertEquals(third.copy(openedAt = 30, title = "第三本·最新"), afterReturn.continuingBook)
     }
 
     private fun book(title: String, group: String, openedAt: Long = 0, hidden: Boolean = false) = BookEntity(
