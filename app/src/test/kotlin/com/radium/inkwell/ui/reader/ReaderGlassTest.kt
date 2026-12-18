@@ -17,7 +17,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * 阅读页的玻璃文字应兼顾实底、正文、纸色与柔光高亮。
+ * 阅读页的玻璃文字应兼顾实底、正文、纸色、黑白插图与柔光高亮。
  */
 class ReaderGlassTest {
 
@@ -59,6 +59,8 @@ class ReaderGlassTest {
                         val veil = tint.copy(alpha = glassMaterial(style.isSoftGlass).readerTintAlpha)
                         floors += veil.compositeOver(Color(paper.background))
                         floors += veil.compositeOver(Color(paper.textColor))
+                        floors += veil.compositeOver(Color.Black)
+                        floors += veil.compositeOver(Color.White)
                         if (style.isSoftGlass) {
                             val glow = Color.White.copy(alpha = softGlowAlpha(tint.luminance() < 0.5f))
                             floors += floors.map { glow.compositeOver(it) }
@@ -118,14 +120,15 @@ class ReaderGlassTest {
         for (theme in ReaderTheme.ALL + gray) {
             val panel = readerColorScheme(theme, presets.first().scheme).readerControls(onCard = false)
             val ink = Color(theme.textColor)
-            val glass = panel.readerBarGlassColors(ink)
+            val glass = panel.readerBarGlassColors()
             if (theme == gray) {
                 assertTrue(glass == null)
                 continue
             }
             assertTrue(glass != null, theme.label)
             val tint = panel.background
-            for (surface in listOf(tint, readerGlassFloor(tint, ink), readerGlassFloor(tint, panel.surface))) {
+            val samples = listOf(ink, panel.surface, Color.Black, Color.White)
+            for (surface in samples.map { readerGlassFloor(tint, it) } + tint) {
                 assertTrue(contrast(glass.onSurface, surface) >= 4.5f, theme.label)
                 assertTrue(contrast(glass.onSurfaceVariantSummary, surface) >= 4.5f, theme.label)
                 assertTrue(contrast(glass.primary, surface) >= 4.5f, theme.label)
@@ -174,7 +177,7 @@ class ReaderGlassTest {
         val midGray = ReaderTheme.custom(0xFF606060, 0xFFFFFFFF)
         val grayPanel = readerColorScheme(midGray, presets.first().scheme).readerControls(onCard = false)
         assertNull(
-            readerSettingsGlass(grayPanel, Color(midGray.textColor), Color(midGray.background)),
+            readerSettingsGlass(grayPanel),
             "极端中灰纸应自动回退实色面板",
         )
 
@@ -184,7 +187,7 @@ class ReaderGlassTest {
             for (preset in presets) {
                 val panel = readerColorScheme(paper, preset.scheme).readerControls(onCard = false)
                 val glass = assertNotNull(
-                    readerSettingsGlass(panel, ink, paperColor),
+                    readerSettingsGlass(panel),
                     "${paper.label} × ${preset.label} 不应回退实色",
                 )
                 val overlay = panel.background
@@ -248,7 +251,7 @@ class ReaderGlassTest {
             for (preset in presets) {
                 val panel = readerColorScheme(paper, preset.scheme).readerControls(onCard = false)
                 val glass = assertNotNull(
-                    readerSettingsGlass(panel, ink, paperColor, soft = true),
+                    readerSettingsGlass(panel, soft = true),
                     "${paper.label} × ${preset.label} 柔光模式不应回退实色",
                 )
                 assertTrue(glass.soft)
@@ -275,14 +278,17 @@ class ReaderGlassTest {
         for (theme in ReaderTheme.ALL + gray) {
             val panel = readerColorScheme(theme, presets.first().scheme).readerControls(onCard = false)
             val ink = Color(theme.textColor)
-            val glass = panel.readerBarGlassColors(ink, soft = true)
+            val glass = panel.readerBarGlassColors(soft = true)
             if (theme == gray) {
                 assertNull(glass)
                 continue
             }
             assertNotNull(glass, "${theme.label} 柔光顶底栏不应回退实色")
             val tint = panel.background
-            for (surface in listOf(tint, readerGlassFloor(tint, ink, soft = true), readerGlassFloor(tint, panel.surface, soft = true))) {
+            val samples = listOf(ink, panel.surface, Color.Black, Color.White)
+            val glow = Color.White.copy(alpha = softGlowAlpha(theme.isDark))
+            val floors = samples.map { readerGlassFloor(tint, it, soft = true) } + tint
+            for (surface in floors + floors.map { glow.compositeOver(it) }) {
                 assertTrue(contrast(glass.onSurface, surface) >= 4.5f, "${theme.label} 柔光顶底栏正文对比度不足")
                 assertTrue(contrast(glass.onSurfaceVariantSummary, surface) >= 4.5f, "${theme.label} 柔光顶底栏次要文字对比度不足")
                 assertTrue(contrast(glass.primary, surface) >= 4.5f, "${theme.label} 柔光顶底栏强调色对比度不足")

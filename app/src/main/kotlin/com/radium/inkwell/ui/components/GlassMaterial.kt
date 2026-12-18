@@ -113,7 +113,8 @@ internal enum class GlassMaterial(val soft: Boolean) {
     val barTintAlpha = if (soft) 0.20f else 0.30f
 
     val readerBlur = if (soft) 24f else 60f
-    val readerTintAlpha = if (soft) 0.72f else 0.80f
+    // 柔光顶端在夜色纸下还会叠白光，薄底需能压住整页亮色插图。
+    val readerTintAlpha = if (soft) 0.75f else 0.80f
     val readerSheetBlur = if (soft) 20.dp else 30.dp
     val readerSliderBlur = if (soft) 16.dp else 24.dp
     val tocBlur = readerSliderBlur

@@ -186,8 +186,8 @@ fun SearchScreen(
     AppScaffold(
         avoidIme = true,
         containerColor = pageColor,
-        // 居中空态和等待首批命中时，内容不会经过顶栏。列表、历史和发现仍使用渐进玻璃。
-        blurBars = showExplore || showHistory || shelfBooks.isNotEmpty() || showOnlineResults,
+        // 从「发现」切回居中空态时，等来源胶囊退场再停止取样，避免它滑出前先变成实色。
+        blurBars = showExplore || showHistory || shelfBooks.isNotEmpty() || showOnlineResults || sourceBarHeight > 0.dp,
         topBar = {
             // 留窄栏：标题位放的是输入框。换成 AppTopBar 的大标题，输入框没处放 ——
             // 大标题那一行只收文字，Miuix 的顶栏标题也只收字符串

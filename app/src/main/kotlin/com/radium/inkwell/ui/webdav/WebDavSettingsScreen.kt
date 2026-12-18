@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -62,6 +63,7 @@ import com.radium.inkwell.ui.components.SettingGroup
 import com.radium.inkwell.ui.components.SettingGroupPosition
 import com.radium.inkwell.ui.components.SettingRow
 import com.radium.inkwell.ui.components.SwitchRow
+import com.radium.inkwell.ui.components.cardAccentColor
 import com.radium.inkwell.ui.components.rememberExternalLinkOpener
 import com.radium.inkwell.ui.components.rememberAppTopBarScroll
 import com.radium.inkwell.ui.components.settingsPageColor
@@ -672,20 +674,22 @@ private fun ConnectionInfoDialog(state: WebDavUiState, onDismiss: () -> Unit) {
     ) {
         // 玻璃对话框下采用提亮玻璃内卡 + 细高光边；实色弹窗沿用页面底色，深 / 暗一档。
         val glass = LocalPopupGlass.current
+        val card = glass?.innerCardColor ?: MiuixTheme.colorScheme.surface
+        val copiedColor = cardAccentColor(MiuixTheme.colorScheme.primary, card, glass)
         AppSurface(
             cornerRadius = AppShapes.radiusLarge,
-            color = glass?.innerCardColor ?: MiuixTheme.colorScheme.surface,
+            color = card,
             borderColor = glass?.innerCardBorder,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column {
-                CopyRow("地址", state.url.ifBlank { state.officialDavUrl }, copiedLabel == "地址") {
+                CopyRow("地址", state.url.ifBlank { state.officialDavUrl }, copiedLabel == "地址", copiedColor) {
                     scope.launch { copy("地址", it) }
                 }
-                CopyRow("用户名", state.davUsername, copiedLabel == "用户名") {
+                CopyRow("用户名", state.davUsername, copiedLabel == "用户名", copiedColor) {
                     scope.launch { copy("用户名", it) }
                 }
-                CopyRow("应用码", state.davPassword, copiedLabel == "应用码", secret = true) {
+                CopyRow("应用码", state.davPassword, copiedLabel == "应用码", copiedColor, secret = true) {
                     scope.launch { copy("应用码", it) }
                 }
             }
@@ -702,6 +706,7 @@ private fun CopyRow(
     label: String,
     value: String,
     copied: Boolean,
+    copiedColor: Color,
     secret: Boolean = false,
     onCopy: (String) -> Unit,
 ) {
@@ -731,7 +736,7 @@ private fun CopyRow(
         ) {
             Text(label, style = MiuixTheme.textStyles.footnote1, color = scheme.onSurfaceVariantSummary)
             if (copied) {
-                Text("已复制", style = MiuixTheme.textStyles.body2, color = scheme.primary)
+                Text("已复制", style = MiuixTheme.textStyles.body2, color = copiedColor)
             } else {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -763,7 +768,7 @@ private fun CopyRow(
             Icon(
                 if (copied) AppIcons.Ok else AppIcons.Copy,
                 contentDescription = if (copied) "已复制$label" else "复制$label",
-                tint = if (copied) scheme.primary else scheme.onSurface,
+                tint = if (copied) copiedColor else scheme.onSurface,
             )
         }
     }

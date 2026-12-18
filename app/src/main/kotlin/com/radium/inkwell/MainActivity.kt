@@ -79,8 +79,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             val loadedTheme by appPrefs.themeState.collectAsStateWithLifecycle()
             val popupStyle by appPrefs.popupStyleState.collectAsStateWithLifecycle()
             val themeConfig = loadedTheme ?: ThemeConfig()
-            // 组合真用上了读到的主题才放首帧：值到了不等于这一帧已经按它重组过
-            SideEffect { if (loadedTheme != null) themed = true }
+            // 主题和弹层风格独立预热。等两项都参与本次组合再放首帧，避免先显示默认实色。
+            val appearanceReady = loadedTheme != null && popupStyle != null
+            SideEffect { if (appearanceReady) themed = true }
             val systemDark = isSystemInDarkTheme()
             // 状态栏/导航栏图标明暗、以及 Activity 窗体底色，都跟随「当前生效的 App 主题」。
             // 用户强制了日/夜或换了纯黑等预设时，只靠 values-night 的默认暖黑盖不住；
@@ -137,7 +138,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         intent.data?.let(::sourceUrlFromDeepLink)?.let(externalSources::add)
     }
 
-    /** 首帧是否已按读到的主题组合过；见 [holdFirstFrameUntilThemed] */
+    /** 首帧是否已按读到的主题和弹层风格组合过；见 [holdFirstFrameUntilThemed] */
     @Volatile
     private var themed = false
 
@@ -149,7 +150,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
      * 通常赶得上；赶不上也最多等 [THEME_WAIT_MS] 就按默认画 —— 闪一下总比卡着不出强。
      */
     private fun holdFirstFrameUntilThemed() {
-        if (appPrefs.themeState.value != null && themed) return
+        if (themed) return
         val content = findViewById<View>(android.R.id.content)
         val start = SystemClock.uptimeMillis()
         content.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {

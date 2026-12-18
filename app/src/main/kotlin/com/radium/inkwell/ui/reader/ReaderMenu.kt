@@ -261,8 +261,8 @@ internal fun ReaderMenu(
     val scheme = rememberReaderControls(onCard = false)
     val barColor = scheme.background
     val menuPopupStyle = if (pageBackdrop != null) LocalPopupStyle.current else PopupStyle.SOLID
-    val glass = if (!menuPopupStyle.usesGlass) null else remember(scheme, session.settings.theme.textColor, menuPopupStyle) {
-        scheme.readerBarGlassColors(Color(session.settings.theme.textColor), soft = menuPopupStyle.isSoftGlass)
+    val glass = if (!menuPopupStyle.usesGlass) null else remember(scheme, menuPopupStyle) {
+        scheme.readerBarGlassColors(soft = menuPopupStyle.isSoftGlass)
     }
     val bars = glass ?: scheme
     val paperInk = Color(session.settings.theme.textColor)
@@ -546,8 +546,8 @@ internal fun ReaderMenu(
         val settingsGlass = if (!menuPopupStyle.usesGlass) {
             null
         } else {
-            remember(scheme, currentSession.settings.theme, menuPopupStyle) {
-                readerSettingsGlass(scheme, inkColor, paperColor, soft = menuPopupStyle.isSoftGlass)
+            remember(scheme, menuPopupStyle) {
+                readerSettingsGlass(scheme, soft = menuPopupStyle.isSoftGlass)
             }
         }
         // 拖滑轨期间冻结重烘焙，避免每像素拖动反复重绘模糊层；松手或点选纸色/排版项后自动同步一次。

@@ -2,6 +2,7 @@ package com.radium.inkwell.ui.components
 
 import android.os.Build
 import androidx.annotation.ChecksSdkIntAtLeast
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -59,6 +61,9 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
  */
 internal val LocalBarBackdrop = compositionLocalOf<LayerBackdrop?> { null }
 
+/** 只在可取样的顶栏等待转场时为真。实色、WebView 和没有背景源的浮层都不走此路径。 */
+internal val LocalBarBlurDeferred = compositionLocalOf { false }
+
 /**
  * 当前导航页面是否已结束进场转场并稳定停留在前台（由 [rememberPageSlideDecorator] 提供）。
  * 120Hz 下单帧预算仅 8.33ms，延迟顶栏模糊、封面取色动画与退场页陀螺仪高光都以它为准，避免在 350ms 滑入窗口内叠加重绘。
@@ -68,9 +73,31 @@ internal val LocalPageSettled = compositionLocalOf { true }
 @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.TIRAMISU)
 internal fun supportsGlassEffects(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
+/**
+ * 只在初次进入且列表位于起点时延迟录制。返回已滚动的页面时，首帧就有内容位于栏下。
+ * 只读恢复出的初始位置，避免日常滚动让取样层反复销毁重建。
+ */
+@Composable
+internal fun rememberBarBlurDeferral(scroll: ScrollState): Boolean =
+    remember(scroll) { scroll.value == 0 }
+
+@Composable
+internal fun rememberBarBlurDeferral(list: LazyListState): Boolean =
+    remember(list) { list.atBarStart }
+
+internal val LazyListState.atBarStart: Boolean
+    get() = firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0
+
+/** 仅用于背景铺到状态栏下的详情与关于页。等待实时取样期间直接露出头图，不让滚动文字透到栏下。 */
+@Composable
+internal fun headerBarColor(surface: Color, blurTint: Color = surface, atTop: () -> Boolean): Color = when {
+    barBlurActive() -> blurTint
+    LocalBarBlurDeferred.current && atTop() -> Color.Transparent
+    else -> surface
+}
+
 @Composable
 private fun rememberDeferredBarBlur(): Boolean {
-    if (!supportsGlassEffects()) return false
     val settled = LocalPageSettled.current
     var ready by remember { mutableStateOf(false) }
     LaunchedEffect(settled) {
@@ -127,11 +154,9 @@ fun AppScaffold(
     // 录下来的内容自己不带底色（页面底是 Scaffold 画的，不在这一层里）：透明处先垫页面底，
     // 否则模糊时四周会渗进黑边（miuix-blur 文档点名的坑）。实色卡片模式下不录制图层，彻底省去实时模糊开销。
     val popupStyle = LocalPopupStyle.current
-    val backdrop = if (blurBars && popupStyle.usesGlass && (!deferBarBlur || rememberDeferredBarBlur())) {
-        rememberGlassBackdrop(containerColor)
-    } else {
-        null
-    }
+    val canBlur = blurBars && popupStyle.usesGlass && supportsGlassEffects()
+    val deferred = canBlur && deferBarBlur && !rememberDeferredBarBlur()
+    val backdrop = if (canBlur && !deferred) rememberGlassBackdrop(containerColor) else null
     val overlayRegistry = LocalOverlayBackdropRegistry.current
     DisposableEffect(overlayRegistry, backdrop, containerColor) {
         if (overlayRegistry != null) {
@@ -157,7 +182,7 @@ fun AppScaffold(
     ) {
         Scaffold(
             modifier = if (avoidIme) modifier.fillMaxSize().imeViewport() else modifier,
-            topBar = topBar,
+            topBar = { CompositionLocalProvider(LocalBarBlurDeferred provides deferred, content = topBar) },
             floatingActionButton = floatingActionButton,
             snackbarHost = snackbarHost,
             floatingToolbar = floatingToolbar,

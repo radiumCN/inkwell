@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.em
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppScaffold
+import com.radium.inkwell.ui.components.rememberBarBlurDeferral
 import com.radium.inkwell.ui.components.AppSnackbarHost
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.AppTopBar
@@ -164,7 +165,7 @@ fun DisclaimerScreen(onBack: () -> Unit) {
     AppScaffold(
         modifier = Modifier.topBarScroll(topBarScroll),
         containerColor = pageColor,
-        deferBarBlur = true,
+        deferBarBlur = rememberBarBlurDeferral(scroll),
         snackbarHost = { AppSnackbarHost(snackbar) },
         topBar = {
             AppTopBar(

@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.Role
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import com.radium.inkwell.ui.components.AppScaffold
+import com.radium.inkwell.ui.components.rememberBarBlurDeferral
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -71,7 +72,7 @@ import com.radium.inkwell.ui.components.AppToolbar
 import com.radium.inkwell.ui.components.BackButton
 import com.radium.inkwell.ui.components.FlowBackground
 import com.radium.inkwell.ui.components.ToolbarTitle
-import com.radium.inkwell.ui.components.barBlurActive
+import com.radium.inkwell.ui.components.headerBarColor
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.util.AppIconManager
 import top.yukonga.miuix.kmp.basic.Text
@@ -162,12 +163,12 @@ fun AboutSettingsScreen(
     }
     AppScaffold(
         containerColor = pageColor,
-        deferBarBlur = true,
+        deferBarBlur = rememberBarBlurDeferral(scroll),
         topBar = {
             AppToolbar(
                 modifier = Modifier.onSizeChanged { barHeight = it.height },
                 navigationIcon = { BackButton(onClick = onBack) },
-                containerColor = if (barBlurActive()) pageColor.copy(alpha = collapse) else pageColor,
+                containerColor = headerBarColor(pageColor, pageColor.copy(alpha = collapse)) { scroll.value == 0 },
             ) {
                 // 标题等头部快滚完了才出来：头部里的应用名还看得见时，栏上再写一个「关于」是两个标题
                 ToolbarTitle("关于", Modifier.graphicsLayer { alpha = ((collapse - 0.6f) / 0.4f).coerceIn(0f, 1f) })

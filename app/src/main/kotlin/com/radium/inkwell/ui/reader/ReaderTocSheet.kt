@@ -414,7 +414,7 @@ internal fun Colors.readerTocMaterial(style: PopupStyle, hasBackdrop: Boolean): 
     val soft = style.isSoftGlass
     val dark = surface.luminance() <= 0.5f
     val alpha = popupPanelAlpha(style)
-    val sheets = readerPanelSurfaces(background, alpha, Color.Black, Color.White, dark, soft)
+    val sheets = readerPanelSurfaces(background, alpha, dark, soft)
     val card = glassInnerCardColor(solid, background, dark, soft)
     val cards = sheets.map { card.compositeOver(it) } + sheetCardColor(solid, background)
     val contrast = GlassContrast.across(sheets + cards) ?: return fallback

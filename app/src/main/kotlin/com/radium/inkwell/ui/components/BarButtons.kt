@@ -58,17 +58,17 @@ internal fun BarButtonGroup(
     val group = remember { BarButtonGroupState() }
     val popupStyle = LocalPopupStyle.current
     val softGlass = popupStyle.isSoftGlass
-    val candidate = LocalBarBackdrop.current.takeIf { popupStyle.usesGlass }
+    val backdrop = LocalBarBackdrop.current.takeIf { popupStyle.usesGlass }
+    val glass = backdrop != null || (popupStyle.usesGlass && LocalBarBlurDeferred.current)
     val scheme = MiuixTheme.colorScheme
     val dark = scheme.surface.luminance() < 0.5f
     // 顶栏图标由调用方绘制，不能保证原色可读时保留实色按钮底。
-    val readable = remember(scheme.surfaceContainer, scheme.onSurface, dark, softGlass, candidate != null) {
-        candidate != null && toolbarGlassContrast(scheme.surfaceContainer, dark, softGlass)
+    val readable = glass && remember(scheme.surfaceContainer, scheme.onSurface, dark, softGlass) {
+        toolbarGlassContrast(scheme.surfaceContainer, dark, softGlass)
             ?.readable(scheme.onSurface) == scheme.onSurface
     }
-    val backdrop = candidate.takeIf { readable }
     val radius = Dimens.barButton / 2
-    val surface = if (backdrop != null) {
+    val surface = if (readable) {
         Modifier.toolbarGlass(backdrop, radius, scheme.surfaceContainer, dark, softGlass)
     } else {
         Modifier

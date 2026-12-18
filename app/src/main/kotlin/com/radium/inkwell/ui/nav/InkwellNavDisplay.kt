@@ -169,17 +169,6 @@ fun InkwellNavDisplay(
     val activity = LocalActivity.current
     var showExit by remember { mutableStateOf(false) }
     BackHandler(confirmExit && backStack.size == 1 && backStack.lastOrNull() == BookshelfRoute) { showExit = true }
-    if (showExit) {
-        AppAlertDialog(
-            title = "返回桌面？",
-            text = "返回桌面后，可随时继续阅读。",
-            confirmText = "返回桌面",
-            dismissText = "继续使用",
-            onDismissRequest = { showExit = false },
-            closeOnConfirm = true,
-            onConfirm = { showExit = false; activity?.moveTaskToBack(true) },
-        )
-    }
 
     if (externalFile != null && sourceFile == null) key(externalFile) {
         ExternalFileImport(
@@ -307,6 +296,18 @@ fun InkwellNavDisplay(
                     readerOpen = backStack.any { it is ReaderRoute },
                     openedForPreview = openedForPreview,
                 )
+                // 由导航层决定何时拦截返回，确认框须在书架的 ScreenOverlayHost 内取样。
+                if (showExit) {
+                    AppAlertDialog(
+                        title = "返回桌面？",
+                        text = "返回桌面后，可随时继续阅读。",
+                        confirmText = "返回桌面",
+                        dismissText = "继续使用",
+                        onDismissRequest = { showExit = false },
+                        closeOnConfirm = true,
+                        onConfirm = { showExit = false; activity?.moveTaskToBack(true) },
+                    )
+                }
             }
             entry<BookDetailRoute>(metadata = NavPaneGroup.BOOKSHELF.detail) { route ->
                 val vm = koinViewModel<BookDetailViewModel> { parametersOf(route.bookId) }

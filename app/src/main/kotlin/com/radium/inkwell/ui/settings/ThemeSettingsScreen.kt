@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.ui.components.AppScaffold
+import com.radium.inkwell.ui.components.rememberBarBlurDeferral
 import com.radium.inkwell.ui.components.AppSlider
 import com.radium.inkwell.ui.components.AppSurface
 import com.radium.inkwell.ui.components.AppTopBar
@@ -83,18 +84,19 @@ fun ThemeSettingsScreen(onBack: () -> Unit) {
 
     val pageColor = settingsPageColor()
     val topBarScroll = rememberAppTopBarScroll()
+    val scroll = rememberScrollState()
     AppScaffold(
         modifier = Modifier.topBarScroll(topBarScroll),
         topBar = { AppTopBar("主题外观", topBarScroll, onBack = onBack, containerColor = pageColor) },
         containerColor = pageColor,
-        deferBarBlur = true,
+        deferBarBlur = rememberBarBlurDeferral(scroll),
     ) { padding ->
         Column(
             Modifier
                 .fillMaxSize()
                 .padding(padding.horizontalOnly())
                 .pageScroll()
-                .verticalScroll(rememberScrollState(), overscrollEffect = null)
+                .verticalScroll(scroll, overscrollEffect = null)
                 .padding(
                     top = padding.calculateTopPadding() + Dimens.gapS,
                     bottom = padding.calculateBottomPadding() + Dimens.gapXXL,

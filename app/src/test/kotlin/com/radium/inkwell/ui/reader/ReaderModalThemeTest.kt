@@ -48,7 +48,7 @@ class ReaderModalThemeTest {
                     val palette = assertNotNull(popupGlassPalette(host, base, top, dark, soft))
                     val body = palette.colors
                     val glass = palette.style
-                    for (bg in readerPanelSurfaces(base, top, Color.Black, Color.White, dark, soft)) {
+                    for (bg in readerPanelSurfaces(base, top, dark, soft)) {
                         check(host.onSurface, bg)
                         check(body.onSurfaceContainer, glass.innerCardColor.compositeOver(bg))
                         check(body.onSurfaceContainerVariant, glass.innerCardColor.compositeOver(bg))

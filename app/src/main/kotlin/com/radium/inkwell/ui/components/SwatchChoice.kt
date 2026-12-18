@@ -112,7 +112,9 @@ fun SwatchChoice(
         SwatchLabel(
             label = label,
             selected = selected,
-            color = if (selected) scheme.primary else scheme.onSurfaceVariantSummary,
+            color = if (selected) {
+                cardAccentColor(scheme.primary, settingsCardColor(), LocalPopupGlass.current)
+            } else scheme.onSurfaceVariantSummary,
             modifier = Modifier.padding(top = Dimens.gapXS).clearAndSetSemantics {},
         )
     }

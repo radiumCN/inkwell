@@ -32,7 +32,7 @@ import top.yukonga.miuix.kmp.theme.Colors
  * 与全站 [PopupGlassStyle] 保持一致的分层语言，但完全跟随 [ReaderThemeScope] 纸色体系：
  * - 面板底板按纸色浮层 [readerOverlayColor] 叠柔和纵向渐变，顶缘到侧缘绘玻璃高光；
  * - 面板内分组卡（[ReaderGroup]）采用半透明提亮内卡 + `strokeThin` 玻璃细边；
- * - 任意自定义纸色若无法在「玻璃透字 / 玻璃透纸 / 实色降级」三种底上同时满足 ≥ 4.5:1，
+ * - 任意自定义纸色若无法在玻璃透出黑白插图和实色降级时同时满足 ≥ 4.5:1，
  *   [readerSettingsGlass] 返回 null，自动退回实色面板与实色卡片。
  */
 @Immutable
@@ -46,11 +46,11 @@ internal data class ReaderSettingsGlass(
 )
 
 /**
- * 为阅读设置面板计算兼顾「磨砂/柔光透正文、透纸面、实色降级」的文字与卡片配色。
+ * 为阅读设置面板计算兼顾正文、插图、实色降级的文字与卡片配色。
  * 找不到同时满足 ≥ 4.5:1 的方案（如中灰自定义纸）时返回 null，调用方无痕回退实色面板。
  */
-internal fun readerSettingsGlass(panel: Colors, ink: Color, paper: Color, soft: Boolean = false): ReaderSettingsGlass? {
-    val dark = paper.luminance() <= 0.5f
+internal fun readerSettingsGlass(panel: Colors, soft: Boolean = false): ReaderSettingsGlass? {
+    val dark = panel.surface.luminance() <= 0.5f
     val topAlpha = when {
         soft && dark -> READER_SOFT_SHEET_GLASS_TOP_DARK
         soft -> READER_SOFT_SHEET_GLASS_TOP_LIGHT
@@ -67,9 +67,9 @@ internal fun readerSettingsGlass(panel: Colors, ink: Color, paper: Color, soft: 
     val solidCard = panel.surfaceContainer
     val glassCard = glassInnerCardColor(panel, overlay, dark, soft)
 
-    val sheetSurfaces = readerPanelSurfaces(overlay, topAlpha, paper, ink, dark, soft)
+    val sheetSurfaces = readerPanelSurfaces(overlay, topAlpha, dark, soft)
     // 拖动时胶囊单独压在正文上，字号读数仍读取卡片文字色。
-    val sliderSurfaces = readerPanelSurfaces(solidCard, readerSliderAlpha(dark, soft), paper, ink, dark, soft)
+    val sliderSurfaces = readerPanelSurfaces(solidCard, readerSliderAlpha(dark, soft), dark, soft)
     val cardSurfaces = sliderSurfaces + sheetSurfaces.map { glassCard.compositeOver(it) }
 
     val all = GlassContrast.across(sheetSurfaces + cardSurfaces) ?: return null
@@ -106,21 +106,18 @@ internal fun readerSettingsGlass(panel: Colors, ink: Color, paper: Color, soft: 
 internal fun readerSettingsGlassFloor(overlay: Color, alpha: Float, under: Color): Color =
     overlay.copy(alpha = alpha).compositeOver(under)
 
-/** 覆盖实色回退、玻璃最薄处以及柔光顶端的白色漫反射。 */
+/** 目录、阅读设置和滑杆取样范围相同，黑白插图覆盖所有纸色、墨色及书内颜色。 */
 internal fun readerPanelSurfaces(
     tint: Color,
     alpha: Float,
-    underA: Color,
-    underB: Color,
     dark: Boolean,
     soft: Boolean,
 ): List<Color> {
-    val first = readerSettingsGlassFloor(tint, alpha, underA)
-    val second = readerSettingsGlassFloor(tint, alpha, underB)
-    val surfaces = listOf(tint, first, second)
-    if (!soft) return surfaces
+    val low = readerSettingsGlassFloor(tint, alpha, Color.Black)
+    val high = readerSettingsGlassFloor(tint, alpha, Color.White)
+    if (!soft) return listOf(tint, low, high)
     val glow = Color.White.copy(alpha = softGlowAlpha(dark))
-    return surfaces + listOf(glow.compositeOver(first), glow.compositeOver(second))
+    return listOf(tint, low, high, glow.compositeOver(high))
 }
 
 /** 整张面板与滑轨共用弹层取样器。拖动时仅让底板淡出，保留内容和手势。 */
@@ -157,9 +154,9 @@ internal fun Modifier.readerSettingsSurface(
     )
 }
 
-/** 深纸柔光需要略加深底色，让最亮的正文和顶部漫反射同时透出时仍看得清字号。 */
+/** 深灰纸的滑轨底比面板更亮，需要在纯白插图和顶部漫反射下也能读清字号。 */
 internal fun readerSliderAlpha(dark: Boolean, soft: Boolean): Float = when {
-    soft && dark -> 0.80f
+    soft && dark -> 0.82f
     soft -> 0.70f
     dark -> 0.76f
     else -> 0.74f
@@ -214,10 +211,11 @@ private const val READER_SLIDER_GLASS_BOTTOM = 0.86f
 
 internal const val READER_SHEET_GLASS_TOP_LIGHT = 0.64f
 internal const val READER_SHEET_GLASS_BOTTOM_LIGHT = 0.80f
-internal const val READER_SHEET_GLASS_TOP_DARK = 0.72f
+internal const val READER_SHEET_GLASS_TOP_DARK = 0.76f
 internal const val READER_SHEET_GLASS_BOTTOM_DARK = 0.84f
 
-internal const val READER_SOFT_SHEET_GLASS_TOP_LIGHT = 0.56f
+// 让牛皮纸叠纯黑插图、深灰纸叠纯白插图和顶部白光时仍能保留柔光。
+internal const val READER_SOFT_SHEET_GLASS_TOP_LIGHT = 0.62f
 internal const val READER_SOFT_SHEET_GLASS_BOTTOM_LIGHT = 0.72f
-internal const val READER_SOFT_SHEET_GLASS_TOP_DARK = 0.71f
+internal const val READER_SOFT_SHEET_GLASS_TOP_DARK = 0.75f
 internal const val READER_SOFT_SHEET_GLASS_BOTTOM_DARK = 0.78f

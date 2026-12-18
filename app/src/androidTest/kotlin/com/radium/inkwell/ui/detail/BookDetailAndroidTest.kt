@@ -3,15 +3,19 @@ package com.radium.inkwell.ui.detail
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -19,9 +23,17 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.radium.inkwell.data.repo.CoverCandidate
+import com.radium.inkwell.ui.components.AppScaffold
+import com.radium.inkwell.ui.components.LocalBarBlurDeferred
 import com.radium.inkwell.ui.components.LocalPageSettled
+import com.radium.inkwell.ui.components.LocalPopupStyle
+import com.radium.inkwell.ui.components.PopupStyle
+import com.radium.inkwell.ui.components.barBlurActive
+import com.radium.inkwell.ui.components.headerBarColor
+import com.radium.inkwell.ui.components.rememberBarBlurDeferral
 import com.radium.inkwell.ui.components.withMainActivity
 import com.radium.inkwell.ui.theme.InkwellTheme
 import com.radium.inkwell.ui.theme.ThemeConfig
@@ -39,6 +51,82 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @RunWith(AndroidJUnit4::class)
 class BookDetailAndroidTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    @Test
+    @SdkSuppress(minSdkVersion = 33)
+    fun headerDefersOnlyAtTopAndKeepsGlassWhenReturningToScrolledContent() = withMainActivity { activity ->
+        // 详情页来自 LazyColumn，关于页的渐变头图来自 verticalScroll，并有单独的折叠叠色。
+        class Frame(
+            val style: PopupStyle,
+            val index: Int = 0,
+            val offset: Int = 0,
+            val settled: Boolean = false,
+            val blurBars: Boolean = true,
+        ) {
+            val list = LazyListState(index, offset)
+            val scroll = ScrollState(index * 100 + offset)
+            val committed = CountDownLatch(1)
+            var sampling = false
+            var deferred = false
+            var deferAbout = false
+            var detail = Color.Unspecified
+            var about = Color.Unspecified
+            var surface = Color.Unspecified
+        }
+        var frame by mutableStateOf<Frame?>(null)
+        val tint = Color.Blue.copy(alpha = 0.6f)
+        instrumentation.runOnMainSync {
+            activity.setContent {
+                val current = frame ?: return@setContent
+                InkwellTheme {
+                    key(current.style) {
+                        CompositionLocalProvider(
+                            LocalPageSettled provides current.settled,
+                            LocalPopupStyle provides current.style,
+                        ) {
+                            val defer = rememberBarBlurDeferral(current.list)
+                            val deferAbout = rememberBarBlurDeferral(current.scroll)
+                            AppScaffold(blurBars = current.blurBars, deferBarBlur = defer, topBar = {
+                                val sampling = barBlurActive()
+                                val deferred = LocalBarBlurDeferred.current
+                                val surface = MiuixTheme.colorScheme.surface
+                                val detail = bookDetailBarColor(current.list)
+                                val about = headerBarColor(surface, tint) { current.scroll.value == 0 }
+                                SideEffect {
+                                    if (!current.settled || !current.style.usesGlass || sampling) {
+                                        current.sampling = sampling
+                                        current.deferred = deferred
+                                        current.deferAbout = deferAbout
+                                        current.detail = detail
+                                        current.about = about
+                                        current.surface = surface
+                                        current.committed.countDown()
+                                    }
+                                }
+                            }) { }
+                        }
+                    }
+                }
+            }
+        }
+        for (style in PopupStyle.entries) {
+            val entering = Frame(style)
+            val frames = listOf(
+                entering, Frame(style, offset = 1), Frame(style, index = 12),
+                Frame(style, blurBars = false), Frame(style, settled = true),
+            )
+            for (step in frames) {
+                instrumentation.runOnMainSync { frame = step }
+                assertTrue("顶栏未按转场启停取样 $style", step.committed.await(10, TimeUnit.SECONDS))
+                assertEquals(step.index == 0 && step.offset == 0, step.deferAbout)
+                assertEquals(style.usesGlass && step.blurBars && step !== entering, step.sampling)
+                val transparent = style.usesGlass && step === entering
+                assertEquals(transparent, step.deferred)
+                assertEquals(if (transparent) Color.Transparent else step.surface, step.detail)
+                assertEquals(if (step.sampling) tint else step.detail, step.about)
+            }
+        }
+    }
 
     @Test
     fun firstLoadedBookUsesWarmSeedBeforeSlideSettlesWithoutRemounting() = withMainActivity { activity ->

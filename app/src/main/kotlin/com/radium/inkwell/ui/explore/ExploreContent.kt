@@ -13,11 +13,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -26,6 +28,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.radium.inkwell.core.source.SearchResult
 import com.radium.inkwell.ui.bookshelf.ShelfIndex
 import com.radium.inkwell.ui.components.AppIcons
@@ -167,6 +170,9 @@ internal fun ExploreSourceCapsule(
 ) {
     val scheme = MiuixTheme.colorScheme
     FloatingGlassBar(visible = visible, onHeightChange = onHeightChange) { contrast ->
+        // 滑出和淡出不改变测量高度。等 AnimatedVisibility 真正移除胶囊再清零，反向切回时继续取样。
+        val reportHeight by rememberUpdatedState(onHeightChange)
+        DisposableEffect(Unit) { onDispose { reportHeight(0.dp) } }
         val text = contrast.readable(scheme.onSurface)
         Row(
             Modifier

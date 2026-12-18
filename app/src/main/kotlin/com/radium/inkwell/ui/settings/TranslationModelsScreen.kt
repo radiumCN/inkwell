@@ -30,6 +30,7 @@ import com.radium.inkwell.data.repo.TranslationModelDownload
 import com.radium.inkwell.data.repo.TranslationModelDownloads
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppScaffold
+import com.radium.inkwell.ui.components.rememberBarBlurDeferral
 import com.radium.inkwell.ui.components.AppSnackbarHost
 import com.radium.inkwell.ui.components.AppTopBar
 import com.radium.inkwell.ui.components.CollectMessages
@@ -125,10 +126,11 @@ internal fun TranslationModelsScreen(onBack: () -> Unit) {
 
     val pageColor = settingsPageColor()
     val topBarScroll = rememberAppTopBarScroll()
+    val scroll = rememberScrollState()
     AppScaffold(
         modifier = Modifier.topBarScroll(topBarScroll),
         containerColor = pageColor,
-        deferBarBlur = true,
+        deferBarBlur = rememberBarBlurDeferral(scroll),
         topBar = { AppTopBar("翻译模型", topBarScroll, onBack = onBack, containerColor = pageColor) },
         snackbarHost = { AppSnackbarHost(snackbar) },
     ) { padding ->
@@ -137,7 +139,7 @@ internal fun TranslationModelsScreen(onBack: () -> Unit) {
                 .fillMaxSize()
                 .padding(padding.horizontalOnly())
                 .pageScroll()
-                .verticalScroll(rememberScrollState(), overscrollEffect = null)
+                .verticalScroll(scroll, overscrollEffect = null)
                 .padding(top = padding.calculateTopPadding() + Dimens.gapS, bottom = padding.calculateBottomPadding()),
         ) {
             if (readFailed) {

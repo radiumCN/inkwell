@@ -22,7 +22,6 @@ import com.radium.inkwell.ui.components.blockTouchesBelow
 import com.radium.inkwell.ui.components.glassMaterial
 import com.radium.inkwell.ui.components.smallGlassStroke
 import com.radium.inkwell.ui.components.softGlassEdge
-import com.radium.inkwell.ui.components.softGlowAlpha
 import com.radium.inkwell.ui.components.squircleShape
 import com.radium.inkwell.ui.theme.AppThemes
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
@@ -60,9 +59,9 @@ internal data class ReaderFloatingColors(val background: Color, val content: Col
     val glass: Boolean get() = background == Color.Transparent
 }
 
-/** 选字、提示、注释和手势读数都压在纸面上。玻璃下可能是字或纸，无法兼顾时整张卡退回纸色实底。 */
+/** 选字、提示、注释和手势读数都压在正文或插图上。无法兼顾时整张卡退回纸色实底。 */
 internal fun Colors.readerFloatingColors(style: PopupStyle, hasBackdrop: Boolean): ReaderFloatingColors {
-    val glass = if (hasBackdrop && style.usesGlass) readerBarGlassColors(onSurface, soft = style.isSoftGlass) else null
+    val glass = if (hasBackdrop && style.usesGlass) readerBarGlassColors(soft = style.isSoftGlass) else null
     return ReaderFloatingColors(
         background = if (glass != null) Color.Transparent else background,
         content = glass?.onSurface ?: AppThemes.readableOn(onBackground, background),
@@ -153,17 +152,10 @@ internal fun Modifier.readerDockedDrawerEdge(
 internal fun readerGlassFloor(tint: Color, ink: Color, soft: Boolean = false): Color =
     tint.copy(alpha = glassMaterial(soft).readerTintAlpha).compositeOver(ink)
 
-/** 对比度覆盖首帧实底、纸面、墨色和顶部柔光。找不到兼顾最亮和最暗两端的字色时退回实色。 */
-internal fun Colors.readerBarGlassColors(ink: Color, soft: Boolean = false): Colors? {
-    val overInk = readerGlassFloor(background, ink, soft = soft)
-    val overPaper = readerGlassFloor(background, surface, soft = soft)
-    val floors = listOf(background, overInk, overPaper)
-    val darkest = floors.minBy { it.luminance() }
-    val lightest = floors.maxBy { it.luminance() }
-    val brightest = if (soft) {
-        Color.White.copy(alpha = softGlowAlpha(background.luminance() < 0.5f)).compositeOver(lightest)
-    } else lightest
-    val contrast = GlassContrast.between(darkest, brightest) ?: return null
+/** 插图和书内颜色可能超出纸色与墨色范围。黑白取样两端也覆盖首帧实底。 */
+internal fun Colors.readerBarGlassColors(soft: Boolean = false): Colors? {
+    val veil = background.copy(alpha = glassMaterial(soft).readerTintAlpha)
+    val contrast = GlassContrast.over(veil, dark = background.luminance() < 0.5f, soft = soft) ?: return null
     return copy(
         primary = contrast.readable(primary),
         onSurface = contrast.readable(onSurface),

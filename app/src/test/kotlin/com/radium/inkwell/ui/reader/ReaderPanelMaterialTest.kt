@@ -65,16 +65,18 @@ class ReaderPanelMaterialTest {
     }
 
     @Test
-    fun `预览时设置面板与独立滑轨在纸色和墨色上保持可读，跨明暗边界回退`() {
+    fun `设置面板与独立滑轨在纸墨及黑白插图上保留玻璃并保持可读，跨明暗边界回退`() {
         for (soft in listOf(true, false)) {
             val grayPanel = readerColorScheme(gray, presets.first().scheme).readerControls(onCard = false)
-            assertNull(readerSettingsGlass(grayPanel, Color(gray.textColor), Color(gray.background), soft))
+            assertNull(readerSettingsGlass(grayPanel, soft))
             for (paper in ReaderTheme.ALL) for (preset in presets) {
                 val panel = readerColorScheme(paper, preset.scheme).readerControls(onCard = false)
                 val ink = Color(paper.textColor)
                 val page = Color(paper.background)
                 val label = "${paper.label} × ${preset.label}，柔光 $soft"
-                val glass = assertNotNull(readerSettingsGlass(panel, ink, page, soft), label)
+                val glass = assertNotNull(readerSettingsGlass(panel, soft), label)
+                assertEquals(soft, glass.soft, label)
+                assertTrue(glass.topAlpha < glass.bottomAlpha && glass.bottomAlpha < 1f, label)
                 val style = if (soft) PopupStyle.SOFT_GLASS else PopupStyle.GLASS
                 val toc = assertNotNull(panel.readerTocMaterial(style, hasBackdrop = true).glass, label)
                 assertEquals(toc.innerCardColor, glass.popupStyle.innerCardColor, label)
@@ -82,9 +84,10 @@ class ReaderPanelMaterialTest {
                 val accent = glass.popupStyle.readablePrimary
                 val sheet = colors.background.copy(alpha = glass.topAlpha)
                 val slider = colors.surfaceContainer.copy(alpha = readerSliderAlpha(paper.isDark, soft))
-                for (under in listOf(ink, page)) {
+                for (under in listOf(ink, page, Color.Black, Color.White)) {
                     for (surface in surfaces(sheet, under, soft, paper.isDark)) {
                         checkContrast(label, surface, colors.onSurface, colors.onSurfaceVariantSummary, accent)
+                        checkContrast(label, surface, colors.onBackground, colors.onBackgroundVariant, colors.onTertiaryContainer)
                         val card = glass.popupStyle.innerCardColor.compositeOver(surface)
                         checkContrast(label, card, colors.onSurfaceContainer, colors.onSurfaceContainerVariant, accent)
                     }

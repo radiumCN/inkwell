@@ -207,22 +207,23 @@ private val FLAT_TOOLBAR_SHADOW = Dimens.gapXS
  */
 @Composable
 internal fun Modifier.toolbarGlass(
-    backdrop: LayerBackdrop,
+    backdrop: LayerBackdrop?,
     radius: Dp,
     tint: Color,
     dark: Boolean,
     soft: Boolean,
 ): Modifier {
     val shape = remember(radius) { squircleShape(radius) }
-    val base = squircleClip(radius)
-        .textureBlur(
-            backdrop = backdrop,
-            shape = shape,
-            blurRadius = glassMaterial(soft).toolbarBlur,
-            colors = BlurDefaults.blurColors(),
-        )
-        .background(toolbarGlassVeil(tint, dark, soft))
-    return if (soft) base.softGlassEdge(tint, radius, dark)
+    // 仅顶栏延迟取样时传 null。先在平滑头图上画同一层叠色和细边，滑入时不提前启动模糊和光学着色器。
+    val clipped = squircleClip(radius)
+    val sampled = if (backdrop == null) clipped else clipped.textureBlur(
+        backdrop = backdrop,
+        shape = shape,
+        blurRadius = glassMaterial(soft).toolbarBlur,
+        colors = BlurDefaults.blurColors(),
+    )
+    val base = sampled.background(toolbarGlassVeil(tint, dark, soft))
+    return if (soft && backdrop != null) base.softGlassEdge(tint, radius, dark)
     else base.edgeStroke(shape, smallGlassStroke(dark))
 }
 

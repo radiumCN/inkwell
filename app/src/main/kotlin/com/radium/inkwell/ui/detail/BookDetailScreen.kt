@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.text.KeyboardActions
@@ -56,6 +57,9 @@ import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.AppToolbar
 import com.radium.inkwell.ui.components.BackButton
+import com.radium.inkwell.ui.components.atBarStart
+import com.radium.inkwell.ui.components.headerBarColor
+import com.radium.inkwell.ui.components.rememberBarBlurDeferral
 import com.radium.inkwell.ui.components.SectionHeader
 import com.radium.inkwell.ui.components.TocOrderButton
 import com.radium.inkwell.ui.components.ToolbarTitle
@@ -90,6 +94,10 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+@Composable
+internal fun bookDetailBarColor(listState: LazyListState): Color =
+    headerBarColor(MiuixTheme.colorScheme.surface) { listState.atBarStart }
 
 @Composable
 fun BookDetailScreen(
@@ -177,12 +185,13 @@ fun BookDetailScreen(
             )
         }
         AppScaffold(
-            deferBarBlur = true,
+            deferBarBlur = rememberBarBlurDeferral(listState),
             topBar = {
                 // 双栏布局里详情页是右侧面板，没有返回键。
                 // 顶栏是页面底色的玻璃：停在顶部时它糊的就是头部最上面那截封面，从上往下渐渐变清、化进头部（见 barBlur）
                 AppToolbar(
                     modifier = reveal.bar,
+                    containerColor = bookDetailBarColor(listState),
                     navigationIcon = if (showBack) {
                         { BackButton(onClick = onBack) }
                     } else {
