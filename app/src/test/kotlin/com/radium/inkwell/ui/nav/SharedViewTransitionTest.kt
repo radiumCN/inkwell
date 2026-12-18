@@ -99,4 +99,11 @@ class SharedViewTransitionTest {
 
         assertEquals(false, isOccludedByOverlayBars(null, 2400, topCoverPx = 290f, bottomCoverPx = 120f))
     }
+
+    @Test
+    fun `掩膜填充色保持非零最小透明度并沿用当前页面底色 RGB`() {
+        assertEquals(0x01F7F7F7, transparentMaskColor(0xFFF7F7F7.toInt()))
+        assertEquals(0x01000000, transparentMaskColor(0xFF000000.toInt()))
+        assertEquals(0x01123456, transparentMaskColor(0x00123456))
+    }
 }

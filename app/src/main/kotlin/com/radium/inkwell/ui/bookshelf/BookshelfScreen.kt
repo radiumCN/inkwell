@@ -204,8 +204,8 @@ fun BookshelfScreen(
     // 阅读页退干净了再放开顺序（见 BookshelfViewModel.frozenOrder）：退出动画是缩回这本书原来的位置，
     // 放早了它已经跑到第一格。
     // - 单 Activity 路径：返回栈在转场开始时就去掉了阅读页，需等过 READER_EXIT_MS + PREDICTIVE_BACK_MS；
-    // - SharedView Kit 路径：sharedViewReaderOpen 本身已等到 onAnimationEnd(ANIM_MODE_BACK) 才变 false，
-    //   仅留极短缓冲让原封面显影，不再白等半秒后突兀重排。
+    // - SharedView Kit 路径：sharedViewReaderOpen 已等到 onAnimationEnd(ANIM_MODE_BACK) 且代理 View 完成交接
+    //   才变 false，可直接放开顺序，不再叠加多余停顿。
     val anyReaderOpen = readerOpen || sharedViewReaderOpen
     var lastOpenedViaSharedView by remember { mutableStateOf(false) }
     LaunchedEffect(readerOpen, sharedViewReaderOpen) {
@@ -214,8 +214,9 @@ fun BookshelfScreen(
     }
     LaunchedEffect(anyReaderOpen) {
         if (!anyReaderOpen) {
-            val waitMs = if (lastOpenedViaSharedView) 60L else (Motion.READER_EXIT_MS + Motion.PREDICTIVE_BACK_MS).toLong()
-            delay(waitMs)
+            if (!lastOpenedViaSharedView) {
+                delay((Motion.READER_EXIT_MS + Motion.PREDICTIVE_BACK_MS).toLong())
+            }
             viewModel.releaseShelfOrder()
         }
     }

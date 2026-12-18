@@ -1,12 +1,16 @@
 package com.radium.inkwell.ui.nav
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Outline
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.RectF
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -15,15 +19,19 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
+import android.view.Choreographer
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.widget.FrameLayout
+import android.widget.ImageView
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect as ComposeRect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.IntSize
 import coil3.Image
 import coil3.toBitmap
@@ -84,19 +92,22 @@ class CoverAnchor {
         val offsetY: Int
         when (space) {
             SharedViewCoordinateSpace.WINDOW -> {
-                val pos = coords.positionInWindow()
-                fullCompose = ComposeRect(pos.x, pos.y, pos.x + coords.size.width, pos.y + coords.size.height)
+                // 两角都经 localToWindow 映射：点击瞬间若卡片仍处 sinkOnPress 微缩态，宽高与左上角同步反映真实视觉框。
+                val tl = coords.localToWindow(Offset.Zero)
+                val br = coords.localToWindow(Offset(coords.size.width.toFloat(), coords.size.height.toFloat()))
+                fullCompose = ComposeRect(min(tl.x, br.x), min(tl.y, br.y), max(tl.x, br.x), max(tl.y, br.y))
                 visibleCompose = coords.boundsInWindow()
                 offsetX = 0
                 offsetY = 0
             }
 
             SharedViewCoordinateSpace.SCREEN -> {
-                // positionInRoot / boundsInRoot 相对 AndroidComposeView 左上角，加上它自身在屏幕中的偏移即精确等价于 View.getLocationOnScreen。
+                // localToRoot 相对 AndroidComposeView 左上角，加上它自身在屏幕中的偏移即精确等价于 View.getLocationOnScreen。
                 val loc = IntArray(2)
                 hostView.getLocationOnScreen(loc)
-                val pos = coords.positionInRoot()
-                fullCompose = ComposeRect(pos.x, pos.y, pos.x + coords.size.width, pos.y + coords.size.height)
+                val tl = coords.localToRoot(Offset.Zero)
+                val br = coords.localToRoot(Offset(coords.size.width.toFloat(), coords.size.height.toFloat()))
+                fullCompose = ComposeRect(min(tl.x, br.x), min(tl.y, br.y), max(tl.x, br.x), max(tl.y, br.y))
                 visibleCompose = coords.boundsInRoot()
                 offsetX = loc[0]
                 offsetY = loc[1]
@@ -177,6 +188,7 @@ internal fun transformOriginOf(bounds: ComposeRect?, window: IntSize): Transform
  */
 internal object SharedViewReaderBridge {
     private const val MAX_THUMBNAIL_EDGE_PX = 360
+    private const val MAX_PROXY_EDGE_PX = 720
     private const val DESTROY_RELEASE_FALLBACK_MS = 650L
     private const val OPEN_REENTRY_GUARD_MS = 400L
 
@@ -191,9 +203,9 @@ internal object SharedViewReaderBridge {
     /**
      * 当前正在由 SharedView Kit 接管动画的源封面锚点。
      *
-     * Bitmap 模式下 ROM 拿不到 Compose 节点 View（日志表现为 `mViewVisible=true`），无法自动把原卡片设成
-     * INVISIBLE，导致进退场时原封面与飞行封面叠成双影。由 Compose 侧监听此状态把原封面临时置透明，
-     * 动画落定（或走兜底退场）后立即恢复，视觉上与原生 View 模式一致。
+     * Compose 节点没有独立的 Android View，进退场期间由 [SharedViewCoverProxy] 作为真实 View 承载 ROM 的
+     * 同步显隐与帧提交；同时在 Compose 侧隐藏底层原封面（`alpha = 0f`），避免 ROM 隐藏代理 View 后底层原封面
+     * 露出造成双影，动画结束时再于代理 View 下方先行显影、延迟两帧移除代理，实现开合全程零闪烁衔接。
      */
     val hiddenAnchor: StateFlow<CoverAnchor?> = mutableHiddenAnchor.asStateFlow()
 
@@ -207,6 +219,7 @@ internal object SharedViewReaderBridge {
         val id: Long,
         val anchorRef: WeakReference<CoverAnchor>,
         val hostViewRef: WeakReference<View>,
+        val proxy: CoverProxyHandle?,
         val launchWindowWidth: Int,
         val launchWindowHeight: Int,
         val cornerRadiusPx: Float,
@@ -216,6 +229,18 @@ internal object SharedViewReaderBridge {
         val releaseTask: Runnable,
     )
 
+    private class CoverProxyHandle(
+        val containerRef: WeakReference<FrameLayout>,
+        val viewRef: WeakReference<RoundedCoverProxyView>,
+    ) {
+        fun detach() {
+            val view = viewRef.get()
+            view?.setImageDrawable(null)
+            val container = containerRef.get() ?: return
+            (container.parent as? ViewGroup)?.removeView(container)
+        }
+    }
+
     /** 运行时协议探测；按官方规范不按品牌/版本硬编码。 */
     fun isSupported(): Boolean = runCatching {
         ViewAnimationManager.isViewAnimationSupported() > 0
@@ -224,14 +249,16 @@ internal object SharedViewReaderBridge {
     /**
      * 尝试通过 SharedView Kit 启动 [ReaderActivity]。
      *
-     * 返回 true 表示已交由 [ReaderActivity] 处理；返回 false 表示当前设备不支持、参数不足或
-     * 构造 `ActivityOptions` 失败，调用方应立刻回退到单 Activity 的 `NavDisplay`。
+     * 优先挂载轻量封面代理 View 走官方 View 源重载（`makeViewAnimationOptions(View, ...)` + `EXTRA_VIEW_VISIBLE=false`），
+     * 让 ROM 在后台动画结束时按 Choreographer 同步显示源 View 再撤掉飞行图层，避免 Bitmap 源模式下的
+     * `onFinish/no-view` 抢先撤层导致的落定闪黑；代理挂载失败时自动回退到 Bitmap 源重载，再失败则回退单 Activity。
      */
     fun tryLaunchReader(
         activity: Activity,
         hostView: View,
         bookId: String,
         source: BookLaunchSource,
+        surfaceArgb: Int,
         animate: Boolean,
     ): Boolean {
         if (!animate || !isSupported()) return false
@@ -245,20 +272,14 @@ internal object SharedViewReaderBridge {
         val extras = runCatching { ViewAnimationManager.getViewAnimationExtras() }.getOrNull()
         val space = parseBoundsCoordinateSpace(extras?.get(ViewAnimationExtras.EXTRA_BOUNDS))
         val captured = anchor.captureBounds(hostView, space) ?: return false
+        val capturedWindow = anchor.captureBounds(hostView, SharedViewCoordinateSpace.WINDOW)
         val radiusPx = source.cornerRadiusPx.coerceAtLeast(0f)
-        val thumbnail = buildCoverThumbnail(
-            image = anchor.coverImage,
-            title = source.title,
-            placeholderChars = source.placeholderChars,
-            targetWidth = captured.full.width(),
-            targetHeight = captured.full.height(),
-            isRtl = source.isRtl,
-        ) ?: return false
+        val maskColor = transparentMaskColor(surfaceArgb)
 
-        // 不显式 setColor(surfaceArgb)：HyperOS 等 ROM 在缩回动画的宽高比收敛阶段会把 Bitmap 下方区域涂成
-        // mViewColor，导致书封下方拖出不透明灰白方块压住书名和下一排封面；保持默认 0 与官方 Demo 一致。
         val configBundle = ViewAnimationConfig()
             .setRadius(radiusPx)
+            .setBounds(captured.full)
+            .setColor(maskColor)
             .toBundle()
         val coverRatio = computeCoverRatio(hostView.height, source.topCoverPx, source.bottomCoverPx)
         applySupportedStartExtras(configBundle, extras, captured, coverRatio)
@@ -267,40 +288,104 @@ internal object SharedViewReaderBridge {
         val listener = object : ViewAnimationListener {
             override fun onAnimationStart(animMode: Int) {
                 UsageLog.event("sharedview.anim", "event" to "start", "mode" to animMode)
+                if (animMode == ViewAnimationManager.ANIM_MODE_OPEN) {
+                    runOnMain {
+                        val current = activeSession?.takeIf { it.id == sessionId } ?: return@runOnMain
+                        if (current.proxy == null) {
+                            current.anchorRef.get()?.let { mutableHiddenAnchor.value = it }
+                        }
+                    }
+                }
             }
 
             override fun onAnimationEnd(animMode: Int) {
                 UsageLog.event("sharedview.anim", "event" to "end", "mode" to animMode)
                 if (animMode == ViewAnimationManager.ANIM_MODE_BACK) {
-                    mainHandler.post { releaseSession(sessionId) }
+                    runOnMain { releaseSession(sessionId, immediate = false) }
                 }
             }
 
             override fun onAnimationCancel(animMode: Int) {
                 UsageLog.event("sharedview.anim", "event" to "cancel", "mode" to animMode)
                 if (animMode == ViewAnimationManager.ANIM_MODE_BACK) {
-                    mainHandler.post { releaseSession(sessionId) }
+                    runOnMain { releaseSession(sessionId, immediate = false) }
                 }
             }
         }
 
-        val options = runCatching {
-            ViewAnimationManager.makeViewAnimationOptions(
-                thumbnail,
-                captured.full,
-                radiusPx,
-                configBundle,
-                listener,
+        val proxyBitmap = capturedWindow?.let {
+            buildCoverThumbnail(
+                image = anchor.coverImage,
+                title = source.title,
+                placeholderChars = source.placeholderChars,
+                targetWidth = it.full.width(),
+                targetHeight = it.full.height(),
+                isRtl = source.isRtl,
+                maxEdgePx = MAX_PROXY_EDGE_PX,
             )
-        }.onFailure {
-            UsageLog.event("sharedview.open.error", "error" to it.javaClass.simpleName)
-        }.getOrNull() ?: return false
+        }
+        val proxyHandle = if (capturedWindow != null && proxyBitmap != null) {
+            attachCoverProxy(
+                activity = activity,
+                bitmap = proxyBitmap,
+                windowRect = capturedWindow.full,
+                radiusPx = radiusPx,
+                topCoverPx = source.topCoverPx,
+                bottomCoverPx = source.bottomCoverPx,
+            )
+        } else {
+            null
+        }
 
-        val releaseTask = Runnable { releaseSession(sessionId) }
+        val options = if (proxyHandle != null) {
+            val viewBundle = Bundle(configBundle).apply {
+                // 通知 ROM 在动画期间隐藏源代理 View 并在收尾前同步恢复可见（如 HyperOS 的 onFinish/animated），
+                // 避免落定撤层与 Compose 重绘脱节产生黑洞闪屏。
+                putBoolean(ViewAnimationExtras.EXTRA_VIEW_VISIBLE, false)
+            }
+            val proxyView = proxyHandle.viewRef.get()
+            if (proxyView != null) {
+                runCatching {
+                    ViewAnimationManager.makeViewAnimationOptions(proxyView, viewBundle, listener)
+                }.onFailure {
+                    UsageLog.event("sharedview.open.error", "error" to it.javaClass.simpleName)
+                }.getOrNull()
+            } else {
+                null
+            }
+        } else {
+            null
+        } ?: run {
+            proxyHandle?.detach()
+            val ipcThumbnail = buildCoverThumbnail(
+                image = anchor.coverImage,
+                title = source.title,
+                placeholderChars = source.placeholderChars,
+                targetWidth = captured.full.width(),
+                targetHeight = captured.full.height(),
+                isRtl = source.isRtl,
+                maxEdgePx = MAX_THUMBNAIL_EDGE_PX,
+            ) ?: return false
+            runCatching {
+                ViewAnimationManager.makeViewAnimationOptions(
+                    ipcThumbnail,
+                    captured.full,
+                    radiusPx,
+                    configBundle,
+                    listener,
+                )
+            }.onFailure {
+                UsageLog.event("sharedview.open.error", "error" to it.javaClass.simpleName)
+            }.getOrNull()
+        } ?: return false
+
+        val activeProxy = proxyHandle?.takeIf { it.containerRef.get()?.parent != null }
+        val releaseTask = Runnable { releaseSession(sessionId, immediate = true) }
         activeSession = ActiveSession(
             id = sessionId,
             anchorRef = WeakReference(anchor),
             hostViewRef = WeakReference(hostView),
+            proxy = activeProxy,
             launchWindowWidth = hostView.width,
             launchWindowHeight = hostView.height,
             cornerRadiusPx = radiusPx,
@@ -311,7 +396,11 @@ internal object SharedViewReaderBridge {
         )
         lastLaunchUptimeMs = now
         mutableReaderOpen.value = true
-        mutableHiddenAnchor.value = anchor
+        // View 代理已盖在原封面同一像素位置上，此时隐藏底层 Compose 封面不会出现开书前闪黑；
+        // 若走 Bitmap 回退路径，则延迟到 onAnimationStart(ANIM_MODE_OPEN) 再隐藏，同样避免起手闪黑。
+        if (activeProxy != null) {
+            mutableHiddenAnchor.value = anchor
+        }
 
         val intent = ReaderActivity.createIntent(activity, bookId, sessionId)
         val started = runCatching {
@@ -319,13 +408,14 @@ internal object SharedViewReaderBridge {
             true
         }.onFailure {
             UsageLog.event("sharedview.start.error", "error" to it.javaClass.simpleName)
-            releaseSession(sessionId)
+            releaseSession(sessionId, immediate = true)
         }.getOrDefault(false)
 
         if (started) {
             UsageLog.event(
                 "sharedview.open",
                 "space" to space.name,
+                "mode" to if (activeProxy != null) "view" else "bitmap",
                 "clipped" to captured.isPartiallyClipped,
                 "extras_count" to (extras?.size ?: 0),
             )
@@ -376,6 +466,17 @@ internal object SharedViewReaderBridge {
             val config = ViewAnimationConfig()
             val bundle: Bundle
             if (updated != null && (!occludedByBars || supportsCoverRatio)) {
+                val proxy = session.proxy
+                if (proxy != null && hostView != null && anchor != null) {
+                    anchor.captureBounds(hostView, SharedViewCoordinateSpace.WINDOW)?.let { winBounds ->
+                        updateCoverProxyBounds(
+                            handle = proxy,
+                            windowRect = winBounds.full,
+                            topCoverPx = session.topCoverPx,
+                            bottomCoverPx = session.bottomCoverPx,
+                        )
+                    }
+                }
                 config.setRadius(session.cornerRadiusPx).setBounds(updated.full)
                 bundle = config.toBundle()
                 if (supportsCoverRatio && coverRatio != null) {
@@ -386,12 +487,14 @@ internal object SharedViewReaderBridge {
                 }
             } else {
                 // 不再落回封面时立即恢复原封面可见，避免书架上留出一格空白。
+                session.proxy?.detach()
                 mutableHiddenAnchor.value = null
                 chooseFallbackBackAnimType(extras)?.let(config::setBackAnimType)
                 bundle = config.toBundle()
             }
             ViewAnimationManager.overrideViewAnimationTransition(readerActivity, bundle)
         }.onFailure {
+            session.proxy?.detach()
             mutableHiddenAnchor.value = null
             UsageLog.event("sharedview.return.error", "error" to it.javaClass.simpleName)
         }
@@ -416,13 +519,181 @@ internal object SharedViewReaderBridge {
         }
     }
 
-    private fun releaseSession(sessionId: Long) {
+    private fun releaseSession(sessionId: Long, immediate: Boolean) {
         val current = activeSession ?: return
         if (current.id != sessionId) return
         mainHandler.removeCallbacks(current.releaseTask)
         activeSession = null
+        // 立刻恢复底层 Compose 封面可见（在 ROM 同步撤层前即可进入本帧绘制）。
         mutableHiddenAnchor.value = null
-        mutableReaderOpen.value = false
+        val proxy = current.proxy
+        if (proxy != null && !immediate) {
+            // 等 2 个 Choreographer 帧，确保 ROM 已撤掉飞行图层且 Compose 已把原封面画到屏幕上，
+            // 再摘掉代理 View 并解冻书架顺序，做到落定零闪烁、零多余停顿。
+            Choreographer.getInstance().postFrameCallback {
+                Choreographer.getInstance().postFrameCallback {
+                    proxy.detach()
+                    if (activeSession == null) {
+                        mutableReaderOpen.value = false
+                    }
+                }
+            }
+        } else {
+            proxy?.detach()
+            mutableReaderOpen.value = false
+        }
+    }
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
+    private fun attachCoverProxy(
+        activity: Activity,
+        bitmap: Bitmap,
+        windowRect: Rect,
+        radiusPx: Float,
+        topCoverPx: Float,
+        bottomCoverPx: Float,
+    ): CoverProxyHandle? {
+        val contentRoot = activity.findViewById<ViewGroup>(android.R.id.content) ?: return null
+        if (!contentRoot.isAttachedToWindow) return null
+        val rootLoc = IntArray(2)
+        contentRoot.getLocationInWindow(rootLoc)
+        val clipTop = topCoverPx.roundToInt().coerceAtLeast(0)
+        val clipBottom = bottomCoverPx.roundToInt().coerceAtLeast(0)
+        val containerHeight = (contentRoot.height - clipTop - clipBottom).coerceAtLeast(0)
+        val w = windowRect.width()
+        val h = windowRect.height()
+        if (w <= 0 || h <= 0 || contentRoot.width <= 0 || containerHeight <= 0) return null
+
+        val relLeft = windowRect.left - rootLoc[0]
+        val relTopInContainer = windowRect.top - rootLoc[1] - clipTop
+
+        // 外层裁剪容器避开顶部/底部毛玻璃栏：半遮封面在进出交接的 1~2 帧内不会压到顶栏上方，
+        // 同时内部 proxyView 自身仍保持完整未裁切的 3:4 尺寸与屏幕坐标，供 ROM 完整采集封面。
+        val container = FrameLayout(activity).apply {
+            clipChildren = true
+            clipToPadding = false
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        val imageView = RoundedCoverProxyView(activity, radiusPx).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setImageBitmap(bitmap)
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val childLp = FrameLayout.LayoutParams(w, h).apply {
+            leftMargin = relLeft
+            topMargin = relTopInContainer
+        }
+        container.addView(imageView, childLp)
+
+        val containerLp = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        ).apply {
+            topMargin = clipTop
+            bottomMargin = clipBottom
+        }
+        contentRoot.addView(container, containerLp)
+        container.measure(
+            View.MeasureSpec.makeMeasureSpec(contentRoot.width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(containerHeight, View.MeasureSpec.EXACTLY),
+        )
+        container.layout(0, clipTop, contentRoot.width, clipTop + containerHeight)
+        imageView.measure(
+            View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY),
+        )
+        imageView.layout(relLeft, relTopInContainer, relLeft + w, relTopInContainer + h)
+        return CoverProxyHandle(WeakReference(container), WeakReference(imageView))
+    }
+
+    private fun updateCoverProxyBounds(
+        handle: CoverProxyHandle,
+        windowRect: Rect,
+        topCoverPx: Float,
+        bottomCoverPx: Float,
+    ) {
+        val container = handle.containerRef.get() ?: return
+        val proxy = handle.viewRef.get() ?: return
+        val contentRoot = container.parent as? ViewGroup ?: return
+        val rootLoc = IntArray(2)
+        contentRoot.getLocationInWindow(rootLoc)
+        val clipTop = topCoverPx.roundToInt().coerceAtLeast(0)
+        val clipBottom = bottomCoverPx.roundToInt().coerceAtLeast(0)
+        val containerHeight = (contentRoot.height - clipTop - clipBottom).coerceAtLeast(0)
+        val w = windowRect.width()
+        val h = windowRect.height()
+        if (w <= 0 || h <= 0 || contentRoot.width <= 0 || containerHeight <= 0) return
+
+        val relLeft = windowRect.left - rootLoc[0]
+        val relTopInContainer = windowRect.top - rootLoc[1] - clipTop
+        (container.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.topMargin = clipTop
+            lp.bottomMargin = clipBottom
+            container.layoutParams = lp
+        }
+        (proxy.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.width = w
+            lp.height = h
+            lp.leftMargin = relLeft
+            lp.topMargin = relTopInContainer
+            proxy.layoutParams = lp
+        }
+        container.measure(
+            View.MeasureSpec.makeMeasureSpec(contentRoot.width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(containerHeight, View.MeasureSpec.EXACTLY),
+        )
+        container.layout(0, clipTop, contentRoot.width, clipTop + containerHeight)
+        proxy.measure(
+            View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY),
+        )
+        proxy.layout(relLeft, relTopInContainer, relLeft + w, relTopInContainer + h)
+    }
+
+    private class RoundedCoverProxyView(
+        context: Context,
+        private val radiusPx: Float,
+    ) : ImageView(context) {
+        private val clipPath = Path()
+        private val clipRect = RectF()
+
+        init {
+            if (radiusPx > 0f) {
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+                    }
+                }
+                clipToOutline = true
+            }
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            if (radiusPx > 0f && width > 0 && height > 0) {
+                // ROM 采集源 View 快照时走软件 Canvas.draw，clipToOutline 不会生效；
+                // 在 onDraw 内补一层圆角裁剪，保证缩回途中封面四角始终保持圆角。
+                clipRect.set(0f, 0f, width.toFloat(), height.toFloat())
+                clipPath.reset()
+                clipPath.addRoundRect(clipRect, radiusPx, radiusPx, Path.Direction.CW)
+                val save = canvas.save()
+                canvas.clipPath(clipPath)
+                super.onDraw(canvas)
+                canvas.restoreToCount(save)
+            } else {
+                super.onDraw(canvas)
+            }
+        }
     }
 
     private fun applySupportedStartExtras(
@@ -436,11 +707,8 @@ internal object SharedViewReaderBridge {
             bundle.putInt(ViewAnimationExtras.EXTRA_FALLBACK_ANIM_TYPE, fallback)
         }
         if (extras.containsKey(ViewAnimationExtras.EXTRA_EDGE_FILL_MODE)) {
-            // 1 = 边缘像素填充：长屏阅读页缩回 3:4 书封时平滑衔接下边缘，避免露出纯色带。
+            // 1 = 边缘像素填充：在声明支持该参数的 ROM 上平滑衔接长屏与 3:4 书封的下边缘。
             bundle.putInt(ViewAnimationExtras.EXTRA_EDGE_FILL_MODE, EDGE_FILL_PIXEL)
-        }
-        if (extras.containsKey(ViewAnimationExtras.EXTRA_BLUR)) {
-            bundle.putBoolean(ViewAnimationExtras.EXTRA_BLUR, true)
         }
         if (coverRatio != null && extras.containsKey(ViewAnimationExtras.EXTRA_COVER_RATIO)) {
             bundle.putFloatArray(ViewAnimationExtras.EXTRA_COVER_RATIO, coverRatio)
@@ -453,12 +721,13 @@ internal object SharedViewReaderBridge {
     private const val EDGE_FILL_PIXEL = 1
 
     /**
-     * 同步生成传给 SharedView Kit 的软件 `ARGB_8888` 缩略图。
+     * 同步生成软件 `ARGB_8888` 封面位图。
      *
      * 为什么一定要重绘到受控尺寸的软件位图：
-     * 1. Coil 解码结果可能是 `HARDWARE` 位图，经 `ActivityOptions` 跨进程传递或部分 ROM 读取像素时会失效；
-     * 2. 原图分辨率高时会触发 Binder IPC 大小上限（1MB），把长边压到 [MAX_THUMBNAIL_EDGE_PX] 兼顾清晰度与安全；
-     * 3. 避免把 Coil 内存缓存共享的 Bitmap 直接交给系统框架（防止缓存驱逐后 recycle 冲突）。
+     * 1. Coil 解码结果可能是 `HARDWARE` 位图，在软件 `View.draw(Canvas)` 采样或跨进程 `ActivityOptions` 传递时会失效；
+     * 2. Bitmap 回退路径经 Binder IPC 受 1MB 上限约束（压到 [MAX_THUMBNAIL_EDGE_PX]），View 代理路径在进程内绘制可保留
+     *    更高清晰度（[MAX_PROXY_EDGE_PX]），与原书封像素一致；
+     * 3. 避免直接持有 Coil 内存缓存的 Bitmap（防止缓存驱逐后 recycle 冲突）。
      */
     private fun buildCoverThumbnail(
         image: Image?,
@@ -467,8 +736,9 @@ internal object SharedViewReaderBridge {
         targetWidth: Int,
         targetHeight: Int,
         isRtl: Boolean,
+        maxEdgePx: Int = MAX_THUMBNAIL_EDGE_PX,
     ): Bitmap? {
-        val (outW, outH) = computeThumbnailSize(targetWidth, targetHeight, MAX_THUMBNAIL_EDGE_PX)
+        val (outW, outH) = computeThumbnailSize(targetWidth, targetHeight, maxEdgePx)
         if (outW <= 0 || outH <= 0) return null
 
         val decoded = image?.let {
@@ -631,6 +901,18 @@ internal fun computeThumbnailSize(targetWidth: Int, targetHeight: Int, maxEdgePx
     val h = (targetHeight * scale).roundToInt().coerceAtLeast(1)
     return w to h
 }
+
+/**
+ * 生成传给 `ViewAnimationConfig.setColor` 的几乎全透明掩膜填充色（alpha = 1/255，RGB 沿用当前页面底色）。
+ *
+ * 为什么不能传 0 或不透明色：
+ * - 传 0（或留空）时，HyperOS 等 ROM 会自动从封面取主色填成不透明 `mViewColor`，在长屏（~9:20）缩回
+ *   3:4 书封的过程中，封面下方会一直拖着一大块纯色矩形压住书名和下一排书；
+ * - 传 alpha = 1 的非零 ARGB，遵守 alpha 的 ROM 会把多余区域渲染为透明，只保留 3:4 封面平滑缩放；
+ *   即使个别 ROM 忽略 alpha（强行转不透明），RGB 也会落回当前日/夜主题的页面底色，不至于闪黑。
+ */
+internal fun transparentMaskColor(surfaceArgb: Int): Int =
+    (surfaceArgb and 0x00FFFFFF) or 0x01000000
 
 /**
  * 按窗口高度换算顶部/底部遮挡占比，供 `EXTRA_COVER_RATIO`（`float[2]`）裁切半遮封面动画。

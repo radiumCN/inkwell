@@ -41,6 +41,7 @@ import com.radium.inkwell.util.UsageLog
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
@@ -191,6 +192,7 @@ fun InkwellNavDisplay(
     // 页面 / 阅读器 tween 由 MotionDurationScale 乘倍率；这里只区分「关动画 → 瞬间」。
     val animate = animationsEnabled()
     val hostView = LocalView.current
+    val surfaceArgb = MiuixTheme.colorScheme.surface.toArgb()
     val sharedViewReaderOpen by SharedViewReaderBridge.readerOpen.collectAsStateWithLifecycle()
     val openBookWithTransition: (String, BookLaunchSource) -> Unit = { bookId, source ->
         val launched = activity != null && SharedViewReaderBridge.tryLaunchReader(
@@ -198,6 +200,7 @@ fun InkwellNavDisplay(
             hostView = hostView,
             bookId = bookId,
             source = source,
+            surfaceArgb = surfaceArgb,
             animate = animate,
         )
         if (!launched) nav.openBook(bookId, source.origin)
