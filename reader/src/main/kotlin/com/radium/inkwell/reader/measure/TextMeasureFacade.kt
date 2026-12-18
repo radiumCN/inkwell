@@ -40,6 +40,8 @@ data class InlineImageSpan(
     val height: Float,
     val spaceBefore: Float,
     val spaceAfter: Float,
+    /** 原段落中的下标。前面的插图可能因资源缺失未参与排版。 */
+    val sourceIndex: Int = -1,
 )
 
 data class InlineImagePlacement(val span: InlineImageSpan, val line: Int, val left: Float, val top: Float)

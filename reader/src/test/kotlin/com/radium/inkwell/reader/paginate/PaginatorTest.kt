@@ -2,6 +2,8 @@ package com.radium.inkwell.reader.paginate
 
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.FootnoteBody
+import com.radium.inkwell.core.model.FootnoteRef
 import com.radium.inkwell.reader.flip.scrollPageHeight
 import com.radium.inkwell.reader.render.RenderablePage
 import com.radium.inkwell.reader.render.TextSelection
@@ -32,6 +34,38 @@ class PaginatorTest {
     private val paginator = Paginator(FakeTextMeasureFacade())
 
     private fun cjk(n: Int) = "字".repeat(n)
+
+    @Test
+    fun `early and complete pagination carry only their own footnotes through repagination`() {
+        fun chapter(note: String): ChapterContent = ChapterContent(
+            listOf(ContentElement.Paragraph(cjk(400), footnotes = listOf(FootnoteRef(1, 2, "n")))),
+            footnotes = mapOf("n" to FootnoteBody(paragraphs = listOf(note))),
+        )
+        val first = chapter("初次排版")
+        var preview: Paginator.Result? = null
+        val result = paginator.paginate(0, "", first, spec(), onPartial = { preview = it })
+        assertEquals(first.footnotes, checkNotNull(preview).footnotes)
+        assertEquals(first.footnotes, result.footnotes)
+        val neighbor = paginator.paginate(1, "", chapter("下一章"), spec())
+        assertEquals(listOf("下一章"), neighbor.footnotes.getValue("n").paragraphs)
+        val reloaded = paginator.paginate(0, "", chapter("回翻重排"), spec())
+        assertEquals(listOf("回翻重排"), reloaded.footnotes.getValue("n").paragraphs)
+        assertEquals(first.footnotes, result.footnotes)
+        assertTrue(paginator.paginate(0, "", ChapterContent(first.elements), spec()).footnotes.isEmpty())
+    }
+
+    @Test
+    fun `anchors within a long paragraph use the page containing their character`() {
+        val content = ChapterContent(
+            elements = listOf(ContentElement.Paragraph(cjk(350))),
+            anchors = mapOf("top" to 0, "boundary" to 0, "end" to 0),
+            anchorOffsets = mapOf("boundary" to 150, "end" to 345),
+        )
+        val chapter = paginator.paginate(0, "", content, spec()).chapter
+        assertEquals(0, chapter.pageIndexForAnchor("top"))
+        assertEquals(1, chapter.pageIndexForAnchor("boundary"))
+        assertEquals(2, chapter.pageIndexForAnchor("end"))
+    }
 
     @Test
     fun `table row stays together and hit testing finds the right column`() {

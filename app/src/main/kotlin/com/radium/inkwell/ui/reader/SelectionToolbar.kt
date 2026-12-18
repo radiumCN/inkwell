@@ -2,15 +2,12 @@ package com.radium.inkwell.ui.reader
 
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.blockTouchesBelow
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.graphics.Color
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -32,8 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.IconLabelButton
 import top.yukonga.miuix.kmp.basic.FloatingToolbar
-import androidx.compose.ui.graphics.luminance
-import com.radium.inkwell.ui.components.smallGlassStroke
+import top.yukonga.miuix.kmp.basic.FloatingToolbarDefaults
 
 /**
  * 选中文字后的操作条：底部居中的一颗玻璃药丸（Miuix [FloatingToolbar]），图标在上字在下
@@ -75,10 +71,7 @@ internal fun SelectionToolbar(
     /** 录着翻页区的图层（见 ReaderScreen）；null 时退回实色底 */
     pageBackdrop: LayerBackdrop? = null,
 ) {
-    val overlayColor = readerOverlayColor()
-    val effectiveBackdrop = pageBackdrop.takeIf { com.radium.inkwell.ui.components.LocalPopupStyle.current.usesGlass }
-    val fill = if (effectiveBackdrop != null) Color.Transparent else overlayColor
-    val stroke = smallGlassStroke(dark = overlayColor.luminance() < 0.5f)
+    val colors = rememberReaderFloatingColors(pageBackdrop)
     var replacing by remember { mutableStateOf(false) }
 
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
@@ -91,13 +84,14 @@ internal fun SelectionToolbar(
         FloatingToolbar(
             // 药丸是 50dp 圆角，比自身高度一半还大，等于两头全圆：模糊区用同一个胶囊形
             // 按钮之间的空隙别漏到纸面：纸面那层「点空白取消选区」会把选区收掉
-            modifier = Modifier.background(overlayColor, CircleShape)
-                .readerGlass(effectiveBackdrop, CircleShape, overlayColor, stroke).blockTouchesBelow(),
-            color = fill,
+            modifier = Modifier
+                .readerFloatingGlass(pageBackdrop, FloatingToolbarDefaults.CornerRadius, colors)
+                .blockTouchesBelow(),
+            color = colors.background,
             // 位置由调用方垫好；默认的 12/8dp 外边距再叠一层，药丸就离页脚太远
             outSidePadding = PaddingValues(0.dp),
             shadowElevation = 0.dp,
-            showDivider = effectiveBackdrop == null,
+            showDivider = !colors.glass,
         ) {
             Row(
                 Modifier.padding(horizontal = Dimens.gapXS),
@@ -107,6 +101,7 @@ internal fun SelectionToolbar(
                     AppIcons.Copy,
                     "复制",
                     onCopy,
+                    contentColor = colors.content,
                     contentPadding = padding,
                     // 保持在现有按钮焦点上，读屏可浏览选区并从操作菜单调整两端。
                     modifier = Modifier.widthIn(min = Dimens.touchTarget).semantics {
@@ -120,13 +115,13 @@ internal fun SelectionToolbar(
                     },
                 )
                 val slot = Modifier.widthIn(min = Dimens.touchTarget)
-                IconLabelButton(AppIcons.Translate, "翻译", onTranslate, slot, contentPadding = padding)
-                IconLabelButton(AppIcons.AddBookmark, "书签", onBookmark, slot, contentPadding = padding)
+                IconLabelButton(AppIcons.Translate, "翻译", onTranslate, slot, contentColor = colors.content, contentPadding = padding)
+                IconLabelButton(AppIcons.AddBookmark, "书签", onBookmark, slot, contentColor = colors.content, contentPadding = padding)
                 // 最常用的动作：把这句话从本书里删掉
                 if (compact) {
                     var expanded by remember { mutableStateOf(false) }
                     Box {
-                        IconLabelButton(AppIcons.More, "更多", { expanded = true }, slot, contentPadding = padding)
+                        IconLabelButton(AppIcons.More, "更多", { expanded = true }, slot, contentColor = colors.content, contentPadding = padding)
                         AppDropdownMenu(
                             expanded = expanded,
                             onDismissRequest = { expanded = false },
@@ -137,8 +132,8 @@ internal fun SelectionToolbar(
                         )
                     }
                 } else if (canPurify) {
-                    IconLabelButton(AppIcons.Clear, "删除", onPurify, slot)
-                    IconLabelButton(AppIcons.Replace, "替换", { replacing = true }, slot)
+                    IconLabelButton(AppIcons.Clear, "删除", onPurify, slot, contentColor = colors.content)
+                    IconLabelButton(AppIcons.Replace, "替换", { replacing = true }, slot, contentColor = colors.content)
                 }
             }
         }

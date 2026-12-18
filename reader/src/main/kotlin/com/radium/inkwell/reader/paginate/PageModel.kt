@@ -143,6 +143,11 @@ data class PaginatedChapter(
         val elementIndex = anchorElements[anchor]?.plus(1) ?: return null
         val offset = anchorOffsets[anchor] ?: return null
         val start = pageIndexFor(offset)
+        // 长段在多页都有切片。字符定位已命中该段时，保留段内锚点所在的那一页。
+        if (pages.getOrNull(start)?.items?.any {
+                it is PageItem.TextSlice && it.elementIndex == elementIndex
+            } == true
+        ) return start
         // 插图不占字符偏移，按字符查出的页面可能已经越过插图。
         val matching = pages.indexOfFirst { page ->
             page.items.any { item ->

@@ -81,27 +81,14 @@ internal class ReaderSpeechService : Service() {
     private var spokenOffset = 0
     private var nextChunk = 0
     /** 章内预入队窗口（2–3 句），避免 4×–6× 倍速卡顿与锁屏句间 CPU 休眠窗。 */
-    private val pendingChunks = ArrayDeque<QueuedChunk>()
-    private val submitBuffer = ArrayDeque<QueuedChunk>()
+    private val queue = SpeechQueue()
     private var queuedParagraphIndex = 0
     private var queuedSpokenOffset = 0
     private var lastRecordedParagraph = -1
     private var lastRecordedAtMs = 0L
-    private var recoveryAttempted = false
     private var foreground = false
     private var hasFocus = false
     private var resumeOnFocusGain = false
-
-    private data class QueuedChunk(
-        val id: String,
-        val paragraphIndex: Int,
-        val spokenStart: Int,
-        val spokenEnd: Int,
-        val originalStart: Int,
-        val originalEnd: Int,
-        val text: String,
-        val flush: Boolean,
-    )
 
     private val attributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -205,6 +192,11 @@ internal class ReaderSpeechService : Service() {
     }
 
     fun retryVoice() {
+        queue.resetRecovery()
+        reconnectVoice()
+    }
+
+    private fun reconnectVoice() {
         val current = owner ?: return
         val state = checkpoint(current)
         loadJob?.cancel()
@@ -350,18 +342,16 @@ internal class ReaderSpeechService : Service() {
         override fun onDone(id: String) {
             handler.post {
                 if (tts !== engine) return@post
-                val idx = pendingChunks.indexOfFirst { it.id == id }
-                if (idx < 0) return@post
+                if (queue[id] == null) return@post
                 // 若个别引擎跳过 onStart 直接回调 onDone，先同步一次当前句状态，再移除已完成项。
                 if (utterance != id) activateChunk(id)
-                repeat(idx + 1) { pendingChunks.removeFirst() }
-                recoveryAttempted = false
+                queue.complete(id)
                 utteranceWatchdog?.cancel()
                 utteranceWatchdog = null
                 stopMediaProgress()
                 utterance = null
 
-                val nextQueued = pendingChunks.firstOrNull()
+                val nextQueued = queue.first
                 if (nextQueued != null) {
                     // 下一句已在引擎队列中；先切到它的状态并开启 onStart 看门狗，同时把队列补满。
                     activateChunk(nextQueued.id)
@@ -384,7 +374,7 @@ internal class ReaderSpeechService : Service() {
 
         override fun onError(id: String, errorCode: Int) {
             handler.post {
-                if (tts !== engine || pendingChunks.none { it.id == id }) return@post
+                if (tts !== engine || queue[id] == null) return@post
                 if (errorCode == TextToSpeech.ERROR_SERVICE) {
                     engineUnavailable("语音引擎连接已断开，请重试或切换引擎。")
                     return@post
@@ -393,7 +383,7 @@ internal class ReaderSpeechService : Service() {
                     TextToSpeech.ERROR_NETWORK, TextToSpeech.ERROR_NETWORK_TIMEOUT -> "联网音色暂不可用，请检查网络或切换音色"
                     TextToSpeech.ERROR_NOT_INSTALLED_YET -> "音色数据待下载，请在系统设置中检查或切换音色"
                     else -> "朗读失败，请重试或切换语音引擎"
-                }, utteranceEnded = true)
+                })
             }
         }
     }
@@ -404,6 +394,7 @@ internal class ReaderSpeechService : Service() {
         val state = current.state.value
         val choice = SpeechVoiceChoice(name)
         if (engineTimeout != null || !state.canRequestVoiceChange(choice) || !state.offersVoice(choice, connection)) return
+        queue.resetRecovery()
         val option = state.voices.firstOrNull { it.name == name }
 
         val checkpoint = checkpoint(current)
@@ -483,6 +474,7 @@ internal class ReaderSpeechService : Service() {
             else -> Unit
         }
         val alreadyRequested = playWhenReady
+        if (state.status == SpeechStatus.ERROR) queue.resetRecovery()
         playWhenReady = true
         pausedJob?.cancel()
         when {
@@ -630,7 +622,6 @@ internal class ReaderSpeechService : Service() {
         }
         selectParagraph(index, start)
         val state = owner?.state?.value ?: return
-        recoveryAttempted = false
         publish(state.copy(status = SpeechStatus.PLAYING))
         refreshWakeLock(true)
         fillPipeline(flushFirst = true)
@@ -647,9 +638,9 @@ internal class ReaderSpeechService : Service() {
         val chapter = state.chapter ?: return
         val engine = tts ?: return
         val maxLen = minOf(SPEECH_MAX_SENTENCE_CHARS, TextToSpeech.getMaxSpeechInputLength())
-        var needFlush = flushFirst && pendingChunks.isEmpty()
+        var needFlush = flushFirst && queue.size == 0
 
-        while (pendingChunks.size < PIPELINE_DEPTH && queuedParagraphIndex < chapter.paragraphs.size) {
+        while (queue.size < PIPELINE_DEPTH && queuedParagraphIndex < chapter.paragraphs.size) {
             val paragraphIdx = queuedParagraphIndex
             val paragraph = chapter.paragraphs[paragraphIdx]
             val text = paragraph.spokenText
@@ -682,15 +673,14 @@ internal class ReaderSpeechService : Service() {
                 flush = needFlush,
             )
             needFlush = false
-            pendingChunks.addLast(chunk)
-            submitBuffer.addLast(chunk)
+            queue.add(chunk)
             if (utterance == null) {
                 activateChunk(chunk.id)
                 scheduleStartWatchdog(engine, chunk)
             }
         }
 
-        if (pendingChunks.isEmpty() && queuedParagraphIndex >= chapter.paragraphs.size) {
+        if (queue.size == 0 && queuedParagraphIndex >= chapter.paragraphs.size) {
             nextChapter(chapter, autoplay = true, reachedEnd = true)
             return
         }
@@ -698,11 +688,10 @@ internal class ReaderSpeechService : Service() {
     }
 
     private fun drainSubmissions(engine: ReaderSpeechEngine) {
-        if (speechSubmission?.isActive == true || submitBuffer.isEmpty()) return
+        if (speechSubmission?.isActive == true || !queue.hasUnsubmitted) return
         speechSubmission = scope.launch {
-            while (submitBuffer.isNotEmpty()) {
-                val chunk = submitBuffer.removeFirst()
-                if (tts !== engine || pendingChunks.none { it.id == chunk.id }) continue
+            while (tts === engine && queue.hasUnsubmitted) {
+                val chunk = queue.nextSubmission()
                 val rate = owner?.state?.value?.rate ?: 1f
                 val accepted = try {
                     withTimeoutOrNull(UTTERANCE_SUBMIT_TIMEOUT_MS) {
@@ -713,7 +702,8 @@ internal class ReaderSpeechService : Service() {
                 } catch (_: Exception) {
                     false
                 }
-                if (tts !== engine || pendingChunks.none { it.id == chunk.id }) return@launch
+                if (tts !== engine) return@launch
+                if (queue[chunk.id] == null) continue
                 if (!accepted) {
                     handleStalledUtterance(engine, "语音引擎未接收朗读请求，请重试或切换引擎。")
                     return@launch
@@ -726,7 +716,7 @@ internal class ReaderSpeechService : Service() {
         val current = owner ?: return null
         val state = current.state.value
         val chapter = state.chapter ?: return null
-        val chunk = pendingChunks.firstOrNull { it.id == id } ?: return null
+        val chunk = queue[id] ?: return null
         val paragraph = chapter.paragraphs.getOrNull(chunk.paragraphIndex) ?: return null
         utterance = chunk.id
         chunkStart = chunk.spokenStart
@@ -796,10 +786,9 @@ internal class ReaderSpeechService : Service() {
 
     private fun handleStalledUtterance(engine: ReaderSpeechEngine, message: String) {
         if (tts !== engine) return
-        if (!recoveryAttempted && playWhenReady) {
+        if (playWhenReady && queue.tryRecover()) {
             // 闭屏或引擎偶发假死时自动退掉旧引擎并从当前句重连一次，不直接中断用户听书。
-            recoveryAttempted = true
-            retryVoice()
+            reconnectVoice()
         } else {
             engineUnavailable(message)
         }
@@ -883,10 +872,11 @@ internal class ReaderSpeechService : Service() {
         }
     }
 
-    private fun fail(message: String, utteranceEnded: Boolean = false) {
+    private fun fail(message: String) {
         val current = owner ?: return
         val state = checkpoint(current)
-        stopUtterance(sendStop = !utteranceEnded)
+        // onError 只结束出错的那一句，后续的 QUEUE_ADD 仍可能在引擎内等待播放。
+        stopUtterance()
         releaseFocus()
         publish(state.copy(status = SpeechStatus.ERROR, error = message))
         if (state.status == SpeechStatus.PLAYING) recordPosition()
@@ -919,13 +909,10 @@ internal class ReaderSpeechService : Service() {
     }
 
     private fun stopUtterance(sendStop: Boolean = true) {
-        val hadUtterance = utterance != null || pendingChunks.isNotEmpty()
         speechSubmission?.cancel()
         speechSubmission = null
         utteranceWatchdog?.cancel()
         utteranceWatchdog = null
-        pendingChunks.clear()
-        submitBuffer.clear()
         utterance = null
         stopMediaProgress()
         chunkStart = 0
@@ -933,8 +920,12 @@ internal class ReaderSpeechService : Service() {
         nextChunk = 0
         queuedSpokenOffset = 0
         refreshWakeLock(false)
+        queue.clear { if (sendStop) stopEngineQueue() }
+    }
+
+    private fun stopEngineQueue() {
         val engine = tts ?: return
-        if (sendStop && hadUtterance) scope.launch {
+        scope.launch {
             val stopped = try {
                 engine.stop()
             } catch (e: CancellationException) {
@@ -959,6 +950,7 @@ internal class ReaderSpeechService : Service() {
         timerJob?.cancel()
         pausedJob?.cancel()
         playWhenReady = true
+        queue.resetRecovery()
         stopUtterance(sendStop = false)
         releaseFocus()
         retireEngine()

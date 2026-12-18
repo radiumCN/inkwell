@@ -2,10 +2,15 @@ package com.radium.inkwell.reader.render
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextLayoutResult
 import com.radium.inkwell.core.model.FootnoteRef
 import com.radium.inkwell.core.model.TextLink
+import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.reader.measure.MeasuredParagraph
 import com.radium.inkwell.reader.paginate.LayoutSpec
 import com.radium.inkwell.reader.paginate.PageItem
@@ -14,22 +19,54 @@ import kotlin.math.hypot
 /** 页面内可交互电子书元素（弹注或超链接）的点击命中结果。 */
 sealed interface PageAnnotationHit {
     /** 点击命中了文本弹注或图标弹注，附带注标在页面坐标系中的锚定矩形（供弹注卡定位）。 */
-    data class Footnote(val ref: FootnoteRef, val anchorRect: Rect, val elementIndex: Int) : PageAnnotationHit
+    data class Footnote(
+        val ref: FootnoteRef,
+        val anchorRect: Rect,
+        val elementIndex: Int,
+        val chapterIndex: Int,
+    ) : PageAnnotationHit
     /** 点击命中了书内目录/正文超链接或外部链接。 */
     data class Link(val link: TextLink, val anchorRect: Rect) : PageAnnotationHit
 }
 
-/** 单个段落切片在绘制层复用的路径缓存（主题无关，切换纸色或日夜不重算）。 */
+/** 文字注标换行时每行一个锚点，点击和绘制共用同一份字形范围。 */
+internal class FootnoteMarker(val ref: FootnoteRef, val bounds: Rect, val pill: Rect = bounds)
+
+/** 只加深或提亮注标，保留普通链接的颜色。中灰纸上连纯黑/白都不够时撤掉薄底。 */
+internal class FootnoteColors(val paper: Color, val accent: Color) {
+    val ink: Color
+    val veil: Color
+
+    init {
+        val tint = accent.copy(alpha = 0.14f)
+        val surface = tint.compositeOver(paper).toArgb().toLong()
+        val stronger = if (accent.luminance() < paper.luminance()) Color.Black else Color.White
+        val readable = (0..20).firstNotNullOfOrNull { step ->
+            val candidate = stronger.copy(alpha = step / 20f).compositeOver(accent)
+            candidate.takeIf {
+                ReaderTheme.contrastRatio(surface, it.toArgb().toLong()) >= BookColorAdapter.MIN_CONTRAST
+            }
+        }
+        ink = readable ?: accent
+        veil = if (readable == null) Color.Transparent else tint
+    }
+}
+
+/** 单个段落切片在绘制层复用的路径缓存，切换纸色或日夜只更新颜色。 */
 internal class SliceAnnotationPaths(
     val colorGroups: List<Pair<Int, Path>>,
     val linkInk: Path?,
     val linkUnderline: Path?,
     val footnoteInk: Path?,
-    val footnotePills: List<Rect>,
-    val iconFootnoteMarkers: List<Rect>,
+    val footnotes: List<FootnoteMarker>,
 ) {
-    val hasAnyColorOverride: Boolean
-        get() = colorGroups.isNotEmpty() || linkInk != null || footnoteInk != null
+    private var cachedColors: FootnoteColors? = null
+
+    fun footnoteColors(paper: Color, accent: Color): FootnoteColors {
+        val previous = cachedColors
+        if (previous != null && previous.paper == paper && previous.accent == accent) return previous
+        return FootnoteColors(paper, accent).also { cachedColors = it }
+    }
 }
 
 internal fun TextLayoutResult.annotationPaths(
@@ -41,15 +78,6 @@ internal fun TextLayoutResult.annotationPaths(
     val visibleStart = getLineStart(slice.startLine)
     val visibleEnd = getLineEnd(slice.endLine)
     if (visibleEnd <= visibleStart) return null
-
-    fun pathForRange(start: Int, end: Int): Path? {
-        val lo = maxOf(paragraph.layoutOffset(start, afterImages = true), visibleStart)
-        val hi = minOf(paragraph.layoutOffset(end, afterImages = false), visibleEnd)
-        if (hi <= lo) return null
-        val path = Path()
-        forEachGlyphBox(lo, hi) { _, box -> path.addRect(box) }
-        return if (path.isEmpty) null else path
-    }
 
     val colorMap = linkedMapOf<Int, Path>()
     for (span in paragraph.colorSpans) {
@@ -77,55 +105,44 @@ internal fun TextLayoutResult.annotationPaths(
     }
 
     val footnoteInk = Path()
-    val footnotePills = mutableListOf<Rect>()
-    val iconFootnoteMarkers = mutableListOf<Rect>()
+    val footnotes = mutableListOf<FootnoteMarker>()
     val padX = (fontSizePx * 0.14f).coerceAtLeast(2f)
     val padY = (fontSizePx * 0.06f).coerceAtLeast(1f)
     for (note in paragraph.footnotes) {
-        val imgIdx = note.inlineImageIndex
-        if (imgIdx != null && note.start == note.endExclusive) {
-            val placement = paragraph.inlineImages.getOrNull(imgIdx)
-            if (placement != null && placement.line in slice.startLine..slice.endLine) {
-                iconFootnoteMarkers += Rect(
-                    left = placement.left,
-                    top = placement.top,
-                    right = placement.left + placement.span.width,
-                    bottom = placement.top + placement.span.height,
-                )
-            } else {
-                // 关闭正文插图时，为多看无字图标弹注在偏移处画一个紧凑圆角注标，确保仍可见可点。
-                val anchorOffset = paragraph.layoutOffset(note.start, afterImages = false).coerceIn(visibleStart, (visibleEnd - 1).coerceAtLeast(visibleStart))
-                val line = getLineForOffset(anchorOffset)
-                if (line in slice.startLine..slice.endLine) {
-                    val x = getHorizontalPosition(anchorOffset, usePrimaryDirection = true)
-                    val top = getLineTop(line) + fontSizePx * 0.12f
-                    val sz = (fontSizePx * 0.72f).coerceAtLeast(14f)
-                    iconFootnoteMarkers += Rect(x, top, x + sz, top + sz)
-                }
-            }
+        if (note.inlineImageIndex != null && note.start == note.endExclusive) {
+            iconFootnoteRect(paragraph, slice, note, fontSizePx)?.let { footnotes += FootnoteMarker(note, it) }
             continue
         }
         val lo = maxOf(paragraph.layoutOffset(note.start, afterImages = true), visibleStart)
         val hi = minOf(paragraph.layoutOffset(note.endExclusive, afterImages = false), visibleEnd)
         if (hi <= lo) continue
-        var union: Rect? = null
+        fun addMarker(bounds: Rect) {
+            val pill = Rect(bounds.left - padX, bounds.top - padY, bounds.right + padX, bounds.bottom + padY)
+            footnotes += FootnoteMarker(note, bounds, pill)
+        }
+        var run: Rect? = null
         forEachGlyphBox(lo, hi) { _, box ->
             footnoteInk.addRect(box)
-            union = union?.union(box) ?: box
+            val previous = run
+            run = when {
+                previous == null -> box
+                previous.top != box.top || previous.right + 1f < box.left || box.right + 1f < previous.left -> {
+                    addMarker(previous)
+                    box
+                }
+                else -> previous.union(box)
+            }
         }
-        union?.let {
-            footnotePills += Rect(it.left - padX, it.top - padY, it.right + padX, it.bottom + padY)
-        }
+        run?.let(::addMarker)
     }
 
-    if (colorGroups.isEmpty() && linkInk.isEmpty && footnoteInk.isEmpty && iconFootnoteMarkers.isEmpty()) return null
+    if (colorGroups.isEmpty() && linkInk.isEmpty && footnotes.isEmpty()) return null
     return SliceAnnotationPaths(
         colorGroups = colorGroups,
         linkInk = linkInk.takeUnless { it.isEmpty },
         linkUnderline = linkUnderline.takeUnless { it.isEmpty },
         footnoteInk = footnoteInk.takeUnless { it.isEmpty },
-        footnotePills = footnotePills,
-        iconFootnoteMarkers = iconFootnoteMarkers,
+        footnotes = footnotes,
     )
 }
 
@@ -166,9 +183,10 @@ fun RenderablePage.annotationAt(
         val visibleStart = handle.getLineStart(slice.startLine)
         val visibleEnd = handle.getLineEnd(slice.endLine)
 
-        for (note in measured.footnotes) {
-            val localRect = footnoteLocalRect(handle, measured, slice, note, visibleStart, visibleEnd, layout.fontSizePx)
-                ?: continue
+        val markers = if (measured.footnotes.isEmpty()) emptyList()
+            else annotationPaths(slice, measured, handle, layout.fontSizePx)?.footnotes.orEmpty()
+        for (marker in markers) {
+            val localRect = marker.bounds
             if (localX in (localRect.left - footnoteSlop)..(localRect.right + footnoteSlop) &&
                 localY in (localRect.top - footnoteSlop)..(localRect.bottom + footnoteSlop)
             ) {
@@ -178,7 +196,7 @@ fun RenderablePage.annotationAt(
                 if (dist < bestFootnoteDist) {
                     bestFootnoteDist = dist
                     val pageRect = localRect.translate(Offset(sliceLeft, sliceOriginY))
-                    bestFootnote = PageAnnotationHit.Footnote(note, pageRect, slice.elementIndex)
+                    bestFootnote = PageAnnotationHit.Footnote(marker.ref, pageRect, slice.elementIndex, spec.chapterIndex)
                 }
             }
         }
@@ -208,38 +226,28 @@ fun RenderablePage.annotationAt(
     return bestFootnote ?: hitLink
 }
 
-private fun footnoteLocalRect(
-    handle: TextLayoutResult,
-    measured: MeasuredParagraph,
+/** 绘制和点击共用同一个注标位置。缺图时按原始偏移找所属行，不能把别页的注标夹进本页。 */
+private fun TextLayoutResult.iconFootnoteRect(
+    paragraph: MeasuredParagraph,
     slice: PageItem.TextSlice,
     note: FootnoteRef,
-    visibleStart: Int,
-    visibleEnd: Int,
     fontSizePx: Float,
 ): Rect? {
-    val imgIdx = note.inlineImageIndex
-    if (imgIdx != null && note.start == note.endExclusive) {
-        val placement = measured.inlineImages.getOrNull(imgIdx)
-        if (placement != null && placement.line in slice.startLine..slice.endLine) {
-            return Rect(placement.left, placement.top, placement.left + placement.span.width, placement.top + placement.span.height)
-        }
-        val anchorOffset = measured.layoutOffset(note.start, afterImages = false)
-            .coerceIn(visibleStart, (visibleEnd - 1).coerceAtLeast(visibleStart))
-        val line = handle.getLineForOffset(anchorOffset)
-        if (line !in slice.startLine..slice.endLine) return null
-        val x = handle.getHorizontalPosition(anchorOffset, usePrimaryDirection = true)
-        val top = handle.getLineTop(line) + fontSizePx * 0.12f
-        val sz = (fontSizePx * 0.72f).coerceAtLeast(14f)
-        return Rect(x, top, x + sz, top + sz)
+    val sourceIndex = note.inlineImageIndex ?: return null
+    val images = paragraph.inlineImages
+    val placement = images.getOrNull(images.binarySearchBy(sourceIndex) { it.span.sourceIndex })
+    if (placement != null) {
+        if (placement.line !in slice.lineRange) return null
+        return Rect(placement.left, placement.top, placement.left + placement.span.width, placement.top + placement.span.height)
     }
-    val lo = maxOf(measured.layoutOffset(note.start, afterImages = true), visibleStart)
-    val hi = minOf(measured.layoutOffset(note.endExclusive, afterImages = false), visibleEnd)
-    if (hi <= lo) return null
-    var union: Rect? = null
-    handle.forEachGlyphBox(lo, hi) { _, box ->
-        union = union?.union(box) ?: box
-    }
-    return union
+    val anchor = paragraph.layoutOffset(note.start, afterImages = false)
+    if (anchor !in 0..layoutInput.text.length) return null
+    val line = getLineForOffset(anchor)
+    if (line !in slice.lineRange) return null
+    val side = (fontSizePx * 0.72f).coerceAtLeast(14f)
+    val x = getHorizontalPosition(anchor, usePrimaryDirection = true).coerceIn(0f, (size.width - side).coerceAtLeast(0f))
+    val top = getLineTop(line) + fontSizePx * 0.12f
+    return Rect(x, top, x + side, top + side)
 }
 
 private fun Rect.union(other: Rect): Rect = Rect(

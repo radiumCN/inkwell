@@ -100,6 +100,98 @@ class EpubRichFeaturesTest {
         }
     }
 
+    @Test
+    fun `only hide notes with an actual in-chapter popup trigger`() {
+        val epub = buildTestEpub(
+            mapOf(
+                "OEBPS/toc.xhtml" to "<html><body>目录</body></html>",
+                "OEBPS/ch1.xhtml" to """
+                    <html><body>
+                      <p>正文<a href="#local">①</a><a href="#empty"></a><a href="#item">②</a><a epub:type="noteref" href="notes.xhtml#ext">③</a></p>
+                      <aside epub:type="footnote" id="local"><p>弹注</p></aside>
+                      <aside epub:type="note" id="standalone"><p>独立<a href="#extra">注释</a></p></aside>
+                      <aside epub:type="footnote" id="empty"><p>空入口</p></aside>
+                      <ol class="duokan-footnote-content"><li id="item">多看弹注</li><li id="extra">独立列表项</li></ol>
+                    </body></html>
+                """.trimIndent(),
+                "OEBPS/notes.xhtml" to """<html><body><aside id="ext" role="doc-endnote"><p>尾注</p></aside></body></html>""",
+            ),
+        )
+        try {
+            EpubParser().open(epub).use { handle ->
+                val content = handle.loadChapter(1)
+                val paragraphs = content.elements.filterIsInstance<ContentElement.Paragraph>()
+                assertEquals(listOf("正文①②③", "独立注释", "空入口", "独立列表项"), paragraphs.map { it.text })
+                assertEquals(setOf("local", "item"), content.footnotes.keys)
+                assertNull(content.anchors["local"])
+                assertEquals(1, content.anchors["standalone"])
+                assertEquals(LinkTarget.Internal(1, "extra"), paragraphs[1].links.single().target)
+                val refs = paragraphs.first().footnotes
+                assertNull(refs.first().fallbackTarget)
+                assertEquals(LinkTarget.Internal(2, "ext"), refs.last().fallbackTarget)
+                assertEquals(listOf("尾注"), handle.resolveFootnote(refs.last().noteId)?.paragraphs)
+                val notes = handle.loadChapter(2)
+                assertEquals("尾注", (notes.elements.single() as ContentElement.Paragraph).text)
+                assertEquals(0, notes.anchors["ext"])
+            }
+        } finally {
+            epub.delete()
+        }
+    }
+
+    @Test
+    fun `navigation and plain numeric page links stay links while cross-file noterefs remain popups`() {
+        val epub = buildTestEpub(mapOf(
+            "OEBPS/toc.xhtml" to """
+                <html><body>
+                    <nav epub:type="page-list"><ol><li><a href="ch1.xhtml#p42">42</a></li></ol></nav>
+                    <div role="doc-toc"><p><a href="ch1.xhtml#p42"><sup>1</sup></a></p></div>
+                    <p><a href="ch1.xhtml#p42">42</a></p>
+                    <p>注<a href="notes.xhtml#ext">1</a><a epub:type="noteref" href="ch1.xhtml#item">2</a><a href="extra.xhtml#x">3</a></p>
+                </body></html>
+            """.trimIndent(),
+            "OEBPS/ch1.xhtml" to """<html><body><p id="p42">正文</p><aside id="item" role="doc-footnote">注二</aside></body></html>""",
+            "OEBPS/notes.xhtml" to """<html><body><p id="ext">注一</p></body></html>""",
+            "OEBPS/extra.xhtml" to """<html><body><p id="x">注三</p></body></html>""",
+        ))
+        try {
+            EpubParser().open(epub).use { handle ->
+                val paragraphs = handle.loadChapter(0).elements.filterIsInstance<ContentElement.Paragraph>()
+                assertEquals(3, paragraphs.sumOf { it.links.size })
+                assertTrue(paragraphs.flatMap { it.links }.all { it.target == LinkTarget.Internal(1, "p42") })
+                val refs = paragraphs.flatMap { it.footnotes }
+                assertEquals(listOf("注一", "注二", "注三"), refs.map { handle.resolveFootnote(it.noteId)?.paragraphs?.single() })
+            }
+        } finally {
+            epub.delete()
+        }
+    }
+
+    @Test
+    fun `footnotes preserve mixed block and inline content in document order without duplicating nested list text`() {
+        val epub = buildTestEpub(mapOf(
+            "OEBPS/ch1.xhtml" to """
+                <html><body>
+                    <p>正文<a epub:type="noteref" href="#n">1</a></p>
+                    <aside epub:type="footnote" id="n">起始<ol>
+                        <li><p>译<em>注</em></p></li>
+                        <li>列表前<p>中间 <strong>重点</strong></p>列表后</li>
+                    </ol>结尾<br/>补充<a role="doc-backlink" href="#">回到原处</a></aside>
+                </body></html>
+            """.trimIndent(),
+        ))
+        try {
+            EpubParser().open(epub).use { handle ->
+                assertEquals(
+                    listOf("起始", "译注", "列表前", "中间 重点", "列表后", "结尾", "补充"),
+                    handle.loadChapter(1).footnotes.getValue("n").paragraphs,
+                )
+            }
+        } finally {
+            epub.delete()
+        }
+    }
+
     private fun buildTestEpub(entries: Map<String, String>): File {
         val file = File.createTempFile("inkwell-rich-", ".epub")
         ZipOutputStream(file.outputStream()).use { zip ->

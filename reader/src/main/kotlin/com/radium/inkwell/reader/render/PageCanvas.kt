@@ -356,30 +356,25 @@ private fun DrawScope.paintParagraph(
     paths: DialoguePaths?,
 ) {
     if (selection != null) drawPath(selection, selectionColor)
-    if (annotations != null) {
-        val pillBg = linkAccent.copy(alpha = 0.14f)
-        for (pill in annotations.footnotePills) {
+    val noteInk = if (annotations != null && annotations.footnotes.isNotEmpty()) {
+        val noteColors = annotations.footnoteColors(Color(theme.background), linkAccent)
+        for (marker in annotations.footnotes) {
+            val pill = marker.pill
+            val icon = marker.ref.inlineImageIndex != null && marker.ref.start == marker.ref.endExclusive
             drawRoundRect(
-                color = pillBg,
+                color = noteColors.veil,
                 topLeft = pill.topLeft,
                 size = pill.size,
-                cornerRadius = CornerRadius(pill.height / 2f),
+                cornerRadius = CornerRadius(if (icon) pill.height * 0.35f else pill.height / 2f),
+            )
+            if (icon) drawCircle(
+                color = noteColors.ink,
+                radius = (pill.minDimension * 0.22f).coerceAtLeast(2f),
+                center = pill.center,
             )
         }
-        for (marker in annotations.iconFootnoteMarkers) {
-            drawRoundRect(
-                color = pillBg,
-                topLeft = marker.topLeft,
-                size = marker.size,
-                cornerRadius = CornerRadius(marker.height * 0.35f),
-            )
-            drawCircle(
-                color = linkAccent,
-                radius = (marker.minDimension * 0.22f).coerceAtLeast(2f),
-                center = marker.center,
-            )
-        }
-    }
+        noteColors.ink
+    } else linkAccent
 
     val colorGroups = if (showBookTextColor) annotations?.colorGroups.orEmpty() else emptyList()
     val linkInk = annotations?.linkInk
@@ -410,7 +405,7 @@ private fun DrawScope.paintParagraph(
         if (footnoteInk != null) {
             val clipped = if (higher.isEmpty) footnoteInk else Path.combine(PathOperation.Difference, footnoteInk, higher)
             if (!clipped.isEmpty) {
-                clipPath(clipped) { drawIntoCanvas { layout.multiParagraph.paint(it, color = linkAccent) } }
+                clipPath(clipped) { drawIntoCanvas { layout.multiParagraph.paint(it, color = noteInk) } }
             }
             higher = Path.combine(PathOperation.Union, higher, footnoteInk)
         }

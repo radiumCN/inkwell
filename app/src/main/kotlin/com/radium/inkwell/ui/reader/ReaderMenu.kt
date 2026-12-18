@@ -9,6 +9,7 @@ import com.radium.inkwell.ui.components.LocalBarBackdrop
 import com.radium.inkwell.ui.components.LocalBarButtonGroup
 import com.radium.inkwell.ui.components.LocalOverlayBackdrop
 import com.radium.inkwell.ui.components.LocalOverlayBackdropRegistry
+import com.radium.inkwell.ui.components.LocalOverlayPageColor
 import com.radium.inkwell.ui.components.blockTouchesBelow
 import com.radium.inkwell.ui.components.sheetBottomInset
 import com.radium.inkwell.util.UsageLog
@@ -112,7 +113,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -126,9 +127,8 @@ import com.radium.inkwell.ui.components.LocalPopupGlass
 import com.radium.inkwell.ui.components.LocalPopupStyle
 import com.radium.inkwell.ui.components.PopupStyle
 import com.radium.inkwell.ui.components.recordGlassBackdrop
-import com.radium.inkwell.ui.components.rememberCrossWindowBlurEnabled
 import com.radium.inkwell.ui.components.rememberGlassBackdrop
-import com.radium.inkwell.ui.components.supportsGlassEffects
+import com.radium.inkwell.ui.components.softGlassEdge
 import com.radium.inkwell.ui.components.IconLabelButton
 import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.Dimens
@@ -256,20 +256,13 @@ internal fun ReaderMenu(
     // - 从前顶栏、底栏与纸同色，只隔一根发丝线，看着像页面上下多了两行字，而不是盖上来的一层。
     // - 也别回到投影 / 压暗：同色纸上 4~8dp 的投影就是一道脏灰线；压暗正文会把米色纸压成灰绿，
     //   在顶栏底边裂出一道生硬的分界（两条都实测过）。纸书里书签和纸页之间也没有阴影。
-    // 两条栏都是比纸深（深色纸上是浅）一档的 HyperOS 毛玻璃（readerGlass）：对正文取样模糊、再叠八成的浮层色。
-    // 浮层底色与点「设置」弹出的面板同一个（见 readerOverlayColor）。
-    //
-    // **两条栏都通栏、不带圆角**（HyperOS 的玻璃栏就是这样）。从前顶栏朝正文一侧是大圆角，底部是两块悬浮的圆角条
-    // （进度、操作）四周露出纸色 —— 装上后被指出「图标外面套了个容器」：返回键、四个操作像是各装在一张卡片里；
-    // 再加上悬浮条、顶栏、设置面板、面板里的卡片各是一种圆角，「弹出层的圆角不统一」。
-    // 现在圆角只留给真正弹出来的那一层（目录、设置面板），两条常驻的栏是贴边的平条。
+    // 顶底栏与设置面板共用纸色浮层底，玻璃态从正文取样。
+    // 贴边栏仅朝正文的一侧有圆角，柔光高光与底色使用同一轮廓。
     val scheme = rememberReaderControls(onCard = false)
     val barColor = scheme.background
-    val menuPopupStyle = LocalPopupStyle.current
-    val useBarGlass = pageBackdrop != null && menuPopupStyle.usesGlass
-    val softBarGlass = useBarGlass && menuPopupStyle.isSoftGlass
-    val glass = if (!useBarGlass) null else remember(scheme, session.settings.theme.textColor, softBarGlass) {
-        scheme.readerBarGlassColors(Color(session.settings.theme.textColor), soft = softBarGlass)
+    val menuPopupStyle = if (pageBackdrop != null) LocalPopupStyle.current else PopupStyle.SOLID
+    val glass = if (!menuPopupStyle.usesGlass) null else remember(scheme, session.settings.theme.textColor, menuPopupStyle) {
+        scheme.readerBarGlassColors(Color(session.settings.theme.textColor), soft = menuPopupStyle.isSoftGlass)
     }
     val bars = glass ?: scheme
     val paperInk = Color(session.settings.theme.textColor)
@@ -282,7 +275,7 @@ internal fun ReaderMenu(
     val bottomBarShape = remember(bottomBarCorner) {
         com.radium.inkwell.ui.components.squircleShape(bottomBarCorner, bottomBarCorner, 0.dp, 0.dp)
     }
-    val tocMenuBackdrop = if (visible && pageBackdrop != null && LocalPopupStyle.current.usesGlass && rememberCrossWindowBlurEnabled()) {
+    val tocMenuBackdrop = if (visible && tocBackdropStarted && menuPopupStyle.usesGlass) {
         rememberGlassBackdrop()
     } else null
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -298,31 +291,28 @@ internal fun ReaderMenu(
         val density = LocalDensity.current
         val slopPx = with(density) { FLIP_SLOP_DP.dp.toPx() }
         // 实色铺在玻璃下方。取样层还没就绪或设备没有画出模糊时，页眉页脚也不会透过栏与标题叠字。
-        val topBarBackground = if (glass == null) {
-            Modifier.background(barColor, topBarShape)
-        } else {
-            Modifier.background(barColor, topBarShape).readerGlass(pageBackdrop, topBarShape, barColor)
-        }.readerDockedDrawerEdge(
-            topDocked = true,
-            cornerRadius = topBarCorner,
-            inkColor = paperInk,
-            dark = barDark,
-            softGlass = softBarGlass,
-        )
-        val bottomBarBackground = if (glass == null) {
-            Modifier.background(barColor, bottomBarShape)
-        } else {
-            Modifier.background(barColor, bottomBarShape).readerGlass(pageBackdrop, bottomBarShape, barColor)
-        }.readerDockedDrawerEdge(
-            topDocked = false,
-            cornerRadius = bottomBarCorner,
-            inkColor = paperInk,
-            dark = barDark,
-            softGlass = softBarGlass,
-        )
+        @Composable
+        fun barBackground(shape: Shape, corner: Dp, topDocked: Boolean): Modifier {
+            val base = Modifier.background(barColor, shape)
+            if (glass == null) return base
+            val blurred = base.readerGlass(pageBackdrop, shape, barColor)
+            return if (menuPopupStyle.isSoftGlass) {
+                blurred.clip(shape).softGlassEdge(
+                    tint = barColor,
+                    radius = if (topDocked) 0.dp else corner,
+                    bottomRadius = if (topDocked) corner else 0.dp,
+                    dark = barDark,
+                    compact = false,
+                )
+            } else {
+                blurred.readerDockedDrawerEdge(topDocked, corner, paperInk, barDark)
+            }
+        }
+        val topBarBackground = barBackground(topBarShape, topBarCorner, topDocked = true)
+        val bottomBarBackground = barBackground(bottomBarShape, bottomBarCorner, topDocked = false)
         val surfaceColor = Color.Transparent
         // 目录关闭后菜单还在，录制节点随菜单释放，同一轮再开目录时可直接复用。
-        Box(Modifier.fillMaxSize().recordGlassBackdrop(tocMenuBackdrop.takeIf { tocBackdropStarted })) {
+        Box(Modifier.fillMaxSize().recordGlassBackdrop(tocMenuBackdrop)) {
             // 翻页模式的透明底层：点一下关菜单，横划收起并翻页。连续滚动由正文直接处理。
             // 顶栏和底部面板挂了 blockTouchesBelow，落在它们身上的触摸到此为止，不会漏到这一层。
             // 无涟漪：这是块半屏的空白。目录/设置/换源开着时不拦截，否则跟面板里的列表抢手势。
@@ -351,8 +341,8 @@ internal fun ReaderMenu(
                     color = surfaceColor,
                     contentColor = bars.onSurface,
                     modifier = topBarMotion
-                        .then(topBarBackground)
-                        .blockTouchesBelow(),
+                        .blockTouchesBelow()
+                        .then(topBarBackground),
                 ) {
                     Row(
                         Modifier
@@ -483,8 +473,8 @@ internal fun ReaderMenu(
                     modifier = Modifier
                         .animateEnterExit(bottomBarEnter(), bottomBarExit())
                         .fillMaxWidth()
-                        .then(bottomBarBackground)
-                        .blockTouchesBelow(),
+                        .blockTouchesBelow()
+                        .then(bottomBarBackground),
                 ) {
                     Column(
                         Modifier
@@ -553,16 +543,11 @@ internal fun ReaderMenu(
         val currentPageUi by rememberUpdatedState(pageUi)
         val paperColor = Color(currentSession.settings.theme.background)
         val inkColor = Color(currentSession.settings.theme.textColor)
-        val popupStyle = LocalPopupStyle.current
-        val glassEnabled = pageBackdrop != null &&
-            popupStyle.usesGlass &&
-            supportsGlassEffects() &&
-            rememberCrossWindowBlurEnabled()
-        val settingsGlass = if (!glassEnabled) {
+        val settingsGlass = if (!menuPopupStyle.usesGlass) {
             null
         } else {
-            remember(scheme, currentSession.settings.theme, popupStyle.isSoftGlass) {
-                readerSettingsGlass(scheme, inkColor, paperColor, soft = popupStyle.isSoftGlass)
+            remember(scheme, currentSession.settings.theme, menuPopupStyle) {
+                readerSettingsGlass(scheme, inkColor, paperColor, soft = menuPopupStyle.isSoftGlass)
             }
         }
         // 拖滑轨期间冻结重烘焙，避免每像素拖动反复重绘模糊层；松手或点选纸色/排版项后自动同步一次。
@@ -626,11 +611,14 @@ internal fun ReaderMenu(
             MiuixTheme(colors = sheetScheme, textStyles = textStyles) {
                 CompositionLocalProvider(
                     LocalContentColor provides sheetScheme.onSurface,
-                    LocalCardLayer provides CardLayer(sheetScheme.surfaceContainer, Dimens.gapXL),
+                    LocalCardLayer provides CardLayer(sheetPopupGlass?.innerCardColor ?: sheetScheme.surfaceContainer, Dimens.gapXL),
+                    LocalPopupStyle provides if (settingsGlass == null) PopupStyle.SOLID else menuPopupStyle,
                     LocalPopupGlass provides sheetPopupGlass,
+                    LocalBarBackdrop provides null,
                     LocalBarButtonGroup provides null,
                     LocalOverlayBackdrop provides null,
                     LocalOverlayBackdropRegistry provides null,
+                    LocalOverlayPageColor provides Color.Unspecified,
                 ) {
                     TypographyPanel(
                         page = page,
@@ -638,7 +626,7 @@ internal fun ReaderMenu(
                         dragging = dragging,
                         onDragging = { dragging = it },
                         shown = settingsShown,
-                        pageBackdrop = pageBackdrop,
+                        pageBackdrop = pageBackdrop.takeIf { settingsGlass != null },
                         settings = currentSession.settings,
                         isNetBook = currentSession.isNetBook,
                         onUpdate = onUpdateSettings,

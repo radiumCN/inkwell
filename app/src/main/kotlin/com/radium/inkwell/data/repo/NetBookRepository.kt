@@ -149,10 +149,11 @@ class NetBookRepository(
                 existingDeleted = existing?.deleted,
                 requestedInShelf = inShelf,
             )
-            val sameBinding = existing?.takeIf { it.sourceId == sourceId && it.bookUrl == bookUrl }
+            val previous = existing?.takeUnless { it.deleted }
+            val sameBinding = previous?.takeIf { it.sourceId == sourceId && it.bookUrl == bookUrl }
             val anchored = sameBinding?.takeIf { it.nativeChapterUrl != null }
             val (readIndex, readOffset) = anchored?.let { it.readChapterIndex to it.readCharOffset }
-                ?: alignProgress(bookId, existing, toc)
+                ?: alignProgress(bookId, previous, toc)
             val pendingRepair = sameBinding != null && sameBinding.tocUrl == null && sourceId.startsWith(NATIVE_SOURCE_ID_PREFIX)
             bookDao.upsert(
                 BookEntity(
@@ -171,7 +172,7 @@ class NetBookRepository(
                     totalChapters = toc.size,
                     readChapterIndex = readIndex,
                     readCharOffset = readOffset,
-                    readAt = existing?.readAt ?: 0,
+                    readAt = previous?.readAt ?: 0,
                     nativeChapterUrl = anchored?.nativeChapterUrl,
                     nativeTextHash = anchored?.nativeTextHash,
                     addedAt = existing?.addedAt ?: now,

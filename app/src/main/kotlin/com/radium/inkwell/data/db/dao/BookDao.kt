@@ -60,6 +60,8 @@ interface BookDao {
      */
     @Query(
         "UPDATE book SET deleted = 1, inShelf = 0, removedFromShelf = 0, newChapterCount = 0, " +
+            "readChapterIndex = 0, readCharOffset = 0, readAt = 0, openedAt = 0, " +
+            "nativeChapterUrl = NULL, nativeTextHash = NULL, pendingChapterTitle = NULL, " +
             "updatedAt = :now, localPath = NULL, coverPath = NULL, customCoverPath = NULL, customTitle = NULL WHERE id = :id",
     )
     suspend fun softDelete(id: String, now: Long)
@@ -79,6 +81,7 @@ interface BookDao {
      * 写进度；**位置没变就不动 readAt**。同步按 readAt 裁决进度，打开书时首屏、退出时 flush 都会来写一次 ——
      * 一律盖新时间戳的话，还没同步的旧设备开一下书就拿旧位置赢过别的设备。
      * SQLite 的 SET 里各表达式读的都是更新前的行，CASE 比较的是旧位置。
+     * 删除后忽略旧阅读器的迟到写入。重新试读时会重新建目录，此时允许记录新进度。
      */
     @Query(
         """
@@ -91,7 +94,7 @@ interface BookDao {
                 THEN NULL ELSE nativeTextHash END,
             readChapterIndex = :chapterIndex,
             readCharOffset = :charOffset
-        WHERE id = :id
+        WHERE id = :id AND (deleted = 0 OR EXISTS (SELECT 1 FROM chapter WHERE bookId = :id))
         """,
     )
     suspend fun updateProgress(id: String, chapterIndex: Int, charOffset: Int, readAt: Long)
@@ -112,9 +115,11 @@ interface BookDao {
     @Query(FIND_SHELF_BOOK_ID_SQL)
     suspend fun findShelfBookId(title: String, author: String, includeHidden: Boolean, whitespace: String): String?
 
-    /** 只返回同名同作者的本地书，避免逐本导入时把含简介/封面的整库读进内存。 */
+    /** 导入 TXT 可额外取出作者缺失的同名候选，须在仓库中以原文件哈希复核。 */
     @Query(FIND_LOCAL_BOOKS_SQL)
-    suspend fun findLocalBooks(title: String, author: String, includeRemoved: Boolean, whitespace: String): List<BookEntity>
+    suspend fun findLocalBooks(
+        title: String, author: String, includeRemoved: Boolean, whitespace: String, includeTxt: Boolean = false,
+    ): List<BookEntity>
 
     /** 榜单只需这几列；保留墓碑书的名称，隐藏状态变化也会实时重算。 */
     @Query("SELECT id, COALESCE(customTitle, title) AS title, author, hidden FROM book ORDER BY id")
@@ -132,7 +137,7 @@ interface BookDao {
     suspend fun setHidden(id: String, hidden: Boolean, now: Long)
 
     /** 打开这本书 = 你已经知道它更新了，红点清零；顺带记下打开时间给书架排序 */
-    @Query("UPDATE book SET newChapterCount = 0, openedAt = :now WHERE id = :id")
+    @Query("UPDATE book SET newChapterCount = 0, openedAt = :now WHERE id = :id AND (deleted = 0 OR EXISTS (SELECT 1 FROM chapter WHERE bookId = :id))")
     suspend fun markOpened(id: String, now: Long)
 
     /** 书架最近一次改动（元数据或进度）的时间；空表为 0。同步「两边都没动就跳过」的本地一侧（见 WebDavRepository.syncLocked） */
@@ -143,7 +148,9 @@ interface BookDao {
 /** 共享给真实 SQLite 回归，保证 SQL trim 与 Kotlin 的查重键一致。 */
 internal const val FIND_LOCAL_BOOKS_SQL = """SELECT * FROM book WHERE deleted = 0 AND type != 3
         AND (inShelf = 1 OR (:includeRemoved AND removedFromShelf = 1))
-        AND trim(title, :whitespace) = :title AND trim(author, :whitespace) = :author"""
+        AND trim(title, :whitespace) = :title
+        AND (trim(author, :whitespace) = :author OR
+            (:includeTxt AND type = ${BookType.LOCAL_TXT} AND (:author = '' OR trim(author, :whitespace) = '')))"""
 
 internal const val FIND_SHELF_BOOK_ID_SQL = """SELECT id FROM book WHERE deleted = 0 AND inShelf = 1
         AND (:includeHidden OR hidden = 0)

@@ -8,6 +8,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.graphics.luminance
 import com.radium.inkwell.reader.api.ReaderTheme
+import com.radium.inkwell.ui.components.LocalPopupStyle
+import com.radium.inkwell.ui.components.PopupStyle
+import com.radium.inkwell.ui.components.isDarkTheme
+import com.radium.inkwell.ui.components.popupTitleColor
+import com.radium.inkwell.ui.components.sheetGlassTopAlpha
 import com.radium.inkwell.ui.theme.AppThemes
 import top.yukonga.miuix.kmp.theme.Colors
 import top.yukonga.miuix.kmp.theme.LocalContentColor
@@ -35,11 +40,22 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 fun ReaderThemeScope(theme: ReaderTheme, content: @Composable () -> Unit) {
     val base = MiuixTheme.colorScheme
-    val scheme = remember(theme, base.primary) { readerColorScheme(theme, base) }
+    val style = LocalPopupStyle.current
+    val scheme = remember(theme, base.primary, style) { readerHostColors(theme, base, style) }
     // colors 版的 MiuixTheme 不提供 LocalContentColor（见 InkwellTheme），这里也补上。
     MiuixTheme(colors = scheme, textStyles = MiuixTheme.textStyles) {
         CompositionLocalProvider(LocalContentColor provides scheme.onSurface, content = content)
     }
+}
+
+/** 标题由 Miuix 宿主取色。面板比对话框更薄，按面板校验即可覆盖两者。 */
+internal fun readerHostColors(theme: ReaderTheme, base: Colors, style: PopupStyle): Colors {
+    val panel = readerColorScheme(theme, base).readerControls(onCard = false)
+    if (!style.usesGlass) return panel
+    val dark = isDarkTheme(panel)
+    val top = sheetGlassTopAlpha(dark, style.isSoftGlass)
+    val ink = popupTitleColor(panel, panel.background, top, dark, style.isSoftGlass) ?: return panel
+    return panel.copy(onSurface = ink, onBackground = ink)
 }
 
 internal fun readerColorScheme(theme: ReaderTheme, base: Colors): Colors =

@@ -172,6 +172,7 @@ class UpdateInstallerTest {
             val progress = mutableListOf<Float>()
             val out = installer.downloadAndVerify(install, dir, parallel = true, onProgress = progress::add)
             assertContentEquals(payload, out.readBytes())
+            assertTrue(dir.resolve("update-staging").listFiles().orEmpty().isEmpty())
             assertEquals(1f, progress.last())
             assertTrue(progress.zipWithNext().all { (previous, next) -> previous <= next })
             assertEquals(3, server.requestCount)
@@ -184,6 +185,68 @@ class UpdateInstallerTest {
             assertTrue(requests.drop(1).all {
                 it.getHeader("If-Range") == "\"${install.sha256}\"" && it.getHeader("Accept-Encoding") == "identity"
             })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `restart while last range leads middle range resumes only the contiguous prefix`() = runBlocking {
+        val payload = largePayload()
+        val install = installFor(payload)
+        val segment = payload.size / 3
+        val middle = "bytes=$segment-${2 * segment - 1}"
+        val snapshotTaken = CountDownLatch(1)
+        replyWith { request ->
+            val range = request.getHeader("Range")
+            if (range == null) return@replyWith rangedFullResponse(payload, install.sha256)
+            if (range == middle && !snapshotTaken.await(5, TimeUnit.SECONDS)) {
+                return@replyWith MockResponse().setResponseCode(408)
+            }
+            rangeResponse(request, payload, install.sha256)
+        }
+        val dir = Files.createTempDirectory("upd-range-restart").toFile()
+        val restart = dir.resolve("restart")
+        try {
+            installer.downloadAndVerify(install, dir, parallel = true) { progress ->
+                // 中段一直阻塞。总进度超过 60% 时尾段已落盘，复制当时的暂存区模拟杀进程。
+                if (progress >= 0.6f && snapshotTaken.count > 0) {
+                    dir.resolve("update-staging").copyRecursively(restart.resolve("update-staging"))
+                    snapshotTaken.countDown()
+                }
+            }
+            val prefix = restart.resolve("update-staging").listFiles().orEmpty().single { it.extension == "part" }
+            val saved = prefix.length().toInt()
+            assertTrue(saved in 1..segment)
+            assertContentEquals(payload.copyOf(saved), prefix.readBytes())
+            val next = UpdateInstaller(OkHttpClient()) {}
+            assertEquals((saved.toDouble() / payload.size).toFloat(), next.resumableProgress(install, restart))
+            val apk = next.downloadAndVerify(install, restart, parallel = true) {}
+            assertContentEquals(payload, apk.readBytes())
+            repeat(3) { assertNotNull(server.takeRequest(1, TimeUnit.SECONDS)) }
+            assertEquals("bytes=$saved-", assertNotNull(server.takeRequest(1, TimeUnit.SECONDS)).getHeader("Range"))
+            assertEquals(4, server.requestCount)
+        } finally {
+            snapshotTaken.countDown()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a full length legacy part with a hole is redownloaded once on restart`() = runBlocking {
+        val payload = largePayload()
+        val install = installFor(payload)
+        server.enqueue(MockResponse().setBody(Buffer().write(payload)))
+        val dir = Files.createTempDirectory("upd-range-legacy").toFile()
+        try {
+            val staging = dir.resolve("update-staging").apply { mkdirs() }
+            val oldPart = staging.resolve("update-${install.sha256}.part")
+            oldPart.writeBytes(payload.copyOf().apply { fill(0, size / 3, 2 * (size / 3)) })
+            val apk = installer.downloadAndVerify(install, dir, parallel = true) {}
+            assertContentEquals(payload, apk.readBytes())
+            assertEquals(1, server.requestCount)
+            assertEquals(null, assertNotNull(server.takeRequest(1, TimeUnit.SECONDS)).getHeader("Range"))
+            assertFalse(oldPart.exists())
         } finally {
             dir.deleteRecursively()
         }
@@ -286,6 +349,7 @@ class UpdateInstallerTest {
             }
             assertEquals(3, server.requestCount)
             assertTrue(dir.resolve("updates").listFiles().orEmpty().isEmpty())
+            assertTrue(dir.resolve("update-staging").listFiles().orEmpty().isEmpty())
         } finally {
             dir.deleteRecursively()
         }
@@ -389,6 +453,28 @@ class UpdateInstallerTest {
     }
 
     @Test
+    fun `mismatched suffix response starts over instead of treating the suffix as a new prefix`() = runBlocking {
+        val payload = "verified-package".toByteArray()
+        val install = installFor(payload)
+        val dir = Files.createTempDirectory("upd-range-invalid").toFile()
+        try {
+            val staging = dir.resolve("update-staging").apply { mkdirs() }
+            staging.resolve("update-${install.sha256}.part").writeBytes(payload.copyOf(4))
+            server.enqueue(MockResponse().setResponseCode(206)
+                .setHeader("Content-Range", "bytes 4-${payload.lastIndex}/${payload.size}")
+                .setHeader("ETag", "\"different-release\"")
+                .setBody("wrong-suffix"))
+            server.enqueue(MockResponse().setBody(Buffer().write(payload)))
+            val apk = installer.downloadAndVerify(install, dir) {}
+            assertContentEquals(payload, apk.readBytes())
+            assertEquals("bytes=4-", assertNotNull(server.takeRequest(1, TimeUnit.SECONDS)).getHeader("Range"))
+            assertEquals(null, assertNotNull(server.takeRequest(1, TimeUnit.SECONDS)).getHeader("Range"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `4xx http failure cleans up staging partial file`() = runBlocking {
         val payload = ByteArray(128 * 1024) { it.toByte() }
         val install = installFor(payload)
@@ -424,7 +510,7 @@ class UpdateInstallerTest {
     private fun rangeResponse(request: RecordedRequest, bytes: ByteArray, sha: String): MockResponse {
         val range = checkNotNull(request.getHeader("Range")).removePrefix("bytes=")
         val start = range.substringBefore('-').toInt()
-        val end = range.substringAfter('-').toInt()
+        val end = range.substringAfter('-').ifEmpty { bytes.lastIndex.toString() }.toInt()
         return MockResponse().setResponseCode(206)
             .setHeader("ETag", "\"$sha\"")
             .setHeader("Content-Range", "bytes $start-$end/${bytes.size}")

@@ -42,6 +42,9 @@ data class NativeBackupBook(
     val anchor: NativeReadingAnchor? = null,
 )
 
+internal fun NativeBackupBook.clearDeletedProgress(): NativeBackupBook =
+    if (!book.deleted) this else NativeBackupBook(book.clearDeletedProgress())
+
 /** Positions apply only to the chapter and text projection used to record them. */
 @Serializable
 data class NativeReadingAnchor(
@@ -193,8 +196,8 @@ object NativeBackupMerge {
         val rightBooks = remote.books.associateBy { it.book.id }
         val oldBooks = base?.books?.associateBy { it.book.id }.orEmpty()
         val books = (leftBooks.keys + rightBooks.keys).sorted().map { id ->
-            val l = leftBooks[id] ?: return@map rightBooks.getValue(id)
-            val r = rightBooks[id] ?: return@map l
+            val l = leftBooks[id] ?: return@map rightBooks.getValue(id).clearDeletedProgress()
+            val r = rightBooks[id] ?: return@map l.clearDeletedProgress()
             mergeBook(l, r, oldBooks[id])
         }
         return NativeBackup(sources = sources, books = books)
@@ -227,20 +230,27 @@ object NativeBackupMerge {
                 { it.intro.orEmpty() }, { it.coverUrl.orEmpty() }) >= 0 -> a
             else -> b
         }
-        val pos = if (compareValuesBy(l, r, { it.book.readAt }, { it.book.sourceId.orEmpty() },
-                { it.book.bookUrl.orEmpty() }, { it.book.readChapterIndex }, { it.book.readCharOffset },
-                { it.anchor?.chapterUrl.orEmpty() }, { it.anchor?.textHash.orEmpty() },
-                { it.book.tocUrl.orEmpty() }, { it.book.totalChapters }) >= 0) l else r
+        // 迁入章名首次对齐不会改变 readAt。同一来源的同一时刻优先采用已定位的章节，
+        // 即使它在新目录里的序号更小。墓碑不能给重新入架的记录提供位置。
+        val pos = when {
+            a.deleted != b.deleted -> if (a.deleted == deleted) l else r
+            compareValuesBy(l, r, { it.book.readAt }, { it.book.sourceId.orEmpty() },
+                { it.book.bookUrl.orEmpty() }, { it.anchor != null }, { it.book.readChapterIndex },
+                { it.book.readCharOffset }, { it.anchor?.chapterUrl.orEmpty() }, { it.anchor?.textHash.orEmpty() },
+                { it.book.tocUrl.orEmpty() }, { it.book.totalChapters }, { it.book.pendingChapterTitle }) >= 0 -> l
+            else -> r
+        }
         return NativeBackupBook(
             meta.copy(
                 sourceId = pos.book.sourceId, bookUrl = pos.book.bookUrl, tocUrl = pos.book.tocUrl,
                 totalChapters = pos.book.totalChapters,
                 readAt = pos.book.readAt, readChapterIndex = pos.book.readChapterIndex, readCharOffset = pos.book.readCharOffset,
+                pendingChapterTitle = pos.book.pendingChapterTitle.takeIf { pos.anchor == null },
                 addedAt = listOf(a.addedAt, b.addedAt).filter { it > 0 }.minOrNull() ?: 0,
                 deleted = deleted, removedFromShelf = removed,
             ),
             pos.anchor,
-        )
+        ).clearDeletedProgress()
     }
 
     private fun <T : Comparable<T>> choose(l: T, r: T, base: T?, lat: Long, rat: Long): T = when {

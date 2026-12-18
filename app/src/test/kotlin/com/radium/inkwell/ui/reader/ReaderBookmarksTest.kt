@@ -114,6 +114,7 @@ class ReaderBookmarksTest {
         val rows = MutableStateFlow(emptyList<BookmarkEntity>())
 
         override fun observeByBook(bookId: String) = rows.map { all -> all.filter { it.bookId == bookId } }
+        override suspend fun getByBook(bookId: String) = rows.value.filter { it.bookId == bookId }
 
         override suspend fun insert(bookmark: BookmarkEntity): Long {
             val conflict = rows.value.any {

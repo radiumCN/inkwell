@@ -85,7 +85,7 @@ private fun rememberDeferredBarBlur(): Boolean {
 
 @Composable
 internal fun rememberGlassBackdrop(backgroundColor: Color = Color.Unspecified): LayerBackdrop? =
-    if (supportsGlassEffects()) rememberLayerBackdrop(backgroundColor = backgroundColor) else null
+    if (LocalPopupStyle.current.usesGlass && supportsGlassEffects()) rememberLayerBackdrop(backgroundColor = backgroundColor) else null
 
 internal fun Modifier.recordGlassBackdrop(backdrop: LayerBackdrop?): Modifier =
     if (backdrop != null) layerBackdrop(backdrop) else this
@@ -169,7 +169,7 @@ fun AppScaffold(
                     content(padding)
                 }
             }
-            if (popupStyle.isSoftGlass) {
+            if (popupStyle.isSoftGlass && backdrop != null) {
                 SoftGlassShaderWarmup(containerColor)
             }
         }
@@ -228,10 +228,10 @@ internal fun Modifier.barBlur(tint: Color): Modifier {
     val popupStyle = LocalPopupStyle.current
     if (!popupStyle.usesGlass) return this
     val backdrop = LocalBarBackdrop.current ?: return this
-    val soft = popupStyle.isSoftGlass
-    val tintAlpha = if (soft) BAR_SOFT_TINT_ALPHA else BAR_TINT_ALPHA
-    val blurRadius = if (soft) BAR_SOFT_BLUR_RADIUS else BAR_BLUR_RADIUS
-    val gradient = if (soft) BAR_SOFT_GRADIENT else BAR_GRADIENT
+    val material = glassMaterial(popupStyle.isSoftGlass)
+    val tintAlpha = material.barTintAlpha
+    val blurRadius = material.barBlur
+    val gradient = if (material.soft) BAR_SOFT_GRADIENT else BAR_GRADIENT
     val colors = BlurDefaults.blurColors(blendColors = listOf(BlendColorEntry(color = tint.copy(alpha = tint.alpha * tintAlpha))))
     return progressiveTextureBlur(
         backdrop = backdrop,
@@ -247,13 +247,9 @@ internal fun Modifier.barBlur(tint: Color): Modifier {
 @ReadOnlyComposable
 internal fun barBlurActive(): Boolean = LocalBarBackdrop.current != null && LocalPopupStyle.current.usesGlass
 
-private const val BAR_BLUR_RADIUS = 20f
-private const val BAR_TINT_ALPHA = 0.3f
 private val BAR_GRADIENT = ProgressiveBlur.Top.copy(curve = 2.2f)
 
 // 柔光玻璃档：更轻的渐进模糊与更薄的叠色，状态栏下缘过渡更通透
-private const val BAR_SOFT_BLUR_RADIUS = 14f
-private const val BAR_SOFT_TINT_ALPHA = 0.2f
 private val BAR_SOFT_GRADIENT = ProgressiveBlur.Top.copy(curve = 2.0f)
 
 /**

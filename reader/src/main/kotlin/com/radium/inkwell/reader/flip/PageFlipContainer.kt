@@ -768,7 +768,7 @@ private fun CurlLayer(
                 ),
             )
         }
-        PageCanvas(current, layout, theme, selection = selection, dialogue = dialogue)
+        PageCanvas(current, layout, theme, selection = selection, dialogue = dialogue, showBookTextColor = showBookTextColor)
         return
     }
     val front = checkNotNull(frontPage)
@@ -799,8 +799,8 @@ private fun CurlLayer(
                     renderer.draw(
                         native, tx, touchY.floatValue, cornerBottom,
                         paperColor = theme.background.toInt(),
-                        drawFront = { if (hardware) drawLayer(frontLayer) else drawCurlPage(front, layout, theme, dialogue) },
-                        drawUnder = { if (hardware) drawLayer(underLayer) else drawCurlPage(under, layout, theme, dialogue) },
+                        drawFront = { if (hardware) drawLayer(frontLayer) else drawCurlPage(front, layout, theme, dialogue, showBookTextColor) },
+                        drawUnder = { if (hardware) drawLayer(underLayer) else drawCurlPage(under, layout, theme, dialogue, showBookTextColor) },
                         drawBack = if (hardware) ({ drawLayer(backLayer) }) else null,
                     )
                 }
@@ -831,7 +831,7 @@ private fun DrawScope.drawCurlPage(
     layout: LayoutSpec,
     theme: ReaderTheme,
     dialogue: DialogueHighlight?,
-    showBookTextColor: Boolean = true,
+    showBookTextColor: Boolean,
 ) {
     // 渲染器已铺纸色。透明的正文层合成到同一纸色，淡墨和插图保留原有透明度。
     if (Color(theme.background).alpha == 1f) {

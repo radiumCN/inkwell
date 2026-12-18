@@ -101,16 +101,13 @@ fun AppBottomSheet(
     }
     val overlayBackdrop = currentOverlayBackdrop()
     val pageColor = currentOverlayPageColor()
-    val currentStyle = LocalPopupStyle.current
-    // 面板已进入组合并播放退场动画时锁定本次样式，避免关闭途中在同窗口与独立窗口之间切换闪跳。
-    val popupStyle = remember { currentStyle }
+    val popupStyle = LocalPopupStyle.current
     val preferGlass = popupStyle.usesGlass
     val softGlass = popupStyle.isSoftGlass
-    val useOverlayGlass = preferGlass &&
-        enableWindowDim &&
-        overlayBackdrop != null &&
-        backgroundColor.alpha == 1f &&
-        rememberCrossWindowBlurEnabled()
+    // 仅固定本次展示的 Miuix 宿主。系统切换模糊或图层撤销时，原地改材质并保留退场回调。
+    val useOverlay = remember {
+        preferGlass && overlayBackdrop != null && enableWindowDim && backgroundColor.alpha == 1f
+    }
 
     // 弹层在自己的窗口或宿主里，清掉顶栏玻璃组标记；进门也清掉取样图层，避免面板内再弹层时递归或叠层错位。
     CompositionLocalProvider(
@@ -118,133 +115,109 @@ fun AppBottomSheet(
         LocalOverlayBackdrop provides null,
         LocalOverlayBackdropRegistry provides null,
     ) {
-        if (useOverlayGlass) {
-            val backdrop = overlayBackdrop
+        if (useOverlay) {
             val scheme = MiuixTheme.colorScheme
             val textStyles = MiuixTheme.textStyles
-            val dark = isDarkTheme(scheme)
-            val topAlpha = sheetGlassTopAlpha(dark, softGlass)
-            val bottomAlpha = sheetGlassBottomAlpha(dark, softGlass)
-            val glassScheme = remember(
-                scheme.primary,
-                scheme.surface,
-                scheme.background,
-                scheme.onSurface,
-                scheme.onSurfaceSecondary,
-                scheme.onSurfaceVariantSummary,
-                scheme.onBackgroundVariant,
-                scheme.error,
-                backgroundColor,
-                topAlpha,
-                dark,
-                softGlass,
-            ) {
-                glassAdjustedScheme(scheme, backgroundColor, topAlpha, dark, softGlass)
-            }
-            val glassStyle = remember(
-                scheme.primary,
-                scheme.surfaceContainer,
-                scheme.surfaceContainerHigh,
-                scheme.surfaceContainerHighest,
-                backgroundColor,
-                topAlpha,
-                dark,
-                softGlass,
-            ) {
-                popupGlassStyle(scheme, backgroundColor, topAlpha, dark, softGlass)
-            }
-            val layer = remember(glassStyle.innerCardColor) {
-                CardLayer(color = glassStyle.innerCardColor, margin = SHEET_MARGIN)
-            }
+            // Miuix 持有已注册的 surface / content。纸色可在打开后异步切换，两个槽位都要读最新值。
+            val panel by rememberUpdatedState(backgroundColor)
+            val page by rememberUpdatedState(pageColor)
+            val dark by rememberUpdatedState(isDarkTheme(scheme))
+            val soft by rememberUpdatedState(softGlass)
+            val topAlpha = sheetGlassTopAlpha(dark, soft)
+            val palette by rememberUpdatedState(
+                if (preferGlass && overlayBackdrop != null) {
+                    rememberPopupGlassPalette(scheme, panel, topAlpha, dark, soft)
+                } else null,
+            )
+            val backdrop by rememberUpdatedState(overlayBackdrop.takeIf { palette != null })
+            val bottomAlpha = if (backdrop == null) 1f else sheetGlassBottomAlpha(dark, soft)
             val glassHandleColor = remember(dark, scheme.onSurface) {
                 if (dark) Color.White.copy(alpha = 0.28f) else scheme.onSurface.copy(alpha = 0.22f)
             }
-            val effectiveHandleColor = if (dragHandleColor == BottomSheetDefaults.dragHandleColor()) {
+            val effectiveHandleColor = if (backdrop != null && dragHandleColor == BottomSheetDefaults.dragHandleColor()) {
                 glassHandleColor
             } else {
                 dragHandleColor
             }
-            MiuixTheme(colors = glassScheme, textStyles = textStyles) {
-                CompositionLocalProvider(
-                    LocalContentColor provides glassScheme.onSurface,
-                    LocalPopupGlass provides glassStyle,
-                ) {
-                    OverlayBottomSheet(
-                        show = show,
-                        modifier = modifier.blockTouchesBelow(),
-                        title = title,
-                        cornerRadius = AppShapes.radiusExtraLarge,
-                        startAction = latestStartAction?.let {
-                            {
-                                CompositionLocalProvider(
-                                    LocalContentColor provides glassScheme.onSurface,
-                                    LocalBarButtonGroup provides null,
-                                    LocalSheetGlassActionStyle provides glassStyle,
-                                ) {
-                                    latestStartAction?.invoke(scope)
-                                }
-                            }
-                        },
-                        endAction = latestEndAction?.let {
-                            {
-                                CompositionLocalProvider(
-                                    LocalContentColor provides glassScheme.onSurface,
-                                    LocalBarButtonGroup provides null,
-                                    LocalSheetGlassActionStyle provides glassStyle,
-                                ) {
-                                    latestEndAction?.invoke(scope)
-                                }
-                            }
-                        },
-                        backgroundColor = backgroundColor.copy(alpha = bottomAlpha),
-                        enableWindowDim = true,
-                        dimColor = sheetGlassScrim(dark, scheme.onSurface),
-                        allowDismiss = allowDismiss,
-                        dragHandleColor = effectiveHandleColor,
-                        insideMargin = DpSize(0.dp, 0.dp),
-                        renderInRootScaffold = false,
-                        surface = {
-                            if (isOverscroll) {
-                                Modifier.background(backgroundColor.copy(alpha = bottomAlpha))
-                            } else {
-                                Modifier.popupGlassSurface(
-                                    backdrop = backdrop,
-                                    pageColor = pageColor,
-                                    tintColor = backgroundColor,
-                                    inkColor = scheme.onSurface,
-                                    topAlpha = topAlpha,
-                                    bottomAlpha = bottomAlpha,
-                                    blurRadius = popupGlassBlurLarge(softGlass),
-                                    topCornerRadius = cornerRadius,
-                                    bottomCornerRadius = 0.dp,
-                                    dark = dark,
-                                    bottomDocked = true,
-                                    softGlass = softGlass,
-                                )
-                            }
-                        },
-                        onDismissRequest = { show = false },
-                        onDismissFinished = {
-                            latestDismiss()
-                            pending?.invoke()
-                            pending = null
-                        },
-                    ) {
-                        CompositionLocalProvider(
-                            LocalContentColor provides glassScheme.onSurface,
-                            LocalCardLayer provides layer,
-                            LocalPopupGlass provides glassStyle,
-                            LocalSheetGlassActionStyle provides null,
-                            LocalBarButtonGroup provides null,
-                            LocalOverlayBackdrop provides null,
-                            LocalOverlayBackdropRegistry provides null,
-                        ) {
-                            Column(Modifier.fillMaxWidth()) {
-                                latestContent(scope)
-                                if (padNavigationBar) {
-                                    Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
-                                }
-                            }
+            // Miuix 在 Scaffold 的 PopupHost 重新组合这些槽位。只在声明处包主题会丢失正文和按钮配色。
+            @Composable
+            fun SheetSlot(action: Boolean, slot: @Composable () -> Unit) {
+                val glassScheme = palette?.colors ?: scheme
+                val glassStyle = palette?.style
+                val cardColor = glassStyle?.innerCardColor ?: sheetCardColor(scheme, panel)
+                val layer = remember(cardColor) { CardLayer(color = cardColor, margin = SHEET_MARGIN) }
+                MiuixTheme(colors = glassScheme, textStyles = textStyles) {
+                    CompositionLocalProvider(
+                        LocalContentColor provides glassScheme.onSurface,
+                        LocalCardLayer provides layer,
+                        LocalPopupGlass provides glassStyle,
+                        LocalSheetGlassActionStyle provides if (action) glassStyle else null,
+                        LocalBarButtonGroup provides null,
+                        LocalOverlayBackdrop provides null,
+                        LocalOverlayBackdropRegistry provides null,
+                        content = slot,
+                    )
+                }
+            }
+
+            OverlayBottomSheet(
+                show = show,
+                modifier = modifier.blockTouchesBelow(),
+                title = title,
+                cornerRadius = AppShapes.radiusExtraLarge,
+                startAction = latestStartAction?.let {
+                    {
+                        SheetSlot(action = true) {
+                            latestStartAction?.invoke(scope)
+                        }
+                    }
+                },
+                endAction = latestEndAction?.let {
+                    {
+                        SheetSlot(action = true) {
+                            latestEndAction?.invoke(scope)
+                        }
+                    }
+                },
+                backgroundColor = panel.copy(alpha = bottomAlpha),
+                enableWindowDim = true,
+                dimColor = if (backdrop == null) scheme.windowDimming else sheetGlassScrim(dark, scheme.onSurface),
+                allowDismiss = allowDismiss,
+                dragHandleColor = effectiveHandleColor,
+                insideMargin = DpSize(0.dp, 0.dp),
+                renderInRootScaffold = false,
+                surface = {
+                    if (isOverscroll) {
+                        Modifier.background(panel.copy(alpha = bottomAlpha))
+                    } else {
+                        Modifier.popupGlassSurface(
+                            backdrop = backdrop,
+                            pageColor = page,
+                            tintColor = panel,
+                            inkColor = scheme.onSurface,
+                            topAlpha = topAlpha,
+                            bottomAlpha = bottomAlpha,
+                            blurRadius = popupGlassBlurLarge(soft),
+                            topCornerRadius = cornerRadius,
+                            bottomCornerRadius = 0.dp,
+                            dark = dark,
+                            bottomDocked = true,
+                            softGlass = soft,
+                        )
+                    }
+                },
+                onDismissRequest = { show = false },
+                onDismissFinished = {
+                    latestDismiss()
+                    pending?.invoke()
+                    pending = null
+                },
+            ) {
+                SheetSlot(action = false) {
+                    Column(Modifier.fillMaxWidth()) {
+                        latestContent(scope)
+                        if (padNavigationBar) {
+                            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
                         }
                     }
                 }
@@ -257,7 +230,7 @@ fun AppBottomSheet(
                 cornerRadius = AppShapes.radiusExtraLarge,
                 startAction = startAction?.let { action -> { scope.action() } },
                 endAction = endAction?.let { action -> { scope.action() } },
-                backgroundColor = if (enableWindowDim && preferGlass) popupPanelColor(backgroundColor) else backgroundColor,
+                backgroundColor = backgroundColor,
                 enableWindowDim = enableWindowDim,
                 allowDismiss = allowDismiss,
                 dragHandleColor = dragHandleColor,

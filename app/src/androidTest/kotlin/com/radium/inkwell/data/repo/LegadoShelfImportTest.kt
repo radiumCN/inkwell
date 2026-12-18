@@ -13,6 +13,7 @@ import com.radium.inkwell.core.parser.txt.TxtParser
 import com.radium.inkwell.core.source.PortableSourceImport
 import com.radium.inkwell.data.db.InkwellDb
 import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.data.db.entity.BookmarkEntity
 import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.db.entity.ShelfGroups
 import com.radium.inkwell.ui.bookshelf.MigrationState
@@ -96,6 +97,123 @@ class LegadoShelfImportTest {
             db.close()
             root.deleteRecursively()
         }
+    }
+
+    @Test fun txtUsesBackupAuthorOnlyWhenTitleMatches() = withBackup { db, _, importer, uri, file ->
+        val preview = importer.preview(uri)
+        val local = preview.items.first().book.copy(author = "小林", fileName = file.name)
+        suspend fun import(book: LegadoBook): ShelfImportSummary {
+            val plan = planShelfImport(listOf(book), db.bookDao().getAll(), emptySet(), listOf(file))
+            return importer.import(preview.copy(items = plan), setOf(0)) {}
+        }
+        assertEquals(listOf("山间"), import(local.copy(title = "山间")).failed)
+        assertTrue(db.bookDao().getAll().isEmpty())
+        assertEquals(1, import(local).added)
+        assertEquals(1, import(local).merged)
+        val row = db.bookDao().getAllVisible().single()
+        assertEquals("小林", row.author)
+        assertEquals(1, row.readChapterIndex)
+        assertEquals(12, row.readCharOffset)
+    }
+
+    @Test fun migratedTxtRetainsProgressAndBookmarksAcrossFileImports() = withBackup { db, books, importer, uri, file ->
+        val preview = importer.preview(uri)
+        val local = preview.items.first().book.copy(author = "小林")
+        val plan = planShelfImport(listOf(local), emptyList(), emptySet(), listOf(file))
+        assertEquals(1, importer.import(preview.copy(items = plan), setOf(0)) {}.added)
+        val original = db.bookDao().getAll().single()
+        val mark = BookmarkEntity(
+            bookId = original.id, chapterIndex = 1, chapterUrl = "", chapterTitle = "木屋",
+            charOffset = 10, endOffset = 12, excerpt = "晴朗",
+        )
+        db.bookmarkDao().insert(mark)
+        suspend fun reimport(): LocalImportResult = books.importLocalBook(file.uri, selectedDisplayName = file.name).getOrThrow()
+        assertEquals(LocalImportResult.AlreadyOnShelf(original.id), reimport())
+        for (clear in listOf(false, true)) {
+            books.removeFromShelf(listOf(original.id), clearFiles = clear)
+            assertEquals(LocalImportResult.Added(original.id), reimport())
+            val returned = db.bookDao().getAll().single()
+            assertEquals(original.id, returned.id)
+            assertEquals("小林", returned.author)
+            assertEquals(12, returned.readCharOffset)
+            assertEquals(listOf(mark), db.bookmarkDao().getByBook(original.id))
+            assertTrue(returned.inShelf && returned.hasLocalFile())
+        }
+        File(checkNotNull(file.uri.path)).appendText("新增的结尾")
+        val updated = reimport()
+        assertTrue(updated is LocalImportResult.Added && updated.bookId != original.id)
+        assertEquals(2, db.bookDao().getAll().size)
+    }
+
+    @Test fun ordinaryTxtMatchesMigrationByUniqueHashAndRejectsAmbiguity() = withBackup { db, books, importer, uri, file ->
+        val txt = File(checkNotNull(file.uri.path))
+        val id = books.importLocalFile(txt).getOrThrow().bookId
+        db.bookDao().updateProgress(id, 2, 36, 600L)
+        val preview = importer.preview(uri)
+        val local = preview.items.first().book.copy(author = "小林")
+        val plan = planShelfImport(listOf(local), db.bookDao().getShelfImportCandidates(), emptySet(), listOf(file))
+        val result = importer.import(preview.copy(items = plan), setOf(0)) {}
+        assertEquals(1, result.merged)
+        assertEquals(0, result.added)
+        val row = db.bookDao().getAll().single()
+        assertEquals(id, row.id)
+        assertEquals("小林", row.author)
+        assertEquals(36, row.readCharOffset)
+        assertEquals(listOf("旅行", "待读"), ShelfGroups.names(row.groupName))
+        db.bookDao().upsert(row.copy(id = "ambiguous", author = "另一人", localPath = null))
+        val before = db.bookDao().getAll().toSet()
+        assertTrue(books.importLocalFile(txt).isFailure)
+        assertEquals(before, db.bookDao().getAll().toSet())
+    }
+
+    @Test fun migrationCannotRestoreRemovedHiddenBooksOrRelinkAStalePlaceholder() = withBackup { db, books, importer, uri, file ->
+        val id = books.importLocalFile(File(checkNotNull(file.uri.path))).getOrThrow().bookId
+        db.bookDao().setHidden(id, true, 300L)
+        books.removeFromShelf(listOf(id))
+        val preview = importer.preview(uri)
+        suspend fun plan() = preview.copy(items = planShelfImport(
+            preview.backup.books, db.bookDao().getShelfImportCandidates(), emptySet(), listOf(file),
+        ))
+        suspend fun reject(stale: ShelfImportPreview) {
+            val before = db.bookDao().getAll().single()
+            val chapters = db.chapterDao().getByBook(id)
+            val result = importer.import(stale, setOf(0)) {}
+            assertEquals(listOf("河岸"), result.failed)
+            assertEquals(before, db.bookDao().getAll().single())
+            assertEquals(chapters, db.chapterDao().getByBook(id))
+        }
+        reject(plan())
+        books.removeFromShelf(listOf(id), clearFiles = true)
+        reject(plan())
+        val old = checkNotNull(db.bookDao().getById(id))
+        db.bookDao().update(old.copy(hidden = false, inShelf = true, removedFromShelf = false))
+        val stale = plan()
+        assertEquals(id, stale.items.first().existingId)
+        db.bookDao().setHidden(id, true, 400L)
+        reject(stale)
+        db.bookDao().setHidden(id, false, 500L)
+        books.removeFromShelf(listOf(id))
+        reject(stale)
+    }
+
+    @Test fun swappedSeriesBookmarksDoNotCollideAtTheSameOffset() = withBackup { db, books, _, _, file ->
+        val txt = File(checkNotNull(file.uri.path))
+        val a = books.importLocalFile(txt).getOrThrow().bookId
+        val b = books.importLocalFile(txt, "山间.txt").getOrThrow().bookId
+        val series = books.saveLocalSeries("合订本", listOf(a, b))
+        val count = checkNotNull(db.bookDao().getById(a)).totalChapters
+        val first = BookmarkEntity(
+            bookId = series, chapterIndex = 1, chapterUrl = "", chapterTitle = "木屋",
+            charOffset = 10, endOffset = 12, excerpt = "晴朗",
+        )
+        val second = first.copy(id = "second", chapterIndex = count + 1, excerpt = "天气")
+        db.bookmarkDao().insert(first)
+        db.bookmarkDao().insert(second)
+        books.saveLocalSeries("合订本", listOf(b, a), series)
+        assertEquals(
+            setOf(first.copy(chapterIndex = count + 1), second.copy(chapterIndex = 1)),
+            db.bookmarkDao().getByBook(series).toSet(),
+        )
     }
 
     @Test fun sameFileNameCannotImportOrMergeADifferentBook() = withBackup { db, books, importer, uri, file ->
@@ -214,7 +332,23 @@ class LegadoShelfImportTest {
         db.bookDao().updateProgress(net.id, 5, 36, 60L)
         for (status in listOf(ShelfImportStatus.REMOVED, ShelfImportStatus.DELETED)) {
             val stale = importer.preview(uri)
-            if (status == ShelfImportStatus.REMOVED) books.removeFromShelf(listOf(net.id)) else books.deleteBook(net.id)
+            if (status == ShelfImportStatus.REMOVED) {
+                books.removeFromShelf(listOf(net.id))
+            } else {
+                val current = checkNotNull(db.bookDao().getById(net.id))
+                db.bookDao().update(current.copy(openedAt = 70, nativeChapterUrl = "url", nativeTextHash = "hash"))
+                books.deleteBook(net.id)
+                db.bookDao().markOpened(net.id, 80)
+                db.bookDao().updateProgress(net.id, 6, 40, 90)
+                val deleted = checkNotNull(db.bookDao().getById(net.id))
+                assertEquals(0L, deleted.readAt)
+                assertEquals(0L, deleted.openedAt)
+                assertEquals(0, deleted.readChapterIndex)
+                assertEquals(0, deleted.readCharOffset)
+                assertNull(deleted.pendingChapterTitle)
+                assertNull(deleted.nativeChapterUrl)
+                assertNull(deleted.nativeTextHash)
+            }
             assertEquals(listOf("来信"), importer.import(stale, setOf(1)) {}.failed)
             val restore = importer.preview(uri)
             assertEquals(status, restore.items[1].status)
@@ -224,8 +358,14 @@ class LegadoShelfImportTest {
             assertEquals(1, restored.added)
             val returned = db.bookDao().getAllVisible().single { it.id == net.id }
             assertTrue(!returned.removedFromShelf)
-            assertEquals(5, returned.readChapterIndex)
-            assertEquals(36, returned.readCharOffset)
+            if (status == ShelfImportStatus.REMOVED) {
+                assertEquals(5, returned.readChapterIndex)
+                assertEquals(36, returned.readCharOffset)
+            } else {
+                assertEquals(2, returned.readChapterIndex)
+                assertEquals(0, returned.readCharOffset)
+                assertEquals("归途", returned.pendingChapterTitle)
+            }
         }
     }
 

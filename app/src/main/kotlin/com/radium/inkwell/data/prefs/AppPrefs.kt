@@ -78,7 +78,7 @@ class AppPrefs(private val context: Context) {
         val BOOKSHELF_LAYOUT = stringPreferencesKey("bookshelf_layout")
         /** 书架网格每行几本（见 [ShelfColumns]）。进备份，同「书架显示」 */
         val BOOKSHELF_COLUMNS = intPreferencesKey("bookshelf_columns")
-        /** 弹层风格（磨砂玻璃 / 实色卡片）。进备份，同外观设置 */
+        /** 弹层风格（柔光玻璃 / 磨砂玻璃 / 实色卡片）。进备份，同外观设置 */
         val POPUP_STYLE = stringPreferencesKey("popup_style")
         val HIDDEN_REQUIRE_AUTH = booleanPreferencesKey("hidden_require_auth")
         val SEARCH_HISTORY_ENABLED = booleanPreferencesKey("search_history_enabled")
@@ -487,7 +487,7 @@ class AppPrefs(private val context: Context) {
         editTouched { it[Keys.BOOKSHELF_COLUMNS] = ShelfColumns.sanitize(columns) }
     }
 
-    /** 弹层风格：磨砂玻璃或实色卡片。默认磨砂玻璃。 */
+    /** 外观材质支持柔光玻璃、磨砂玻璃和实色卡片。默认磨砂玻璃。 */
     val popupStyle: Flow<PopupStyle> = context.appDataStore.data.map { p ->
         p[Keys.POPUP_STYLE]
             ?.let { runCatching { PopupStyle.valueOf(it) }.getOrNull() }

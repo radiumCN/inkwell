@@ -17,7 +17,11 @@ import com.radium.inkwell.core.parser.html.hasBlockDisplay
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.Node
+import org.jsoup.nodes.TextNode
 import org.jsoup.parser.Parser
+import org.jsoup.select.NodeFilter
+import org.jsoup.select.NodeFilter.FilterResult
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
@@ -71,7 +75,10 @@ private class EpubBookHandle(
     private val spineIndexByPath: Map<String, Int>,
     private val entryIndex: Map<String, String>,
 ) : BookHandle {
-    private val crossFileNotesCache = mutableMapOf<String, Map<String, FootnoteBody>>()
+    // 集中尾注通常只占一个文件。每章单独一份时也不能随阅读进度无限增长。
+    private val crossFileNotesCache = object : LinkedHashMap<String, Map<String, FootnoteBody>>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, FootnoteBody>>): Boolean = size > 3
+    }
 
     override fun loadChapter(index: Int): ChapterContent {
         val path = spinePaths[index]
@@ -101,7 +108,7 @@ private class EpubBookHandle(
             keepInlineImages = true,
             blockImages = blockImages(doc, sheets),
             resolveLink = { a -> resolveAnchorTarget(a, index, dir) },
-            resolveFootnote = { a -> resolveFootnoteTrigger(a, index, dir, extracted.bodies) },
+            resolveFootnote = { a -> resolveFootnoteTrigger(a, dir, extracted.bodies) },
             omittedFootnotes = extracted.omittedElements,
             chapterFootnotes = extracted.bodies,
         )
@@ -165,9 +172,11 @@ private class EpubBookHandle(
         body.select(".duokan-footnote-content, .duokan-footnote-item").forEach { el ->
             if (el.hasClass("duokan-footnote-content")) {
                 el.select("li[id]").forEach { li ->
-                    extractFootnoteBody(li)?.let { bodies[li.id()] = it }
+                    extractFootnoteBody(li)?.let {
+                        bodies[li.id()] = it
+                        omitted.add(li)
+                    }
                 }
-                omitted.add(el)
             } else if (el.id().isNotEmpty()) {
                 extractFootnoteBody(el)?.let {
                     bodies[el.id()] = it
@@ -196,44 +205,70 @@ private class EpubBookHandle(
     }
 
     private fun extractFootnoteBody(el: Element): FootnoteBody? {
-        val clone = el.clone()
-        // 移除尾注内指向正文的回跳符号（↩ / ↑ / [返回]），弹注卡片不需要它。
-        clone.select("a").forEach { a ->
-            val t = a.text().trim()
-            if (t in BACKLINK_LABELS || a.attr("epub:type").contains("backlink", true) ||
-                a.attr("role").equals("doc-backlink", true)
-            ) {
-                a.remove()
-            }
+        // 只收一次叶子文字。li 可以包 p，也可以在段落两侧夹裸文本。
+        val paragraphs = mutableListOf<String>()
+        val text = StringBuilder()
+        fun flush() {
+            if (text.isEmpty()) return
+            val value = text.toString().replace('\u00a0', ' ').trim().replace(WHITESPACE, " ")
+            if (value.isNotEmpty()) paragraphs += value
+            text.clear()
         }
-        val paragraphs = clone.select("p, li").map { it.text().trim() }.filter { it.isNotEmpty() }
-            .ifEmpty { listOf(clone.text().trim()).filter { it.isNotEmpty() } }
+        el.filter(object : NodeFilter {
+            override fun head(node: Node, depth: Int): FilterResult {
+                when (node) {
+                    is TextNode -> text.append(node.wholeText)
+                    is Element -> {
+                        if (node.normalName() == "a" && (node.text().trim() in BACKLINK_LABELS ||
+                                node.attr("epub:type").contains("backlink", true) ||
+                                node.attr("role").equals("doc-backlink", true))
+                        ) return FilterResult.SKIP_ENTIRELY
+                        if (node.isBlock || node.normalName() == "br") flush()
+                    }
+                }
+                return FilterResult.CONTINUE
+            }
+
+            override fun tail(node: Node, depth: Int): FilterResult {
+                if (node is Element && node.isBlock) flush()
+                return FilterResult.CONTINUE
+            }
+        })
+        flush()
         if (paragraphs.isEmpty()) return null
         return FootnoteBody(paragraphs = paragraphs)
     }
 
     private fun resolveFootnoteTrigger(
         a: Element,
-        chapterIndex: Int,
         dir: String,
         localBodies: Map<String, FootnoteBody>,
     ): FootnoteCandidate? {
         val href = a.attr("href").trim()
         if (href.isEmpty() || EXTERNAL_STYLE.containsMatchIn(href)) return null
         val anchor = epubFragment(href) ?: return null
-        val isExplicit = isExplicitFootnoteLink(a)
+        // 导航页的数字、图标和上标都是链接，不能因形似注标就优先走弹注。
+        if (isNavigationLink(a)) return null
         if (href.startsWith("#")) {
             if (anchor in localBodies) {
-                return FootnoteCandidate(anchor, fallbackTarget = LinkTarget.Internal(chapterIndex, anchor))
+                // 同章注释体已从正文移除，没有可供跳转的原文位置。
+                return FootnoteCandidate(anchor)
             }
             return null
         }
-        // 跨文件尾注（仅对明确标注为 noteref / duokan-footnote / 上标脚注的链接按弹注处理，避免把正文目录页误判为弹注）
-        if (!isExplicit && !looksLikeFootnoteLink(a)) return null
         val targetPath = resolvePath(dir, href.substringBefore('#').substringBefore('?'))
         if (targetPath.lowercase() !in entryIndex) return null
         val fallback = spineIndexByPath[targetPath.lowercase()]?.let { LinkTarget.Internal(it, anchor) }
+        // 在阅读顺序内，普通数字也可能是章节或页码，仅凭数字推断时再核对目标名。
+        // 不在 spine 的独立尾注文件没有正文可跳，仍允许按需解压读取。
+        if (!looksLikeFootnoteLink(a, targetPath.takeIf { fallback != null }, anchor)) return null
         return FootnoteCandidate("$targetPath#$anchor", fallbackTarget = fallback)
+    }
+
+    private fun isNavigationLink(a: Element): Boolean = generateSequence(a) { it.parent() }.any { node ->
+        node.normalName() == "nav" ||
+            node.attr("role").lowercase() in NAV_ROLES ||
+            (node.hasAttr("epub:type") && node.attr("epub:type").lowercase().split(WHITESPACE).any { it in NAV_TYPES })
     }
 
     private fun isExplicitFootnoteLink(a: Element): Boolean {
@@ -245,13 +280,15 @@ private class EpubBookHandle(
         }
     }
 
-    private fun looksLikeFootnoteLink(a: Element): Boolean {
+    private fun looksLikeFootnoteLink(a: Element, spineTarget: String? = null, anchor: String = ""): Boolean {
         if (isExplicitFootnoteLink(a)) return true
         val text = a.text().trim()
         val hasOnlyIcon = text.isEmpty() && a.selectFirst("img") != null
         val inSup = a.parent()?.normalName() == "sup" || a.selectFirst("sup") != null
-        val shortMarker = text.length in 1..6 && FOOTNOTE_MARKER.matches(text)
-        return hasOnlyIcon || (inSup && text.length <= 8) || shortMarker
+        if (hasOnlyIcon || (inSup && text.length <= 8)) return true
+        if (text.length !in 1..6 || !FOOTNOTE_MARKER.matches(text)) return false
+        return spineTarget == null || !text.all { it.isDigit() } ||
+            NOTE_TARGET.containsMatchIn(anchor) || NOTE_TARGET.containsMatchIn(spineTarget.substringAfterLast('/'))
     }
 
     private fun resolveAnchorTarget(a: Element, chapterIndex: Int, dir: String): LinkTarget? {
@@ -401,6 +438,9 @@ private class EpubBookHandle(
         private val CSS_URL = Regex("""\burl\(\s*(?:"([^"]+)"|'([^']+)'|([^"')]+))\s*\)""", RegexOption.IGNORE_CASE)
         private const val INLINE_SPECIFICITY = 1_000
         private val WHITESPACE = Regex("\\s+")
+        private val NAV_TYPES = setOf("toc", "page-list", "landmarks", "pagebreak")
+        private val NAV_ROLES = setOf("doc-toc", "doc-pagelist", "doc-pagebreak")
+        private val NOTE_TARGET = Regex("""(?:^|[-_.])(?:n|fn|notes?|footnotes?|endnotes?|rearnotes?)(?=$|[-_.\d])""", RegexOption.IGNORE_CASE)
         private val FOOTNOTE_MARKER = Regex("""^(?:\[\d{1,3}]|\(\d{1,3}\)|（\d{1,3}）|【\d{1,3}】|[①-⑳㉑-㉟]|[*†‡]+|注\d{0,3}|\d{1,3})$""")
         private val BACKLINK_LABELS = setOf("↩", "↩︎", "↑", "⇑", "返回", "[返回]", "【返回】", "back", "[back]")
 

@@ -40,6 +40,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalDensity
@@ -66,6 +67,7 @@ import com.radium.inkwell.ui.components.BookIntro
 import com.radium.inkwell.core.util.htmlToPlainText
 import com.radium.inkwell.ui.components.ChapterListItem
 import com.radium.inkwell.ui.components.CoverHeaderBackground
+import com.radium.inkwell.ui.components.rememberCoverHeaderPalette
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.EmptyState
@@ -155,7 +157,7 @@ fun BookDetailScreen(
     // 两行标题，大的那行没有信息量。栏里的书名等头部的书名滚到栏底下才淡出来（见 ToolbarTitleReveal）
     val reveal = rememberToolbarTitleReveal(listState)
     // 整页换上封面的强调色（只换 primary 一族，底色不动），见 CoverTintedTheme
-    CoverTintedTheme(rememberCoverSeed(book?.displayCoverPath)) {
+    CoverTintedTheme(book?.id, rememberCoverSeed(book?.displayCoverPath)) {
         if (renaming && book != null) {
             RenameBookDialog(book, onDismiss = { renaming = false }) { name ->
                 viewModel.renameBook(name)
@@ -426,8 +428,7 @@ private fun offlineRangeHint(range: OfflineRange): String = when (range) {
 }
 
 /**
- * 头部：封面、书名、阅读与缓存按钮、简介。底下铺这本书的封面，渐进模糊、再化进页面底色（[CoverHeaderBackground]）——
- * 封面的颜色从顶栏底下流下来，在目录开始的地方化进页面，详情页就不再是一张白纸上贴一张封面。
+ * 头部：封面、书名、阅读与缓存按钮、简介。玻璃态将封面模糊后渐隐至页面底色，实色态只保留前景封面。
  *
  * [topInset]（顶栏高度）垫在封面底**里面**：封面一直铺到玻璃顶栏底下，顶栏糊的就是它。
  */
@@ -452,9 +453,10 @@ private fun Header(
     onRename: () -> Unit,
 ) {
     var artwork by remember(book.id, book.displayCoverPath) { mutableStateOf<Painter?>(null) }
+    val palette = rememberCoverHeaderPalette()
     Box {
         // 底的终点是页面底 surface（Miuix 的分层），与 Scaffold 画布同色，化进去不留边
-        CoverHeaderBackground(book.displayTitle, artwork, Modifier.matchParentSize())
+        CoverHeaderBackground(book.displayTitle, artwork, Modifier.matchParentSize(), palette)
         // 左右与下面目录卡的边对齐（listHorizontal）：封面、按钮、简介和目录卡是一条竖线。
         // 从前是 screenPadding（20dp），比目录卡（16dp）往里缩一截，两个按钮比下面的卡窄
         Column(
@@ -484,6 +486,7 @@ private fun Header(
                         book.displayTitle,
                         modifier = titleModifier,
                         style = MiuixTheme.textStyles.title3,
+                        color = palette.title,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -491,19 +494,19 @@ private fun Header(
                         Text(
                             book.author,
                             style = MiuixTheme.textStyles.body2,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            color = palette.summary,
                         )
                     }
                     Text(
                         if (currentTitle.isNullOrBlank()) "共 $chapterCount 章" else "读到 · $currentTitle",
                         style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        color = palette.summary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Row {
-                        AppTextButton("换封面", onClick = onEditCover)
-                        AppTextButton(onClick = onRename) {
+                        AppTextButton("换封面", onClick = onEditCover, contentColor = palette.action)
+                        AppTextButton(onClick = onRename, contentColor = palette.action) {
                             Icon(AppIcons.Edit, contentDescription = null, modifier = Modifier.size(Dimens.iconSm))
                             Text("重命名", modifier = Modifier.padding(start = Dimens.gapXS), style = MiuixTheme.textStyles.body2)
                         }
@@ -542,11 +545,13 @@ private fun Header(
                         )
                     }
                 }
-                OfflineStatus(download, cachedCount, chapterCount, onCancelDownload, onResumeDownload)
+                OfflineStatus(download, cachedCount, chapterCount, onCancelDownload, onResumeDownload, palette.action, palette.summary)
             } else {
                 PrimaryButton(text = readLabel, onClick = onRead, enabled = !recovering, modifier = Modifier.fillMaxWidth())
             }
-            if (plainIntro.isNotBlank()) BookIntro(plainIntro)
+            if (plainIntro.isNotBlank()) {
+                BookIntro(plainIntro, actionColor = palette.action, titleColor = palette.title, bodyColor = palette.body)
+            }
         }
     }
 }
@@ -562,8 +567,9 @@ private fun OfflineStatus(
     chapterCount: Int,
     onCancel: () -> Unit,
     onResume: () -> Unit,
+    actionColor: Color,
+    muted: Color,
 ) {
-    val muted = MiuixTheme.colorScheme.onSurfaceVariantSummary
     when {
         download?.running == true -> Column(verticalArrangement = Arrangement.spacedBy(Dimens.gapXS)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -574,7 +580,7 @@ private fun OfflineStatus(
                     color = muted,
                     modifier = Modifier.weight(1f),
                 )
-                AppTextButton("停止", onClick = onCancel)
+                AppTextButton("停止", onClick = onCancel, contentColor = actionColor)
             }
             DeterminateProgressBar(
                 progress = if (download.total == 0) 0f else (download.done + download.failed).toFloat() / download.total,
@@ -598,7 +604,7 @@ private fun OfflineStatus(
                 else -> "本次正文和插图已缓存"
             }
             Text(summary, Modifier.weight(1f), style = MiuixTheme.textStyles.footnote1, color = muted)
-            if (download.canResume) AppTextButton("继续缓存", onClick = onResume)
+            if (download.canResume) AppTextButton("继续缓存", onClick = onResume, contentColor = actionColor)
         }
         cachedCount > 0 -> Text(
             "已缓存 $cachedCount / $chapterCount 章",

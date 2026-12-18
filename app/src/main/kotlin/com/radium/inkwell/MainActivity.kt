@@ -10,7 +10,6 @@ import android.view.ViewTreeObserver
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -21,7 +20,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.os.BundleCompat
 import androidx.core.view.WindowCompat
 import com.radium.inkwell.data.prefs.AppPrefs
-import com.radium.inkwell.ui.components.LocalPopupStyle
+import com.radium.inkwell.ui.components.ProvidePopupStyle
 import com.radium.inkwell.ui.components.PopupStyle
 import com.radium.inkwell.ui.nav.InkwellNavDisplay
 import com.radium.inkwell.ui.reader.ReaderSpeechService
@@ -98,7 +97,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 }
             }
             InkwellTheme(config = themeConfig) {
-                CompositionLocalProvider(LocalPopupStyle provides (popupStyle ?: PopupStyle.GLASS)) {
+                ProvidePopupStyle(popupStyle ?: PopupStyle.SOLID) {
                     InkwellNavDisplay(
                         externalFile = externalFiles.firstOrNull(),
                         onExternalFileHandled = { request -> externalFiles = externalFiles.filterNot { it === request } },

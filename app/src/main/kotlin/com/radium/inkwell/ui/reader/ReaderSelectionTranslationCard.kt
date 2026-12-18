@@ -22,8 +22,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -37,16 +35,11 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.util.lerp
 import com.radium.inkwell.reader.render.SelectionEnd
 import com.radium.inkwell.reader.render.SelectionHandlePosition
-import com.radium.inkwell.ui.components.AppSurface
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.Dimens
-import com.radium.inkwell.ui.components.blockTouchesBelow
 import com.radium.inkwell.ui.components.pageScroll
-import com.radium.inkwell.ui.components.smallGlassStroke
-import com.radium.inkwell.ui.components.squircleShape
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
-import com.radium.inkwell.ui.theme.AppThemes
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
@@ -73,15 +66,6 @@ internal fun ReaderSelectionTranslationCard(
     val result = session.result(source)
     val translated = (result as? TranslationResult.Ready)?.text
     val message = if (session.model == null) session.modelStatus() else result.message()
-    val scheme = MiuixTheme.colorScheme
-    val overlayColor = readerOverlayColor()
-    val popupStyle = com.radium.inkwell.ui.components.LocalPopupStyle.current
-    val effectiveBackdrop = pageBackdrop.takeIf { popupStyle.usesGlass }
-    val glass = effectiveBackdrop != null
-    val floor = if (glass) readerGlassFloor(overlayColor, scheme.onSurface, soft = popupStyle.isSoftGlass) else overlayColor
-    val textColor = remember(scheme.onBackground, floor) { AppThemes.readableOn(scheme.onBackground, floor) }
-    val actionColor = remember(scheme.primary, floor) { AppThemes.readableOn(scheme.primary, floor) }
-    val shape = remember { squircleShape(AppShapes.radiusLarge) }
     val bodyStyle = MiuixTheme.textStyles.body1
     val measure = rememberTextMeasurer()
     val previewHeight = remember(measure, bodyStyle) { measure.measure("译\n文", style = bodyStyle).size.height }
@@ -134,22 +118,13 @@ internal fun ReaderSelectionTranslationCard(
         val needsScroll = useExpandedContent && bodyHeight > expandedHeight - controlsHeight
 
         Layout(modifier = Modifier.matchParentSize(), content = {
-            AppSurface(
+            ReaderFloatingSurface(
+                pageBackdrop = pageBackdrop,
                 cornerRadius = AppShapes.radiusLarge,
-                color = if (glass) Color.Transparent else overlayColor,
-                contentColor = textColor,
-                borderColor = scheme.dividerLine.takeUnless { glass },
-                modifier = Modifier
-                    .readerGlass(
-                        backdrop = effectiveBackdrop,
-                        shape = shape,
-                        tint = overlayColor,
-                        stroke = smallGlassStroke(dark = overlayColor.luminance() < 0.5f),
-                        opticalCornerRadius = AppShapes.radiusLarge,
-                    )
-                    .blockTouchesBelow()
-                    .onSizeChanged { if (!useExpandedContent) compactHeight = it.height },
-            ) {
+                modifier = Modifier.onSizeChanged { if (!useExpandedContent) compactHeight = it.height },
+                solidBorder = true,
+            ) { colors ->
+                val actionColor = colors.action
                 Column(Modifier.padding(horizontal = Dimens.gapS, vertical = Dimens.gapXS)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         if (useExpandedContent) {

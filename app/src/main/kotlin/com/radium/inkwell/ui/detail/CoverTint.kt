@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -19,13 +20,14 @@ import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
 import com.radium.inkwell.ui.components.LocalPageSettled
+import com.radium.inkwell.ui.theme.AppTheme
 import com.radium.inkwell.ui.theme.AppThemes
 import com.radium.inkwell.ui.theme.hsvToColor
 import com.radium.inkwell.ui.theme.toHsv
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import com.radium.inkwell.ui.theme.AppTheme
+import top.yukonga.miuix.kmp.theme.Colors
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -140,8 +142,18 @@ internal fun rememberCoverSeed(coverModel: Any?): Color? {
  * `AppScaffold` 的 `LayerBackdrop` 全页重绘。
  */
 @Composable
-internal fun CoverTintedTheme(seed: Color?, content: @Composable () -> Unit) {
+internal fun CoverTintedTheme(bookId: String?, seed: Color?, content: @Composable () -> Unit) {
     val base = MiuixTheme.colorScheme
+    // 书行未到时不初始化动画。首次收到这本书就能用预热色作为初值，同一本书换封面仍可过渡。
+    // 只重置配色，保留内容的组合位置和滚动状态。
+    val colors = if (bookId == null) base else key(bookId) { rememberCoverColors(base, seed) }
+    MiuixTheme(colors = colors, textStyles = MiuixTheme.textStyles) {
+        CompositionLocalProvider(LocalContentColor provides base.onSurface, content = content)
+    }
+}
+
+@Composable
+private fun rememberCoverColors(base: Colors, seed: Color?): Colors {
     val card = base.surfaceContainer
     val dark = base.surface.luminance() < 0.5f
     val settled = LocalPageSettled.current
@@ -161,7 +173,7 @@ internal fun CoverTintedTheme(seed: Color?, content: @Composable () -> Unit) {
     val tertiary by animateColorAsState(target?.tertiaryContainer ?: base.tertiaryContainer, spec, label = "coverTertiary")
     val onTertiary by animateColorAsState(target?.onTertiaryContainer ?: base.onTertiaryContainer, spec, label = "coverOnTertiary")
 
-    val colors = remember(
+    return remember(
         base.primary, base.onPrimary, base.surface, card,
         primary, onPrimary, container, onContainer, tertiary, onTertiary,
         target?.disabledPrimary, target?.disabledOnPrimary,
@@ -184,12 +196,6 @@ internal fun CoverTintedTheme(seed: Color?, content: @Composable () -> Unit) {
             sliderKeyPoint = primary.copy(alpha = 0.3f),
             sliderKeyPointForeground = primary,
         )
-    }
-    MiuixTheme(
-        colors = colors,
-        textStyles = MiuixTheme.textStyles,
-    ) {
-        CompositionLocalProvider(LocalContentColor provides base.onSurface, content = content)
     }
 }
 

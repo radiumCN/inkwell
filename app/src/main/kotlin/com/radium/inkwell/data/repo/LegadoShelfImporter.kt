@@ -119,21 +119,18 @@ class LegadoShelfImporter(
         for ((index, item) in local.withIndex()) {
             currentCoroutineContext().ensureActive()
             try {
-                val result = item.file?.let { file ->
-                    if (item.existingId != null) {
-                        books.recoverLocalBook(item.existingId, file.uri)
-                        LocalImportResult.AlreadyOnShelf(item.existingId)
-                    } else books.importLocalBook(
-                        file.uri, selectedDisplayName = file.name,
-                        expectedBookKey = bookKey(item.book.title, item.book.author),
-                    ).getOrThrow()
+                if (item.file != null) {
+                    // 复制和解析在事务外，书行、文件引用与进度由仓库在同一事务中核对并写入。
+                    when (books.importShelfFile(item)) {
+                        is LocalImportResult.Added -> added++
+                        is LocalImportResult.AlreadyOnShelf -> merged++
+                    }
+                } else {
+                    val success = db.withWriteTransaction {
+                        dao.getById(checkNotNull(item.existingId))?.let { merge(it, item, System.currentTimeMillis()) } == true
+                    }
+                    if (success) merged++ else failed += item.book.title
                 }
-                val id = requireNotNull(result?.bookId ?: item.existingId)
-                val success = db.withWriteTransaction {
-                    dao.getById(id)?.let { merge(it, item, System.currentTimeMillis()) } == true
-                }
-                if (!success) failed += item.book.title
-                else if (result is LocalImportResult.Added && item.existingId == null) added++ else merged++
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -157,10 +154,10 @@ class LegadoShelfImporter(
         val toc = if (old.readAt == 0L && old.readChapterIndex == 0 && old.readCharOffset == 0) {
             db.chapterDao().getTocRows(old.id)
         } else emptyList()
-        val updated = old.mergeShelfMetadata(item.book, toc, now)
+        val updated = old.clearDeletedProgress().mergeShelfMetadata(item.book, toc, now)
         val merged = if (item.restore) updated.copy(
             deleted = false, inShelf = true, removedFromShelf = false, updatedAt = now,
-            // 删除时已清空章节，第一次阅读要重新获取目录，但不能覆盖保留的进度。
+            // 彻底删除后按这次导入的备份重新定位。移出书架则沿用本机进度。
             pendingChapterTitle = if (old.deleted) updated.pendingChapterTitle.orEmpty() else updated.pendingChapterTitle,
         ) else updated
         if (merged != old) dao.update(merged)

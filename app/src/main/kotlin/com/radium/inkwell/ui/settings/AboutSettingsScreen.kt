@@ -71,6 +71,7 @@ import com.radium.inkwell.ui.components.AppToolbar
 import com.radium.inkwell.ui.components.BackButton
 import com.radium.inkwell.ui.components.FlowBackground
 import com.radium.inkwell.ui.components.ToolbarTitle
+import com.radium.inkwell.ui.components.barBlurActive
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.util.AppIconManager
 import top.yukonga.miuix.kmp.basic.Text
@@ -94,8 +95,7 @@ private const val DEV_TAP_WINDOW_MS = 1500L
  * 关于页。头部展示流动的彩色底、当前桌面图标、应用名和版本。
  *
  * 顶栏因此用窄栏 [AppToolbar] 而不是大标题栏：头部本身就是这一页的「标题」，再压一行 32sp 的「关于」是重复。
- * 停在顶部时栏是透明的，彩色底从栏下面透上来；头部往上滚到栏底下的过程中，
- * 栏渐渐叠上页面底色、标题淡出来 —— Miuix 示例关于页的做法。
+ * 玻璃顶栏随头部滚动逐渐叠上页面底色。没有取样层时保持不透明，两种情况下标题都随滚动淡入。
  */
 @Composable
 fun AboutSettingsScreen(
@@ -167,7 +167,7 @@ fun AboutSettingsScreen(
             AppToolbar(
                 modifier = Modifier.onSizeChanged { barHeight = it.height },
                 navigationIcon = { BackButton(onClick = onBack) },
-                containerColor = pageColor.copy(alpha = collapse),
+                containerColor = if (barBlurActive()) pageColor.copy(alpha = collapse) else pageColor,
             ) {
                 // 标题等头部快滚完了才出来：头部里的应用名还看得见时，栏上再写一个「关于」是两个标题
                 ToolbarTitle("关于", Modifier.graphicsLayer { alpha = ((collapse - 0.6f) / 0.4f).coerceIn(0f, 1f) })

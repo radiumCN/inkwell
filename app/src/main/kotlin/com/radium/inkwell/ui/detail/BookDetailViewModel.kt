@@ -27,11 +27,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.onStart
@@ -61,6 +63,22 @@ data class BookDetailUiState(
     val cachedCount: Int = 0,
     val currentChapterPos: Int = -1,
 )
+
+/** 只在简介变化时清洗 HTML。随书行一起发布，避免章节缓存进度反复解析或新书配上旧简介。 */
+internal fun Flow<BookEntity?>.withPlainIntro(
+    parse: (String) -> String = String::htmlToPlainText,
+): Flow<Pair<BookEntity?, String>> = flow {
+    var source: String? = null
+    var plain = ""
+    collect { book ->
+        val intro = book?.intro
+        if (intro != source) {
+            plain = intro?.let(parse).orEmpty()
+            source = intro
+        }
+        emit(book to plain)
+    }
+}
 
 internal sealed interface CoverSelection {
     data class Source(val candidate: CoverCandidate) : CoverSelection
@@ -117,10 +135,10 @@ class BookDetailViewModel(
      */
     val state: StateFlow<BookDetailUiState> = combine(
         // 追更会改 totalChapters / coverPath / intro —— 订阅书行，刷新后 UI 自动跟上
-        bookRepo.observeBook(bookId),
+        bookRepo.observeBook(bookId).withPlainIntro(),
         chapterDao.observeDetailChapters(bookId).map<List<DetailChapter>, List<DetailChapter>?> { it }.onStart { emit(null) },
         refreshing,
-    ) { book, chapters, refreshing ->
+    ) { (book, plainIntro), chapters, refreshing ->
         val chapterList = chapters.orEmpty()
         val missingLocal = if (book != null && book.type != BookType.NET && book.type != BookType.LOCAL_SERIES) {
             bookRepo.needsLocalFile(book)
@@ -134,7 +152,7 @@ class BookDetailViewModel(
             chaptersLoaded = chapters != null,
             refreshing = refreshing,
             missingLocalFile = missingLocal,
-            plainIntro = book?.intro?.htmlToPlainText().orEmpty(),
+            plainIntro = plainIntro,
             cachedCount = if (chapters != null) chapterList.count { it.isCached } else 0,
             currentChapterPos = if (book != null && book.readAt > 0 && chapters != null) {
                 chapterList.indexOfFirst { it.index == book.readChapterIndex }

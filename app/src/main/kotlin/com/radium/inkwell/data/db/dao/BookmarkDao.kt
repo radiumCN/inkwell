@@ -12,6 +12,9 @@ interface BookmarkDao {
     @Query("SELECT * FROM bookmark WHERE bookId = :bookId ORDER BY createdAt DESC, id DESC")
     fun observeByBook(bookId: String): Flow<List<BookmarkEntity>>
 
+    @Query("SELECT * FROM bookmark WHERE bookId = :bookId")
+    suspend fun getByBook(bookId: String): List<BookmarkEntity>
+
     /** 重复添加或撤销删除时已在原位置重新添加，保留现有书签并返回 -1。 */
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(bookmark: BookmarkEntity): Long
@@ -19,7 +22,7 @@ interface BookmarkDao {
     @Query("DELETE FROM bookmark WHERE bookId = :bookId AND id = :id")
     suspend fun delete(bookId: String, id: String): Int
 
-    /** 仅在删除书籍时调用。书行会用 INSERT OR REPLACE 更新，不能用外键级联。 */
+    /** 删除书籍或在事务内重排合订本书签。书行会用 INSERT OR REPLACE 更新，不能用外键级联。 */
     @Query("DELETE FROM bookmark WHERE bookId = :bookId")
     suspend fun deleteByBook(bookId: String)
 }

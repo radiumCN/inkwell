@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -77,13 +78,15 @@ import com.radium.inkwell.ui.components.ContentListDefaults
 import com.radium.inkwell.ui.components.ContentListItem
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.FastScroller
+import com.radium.inkwell.ui.components.LocalBarBackdrop
 import com.radium.inkwell.ui.components.LocalBarButtonGroup
 import com.radium.inkwell.ui.components.LocalCardLayer
 import com.radium.inkwell.ui.components.LocalOverlayBackdrop
 import com.radium.inkwell.ui.components.LocalOverlayBackdropRegistry
+import com.radium.inkwell.ui.components.LocalOverlayPageColor
 import com.radium.inkwell.ui.components.LocalPopupGlass
 import com.radium.inkwell.ui.components.LocalPopupStyle
-import com.radium.inkwell.ui.components.POPUP_PANEL_ALPHA
+import com.radium.inkwell.ui.components.PopupGlassStyle
 import com.radium.inkwell.ui.components.PopupStyle
 import com.radium.inkwell.ui.components.PrimaryButton
 import com.radium.inkwell.ui.components.SearchField
@@ -97,13 +100,18 @@ import com.radium.inkwell.ui.components.blockTouchesBelow
 import com.radium.inkwell.ui.components.bottomBarEnter
 import com.radium.inkwell.ui.components.bottomBarExit
 import com.radium.inkwell.ui.components.cardMargin
+import com.radium.inkwell.ui.components.GlassContrast
+import com.radium.inkwell.ui.components.glassInnerCardColor
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.highlightMatches
 import com.radium.inkwell.ui.components.pageScroll
+import com.radium.inkwell.ui.components.popupGlassStyle
+import com.radium.inkwell.ui.components.popupPanelAlpha
 import com.radium.inkwell.ui.components.rememberAnimatorDurationScale
 import com.radium.inkwell.ui.components.settingsCardColor
 import com.radium.inkwell.ui.components.sheetBottomInset
 import com.radium.inkwell.ui.components.sheetCardColor
+import com.radium.inkwell.ui.components.softGlassEdge
 import com.radium.inkwell.data.source.IcuChineseConverter
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
@@ -234,15 +242,16 @@ internal fun ReaderTocSheet(
     }
 
     val colors = MiuixTheme.colorScheme
-    val preferGlass = LocalPopupStyle.current.usesGlass
-    val effectiveBackdrop = pageBackdrop.takeIf { preferGlass }
-    val controls = remember(colors, effectiveBackdrop != null) {
-        derivedStateOf { colors.tocHeaderColors(effectiveBackdrop != null) }
+    val style = LocalPopupStyle.current
+    val hasBackdrop = pageBackdrop != null
+    val material = remember(colors, style, hasBackdrop) {
+        derivedStateOf { colors.readerTocMaterial(style, hasBackdrop) }
     }.value
-    val glass = effectiveBackdrop != null && controls != null
-    val header = controls ?: colors.readerControls(onCard = false)
+    val header = material.scheme
     ReaderTocPanel(
-        effectiveBackdrop.takeIf { glass }, menuBackdrop.takeIf { glass },
+        pageBackdrop = pageBackdrop,
+        menuBackdrop = menuBackdrop,
+        material = material,
         allowDismiss = !saving, onDismiss = onDismiss,
     ) {
         val focus = LocalFocusManager.current
@@ -316,20 +325,16 @@ internal fun ReaderTocSheet(
                         Modifier.fillMaxWidth().padding(horizontal = cardMargin()),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        MiuixTheme(colors = header, textStyles = MiuixTheme.textStyles) {
-                            CompositionLocalProvider(LocalContentColor provides header.onSurface) {
-                                AppTextTabs(
-                                    labels = listOf("目录", "书签"),
-                                    selectedIndex = tab,
-                                    onSelect = {
-                                        focus.clearFocus()
-                                        keyboard?.hide()
-                                        if (it == 0) tocStarted = true
-                                        tab = it
-                                    },
-                                )
-                            }
-                        }
+                        AppTextTabs(
+                            labels = listOf("目录", "书签"),
+                            selectedIndex = tab,
+                            onSelect = {
+                                focus.clearFocus()
+                                keyboard?.hide()
+                                if (it == 0) tocStarted = true
+                                tab = it
+                            },
+                        )
                         if (tab == 0) {
                             if (inlineSummary) {
                                 TocSummary(summary, cached, header.onSurfaceVariantSummary, Modifier.weight(1f))
@@ -368,7 +373,7 @@ internal fun ReaderTocSheet(
                     }
                     AppTabContent(tab, Modifier.weight(1f), label = "readerTocTab") { page ->
                         if (page == 1) {
-                            ReaderBookmarkList(bookmarks, bookmarkState, glass, header.onSurfaceVariantSummary)
+                            ReaderBookmarkList(bookmarks, bookmarkState, header.onSurfaceVariantSummary)
                         } else {
                             TocList(
                                 chapterCount = chapterCount,
@@ -396,32 +401,47 @@ internal fun ReaderTocSheet(
     }
 }
 
-/** 页签与书签概况落在面板上。按黑白两种最差底色验证，跨明暗边界时整张面板回退实色。 */
-internal fun Colors.tocHeaderColors(glass: Boolean): Colors? {
+internal data class ReaderTocMaterial(
+    val style: PopupStyle,
+    val scheme: Colors,
+    val glass: PopupGlassStyle?,
+)
+
+internal fun Colors.readerTocMaterial(style: PopupStyle, hasBackdrop: Boolean): ReaderTocMaterial {
     val solid = readerControls(onCard = false)
-    if (!glass) return solid
-    val tint = background.copy(alpha = POPUP_PANEL_ALPHA)
-    val dark = tint.compositeOver(Color.Black)
-    val light = tint.compositeOver(Color.White)
-    fun adjust(color: Color): Color? {
-        val floor = if (AppThemes.contrast(color, dark) < AppThemes.contrast(color, light)) dark else light
-        return AppThemes.readableOn(color, floor).takeIf {
-            AppThemes.contrast(it, dark) >= 4.5f && AppThemes.contrast(it, light) >= 4.5f
-        }
-    }
-    val accent = adjust(solid.primary) ?: return null
-    return solid.copy(
+    val fallback = ReaderTocMaterial(PopupStyle.SOLID, solid, null)
+    if (!style.usesGlass || !hasBackdrop) return fallback
+    val soft = style.isSoftGlass
+    val dark = surface.luminance() <= 0.5f
+    val alpha = popupPanelAlpha(style)
+    val sheets = readerPanelSurfaces(background, alpha, Color.Black, Color.White, dark, soft)
+    val card = glassInnerCardColor(solid, background, dark, soft)
+    val cards = sheets.map { card.compositeOver(it) } + sheetCardColor(solid, background)
+    val contrast = GlassContrast.across(sheets + cards) ?: return fallback
+    val cardContrast = GlassContrast.across(cards) ?: return fallback
+    val accent = contrast.readable(solid.primary)
+    val title = contrast.readable(solid.onSurface)
+    val summary = contrast.readable(solid.onSurfaceVariantSummary)
+    val controls = solid.copy(
         primary = accent,
+        onPrimary = AppThemes.readableOn(solid.onPrimary, accent),
         onTertiaryContainer = accent,
-        onSurface = adjust(solid.onSurface) ?: return null,
-        onSurfaceVariantSummary = adjust(solid.onSurfaceVariantSummary) ?: return null,
+        onSurface = title,
+        onBackground = title,
+        onBackgroundVariant = summary,
+        onSurfaceVariantSummary = summary,
+        onSurfaceVariantActions = summary,
+        onSurfaceContainer = cardContrast.readable(solid.onSurfaceContainer),
+        onSurfaceContainerVariant = cardContrast.readable(solid.onSurfaceContainerVariant),
     )
+    return ReaderTocMaterial(style, controls, popupGlassStyle(controls, background, dark, soft, contrast))
 }
 
 @Composable
 private fun ReaderTocPanel(
     pageBackdrop: LayerBackdrop?,
     menuBackdrop: LayerBackdrop?,
+    material: ReaderTocMaterial,
     allowDismiss: Boolean,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit,
@@ -430,24 +450,19 @@ private fun ReaderTocPanel(
     var dismissRequested by remember { mutableStateOf(false) }
     var retireBody by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val scheme = MiuixTheme.colorScheme
+    val scheme = material.scheme
     val textStyles = MiuixTheme.textStyles
-    val background = readerOverlayColor()
-    val sheetColor = if (pageBackdrop != null) background.copy(alpha = POPUP_PANEL_ALPHA) else background
-    val layer = remember(
-        scheme.surfaceContainer,
-        scheme.surfaceContainerHigh,
-        scheme.surfaceContainerHighest,
-        background,
-    ) {
-        CardLayer(sheetCardColor(scheme, background), Dimens.gapXL)
+    val background = scheme.background
+    val sheetColor = background.copy(alpha = popupPanelAlpha(material.style))
+    val layer = remember(material) {
+        CardLayer(material.glass?.innerCardColor ?: sheetCardColor(scheme, background), Dimens.gapXL)
     }
     val latestContent by rememberUpdatedState(content)
     val latestDismiss by rememberUpdatedState(onDismiss)
     val dimColor = scheme.windowDimming
     val scrim = remember { mutableStateOf<State<Color>?>(null) }
     val motion = AppTheme.motionScheme
-    val fallbackOpacity = if (pageBackdrop != null && dimColor.alpha == 0f) {
+    val fallbackOpacity = if (material.style.usesGlass && dimColor.alpha == 0f) {
         animateFloatAsState(
             targetValue = if (open) 1f else 0f,
             animationSpec = if (open) motion.defaultEffectsSpec() else motion.fastEffectsSpec(),
@@ -464,6 +479,7 @@ private fun ReaderTocPanel(
         },
         pageBackdrop = pageBackdrop,
         menuBackdrop = menuBackdrop,
+        style = material.style,
     )
     OverlayBottomSheet(
         show = open,
@@ -478,8 +494,16 @@ private fun ReaderTocPanel(
         surface = {
             val currentScrim = scrimColor
             SideEffect { scrim.value = currentScrim }
-            Modifier.squircleSurface(sheetColor, topStart = cornerRadius, topEnd = cornerRadius,
-                bottomStart = 0.dp, bottomEnd = 0.dp)
+            val surface = Modifier.squircleSurface(
+                sheetColor, topStart = cornerRadius, topEnd = cornerRadius, bottomStart = 0.dp, bottomEnd = 0.dp,
+            )
+            // 取样在遮罩后单独合成，面板只画纸色与光学边，避免二次模糊。
+            if (material.style.isSoftGlass && !isOverscroll) {
+                surface.softGlassEdge(
+                    tint = background, radius = cornerRadius, dark = scheme.surface.luminance() <= 0.5f,
+                    bottomRadius = 0.dp, compact = false,
+                )
+            } else surface
         },
         onDismissRequest = {
             if (!dismissRequested) {
@@ -505,10 +529,13 @@ private fun ReaderTocPanel(
                 CompositionLocalProvider(
                     LocalContentColor provides scheme.onSurface,
                     LocalCardLayer provides layer,
-                    LocalPopupGlass provides null,
+                    LocalPopupStyle provides material.style,
+                    LocalPopupGlass provides material.glass,
+                    LocalBarBackdrop provides null,
                     LocalBarButtonGroup provides null,
                     LocalOverlayBackdrop provides null,
                     LocalOverlayBackdropRegistry provides null,
+                    LocalOverlayPageColor provides Color.Unspecified,
                 ) {
                     latestContent()
                 }

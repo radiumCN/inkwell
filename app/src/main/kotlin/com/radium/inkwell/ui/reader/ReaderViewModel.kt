@@ -449,8 +449,6 @@ class ReaderViewModel(
 
     // 分页缓存：chapterIndex → 结果；spec 变化即整体作废
     private val paginated = java.util.concurrent.ConcurrentHashMap<Int, Paginator.Result>()
-    /** 同章抽取的弹注正文缓存：chapterIndex → (noteId → FootnoteBody)。 */
-    private val chapterFootnotes = java.util.concurrent.ConcurrentHashMap<Int, Map<String, FootnoteBody>>()
     private val _jumpBackHint = MutableStateFlow<JumpBackHint?>(null)
     internal val jumpBackHint: StateFlow<JumpBackHint?> = _jumpBackHint.asStateFlow()
     private val jumpHistory = ArrayDeque<JumpBackHint>()
@@ -686,6 +684,7 @@ class ReaderViewModel(
             complete = complete,
             elementOffsets = elementOffsets,
             textOffsets = textOffsets,
+            footnotes = footnotes,
         )
 
     private suspend fun loadSession() {
@@ -1106,7 +1105,7 @@ class ReaderViewModel(
 
     /** 优先命中同章已抽取的弹注正文，跨文件尾注按点击懒加载解析。 */
     internal suspend fun resolveFootnote(chapterIndex: Int, ref: FootnoteRef): FootnoteBody? {
-        chapterFootnotes[chapterIndex]?.get(ref.noteId)?.let { return it }
+        paginated[chapterIndex]?.footnotes?.get(ref.noteId)?.let { return it }
         return (source as? LocalReaderBookSource)?.resolveFootnote(ref.noteId)
     }
 
@@ -2774,8 +2773,6 @@ class ReaderViewModel(
             }
             val text = chapterText(title, prepareChapter(purified, title), simplify)
             val content = text.content
-            if (content.footnotes.isNotEmpty()) chapterFootnotes[chapterIndex] = content.footnotes
-            else chapterFootnotes.remove(chapterIndex)
             // 与目录一样解析当前展示文字。分页仍接收完整标题和偏移映射。
             val displayTitle = if (shortenTitle) VolumeChapterTitle.parse(text.title)?.chapter ?: text.title else text.title
             val displayTarget = text.offsets.toDisplay(notifyAfterChar)
@@ -3011,7 +3008,7 @@ class ReaderViewModel(
         val recentNeighbor = crossing?.takeIf {
             it.to == center && it.at.elapsedNow().inWholeMilliseconds < CHAPTER_CROSSING_GRACE_MS
         }?.let { it.from + (it.from - it.to) }
-        paginated.keys.retainAll { it in (center - 1)..(center + 1) || it == alsoKeep || it == recentNeighbor }
+        paginated.retainChapterWindow(center, alsoKeep, recentNeighbor)
     }
 
     private var saveProgressJob: Job? = null
@@ -3145,4 +3142,9 @@ class ReaderViewModel(
          */
         const val CONTENT_TIMEOUT_MS = 15_000L
     }
+}
+
+/** 页面的测量结果和同章脚注同进同出。跳转目标和快速折返的邻章也保留完整分页。 */
+internal fun MutableMap<Int, Paginator.Result>.retainChapterWindow(center: Int, alsoKeep: Int, recentNeighbor: Int?) {
+    keys.retainAll { it in (center - 1)..(center + 1) || it == alsoKeep || it == recentNeighbor }
 }

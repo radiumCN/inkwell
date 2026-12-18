@@ -530,23 +530,29 @@ fun BookListRow(
  * 详情页与预览页共用。从前两页各手写一份，按钮常驻 —— 简介本来就不到四行时，点了什么都不变。
  */
 @Composable
-fun BookIntro(intro: String, modifier: Modifier = Modifier) {
+fun BookIntro(
+    intro: String,
+    modifier: Modifier = Modifier,
+    actionColor: Color = LocalPopupGlass.current?.readablePrimary ?: MiuixTheme.colorScheme.primary,
+    titleColor: Color = Color.Unspecified,
+    bodyColor: Color = MiuixTheme.colorScheme.onSurfaceSecondary,
+) {
     var expanded by rememberSaveable(intro) { mutableStateOf(false) }
     // 收起状态下排版有没有被截：展开后就看不出来了，所以只在收起时更新
     var overflows by remember(intro) { mutableStateOf(false) }
     Column(modifier) {
-        Text("简介", style = MiuixTheme.textStyles.headline2, fontWeight = FontWeight.Medium)
+        Text("简介", color = titleColor, style = MiuixTheme.textStyles.headline2, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(Dimens.gapXS))
         Text(
             intro,
             style = MiuixTheme.textStyles.body2,
-            color = MiuixTheme.colorScheme.onSurfaceSecondary,
+            color = bodyColor,
             maxLines = if (expanded) Int.MAX_VALUE else INTRO_COLLAPSED_LINES,
             overflow = TextOverflow.Ellipsis,
             onTextLayout = { if (!expanded) overflows = it.hasVisualOverflow },
         )
         if (expanded || overflows) {
-            AppTextButton(onClick = { expanded = !expanded }) {
+            AppTextButton(onClick = { expanded = !expanded }, contentColor = actionColor) {
                 Text(if (expanded) "收起" else "展开", style = MiuixTheme.textStyles.body2)
             }
         }

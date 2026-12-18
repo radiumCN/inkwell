@@ -161,13 +161,22 @@ class UpdateInstaller(
             try {
                 val request = Request.Builder().url(install.url).build()
                 val canResume = resumableTarget != null && install.size in 1L..maxBytes
+                val saved = if (canResume && partial.isFile) partial.length() else 0L
                 val actual = when {
-                    canResume && partial.isFile && partial.length() in 1L..install.size -> {
-                        if (partial.length() == install.size) {
-                            onProgress(1f)
-                            partial.sha256()
-                        } else {
+                    saved in 1L..install.size -> {
+                        val digest = if (saved == install.size) partial.sha256() else {
                             downloadResumable(request, install, partial, maxBytes, onProgress)
+                        }
+                        // 旧版直接 seek 到后两段写入，进程被回收后可能遗留带空洞、甚至等长的 .part。
+                        // 保留可校验的旧断点，只有续传校验失败且可能有空洞时才从头重新下载一次。
+                        if (install.size >= MIN_PARALLEL_SIZE && saved > install.size / DOWNLOAD_PARTS &&
+                            !digest.equals(install.sha256, ignoreCase = true)
+                        ) {
+                            if (!partial.delete()) throw IOException("无法清理损坏的更新文件")
+                            downloadResumable(request, install, partial, maxBytes, onProgress)
+                        } else {
+                            if (saved == install.size) onProgress(1f)
+                            digest
                         }
                     }
                     parallel && install.size in MIN_PARALLEL_SIZE..maxBytes && SHA256.matches(install.sha256) -> {
@@ -280,7 +289,8 @@ class UpdateInstaller(
                             appendRange(response, out, offset, total, onProgress)
                             out.sha256()
                         }
-                        response.code == 416 && offset > 0L -> {
+                        // 不符合预期的 206 也只是一个片段，绝不能把它当整包覆写到前缀起点。
+                        response.code == 206 || (response.code == 416 && offset > 0L) -> {
                             out.delete()
                             throw RetryFromStartException()
                         }
@@ -350,7 +360,6 @@ class UpdateInstaller(
 
         val progressLock = Any()
         var written = 0L
-        var contiguousPrefix = 0L
         fun reportProgress(n: Int) {
             synchronized(progressLock) {
                 written += n
@@ -365,10 +374,9 @@ class UpdateInstaller(
                 throw IOException("分段下载响应与请求不一致")
             }
         }
-        suspend fun writeRange(response: Response, range: LongRange) {
+        suspend fun writeRange(response: Response, range: LongRange, part: File) {
             val length = range.last - range.first + 1
-            RandomAccessFile(out, "rw").use { file ->
-                file.seek(range.first)
+            part.outputStream().use { file ->
                 val copied = copyBytes(response.body.byteStream(), length) { buffer, n ->
                     file.write(buffer, 0, n)
                     reportProgress(n)
@@ -376,13 +384,17 @@ class UpdateInstaller(
                 if (copied != length) throw IOException("分段下载长度不一致")
             }
         }
+        val ranges = listOf(firstPartSize until firstPartSize * 2, firstPartSize * 2 until total)
+        val parts = mutableListOf<File>()
         suspend fun writeRemainingRanges(): Boolean = try {
+            // 后两段只写独立临时文件。无论进程在哪一刻被回收，out.length() 都是连续前缀。
+            repeat(ranges.size) { parts += File.createTempFile("update-", ".apk", out.parentFile) }
             coroutineScope {
-                listOf(firstPartSize until firstPartSize * 2, firstPartSize * 2 until total).map { range ->
+                ranges.mapIndexed { index, range ->
                     async {
                         withResponse(http.newCall(rangeRequest(range))) {
                             checkRange(it, range)
-                            writeRange(it, range)
+                            writeRange(it, range, parts[index])
                         }
                     }
                 }.awaitAll()
@@ -393,15 +405,14 @@ class UpdateInstaller(
             false
         }
 
-        var startedRanges = false
         var supportsRange = false
-        return try {
+        try {
             val firstCall = http.newCall(request)
-            withResponse(firstCall) { response ->
+            return withResponse(firstCall) { response ->
                 if (response.code in 400..499) {
                     throw NonResumableHttpException("下载失败: HTTP ${response.code}")
                 }
-                if (!response.isSuccessful) {
+                if (!response.isSuccessful || response.code == 206) {
                     throw IOException("下载失败: HTTP ${response.code}")
                 }
                 val rangeCapable = response.code == 200 && response.body.contentLength() == total &&
@@ -419,7 +430,6 @@ class UpdateInstaller(
                         copyBytes(response.body.byteStream(), maxBytes) { buffer, n ->
                             output.write(buffer, 0, n)
                             digest.update(buffer, 0, n)
-                            contiguousPrefix += n
                             reportProgress(n)
                         }
                     }
@@ -431,7 +441,6 @@ class UpdateInstaller(
                     fun writeFirstStream(buffer: ByteArray, n: Int) {
                         output.write(buffer, 0, n)
                         digest.update(buffer, 0, n)
-                        contiguousPrefix += n
                         reportProgress(n)
                     }
                     val start = TimeSource.Monotonic.markNow()
@@ -442,7 +451,6 @@ class UpdateInstaller(
                     }
 
                     // 沿用已读到的开头，只给尚未读取的后两段发新请求。
-                    startedRanges = true
                     val completed = supervisorScope {
                         val remaining = async { writeRemainingRanges() }
                         val rest = firstPartSize - sampled
@@ -452,17 +460,26 @@ class UpdateInstaller(
                         remaining.await()
                     }
                     if (!completed) {
-                        // 分段失败后，主请求仍可继续。其余写者已退出，主请求覆盖它们写过的区间。
+                        // 分段失败后，主请求仍可继续，先释放废弃的临时分段。
+                        parts.forEach { it.delete() }
                         written = firstPartSize
                         onProgress((written.toDouble() / total).toFloat())
                         copyBytes(input, maxBytes - firstPartSize, write = ::writeFirstStream)
                         return@withResponse digest.digest().toHex()
                     }
                     response.close()
-                }
-                digest.reset()
-                out.inputStream().use { file ->
-                    copyBytes(file, total) { buffer, n -> digest.update(buffer, 0, n) }
+                    // 只按顺序追加已校验范围的分段。网络读取时已计入进度，此处仅更新整包摘要。
+                    parts.forEachIndexed { index, part ->
+                        val length = ranges[index].let { it.last - it.first + 1 }
+                        val copied = part.inputStream().use { tail ->
+                            copyBytes(tail, length) { buffer, n ->
+                                output.write(buffer, 0, n)
+                                digest.update(buffer, 0, n)
+                            }
+                        }
+                        if (copied != length) throw IOException("分段下载长度不一致")
+                        part.delete()
+                    }
                 }
                 digest.digest().toHex()
             }
@@ -470,21 +487,17 @@ class UpdateInstaller(
             throw e
         } catch (e: IOException) {
             currentCoroutineContext().ensureActive()
-            // 无论单流还是分段中途断链，只要已有连续前缀且服务端支持 Range，就截断到连续前缀并直接断点续传，不再重置回 0%。
-            if (supportsRange && contiguousPrefix in 1L until total) {
-                RandomAccessFile(out, "rw").use { it.setLength(contiguousPrefix) }
-                return downloadResumable(request, install, out, maxBytes, onProgress)
-            }
-            if (!startedRanges) throw e
-            out.delete()
-            downloadResumable(request, install, out, maxBytes, onProgress)
+            if (!supportsRange || out.length() !in 1L until total) throw e
+        } finally {
+            parts.forEach { it.delete() }
         }
+        return downloadResumable(request, install, out, maxBytes, onProgress)
     }
 
     private suspend fun writeWhole(
         response: Response, install: DirectInstall, out: File, maxBytes: Long, onProgress: (Float) -> Unit,
     ): String {
-        if (!response.isSuccessful) {
+        if (!response.isSuccessful || response.code == 206) {
             if (response.code in 400..499) throw NonResumableHttpException("下载失败: HTTP ${response.code}")
             throw IOException("下载失败: HTTP ${response.code}")
         }

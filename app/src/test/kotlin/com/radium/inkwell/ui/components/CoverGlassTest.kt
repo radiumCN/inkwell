@@ -3,14 +3,18 @@ package com.radium.inkwell.ui.components
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.radium.inkwell.ui.settings.updateTagColors
 import com.radium.inkwell.ui.theme.AppThemes
 import top.yukonga.miuix.kmp.theme.Colors
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -21,6 +25,23 @@ import kotlin.test.assertTrue
  * 深色下只会把白往暗处压，都是帮字的，不算它是往保守里算。
  */
 class CoverGlassTest {
+
+    @Test
+    fun `自定义深色背景的白封面与黑封面在柔光和磨砂下保留内容色`() {
+        val custom = AppThemes.schemeFrom(Color(0xFF9E9E9E), Color(0xFF404040), dark = true)
+        for ((scheme, dark) in schemes + (custom to true)) {
+            for (mosaic in listOf(false, true)) {
+                val card = scheme.surfaceContainer
+                val veil = assertNotNull(readableCoverVeil(card, scheme.onSurface, dark, mosaic))
+                if (scheme === custom && !mosaic) assertTrue(veil.alpha > CARD_VEIL_DARK)
+                for (soft in listOf(true, false)) for (cover in listOf(Color.Black, Color.White)) {
+                    val under = if (soft) Color.White.copy(alpha = softGlowAlpha(dark)).compositeOver(cover) else cover
+                    assertTrue(contrast(scheme.onSurface, veil.compositeOver(under)) >= 4.5f)
+                }
+            }
+        }
+        assertNull(readableCoverVeil(Color.Gray, Color.Gray, dark = true))
+    }
 
     private fun contrast(a: Color, b: Color): Float {
         val l1 = maxOf(a.luminance(), b.luminance()) + 0.05f
@@ -86,6 +107,17 @@ class CoverGlassTest {
     }
 
     @Test
+    fun `封面卡和详情头图区分两种玻璃且实色不分配材质`() {
+        assertNull(PopupStyle.SOLID.glassMaterialOrNull())
+        val soft = assertNotNull(PopupStyle.SOFT_GLASS.glassMaterialOrNull())
+        val frosted = assertNotNull(PopupStyle.GLASS.glassMaterialOrNull())
+        assertTrue(soft.soft && !frosted.soft)
+        assertEquals(14.dp, soft.coverRadius)
+        assertEquals(20.dp, frosted.coverRadius)
+        assertTrue(soft.coverRadius < frosted.coverRadius)
+    }
+
+    @Test
     fun `玻璃卡上的字压在最坏的封面上也够 4点5 比 1`() {
         assertVeil("玻璃卡正文", CARD_VEIL_LIGHT, CARD_VEIL_DARK) { s, dark ->
             minAlpha(s.surfaceContainer, listOf(s.onSurface), dark)
@@ -102,6 +134,11 @@ class CoverGlassTest {
         assertVeil("重复提示卡", MOSAIC_VEIL_LIGHT, MOSAIC_VEIL_DARK) { s, dark ->
             minAlpha(s.surfaceContainer, listOf(s.onSurface), dark)
         }
+        schemes.forEach { (s, dark) ->
+            val veil = coverGlassVeil(s.surfaceContainer, dark, mosaic = true)
+            assertTrue(veil.alpha > coverGlassVeil(s.surfaceContainer, dark).alpha)
+            assertTrue(readable(s.onSurface, s.surfaceContainer, veil.alpha, dark))
+        }
     }
 
     @Test
@@ -112,7 +149,43 @@ class CoverGlassTest {
         }
         schemes.forEach { (s, dark) ->
             val alpha = coverHeaderVeil(s.surface, dark).alpha
-            assertTrue(readable(s.onSurfaceVariantSummary, s.surface, alpha, dark))
+            listOf(s.onSurface, s.onSurfaceVariantSummary, s.onSurfaceSecondary).forEach {
+                assertTrue(readable(it, s.surface, alpha, dark))
+            }
+        }
+    }
+
+    @Test
+    fun `详情页在自定义纸色和极端封面间校正标题摘要简介与取色按钮`() {
+        val pages = listOf(0xFF404040, 0xFF777777, 0xFFA0A0A0)
+        for (page in pages) {
+            val scheme = AppThemes.schemeFrom(Color.Gray, Color(page), dark = true)
+            for (style in PopupStyle.entries) {
+                val palette = CoverHeaderPalette(scheme, style)
+                val glass = style.usesGlass && page != 0xFF777777
+                assertTrue((palette.material != null) == glass, "详情背景 page=$page style=$style")
+                val surfaces = if (glass) {
+                    listOf(palette.page, over(palette.veil, Color.White), over(palette.veil, Color.Black))
+                } else listOf(palette.page)
+                for (bg in surfaces) {
+                    for (ink in listOf(palette.title, palette.summary, palette.body, palette.action)) {
+                        assertTrue(contrast(over(ink, bg), bg) >= 4.5f, "详情文字 $style page=$page ink=$ink bg=$bg")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `详情封面取色后透明操作按钮在三种风格下仍可读`() {
+        schemes.forEach { (s, dark) ->
+            PopupStyle.entries.forEach { style ->
+                val floor = if (style.usesGlass) over(coverHeaderVeil(s.surface, dark), worstCover(dark)) else s.surface
+                listOf(s.primary, Color.Gray, s.surface).forEach { primary ->
+                    val color = CoverHeaderPalette(s.copy(primary = primary), style).action
+                    assertTrue(contrast(color, floor) >= 4.5f, "详情文字按钮 $style dark=$dark primary=$primary")
+                }
+            }
         }
     }
 
@@ -138,7 +211,7 @@ class CoverGlassTest {
             )
         }
         schemes.forEach { (s, dark) ->
-            val floor = snackbarGlassFloor(s.onSecondaryVariant)
+            val floor = assertNotNull(snackbarGlassContrast(s.onSecondaryVariant)).floor
             val action = AppThemes.readableOn(s.primary, floor)
             assertTrue(contrast(s.secondaryVariant, floor) >= 4.5f, "提示胶囊正文对比不足 dark=$dark")
             assertTrue(contrast(action, floor) >= 4.5f, "提示胶囊操作键推不到 4.5:1 dark=$dark action=$action")
@@ -157,7 +230,7 @@ class CoverGlassTest {
             minAlpha(s.surfaceContainer, listOf(s.onSurface), dark)
         }
         schemes.forEach { (s, dark) ->
-            val floor = toolbarGlassFloor(s.surfaceContainer, dark)
+            val floor = assertNotNull(toolbarGlassContrast(s.surfaceContainer, dark)).floor
             val delete = AppThemes.readableOn(s.error, floor)
             val summary = AppThemes.readableOn(s.onSurfaceVariantSummary, floor)
             assertTrue(contrast(delete, floor) >= 4.5f, "操作条删除键推不到 4.5:1 dark=$dark")
@@ -167,29 +240,12 @@ class CoverGlassTest {
     }
 
     @Test
-    fun `毛玻璃弹出列表上的正文、说明和选中项压在最坏的页面上也够 4点5 比 1`() {
-        // 正文不靠推：叠色厚度本身就要让 onSurfaceContainer 够 4.5:1（推正文会把它推成纯黑 / 纯白，和说明字分不出层级）
-        assertVeil("弹出列表", POPUP_GLASS_ALPHA_LIGHT, POPUP_GLASS_ALPHA_DARK) { s, dark ->
-            minAlpha(s.surfaceContainer, listOf(s.onSurfaceContainer), dark)
-        }
-        // 说明小字按 4.5:1、选中项强调色按 UI 档 3.0:1 在最坏的底上现推（GlassDropdownPopup），推完必须达标
+    fun `独立窗口对话框与底部面板的文字在不透明主题底色上保留对比度`() {
         schemes.forEach { (s, dark) ->
-            val floor = popupGlassFloor(s.surfaceContainer, dark)
-            listOf(
-                Triple("正文", s.onSurfaceContainer, 4.5f),
-                Triple("说明", s.onSurfaceVariantSummary, 4.5f),
-                Triple("选中项", s.primary, GLASS_ACCENT_MIN_CONTRAST),
-            ).forEach { (name, color, minRatio) ->
-                val pushed = AppThemes.readableOn(color, floor, minRatio = minRatio)
-                assertTrue(contrast(pushed, floor) >= minRatio, "弹出列表$name 推不到 $minRatio:1 dark=$dark")
+            assertEquals(1f, s.background.alpha)
+            listOf(s.onSurface, s.onSurfaceSecondary, s.onSurfaceVariantSummary).forEach { color ->
+                assertTrue(contrast(over(color, s.background), s.background) >= 4.5f, "独立窗口文字对比不足 dark=$dark")
             }
-        }
-    }
-
-    @Test
-    fun `对话框与底部面板的文字在玻璃底色上保留对比度`() {
-        assertVeil("弹层正文", POPUP_PANEL_ALPHA, POPUP_PANEL_ALPHA) { s, dark ->
-            minAlpha(s.background, listOf(s.onSurface, s.onSurfaceSecondary, s.onSurfaceVariantSummary), dark)
         }
     }
 
@@ -209,8 +265,9 @@ class CoverGlassTest {
                 val base = if (name == "磨砂弹出菜单") s.surfaceContainer else s.background
                 val alpha = if (dark) darkAlpha else lightAlpha
                 val floor = overlayGlassFloor(base, alpha, dark)
-                val adjusted = glassAdjustedScheme(s, base, alpha, dark)
-                val style = popupGlassStyle(s, base, alpha, dark)
+                val palette = assertNotNull(popupGlassPalette(s, base, alpha, dark))
+                val adjusted = palette.colors
+                val style = palette.style
                 listOf(
                     Triple("正文", adjusted.onSurface, 4.5f),
                     Triple("副文", adjusted.onSurfaceSecondary, 4.5f),
@@ -233,9 +290,10 @@ class CoverGlassTest {
         schemes.forEach { (s, dark) ->
             val topAlpha = sheetGlassTopAlpha(dark)
             val sheetFloor = overlayGlassFloor(s.background, topAlpha, dark)
-            val style = popupGlassStyle(s, s.background, topAlpha, dark)
+            val sheetPalette = assertNotNull(popupGlassPalette(s, s.background, topAlpha, dark))
+            val style = sheetPalette.style
             val cardFloor = over(style.innerCardColor, sheetFloor)
-            val adjusted = glassAdjustedScheme(s, s.background, topAlpha, dark)
+            val adjusted = sheetPalette.colors
             assertTrue(
                 contrast(over(adjusted.onSurface, cardFloor), cardFloor) >= 4.5f,
                 "玻璃内卡正文对比不足 dark=$dark",
@@ -246,9 +304,10 @@ class CoverGlassTest {
             )
             val dialogTopAlpha = dialogGlassTopAlpha(dark)
             val dialogFloor = overlayGlassFloor(s.background, dialogTopAlpha, dark)
-            val dialogStyle = popupGlassStyle(s, s.background, dialogTopAlpha, dark)
+            val dialogPalette = assertNotNull(popupGlassPalette(s, s.background, dialogTopAlpha, dark))
+            val dialogStyle = dialogPalette.style
             val pillFloor = over(dialogStyle.pillButtonColor, dialogFloor)
-            val dialogAdjusted = glassAdjustedScheme(s, s.background, dialogTopAlpha, dark)
+            val dialogAdjusted = dialogPalette.colors
             assertTrue(
                 contrast(over(dialogAdjusted.onSurface, pillFloor), pillFloor) >= 4.5f,
                 "玻璃次按钮对比不足 dark=$dark",
@@ -267,9 +326,10 @@ class CoverGlassTest {
             schemes.forEach { (s, dark) ->
                 val base = if (name == "柔光弹出菜单") s.surfaceContainer else s.background
                 val alpha = if (dark) darkAlpha else lightAlpha
-                val floor = overlayGlassFloor(base, alpha, dark)
-                val adjusted = glassAdjustedScheme(s, base, alpha, dark, soft = true)
-                val style = popupGlassStyle(s, base, alpha, dark, soft = true)
+                val floor = overlayGlassFloor(base, alpha, dark, soft = true)
+                val palette = assertNotNull(popupGlassPalette(s, base, alpha, dark, soft = true))
+                val adjusted = palette.colors
+                val style = palette.style
                 val cardFloor = over(style.innerCardColor, floor)
                 listOf(
                     Triple("正文", adjusted.onSurface, 4.5f),
@@ -293,15 +353,42 @@ class CoverGlassTest {
     }
 
     @Test
+    fun `更新标签在实色和最差玻璃外底及说明内卡上可读`() {
+        schemes.forEach { (s, dark) ->
+            PopupStyle.entries.forEach { style ->
+                val soft = style.isSoftGlass
+                val alpha = dialogGlassTopAlpha(dark, soft)
+                val palette = if (style.usesGlass) assertNotNull(popupGlassPalette(s, s.background, alpha, dark, soft)) else null
+                val glass = palette?.style
+                val scheme = palette?.colors ?: s
+                val veil = over(s.background.copy(alpha = alpha), worstCover(dark))
+                val dialog = when {
+                    glass == null -> s.background
+                    soft && dark -> Color.White.copy(alpha = softGlowAlpha(dark)).compositeOver(veil)
+                    else -> veil
+                }
+                val panel = glass?.innerCardColor?.compositeOver(dialog) ?: s.surface
+                for (accent in listOf(false, true)) {
+                    val (bg, fg) = updateTagColors(scheme, glass, accent)
+                    for (under in listOf(dialog, panel)) {
+                        val floor = bg.compositeOver(under)
+                        assertTrue(contrast(over(fg, floor), floor) >= 4.5f, "更新标签 $style dark=$dark accent=$accent")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun `柔光玻璃提示胶囊与悬浮提示条在最差页面上正文和操作键均够 4点5 比 1`() {
         schemes.forEach { (s, dark) ->
-            val snackFloor = snackbarGlassFloor(s.onSecondaryVariant, soft = true)
+            val snackFloor = assertNotNull(snackbarGlassContrast(s.onSecondaryVariant, soft = true)).floor
             val snackText = AppThemes.readableOn(s.secondaryVariant, snackFloor)
             val snackAction = AppThemes.readableOn(s.primary, snackFloor)
             assertTrue(contrast(snackText, snackFloor) >= 4.5f, "柔光提示胶囊正文对比不足 dark=$dark")
             assertTrue(contrast(snackAction, snackFloor) >= 4.5f, "柔光提示胶囊操作键对比不足 dark=$dark")
 
-            val barFloor = toolbarGlassFloor(s.surfaceContainer, dark, soft = true)
+            val barFloor = assertNotNull(toolbarGlassContrast(s.surfaceContainer, dark, soft = true)).floor
             val barDelete = AppThemes.readableOn(s.error, barFloor)
             val barSummary = AppThemes.readableOn(s.onSurfaceVariantSummary, barFloor)
             assertTrue(contrast(s.onSurface, barFloor) >= 4.5f, "柔光悬浮条正文对比不足 dark=$dark")

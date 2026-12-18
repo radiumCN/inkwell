@@ -76,13 +76,27 @@ class HtmlToElements(
         val omittedNumbers = mutableSetOf<Element>()
         val omittedRuby = mutableSetOf<Element>()
         val omittedFootnotes: MutableSet<Element> = omittedFootnotes.toMutableSet()
+        var restoredNotes: Set<String> = emptySet()
     }
 
     internal fun convertBook(body: Element, trackAnchors: Boolean = false, layout: BookLayout? = null): ChapterContent {
         val anchors = if (trackAnchors) mutableMapOf<String, Int>() else null
         val anchorOffsets = if (trackAnchors) mutableMapOf<String, Int>() else null
         val markup = BookMarkup(layout, omittedFootnotes)
-        val elements = convert(body, anchors, formatBook = true, markup = markup, anchorOffsets = anchorOffsets)
+        var elements = convert(body, anchors, formatBook = true, markup = markup, anchorOffsets = anchorOffsets)
+        if (markup.omittedFootnotes.isNotEmpty()) {
+            // 独立尾注页、空链接等没有可点的注标。只隐藏实际生成了弹注入口的正文。
+            val referenced = elements.asSequence().filterIsInstance<ContentElement.Paragraph>()
+                .flatMap { it.footnotes.asSequence() }.mapTo(hashSetOf()) { it.noteId }
+            if (markup.omittedFootnotes.removeAll { it.id() !in referenced }) {
+                markup.restoredNotes = chapterFootnotes.keys - referenced
+                anchors?.clear()
+                anchorOffsets?.clear()
+                markup.omittedRuby.clear()
+                markup.omittedNumbers.clear()
+                elements = convert(body, anchors, formatBook = true, markup = markup, anchorOffsets = anchorOffsets)
+            }
+        }
         val legacyElements = if (markup.omittedRuby.isNotEmpty() ||
             markup.omittedFootnotes.isNotEmpty() ||
             elements.any {
@@ -97,7 +111,7 @@ class HtmlToElements(
             elements = elements,
             anchors = anchors.orEmpty(),
             legacyElements = legacyElements,
-            footnotes = chapterFootnotes,
+            footnotes = if (markup.restoredNotes.isEmpty()) chapterFootnotes else chapterFootnotes - markup.restoredNotes,
             anchorOffsets = anchorOffsets.orEmpty(),
         )
     }
@@ -264,10 +278,7 @@ class HtmlToElements(
                 // 上面那类源的段落结构在这一步就没了，再也救不回来
                 is TextNode -> appendText(node.wholeText)
                 is Element -> {
-                    if (formatBook && markup?.omittedFootnotes?.contains(node) == true) {
-                        recordAnchors(node, includeChildren = true)
-                        return
-                    }
+                    if (formatBook && markup?.omittedFootnotes?.contains(node) == true) return
                     val previous = inLineNumber
                     if (!formatBook && markup?.omittedNumbers?.contains(node) == true) inLineNumber = true
                     val prevColor = activeColor
@@ -414,7 +425,8 @@ class HtmlToElements(
                         if (!formatBook || (resolveFootnote == null && resolveLink == null)) {
                             node.childNodes().forEach(::walk)
                         } else {
-                            val fn = resolveFootnote?.invoke(node)
+                            // 独立注释之间的互引仍是普通内链，目标已经恢复到正文中。
+                            val fn = resolveFootnote?.invoke(node)?.takeUnless { markup?.restoredNotes?.contains(it.noteId) == true }
                             if (fn != null) {
                                 val start = textBuf.length
                                 val imgStart = inlineImages.size

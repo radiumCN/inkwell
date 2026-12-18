@@ -235,8 +235,8 @@ internal fun ReaderTextSearchSheet(
                             onClick = { onOpenMatch(match) },
                         ) {
                             Column {
-                                Text(match.chapterTitle, style = MiuixTheme.textStyles.footnote1, color = scheme.onSurfaceVariantSummary)
-                                Text(excerpt, style = MiuixTheme.textStyles.body2)
+                                Text(match.chapterTitle, style = MiuixTheme.textStyles.footnote1, color = scheme.onSurfaceContainerVariant)
+                                Text(excerpt, style = MiuixTheme.textStyles.body2, color = scheme.onSurfaceContainer)
                             }
                         }
                     }

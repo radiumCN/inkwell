@@ -1,6 +1,5 @@
 package com.radium.inkwell.ui.reader
 
-import top.yukonga.miuix.kmp.blur.layerBackdrop
 import android.app.Activity
 import android.content.ClipData
 import android.view.WindowManager
@@ -71,13 +70,17 @@ import androidx.compose.ui.text.style.TextAlign
 import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.ErrorState
-import com.radium.inkwell.ui.components.AppSurface
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.FloatingGlassBar
 import top.yukonga.miuix.kmp.basic.Icon
 import com.radium.inkwell.ui.components.LocalBarBackdrop
+import com.radium.inkwell.ui.components.LocalOverlayBackdrop
+import com.radium.inkwell.ui.components.LocalOverlayBackdropRegistry
+import com.radium.inkwell.ui.components.LocalOverlayPageColor
+import com.radium.inkwell.ui.components.LocalPopupStyle
+import com.radium.inkwell.ui.components.forReader
+import com.radium.inkwell.ui.components.recordGlassBackdrop
 import com.radium.inkwell.ui.components.rememberGlassBackdrop
-import com.radium.inkwell.ui.theme.AppThemes
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppLoadingIndicator
 import androidx.compose.runtime.snapshotFlow
@@ -86,7 +89,6 @@ import com.radium.inkwell.ui.components.Motion
 import com.radium.inkwell.ui.components.animationsEnabled
 import com.radium.inkwell.ui.components.bottomBarEnter
 import com.radium.inkwell.ui.components.bottomBarExit
-import com.radium.inkwell.ui.components.blockTouchesBelow
 import com.radium.inkwell.ui.components.scrimEnter
 import com.radium.inkwell.ui.components.scrimExit
 import com.radium.inkwell.ui.components.sheetBottomInset
@@ -160,8 +162,27 @@ private const val PAGE_GLASS_LINGER_MS = 600L
 private data class ScrollSelectionTarget(val page: PageSpec, val offsetY: Float)
 private data class SelectionTranslation(val selection: TextSelection, val page: RenderablePage?, val text: String)
 
-/** 弹层宿主与正文共用窗口，供阅读设置局部取样。 */
-@OptIn(ExperimentalLayoutApi::class)
+internal enum class ReaderFooterHint { SOURCE, REFRESH, SEARCH, JUMP, BOOK_END }
+
+/** 同一时间只给一条提示占用页脚。朗读时仅允许末页提示，抬到迷你播放器上方。 */
+internal fun readerFooterHint(
+    available: Boolean,
+    speechActive: Boolean,
+    autoChanged: Boolean,
+    refresh: Boolean,
+    searchResult: Boolean,
+    jumpBack: Boolean,
+    atBookEnd: Boolean,
+): ReaderFooterHint? = when {
+    !available -> null
+    !speechActive && autoChanged -> ReaderFooterHint.SOURCE
+    !speechActive && refresh -> ReaderFooterHint.REFRESH
+    !speechActive && searchResult -> ReaderFooterHint.SEARCH
+    !speechActive && jumpBack -> ReaderFooterHint.JUMP
+    atBookEnd && !autoChanged -> ReaderFooterHint.BOOK_END
+    else -> null
+}
+
 @Composable
 internal fun ReaderScreen(
     bookId: String,
@@ -169,9 +190,52 @@ internal fun ReaderScreen(
     onExit: () -> Unit,
     onOpenTranslationModels: () -> Unit,
     viewModel: ReaderViewModel,
-) = Scaffold(Modifier.fillMaxSize(), containerColor = Color.Transparent) {
-    val pageUi by viewModel.page.collectAsStateWithLifecycle()
+) {
     val session by viewModel.session.collectAsStateWithLifecycle()
+    // 退出阅读时还原应用的系统栏，不能从纸色主题反推应用明暗。
+    val app = MiuixTheme.colorScheme
+    val lightApp = app.surface.luminance() > 0.5f
+    val bookmarkAccent = paperAccent(Color(session.settings.theme.background), app.primary)
+    ReaderOverlayHost(session.settings) {
+        ReaderScreenContent(bookId, orientation, onExit, onOpenTranslationModels, viewModel, session, lightApp, bookmarkAccent)
+    }
+}
+
+/** 阅读页独立的同窗口弹层宿主。轻量显示只影响当前阅读会话，所有子弹层继承同一有效风格。 */
+@Composable
+internal fun ReaderOverlayHost(settings: ReaderSettings, content: @Composable () -> Unit) {
+    val style = LocalPopupStyle.current.forReader(settings.lightweightEffects)
+    val paper = Color(settings.theme.background)
+    CompositionLocalProvider(LocalPopupStyle provides style) {
+        val backdrop = rememberGlassBackdrop(paper)
+        CompositionLocalProvider(
+            LocalOverlayBackdrop provides backdrop,
+            LocalOverlayPageColor provides paper,
+            LocalOverlayBackdropRegistry provides null,
+        ) {
+            // Miuix 的内置标题由 Scaffold 的弹层宿主绘制，宿主和声明面板的正文必须处于同一纸色主题。
+            ReaderThemeScope(settings.theme) {
+                Scaffold(Modifier.fillMaxSize(), containerColor = Color.Transparent) {
+                    content()
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReaderScreenContent(
+    bookId: String,
+    orientation: ReaderOrientationSetting,
+    onExit: () -> Unit,
+    onOpenTranslationModels: () -> Unit,
+    viewModel: ReaderViewModel,
+    session: ReaderSessionUi,
+    lightApp: Boolean,
+    bookmarkAccent: Color,
+) {
+    val pageUi by viewModel.page.collectAsStateWithLifecycle()
     val overlay by viewModel.overlay.collectAsStateWithLifecycle()
     val refreshChapter by viewModel.globalRuleRefreshChapter.collectAsStateWithLifecycle()
     val speech = viewModel.speech
@@ -248,7 +312,7 @@ internal fun ReaderScreen(
     val bookmarks = rememberReaderBookmarks(viewModel, pageUi, overlay, scrollState)
     val landing = bookmarkHighlight(
         viewModel, pageUi.page?.spec, scrollState,
-        paperAccent(Color(session.settings.theme.background), MiuixTheme.colorScheme.primary),
+        bookmarkAccent,
     )
     val readingHighlight = landing ?: textMatch?.takeIf { it.position.chapterIndex == pageUi.chapterIndex }?.selection
         ?: speechSelection
@@ -260,35 +324,33 @@ internal fun ReaderScreen(
     } else null
     val scope = rememberCoroutineScope()
     val jumpBackHint by viewModel.jumpBackHint.collectAsStateWithLifecycle()
-    var activeFootnote by remember { mutableStateOf<ActiveFootnote?>(null) }
+    var requestedFootnote by remember(pageUi.chapterIndex, pageUi.pageInChapter) {
+        mutableStateOf<PageAnnotationHit.Footnote?>(null)
+    }
+    var activeFootnote by remember(pageUi.chapterIndex, pageUi.pageInChapter) {
+        mutableStateOf<ActiveFootnote?>(null)
+    }
     val openExternalLink = com.radium.inkwell.ui.components.rememberExternalLinkOpener(
         onNoBrowser = { viewModel.showMessage(com.radium.inkwell.ui.components.NO_BROWSER_MESSAGE) },
     )
-    LaunchedEffect(pageUi.chapterIndex, pageUi.pageInChapter) {
-        activeFootnote = null
+    LaunchedEffect(requestedFootnote) {
+        val hit = requestedFootnote ?: return@LaunchedEffect
+        activeFootnote = hit.openFootnote(
+            resolve = viewModel::resolveFootnote,
+            onJump = { viewModel.jumpToInternalLink(it, pageUi.chapterTitle) },
+            onFailure = { viewModel.showMessage("无法读取该条注释内容") },
+        )
+        requestedFootnote = null
     }
     val onAnnotationTap: (PageAnnotationHit) -> Boolean = { hit ->
         when (hit) {
             is PageAnnotationHit.Footnote -> {
-                val chapterIndex = pageUi.chapterIndex
                 viewModel.stopAutoFlip()
-                scope.launch {
-                    val body = viewModel.resolveFootnote(chapterIndex, hit.ref)
-                    if (body != null) {
-                        activeFootnote = ActiveFootnote(
-                            body = body,
-                            anchorRect = hit.anchorRect,
-                            fallbackTarget = hit.ref.fallbackTarget as? LinkTarget.Internal,
-                        )
-                    } else if (hit.ref.fallbackTarget is LinkTarget.Internal) {
-                        viewModel.jumpToInternalLink(hit.ref.fallbackTarget as LinkTarget.Internal, pageUi.chapterTitle)
-                    } else {
-                        viewModel.showMessage("无法读取该条注释内容")
-                    }
-                }
+                requestedFootnote = hit
                 true
             }
             is PageAnnotationHit.Link -> {
+                requestedFootnote = null
                 activeFootnote = null
                 when (val target = hit.link.target) {
                     is LinkTarget.Internal -> viewModel.jumpToInternalLink(target, pageUi.chapterTitle)
@@ -549,11 +611,11 @@ internal fun ReaderScreen(
         showNavigationBar = showOverlayBars,
         showStatusBar = session.settings.showStatusBar || (showOverlayBars && !session.settings.usesRaisedHeader),
         lightPaper = !session.settings.theme.isDark,
-        lightApp = MiuixTheme.colorScheme.surface.luminance() > 0.5f,
+        lightApp = lightApp,
     )
 
-    val paper = remember(session.settings.theme.background) { Color(session.settings.theme.background) }
-    val pageBackdrop = if (session.settings.lightweightEffects) null else rememberGlassBackdrop(paper)
+    val paper = LocalOverlayPageColor.current
+    val pageBackdrop = LocalOverlayBackdrop.current
     // 滚动时能选到同屏的相邻章。提示跟随所选章节，点击时由 ViewModel 校验原书源与章节。
     val refreshTargetInView = when (refreshChapter) {
         null -> false
@@ -562,28 +624,34 @@ internal fun ReaderScreen(
         pageUi.afterNextPage?.spec?.chapterIndex -> session.settings.flipAnimation == FlipAnimation.SCROLL
         else -> false
     }
-    val footerAvailable = bookmarks.notice == null && !showOverlayBars && !overlay.readerSheetOpen && overlay.sourceCandidates == null &&
-        !overlay.changingSource && !overlay.autoChanging && selection == null && !speechState.active &&
-        viewingImage == null && !addShelfPrompt
-    val showRefreshHint = refreshTargetInView && footerAvailable && overlay.autoChangedTo == null &&
-        !pageUi.loading && pageUi.page != null && pageUi.error == null && !overlay.refreshingChapter
-    // 毛玻璃出现时把纸色和正文录到同一层，供屏幕绘制和玻璃取样。收起后再录一小段给退场动画
-    // （见 PAGE_GLASS_LINGER_MS）。lingering 在亮起时就置上 ——
-    // 否则收起那一帧 needsGlass 已经是 false、lingering 还没被协程置上，录制会断一帧，栏闪一下透明。
-    val showJumpBack = jumpBackHint != null && footerAvailable && !onSearchResultPage &&
-        overlay.autoChangedTo == null && !showRefreshHint && activeFootnote == null
-    val needsGlass = speechState.active || overlay.menuVisible || selection != null || activeFootnote != null ||
-        showJumpBack || overlay.autoChangedTo != null || showRefreshHint || onSearchResultPage || bookmarks.notice != null
-    var glassLingering by remember { mutableStateOf(false) }
-    LaunchedEffect(needsGlass) {
-        if (needsGlass) {
-            glassLingering = true
-        } else {
-            delay(PAGE_GLASS_LINGER_MS)
-            glassLingering = false
+    var toastVisible by remember { mutableStateOf(false) }
+    val modalVisible = showOverlayBars || menuSheetOpen || overlay.readerSheetOpen || overlay.sourceCandidates != null ||
+        addShelfPrompt || openExternalLink.confirmationVisible
+    val paperAccessible = !modalVisible && selection == null && activeFootnote == null && viewingImage == null
+    val footerHint = readerFooterHint(
+        available = paperAccessible && bookmarks.notice == null && !overlay.changingSource && !overlay.autoChanging,
+        speechActive = speechState.active,
+        autoChanged = overlay.autoChangedTo != null,
+        refresh = refreshTargetInView && !pageUi.loading && pageUi.page != null && pageUi.error == null && !overlay.refreshingChapter,
+        searchResult = onSearchResultPage && !pageUi.loading,
+        jumpBack = jumpBackHint != null && !onSearchResultPage,
+        atBookEnd = pageUi.atBookEnd,
+    )
+    // 录制仅覆盖纸面与正文。亮起时同步开启，退场结束再关，避免首尾帧变透明。
+    val recordPage = if (pageBackdrop == null) false else {
+        val visible = modalVisible || speechState.active || selection != null || activeFootnote != null ||
+            footerHint != null || bookmarks.notice != null || quickAdjust != null || toastVisible
+        var lingering by remember { mutableStateOf(false) }
+        LaunchedEffect(visible) {
+            if (visible) {
+                lingering = true
+            } else if (lingering) {
+                delay(PAGE_GLASS_LINGER_MS)
+                lingering = false
+            }
         }
+        visible || lingering
     }
-    val recordPage = needsGlass || glassLingering
     Box(
         Modifier
             .fillMaxSize()
@@ -638,11 +706,7 @@ internal fun ReaderScreen(
                 onHud = { quickAdjust = it },
             ),
         )
-        val quickAdjustEnabled = !overlay.menuVisible &&
-            !overlay.readerSheetOpen &&
-            overlay.sourceCandidates == null &&
-            selection == null &&
-            viewingImage == null &&
+        val quickAdjustEnabled = paperAccessible &&
             !overlay.autoChanging &&
             pageUi.error == null &&
             !pageUi.loading &&
@@ -665,7 +729,7 @@ internal fun ReaderScreen(
         Box(
             Modifier
                 .fillMaxSize()
-                .then(if (recordPage && pageBackdrop != null) Modifier.layerBackdrop(pageBackdrop) else Modifier)
+                .recordGlassBackdrop(pageBackdrop.takeIf { recordPage })
                 // 挂在翻页容器、长按选字的父节点上：它在 Initial 阶段先看到事件，认出是自己的手势才接走
                 .quickAdjustGestures(
                     enabled = quickAdjustEnabled,
@@ -700,7 +764,7 @@ internal fun ReaderScreen(
                     }
                 }
 
-                pageUi.error != null -> ReaderThemeScope(session.settings.theme) {
+                pageUi.error != null -> {
                     ErrorState(
                         title = "章节加载失败",
                         message = checkNotNull(pageUi.error),
@@ -712,9 +776,8 @@ internal fun ReaderScreen(
                     )
                 }
                 // 头 READER_SPLASH_DELAY_MS 内纸面保持干净（连转圈都不出），让展开动画那段不被打扰；
-                // 之后仍没就位才亮出封面 + 转圈。包一层 ReaderThemeScope，让书封的表面色/圆角跟纸张
-                // 主题走，不然浅色书封压在深色纸上会打架。
-                (pageUi.loading && !scrollTransitionLoading) || layout == null -> ReaderThemeScope(session.settings.theme) {
+                // 之后仍没就位才亮出封面 + 转圈。
+                (pageUi.loading && !scrollTransitionLoading) || layout == null -> {
                     // 首屏之后的再加载（跳章、失败重试、换源重载）：splash 的一次性协程早已收场、
                     // splashVisible 恒为 false，这里必须回到无条件转圈 —— 否则慢源下是长达
                     // CONTENT_TIMEOUT_MS 的纯白纸，用户只会当它卡死。splash 只属于「这本书正在打开」。
@@ -745,7 +808,7 @@ internal fun ReaderScreen(
                         }
                     }
                 }
-                bilingual && pageUi.page != null && readerTranslation != null -> ReaderThemeScope(session.settings.theme) {
+                bilingual && pageUi.page != null && readerTranslation != null -> {
                     val acceptsBodyGestures = !pageUi.loading && !menuSheetOpen && !showTextSearch && !translationModal &&
                         !overlay.readerSheetOpen && overlay.sourceCandidates == null
                     ReaderBilingualPage(
@@ -948,7 +1011,7 @@ internal fun ReaderScreen(
                 viewModel.dismissAutoChanged()
             }
         }
-        if (showRefreshHint) {
+        if (footerHint == ReaderFooterHint.REFRESH) {
             lastHintSource = null
             val accessibility = LocalAccessibilityManager.current
             LaunchedEffect(refreshChapter, accessibility, lifecycleOwner) {
@@ -963,10 +1026,12 @@ internal fun ReaderScreen(
         }
         // 落在页脚那行（页码 · 进度 · 时间）正上方：页脚照样露着，盖住的只是本页末尾一两行，糊在玻璃底下。
         // 排版还没出来（layout 为 null）时先按一个触控高度垫着
-        val hintBottom = layout?.let { with(density) { (it.marginBottomPx + it.footerHeightPx).toDp() } }
-            ?: Dimens.touchTarget
+        val hintBottom = maxOf(
+            layout?.let { with(density) { (it.marginBottomPx + it.footerHeightPx).toDp() } } ?: Dimens.touchTarget,
+            sheetBottomInset(),
+        )
         AnimatedVisibility(
-            visible = (overlay.autoChangedTo != null && footerAvailable) || showRefreshHint,
+            visible = footerHint == ReaderFooterHint.SOURCE || footerHint == ReaderFooterHint.REFRESH,
             // 和别的底部悬浮胶囊同一套：从底下升起、降下去（均尊重系统"移除动画"）
             enter = bottomBarEnter(),
             exit = bottomBarExit(),
@@ -975,13 +1040,11 @@ internal fun ReaderScreen(
                 .padding(bottom = hintBottom + Dimens.gapS)
                 .padding(horizontal = Dimens.screenPadding),
         ) {
-            ReaderThemeScope(session.settings.theme) {
-                val sourceName = lastHintSource
-                if (sourceName != null) {
-                    AutoChangedSourceHint(sourceName, viewModel::undoAutoChange, pageBackdrop)
-                } else {
-                    GlobalRuleSavedHint(viewModel::refreshAfterGlobalRule, pageBackdrop)
-                }
+            val sourceName = lastHintSource
+            if (sourceName != null) {
+                AutoChangedSourceHint(sourceName, viewModel::undoAutoChange, pageBackdrop)
+            } else {
+                GlobalRuleSavedHint(viewModel::refreshAfterGlobalRule, pageBackdrop)
             }
         }
 
@@ -1008,37 +1071,21 @@ internal fun ReaderScreen(
             }
         }
 
-        // 阅读页里所有浮层（菜单、目录、设置、换源、选字工具条）都跟着**阅读主题**走。
-        // 从前它们读的是 App 主题 —— 正文是米色纸张，弹出来的面板却是另一套配色，两套硬拼在一起。
-        // 这里换掉这一片区域的 MiuixTheme，里头的页签 / Chip / 滑块 / 分隔线全都自动协调，
-        // 不必挨个传颜色（漏一个就露馅）。
-        ReaderThemeScope(session.settings.theme) {
+        QuickAdjustOverlay(quickAdjust, pageBackdrop)
 
-        QuickAdjustOverlay(quickAdjust)
-
-        val showSearchReturn = bookmarks.notice == null && onSearchResultPage && !pageUi.loading && !overlay.menuVisible &&
-            !showTextSearch && !overlay.readerSheetOpen && overlay.sourceCandidates == null &&
-            !overlay.changingSource && !overlay.autoChanging && overlay.autoChangedTo == null &&
-            selection == null && !speechState.active &&
-            viewingImage == null && !addShelfPrompt && !showRefreshHint
         AnimatedVisibility(
-            visible = bookmarks.notice == null && pageUi.atBookEnd && !showOverlayBars && !overlay.readerSheetOpen &&
-                overlay.sourceCandidates == null && !overlay.autoChanging && !overlay.changingSource &&
-                overlay.autoChangedTo == null && selection == null && viewingImage == null &&
-                !addShelfPrompt && !showSearchReturn && !showRefreshHint,
+            visible = footerHint == ReaderFooterHint.BOOK_END,
             enter = bottomBarEnter(),
             exit = bottomBarExit(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(horizontal = Dimens.screenPadding)
-                .padding(bottom = maxOf(hintBottom, speechInset, sheetBottomInset()) + Dimens.gapS),
+                .padding(bottom = maxOf(hintBottom, speechInset) + Dimens.gapS),
         ) {
-            val scheme = MiuixTheme.colorScheme
-            AppSurface(
+            ReaderFloatingSurface(
+                pageBackdrop = pageBackdrop,
                 cornerRadius = AppShapes.radiusExtraLarge,
-                color = scheme.onSecondaryVariant,
-                contentColor = scheme.secondaryVariant,
-                modifier = Modifier.blockTouchesBelow().semantics { liveRegion = LiveRegionMode.Polite },
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             ) {
                 Text(
                     "已经是最后一页了",
@@ -1054,18 +1101,18 @@ internal fun ReaderScreen(
         }
         Box(Modifier.align(Alignment.BottomCenter).padding(bottom = hintBottom)) {
             CompositionLocalProvider(LocalBarBackdrop provides pageBackdrop) {
-                FloatingGlassBar(visible = showSearchReturn, onHeightChange = {}) { floor ->
+                FloatingGlassBar(visible = footerHint == ReaderFooterHint.SEARCH, onHeightChange = {}) { contrast ->
                     val scheme = MiuixTheme.colorScheme
                     Text(
                         lastSearchPosition.value,
-                        color = AppThemes.readableOn(scheme.onSurface, floor),
+                        color = contrast.readable(scheme.onSurface),
                         style = MiuixTheme.textStyles.footnote1,
                         modifier = Modifier.padding(start = Dimens.gapM, end = Dimens.gapS),
                     )
                     AppTextButton(
                         "返回结果",
                         onClick = { showTextSearch = true },
-                        contentColor = AppThemes.readableOn(scheme.primary, floor),
+                        contentColor = contrast.readable(scheme.primary),
                     )
                 }
             }
@@ -1074,12 +1121,12 @@ internal fun ReaderScreen(
         jumpBackHint?.let { lastJumpLabel.value = it.fromLabel }
         Box(Modifier.align(Alignment.BottomCenter).padding(bottom = hintBottom)) {
             CompositionLocalProvider(LocalBarBackdrop provides pageBackdrop) {
-                FloatingGlassBar(visible = showJumpBack && !showSearchReturn, onHeightChange = {}) { floor ->
+                FloatingGlassBar(visible = footerHint == ReaderFooterHint.JUMP, onHeightChange = {}) { contrast ->
                     val scheme = MiuixTheme.colorScheme
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "已从「${lastJumpLabel.value}」跳转",
-                            color = AppThemes.readableOn(scheme.onSurface, floor),
+                            color = contrast.readable(scheme.onSurface),
                             style = MiuixTheme.textStyles.footnote1,
                             maxLines = 1,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -1088,10 +1135,10 @@ internal fun ReaderScreen(
                         AppTextButton(
                             "返回原处",
                             onClick = viewModel::returnFromJump,
-                            contentColor = AppThemes.readableOn(scheme.primary, floor),
+                            contentColor = contrast.readable(scheme.primary),
                         )
                         AppIconButton(onClick = viewModel::dismissJumpBack) {
-                            Icon(AppIcons.Close, contentDescription = "关闭跳转提示", tint = AppThemes.readableOn(scheme.onSurface, floor))
+                            Icon(AppIcons.Close, contentDescription = "关闭跳转提示", tint = contrast.readable(scheme.onSurface))
                         }
                     }
                 }
@@ -1103,27 +1150,25 @@ internal fun ReaderScreen(
                     .fillMaxSize()
                     .pointerInput(note) { detectTapGestures { activeFootnote = null } },
             ) {
-                ReaderThemeScope(session.settings.theme) {
-                    ReaderFootnoteCard(
-                        footnote = note,
-                        pageBackdrop = pageBackdrop,
-                        onCopy = { copied ->
-                            scope.launch {
-                                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("footnote", copied)))
-                                viewModel.showMessage("已复制注释")
-                                activeFootnote = null
-                            }
-                        },
-                        onJump = note.fallbackTarget?.let { target ->
-                            {
-                                activeFootnote = null
-                                viewModel.jumpToInternalLink(target, pageUi.chapterTitle)
-                            }
-                        },
-                        onDismiss = { activeFootnote = null },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+                ReaderFootnoteCard(
+                    footnote = note,
+                    pageBackdrop = pageBackdrop,
+                    onCopy = { copied ->
+                        scope.launch {
+                            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("footnote", copied)))
+                            viewModel.showMessage("已复制注释")
+                            activeFootnote = null
+                        }
+                    },
+                    onJump = note.fallbackTarget?.let { target ->
+                        {
+                            activeFootnote = null
+                            viewModel.jumpToInternalLink(target, pageUi.chapterTitle)
+                        }
+                    },
+                    onDismiss = { activeFootnote = null },
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
         ReaderTextSearchSheet(
@@ -1162,9 +1207,7 @@ internal fun ReaderScreen(
                 MiniSpeechPlayer(
                     speech = speech,
                     state = speechState,
-                    visible = speechState.active && !showSpeechSheet && !overlay.menuVisible &&
-                        !overlay.readerSheetOpen && overlay.sourceCandidates == null && selection == null &&
-                        viewingImage == null && !addShelfPrompt,
+                    visible = speechState.active && paperAccessible,
                     onOpen = { showSpeechSheet = true },
                     onHeightChange = { miniPlayerHeight = it },
                 )
@@ -1185,13 +1228,11 @@ internal fun ReaderScreen(
             )
         }
 
-        if (!overlay.menuVisible && !overlay.readerSheetOpen && selection == null && !showSpeechSheet &&
-            !showTextSearch && viewingImage == null && !addShelfPrompt && overlay.sourceCandidates == null
-        ) {
+        if (paperAccessible) {
             CompositionLocalProvider(LocalBarBackdrop provides pageBackdrop) {
                 ReaderBookmarkSnackbar(
                     bookmarks,
-                    Modifier.align(Alignment.BottomCenter).padding(bottom = maxOf(hintBottom, speechInset, sheetBottomInset())),
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = maxOf(hintBottom, speechInset)),
                 )
             }
         }
@@ -1291,7 +1332,6 @@ internal fun ReaderScreen(
         // key(序号) 让同一句话再来一次时也是个新节点，照样会念。
         var toastText by remember { mutableStateOf("") }
         var toastSeq by remember { mutableIntStateOf(0) }
-        var toastVisible by remember { mutableStateOf(false) }
         LaunchedEffect(viewModel) {
             viewModel.messages.collectLatest { msg ->
                 toastText = msg
@@ -1305,20 +1345,24 @@ internal fun ReaderScreen(
             Modifier
                 .align(Alignment.TopCenter)
                 .then(if (overlay.menuVisible) Modifier.windowInsetsPadding(readerMenuTopInsets()) else Modifier)
+                .padding(horizontal = Dimens.screenPadding)
                 .padding(top = if (overlay.menuVisible) Dimens.toolbarHeight + Dimens.gapS else Dimens.touchTarget)
                 .semantics { liveRegion = LiveRegionMode.Polite },
         ) {
             AnimatedVisibility(
-                visible = toastVisible,
+                visible = toastVisible && quickAdjust !is QuickAdjust.FontSize,
                 enter = scrimEnter(),
                 exit = scrimExit(),
             ) {
                 key(toastSeq) {
-                    Text(
-                        toastText,
-                        color = Color(session.settings.theme.footerColor),
-                        style = MiuixTheme.textStyles.body1,
-                    )
+                    ReaderFloatingSurface(pageBackdrop, AppShapes.radiusExtraLarge) {
+                        Text(
+                            toastText,
+                            style = MiuixTheme.textStyles.body1,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = Dimens.gapL, vertical = Dimens.gapS),
+                        )
+                    }
                 }
             }
         }
@@ -1375,8 +1419,6 @@ internal fun ReaderScreen(
             onReaderSheetOpen = { menuSheetOpen = it },
             pageBackdrop = pageBackdrop,
         )
-
-        }
     }
 
     if (addShelfPrompt) {

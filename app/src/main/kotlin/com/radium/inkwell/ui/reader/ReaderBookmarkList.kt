@@ -128,7 +128,7 @@ internal fun BookmarkAddAction(bookmarks: ReaderBookmarksUi, accent: Color, modi
 }
 
 @Composable
-internal fun ReaderBookmarkList(bookmarks: ReaderBookmarksUi, state: BookmarkListState, glass: Boolean, summary: Color) {
+internal fun ReaderBookmarkList(bookmarks: ReaderBookmarksUi, state: BookmarkListState, summary: Color) {
     val query = state.query.trim()
     val shown = remember(bookmarks.items, query, state.readingOrder) {
         shownBookmarks(bookmarks.items, query, state.readingOrder)
@@ -152,7 +152,7 @@ internal fun ReaderBookmarkList(bookmarks: ReaderBookmarksUi, state: BookmarkLis
     val noticeVisible = bookmarks.notice != null || noticeHeight > Dimens.gapS
     val bottom = if (noticeVisible) inset + noticeHeight + Dimens.gapS else inset
     // 提示在列表上方，只录下面一层。退场动画结束、提示高度归零后再停止取样。
-    val backdrop = if (glass && noticeVisible) rememberGlassBackdrop(readerOverlayColor()) else null
+    val backdrop = if (noticeVisible) rememberGlassBackdrop(readerOverlayColor()) else null
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().recordGlassBackdrop(backdrop)) {
             if (bookmarks.items.isNotEmpty()) {

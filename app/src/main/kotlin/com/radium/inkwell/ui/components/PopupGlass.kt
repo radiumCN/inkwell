@@ -1,11 +1,13 @@
 package com.radium.inkwell.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,7 +34,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.theme.AppShapes
-import com.radium.inkwell.ui.theme.AppThemes
 import kotlin.math.abs
 import kotlin.math.ceil
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -65,8 +66,8 @@ enum class PopupStyle(val label: String) {
     val isSoftGlass: Boolean get() = this == SOFT_GLASS
 }
 
-/** 当前生效的用户弹层风格偏好，由 [MainActivity] 从 [AppPrefs] 注入。 */
-internal val LocalPopupStyle = compositionLocalOf { PopupStyle.GLASS }
+/** 经设备能力、系统开关与当前页面约束解析后的有效材质。 */
+internal val LocalPopupStyle = compositionLocalOf { PopupStyle.SOLID }
 
 /**
  * 同窗口弹层（[AppBottomSheet]、[AppAlertDialog]、[AppDropdownMenu]）取样的页面图层。
@@ -128,6 +129,8 @@ internal fun currentOverlayPageColor(): Color {
 @Immutable
 internal data class PopupGlassStyle(
     val dark: Boolean,
+    /** 弹层外底和内卡中最影响文字对比度的底色，供在其上继续叠色的组件使用。 */
+    val hardestFloor: Color,
     val readablePrimary: Color,
     val innerCardColor: Color,
     val innerCardBorder: Color,
@@ -192,7 +195,7 @@ internal fun Modifier.squircleOverlayBorder(
  */
 @Composable
 internal fun Modifier.popupGlassSurface(
-    backdrop: LayerBackdrop,
+    backdrop: LayerBackdrop?,
     pageColor: Color,
     tintColor: Color,
     inkColor: Color,
@@ -204,14 +207,20 @@ internal fun Modifier.popupGlassSurface(
     dark: Boolean,
     bottomDocked: Boolean = false,
     softGlass: Boolean = false,
+    opacity: () -> Float = { 1f },
+    contentRevision: Any? = null,
 ): Modifier {
+    // 已显示的同窗口浮层不能因降级而更换宿主，否则 Miuix 无法完成退场回调。
+    val clipped = squircleClip(
+        topStart = topCornerRadius, topEnd = topCornerRadius,
+        bottomStart = bottomCornerRadius, bottomEnd = bottomCornerRadius,
+    )
+    if (backdrop == null) return clipped.background(tintColor)
     val rawSample = rememberGraphicsLayer()
     val bakedSample = rememberGraphicsLayer()
-    val rimBrushCache = remember(softGlass) { if (softGlass) ShaderBrushCache() else null }
-    val edgeBrushCache = remember(softGlass) { if (softGlass) ShaderBrushCache() else null }
     var anchorOffset by remember { mutableStateOf(Offset.Unspecified) }
     val squircleEnabled = isSquircleEnabled()
-    val downscale = if (softGlass) POPUP_SOFT_GLASS_DOWNSCALE else POPUP_GLASS_DOWNSCALE
+    val downscale = glassMaterial(softGlass).downscale
     val rimTop = Color.White.copy(
         alpha = when {
             softGlass && dark -> SOFT_GLASS_RIM_TOP_DARK
@@ -232,48 +241,18 @@ internal fun Modifier.popupGlassSurface(
             },
         )
     }
-    val miuixGlassShape = remember(softGlass, topCornerRadius, bottomCornerRadius) {
-        if (!softGlass) {
-            null
-        } else {
-            GlassShape(
-                topStart = topCornerRadius,
-                topEnd = topCornerRadius,
-                bottomEnd = bottomCornerRadius,
-                bottomStart = bottomCornerRadius,
-            )
-        }
-    }
-    val isCompactGlass = topCornerRadius <= AppShapes.radiusPopup
-    val miuixGlassStyle = remember(softGlass, dark, isCompactGlass) {
-        if (!softGlass) {
-            null
-        } else if (isCompactGlass) {
-            GlassStyles.forTheme(dark, GlassStyles.CommonSmallRegular, GlassStyles.CommonMediumRegularDark)
-        } else {
-            GlassStyles.forTheme(dark, GlassStyles.CommonMediumRegularLowLight, GlassStyles.CommonMediumRegularDark)
-        }
-    }
-    val miuixEdgeStroke = remember(softGlass, dark, isCompactGlass) {
-        if (!softGlass) {
-            null
-        } else if (isCompactGlass) {
-            GlassEdgeStrokes.forTheme(dark, GlassEdgeStrokes.SmallLight, GlassEdgeStrokes.SmallDark)
-        } else {
-            GlassEdgeStrokes.forTheme(dark, GlassEdgeStrokes.BigLight, GlassEdgeStrokes.BigDark)
-        }
-    }
-    val useMiuixOpticalRim = softGlass && isRenderEffectSupported() &&
-        miuixGlassShape != null && miuixGlassStyle != null && miuixEdgeStroke != null &&
-        rimBrushCache != null && edgeBrushCache != null
-
-    return this
-        .squircleClip(
-            topStart = topCornerRadius,
-            topEnd = topCornerRadius,
-            bottomEnd = bottomCornerRadius,
-            bottomStart = bottomCornerRadius,
+    val useMiuixOpticalRim = softGlass && isRenderEffectSupported()
+    val opticalEdge = if (useMiuixOpticalRim) {
+        Modifier.softGlassEdge(
+            tintColor, topCornerRadius, dark, bottomCornerRadius,
+            glow = false, compact = topCornerRadius <= AppShapes.radiusPopup, opacity = opacity,
         )
+    } else {
+        Modifier
+    }
+
+    return clipped
+        .then(opticalEdge)
         .then(
             if (bottomDocked) {
                 Modifier
@@ -297,15 +276,7 @@ internal fun Modifier.popupGlassSurface(
             val topVeil = tintColor.copy(alpha = topAlpha)
             val bottomVeil = tintColor.copy(alpha = bottomAlpha)
             val veilBrush = Brush.verticalGradient(listOf(topVeil, bottomVeil))
-            val softGlowBrush = if (softGlass) {
-                val glowColor = Color.White.copy(alpha = if (dark) SOFT_GLASS_GLOW_DARK else SOFT_GLASS_GLOW_LIGHT)
-                Brush.verticalGradient(
-                    colors = listOf(glowColor, glowColor.copy(alpha = glowColor.alpha * 0.25f), Color.Transparent),
-                    endY = (size.height * 0.52f).coerceAtLeast(1f),
-                )
-            } else {
-                null
-            }
+            val softGlowBrush = if (softGlass) softGlowBrush(dark, size.height) else null
             val topR = topCornerRadius.toPx()
             val bottomR = bottomCornerRadius.toPx()
             val outline = Path().apply {
@@ -336,8 +307,14 @@ internal fun Modifier.popupGlassSurface(
             val sampleBlurPx = blurRadius.toPx() / downscale
             val fillPage = if (pageColor != Color.Unspecified) pageColor else tintColor
             var recordedSize = IntSize.Zero
+            var recordedRevision: Any? = null
 
             onDrawWithContent {
+                val alpha = opacity().coerceIn(0f, 1f)
+                if (alpha == 0f) {
+                    drawContent()
+                    return@onDrawWithContent
+                }
                 val backdropCoords = backdrop.backdropCoordinates
                 val cachedOffset = anchorOffset
                 val canSample = backdropCoords?.isAttached == true &&
@@ -346,7 +323,7 @@ internal fun Modifier.popupGlassSurface(
                     (bottomDocked || cachedOffset != Offset.Unspecified)
                 if (canSample) {
                     val bSize = backdropCoords.size
-                    if (recordedSize != bSize) {
+                    if (recordedSize != bSize || recordedRevision != contentRevision) {
                         val sampleSize = IntSize(
                             ceil(bSize.width / downscale).toInt().coerceAtLeast(1),
                             ceil(bSize.height / downscale).toInt().coerceAtLeast(1),
@@ -364,6 +341,7 @@ internal fun Modifier.popupGlassSurface(
                             drawLayer(rawSample)
                         }
                         recordedSize = bSize
+                        recordedRevision = contentRevision
                     }
                     val offset = if (bottomDocked) {
                         Offset(
@@ -373,68 +351,81 @@ internal fun Modifier.popupGlassSurface(
                     } else {
                         cachedOffset
                     }
+                    bakedSample.alpha = alpha
                     translate(-offset.x, -offset.y) {
                         scale(downscale, downscale, pivot = Offset.Zero) {
                             drawLayer(bakedSample)
                         }
                     }
-                    drawRect(veilBrush)
+                    drawRect(veilBrush, alpha = alpha)
                     if (softGlowBrush != null) {
-                        drawRect(softGlowBrush)
+                        drawRect(softGlowBrush, alpha = alpha)
                     }
                 } else {
-                    drawRect(tintColor)
+                    drawRect(tintColor, alpha = alpha)
                 }
                 drawContent()
-                if (useMiuixOpticalRim) {
-                    drawGlassRim(
-                        shape = miuixGlassShape,
-                        style = miuixGlassStyle,
-                        surface = tintColor,
-                        alpha = if (dark) 0.90f else 0.95f,
-                        brushCache = rimBrushCache,
-                    )
-                    drawGlassEdge(
-                        shape = miuixGlassShape,
-                        stroke = miuixEdgeStroke,
-                        style = miuixGlassStyle,
-                        surface = tintColor,
-                        alpha = if (dark) 0.85f else 0.92f,
-                        brushCache = edgeBrushCache,
-                    )
-                } else {
-                    drawPath(outline, rimBrush, style = rimStroke)
+                if (!useMiuixOpticalRim) {
+                    drawPath(outline, rimBrush, alpha = alpha, style = rimStroke)
                 }
                 if (outerEdgeColor.alpha > 0f) {
-                    drawPath(outline, outerEdgeColor, style = outerEdgeStroke)
+                    drawPath(outline, outerEdgeColor, alpha = alpha, style = outerEdgeStroke)
                 }
             }
         }
 }
 
 /** 玻璃弹层的最差底色：顶部最薄那一层 [topAlpha] 压在反色纯底（浅色纯黑、深色纯白）上。 */
-internal fun overlayGlassFloor(baseColor: Color, topAlpha: Float, dark: Boolean): Color {
+internal fun overlayGlassFloor(baseColor: Color, topAlpha: Float, dark: Boolean, soft: Boolean = false): Color {
     val under = if (dark) Color.White else Color.Black
-    return baseColor.copy(alpha = topAlpha).compositeOver(under)
+    val veil = baseColor.copy(alpha = topAlpha).compositeOver(under)
+    // 柔光弹层在薄底上方叠白光，深色主题的最坏情况还要算上顶部最大亮度。
+    return if (soft && dark) Color.White.copy(alpha = softGlowAlpha(dark)).compositeOver(veil) else veil
 }
 
-/**
- * 磨砂玻璃弹层上的文字与控件配色：把半透明说明色先合成到实底再经 [AppThemes.readableOn] 推算，
- * 并同时兼顾磨砂外底与提亮内卡的最差底色（深色模式下内卡更亮、浅色模式下外底更暗），
- * 保证直接落在玻璃面和内卡上的标题、说明、分组小标题、脚注与文字按钮在全部预设下 ≥ 4.5:1。
- */
-internal fun glassAdjustedScheme(
+private fun popupContrast(scheme: Colors, panel: Color, topAlpha: Float, dark: Boolean, soft: Boolean) =
+    GlassContrast.over(panel.copy(alpha = topAlpha), dark, soft, glassInnerCardColor(scheme, panel, dark, soft))
+
+/** 阅读器的内置标题在宿主上绘制。兼顾内卡、顶端柔光、黑白取样及降级时的原色面板。 */
+internal fun popupTitleColor(
     scheme: Colors,
-    baseColor: Color,
+    panel: Color,
+    topAlpha: Float,
+    dark: Boolean,
+    soft: Boolean,
+): Color? = popupContrast(scheme, panel, topAlpha, dark, soft)?.readable(scheme.onSurface)
+
+internal class PopupGlassPalette(val colors: Colors, val style: PopupGlassStyle)
+
+/** Miuix 会原地更新 Colors。面板和对话框一起跟踪所有读取的槽位，避免纸色变化后内卡仍用旧色。 */
+@Composable
+internal fun rememberPopupGlassPalette(
+    scheme: Colors,
+    panel: Color,
+    topAlpha: Float,
+    dark: Boolean,
+    soft: Boolean,
+): PopupGlassPalette? = remember(scheme, panel, topAlpha, dark, soft) {
+    derivedStateOf { popupGlassPalette(scheme, panel, topAlpha, dark, soft) }
+}.value
+
+internal fun popupGlassPalette(
+    scheme: Colors,
+    panel: Color,
     topAlpha: Float,
     dark: Boolean,
     soft: Boolean = false,
-): Colors {
-    val hardestFloor = hardestGlassFloor(scheme, baseColor, topAlpha, dark, soft)
-    fun readable(color: Color): Color {
-        val opaque = if (color.alpha < 1f) color.compositeOver(hardestFloor) else color
-        return AppThemes.readableOn(opaque, hardestFloor)
-    }
+): PopupGlassPalette? {
+    val contrast = popupContrast(scheme, panel, topAlpha, dark, soft) ?: return null
+    return PopupGlassPalette(
+        glassAdjustedScheme(scheme, contrast),
+        popupGlassStyle(scheme, panel, dark, soft, contrast),
+    )
+}
+
+/** 主题槽位、文字按钮和内卡共用同一组对比度边界，实心按钮保留原来的强调色。 */
+private fun glassAdjustedScheme(scheme: Colors, contrast: GlassContrast): Colors {
+    fun readable(color: Color) = contrast.readable(color)
     val onSurface = readable(scheme.onSurface)
     val secondary = readable(scheme.onSurfaceSecondary)
     val summary = readable(scheme.onSurfaceVariantSummary)
@@ -447,26 +438,12 @@ internal fun glassAdjustedScheme(
         onBackground = onSurface,
         onSurfaceSecondary = secondary,
         onSurfaceVariantSummary = summary,
+        onSurfaceVariantActions = summary,
+        onSurfaceContainer = readable(scheme.onSurfaceContainer),
+        onSurfaceContainerVariant = readable(scheme.onSurfaceContainerVariant),
         onBackgroundVariant = bgVariant,
         error = error,
     )
-}
-
-internal fun hardestGlassFloor(
-    scheme: Colors,
-    baseColor: Color,
-    topAlpha: Float,
-    dark: Boolean,
-    soft: Boolean = false,
-): Color {
-    val glassFloor = overlayGlassFloor(baseColor, topAlpha, dark)
-    val cardFloor = glassInnerCardColor(scheme, baseColor, dark, soft).compositeOver(glassFloor)
-    // 深色下底越亮越难读，浅色下底越暗越难读：取更苛刻的一侧作基准。
-    return if (dark) {
-        if (cardFloor.luminance() >= glassFloor.luminance()) cardFloor else glassFloor
-    } else {
-        if (cardFloor.luminance() <= glassFloor.luminance()) cardFloor else glassFloor
-    }
 }
 
 /**
@@ -478,15 +455,15 @@ internal fun hardestGlassFloor(
 internal fun popupGlassStyle(
     scheme: Colors,
     panelColor: Color,
-    topAlpha: Float,
     dark: Boolean,
-    soft: Boolean = false,
+    soft: Boolean,
+    contrast: GlassContrast,
 ): PopupGlassStyle {
     val innerCard = glassInnerCardColor(scheme, panelColor, dark, soft)
-    val floor = hardestGlassFloor(scheme, panelColor, topAlpha, dark, soft)
     return PopupGlassStyle(
         dark = dark,
-        readablePrimary = AppThemes.readableOn(scheme.primary, floor, minRatio = GLASS_ACCENT_MIN_CONTRAST),
+        hardestFloor = contrast.floor,
+        readablePrimary = contrast.readable(scheme.primary),
         innerCardColor = innerCard,
         innerCardBorder = Color.White.copy(
             alpha = when {
@@ -581,20 +558,60 @@ internal fun menuGlassBottomAlpha(dark: Boolean, soft: Boolean = false): Float =
 }
 
 internal fun popupGlassBlurLarge(soft: Boolean = false): Dp =
-    if (soft) POPUP_SOFT_GLASS_BLUR_LARGE else POPUP_GLASS_BLUR_LARGE
+    glassMaterial(soft).panelBlur
 
 internal fun popupGlassBlurMenu(soft: Boolean = false): Dp =
-    if (soft) POPUP_SOFT_GLASS_BLUR_MENU else POPUP_GLASS_BLUR_MENU
+    glassMaterial(soft).menuBlur
 
-/** 1/6 降采样录制，像素量降到 1/36，对重度磨砂视觉无损同时大幅降低首帧 GPU 填充率开销。 */
-private const val POPUP_GLASS_DOWNSCALE = 6f
-/** 柔光玻璃采用 1/4 降采样，在保持静态烘焙低开销的同时保留更清晰的通透色彩过渡。 */
-private const val POPUP_SOFT_GLASS_DOWNSCALE = 4f
+internal fun softGlowAlpha(dark: Boolean): Float =
+    if (dark) SOFT_GLASS_GLOW_DARK else SOFT_GLASS_GLOW_LIGHT
 
-internal val POPUP_GLASS_BLUR_LARGE = 36.dp
-internal val POPUP_GLASS_BLUR_MENU = 16.dp
-internal val POPUP_SOFT_GLASS_BLUR_LARGE = 22.dp
-internal val POPUP_SOFT_GLASS_BLUR_MENU = 12.dp
+private fun softGlowBrush(dark: Boolean, height: Float): Brush {
+    val glow = Color.White.copy(alpha = softGlowAlpha(dark))
+    return Brush.verticalGradient(
+        colors = listOf(glow, glow.copy(alpha = glow.alpha * 0.25f), Color.Transparent),
+        endY = (height * 0.52f).coerceAtLeast(1f),
+    )
+}
+
+/** 由调用方裁剪实际卡片轮廓。已有取样层自行叠加柔光时只补光学边缘。 */
+@Composable
+internal fun Modifier.softGlassEdge(
+    tint: Color,
+    radius: Dp,
+    dark: Boolean,
+    bottomRadius: Dp = radius,
+    glow: Boolean = true,
+    compact: Boolean = true,
+    opacity: () -> Float = { 1f },
+): Modifier {
+    if (!isRenderEffectSupported()) return this
+    val rimCache = remember { ShaderBrushCache() }
+    val edgeCache = remember { ShaderBrushCache() }
+    val shape = remember(radius, bottomRadius) {
+        GlassShape(topStart = radius, topEnd = radius, bottomStart = bottomRadius, bottomEnd = bottomRadius)
+    }
+    val style = remember(dark, compact) {
+        val light = if (compact) GlassStyles.CommonSmallRegular else GlassStyles.CommonMediumRegularLowLight
+        GlassStyles.forTheme(dark, light, GlassStyles.CommonMediumRegularDark)
+    }
+    val edge = remember(dark, compact) {
+        if (compact) GlassEdgeStrokes.forTheme(dark, GlassEdgeStrokes.SmallLight, GlassEdgeStrokes.SmallDark)
+        else GlassEdgeStrokes.forTheme(dark, GlassEdgeStrokes.BigLight, GlassEdgeStrokes.BigDark)
+    }
+    return drawWithCache {
+        val brush = if (glow) softGlowBrush(dark, size.height) else null
+        onDrawWithContent {
+            val alpha = opacity().coerceIn(0f, 1f)
+            if (brush != null) drawRect(brush, alpha = alpha)
+            drawContent()
+            if (alpha > 0f) {
+                drawGlassRim(shape, style, tint, alpha * (if (dark) 0.90f else 0.95f), rimCache)
+                drawGlassEdge(shape, edge, style, tint, alpha * (if (dark) 0.85f else 0.92f), edgeCache)
+            }
+        }
+    }
+}
 
 // 浅色顶底：0.72/0.74 兼顾磨砂通透与高保真主题蓝/柔和灰摘要层级，最差纯黑底下仍 ≥ 4.5:1；
 // 深色顶底：0.76 保证最差纯白底下正文 ≥ 4.5:1（高于 CoverGlass CARD_VEIL_DARK=0.75），暗封面下仍透出柔和色晕。
@@ -652,7 +669,7 @@ private const val SOFT_GLASS_RIM_BOTTOM_DARK = 0.14f
 private const val SOFT_GLASS_GLOW_LIGHT = 0.24f
 private const val SOFT_GLASS_GLOW_DARK = 0.08f
 
-/** 玻璃弹层上强调色（选中项、文字按钮等 UI 强调元素）在最差垫底下的最低对比度（对标 Miuix 原生主色在白底 3.63:1 的 UI 档）。 */
-internal const val GLASS_ACCENT_MIN_CONTRAST = 3.0f
+/** 玻璃上的文字按钮与正文共用最低对比度。实心控件继续使用主题主色。 */
+internal const val GLASS_ACCENT_MIN_CONTRAST = 4.5f
 
 internal fun isDarkTheme(scheme: Colors): Boolean = scheme.surface.luminance() < 0.5f

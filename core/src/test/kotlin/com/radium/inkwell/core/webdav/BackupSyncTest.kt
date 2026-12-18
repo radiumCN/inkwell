@@ -241,7 +241,7 @@ class BackupSyncTest {
         assertFailsWith<IOException> { BackupSync(client()).run(path, { payload("a") }, {}) }
         assertEquals(6, server.requestCount)
     }
-    @Test fun `conflict retry keeps remote deletion and progress while refreshing local snapshot`() = runBlocking {
+    @Test fun `conflict retry keeps remote deletion without resurrecting stale progress`() = runBlocking {
         val original = BackupBook(id = "shared", type = 3, title = "共享书", updatedAt = 100, readAt = 100)
         val first = payload("remote").copy(books = listOf(original))
         val changed = first.copy(books = listOf(original.copy(
@@ -263,8 +263,9 @@ class BackupSyncTest {
         assertEquals(setOf("shared", "local", "just-added"), uploaded.books.map { it.id }.toSet())
         val shared = uploaded.books.single { it.id == "shared" }
         assertTrue(shared.deleted)
-        assertEquals(42, shared.readChapterIndex)
-        assertEquals(128, shared.readCharOffset)
+        assertEquals(0, shared.readChapterIndex)
+        assertEquals(0, shared.readCharOffset)
+        assertEquals(0L, shared.readAt)
     }
 
     @Test fun `persistent conflicts stop after three attempts`() = runBlocking {

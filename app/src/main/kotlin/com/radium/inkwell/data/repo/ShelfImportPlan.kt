@@ -25,6 +25,8 @@ internal data class ShelfImportItem(
     val sourceId: String? = null,
     val status: ShelfImportStatus = ShelfImportStatus.READY,
     val canMatchFile: Boolean = false,
+    /** 只允许按文件哈希复用预览时已在架、可见的同名 TXT。 */
+    val txtCandidateIds: Set<String> = emptySet(),
 ) {
     val conflict get() = status == ShelfImportStatus.AMBIGUOUS || status == ShelfImportStatus.FILE_CONFLICT
     val restore get() = !conflict && status != ShelfImportStatus.READY
@@ -58,6 +60,8 @@ internal fun planShelfImport(
 ): List<ShelfImportItem> {
     val local = shelf.filter { it.inShelf && !it.deleted && it.type in BookType.LOCAL_TXT..BookType.LOCAL_MOBI }
         .groupBy { bookKey(it.title, it.author) }
+    val txtByTitle = shelf.filter { it.inShelf && !it.deleted && !it.hidden && it.type == BookType.LOCAL_TXT }
+        .groupBy { it.title.trim() }
     val network = shelf.filter { it.type == BookType.NET }
     val byUrl = network.groupBy { it.sourceId to it.bookUrl }
     val byId = network.associateBy { it.id }
@@ -89,7 +93,11 @@ internal fun planShelfImport(
         // 无来源入架后重导同一备份，仍允许补齐规则。已经换过来源的书保持新绑定。
         val bound = if (existing == null) identities.firstOrNull { it in sourceIds }
             else existing.sourceId?.takeIf { it in sourceIds }
-        ShelfImportItem(book, existing?.id, file, bound, status, canMatchFile)
+        val txtCandidateIds = if (existing == null && file?.name?.endsWith(".txt", ignoreCase = true) == true) {
+            txtByTitle[book.title.trim()].orEmpty().filter { it.author.isBlank() || book.author.isBlank() }
+                .mapTo(hashSetOf()) { it.id }
+        } else emptySet()
+        ShelfImportItem(book, existing?.id, file, bound, status, canMatchFile, txtCandidateIds)
     }
     if (files.isEmpty()) return items
     // 同一 URI 可能同时被文件名和书名命中，不能由导入顺序决定哪本书沿用进度。

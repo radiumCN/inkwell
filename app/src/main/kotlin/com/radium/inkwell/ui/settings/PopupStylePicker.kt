@@ -8,6 +8,8 @@ import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,10 +38,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppBottomSheet
@@ -56,7 +60,7 @@ import com.radium.inkwell.ui.components.SettingGroupPosition
 import com.radium.inkwell.ui.components.SettingRow
 import com.radium.inkwell.ui.components.glassInnerCardColor
 import com.radium.inkwell.ui.components.isDarkTheme
-import com.radium.inkwell.ui.components.rememberCrossWindowBlurEnabled
+import com.radium.inkwell.ui.components.LocalPopupStyle
 import com.radium.inkwell.ui.components.sheetCardColor
 import com.radium.inkwell.ui.components.sheetGlassBottomAlpha
 import com.radium.inkwell.ui.components.sheetGlassTopAlpha
@@ -72,7 +76,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
  * 外观页的「弹层风格」选择卡：
- * - 并排两张按当前主题实时渲染的迷你场景预览卡（磨砂玻璃 vs 实色卡片），直观对比透底效果与分层；
+ * - 并排展示三档材质的迷你场景，实色模式或系统禁用模糊时只用叠色模拟预览。
  * - 底部提供「实时试弹」（面板 / 弹窗 / 菜单），点按直接弹出真实的 [AppBottomSheet] / [AppAlertDialog] / [AppDropdownMenu]。
  */
 @Composable
@@ -82,10 +86,13 @@ internal fun PopupStyleCard(
 ) {
     val scheme = MiuixTheme.colorScheme
     val supportsBlur = supportsGlassEffects()
-    val systemBlurOn = if (supportsBlur) rememberCrossWindowBlurEnabled() else false
+    val effective = LocalPopupStyle.current
+    val fallback = selected.usesGlass && !effective.usesGlass
+    val fallbackMessage = "已选择${selected.label}。当前无法使用系统模糊，暂时显示实色卡片。"
     var previewSheet by remember { mutableStateOf(false) }
     var previewDialog by remember { mutableStateOf(false) }
     var previewMenu by remember { mutableStateOf(false) }
+    var pendingStyle by remember { mutableStateOf<PopupStyle?>(null) }
 
     SettingGroup {
         Column(Modifier.padding(start = Dimens.gapM, end = Dimens.gapM, top = Dimens.gapM, bottom = Dimens.gapS)) {
@@ -106,8 +113,8 @@ internal fun PopupStyleCard(
             }
             val hint = when {
                 !supportsBlur -> "当前系统版本不支持实时玻璃效果，将自动使用实色卡片"
-                selected.usesGlass && !systemBlurOn -> "系统已关闭窗口模糊，当前暂以实色卡片显示"
-                else -> "应用于顶栏、底部面板、对话框、弹出菜单、提示胶囊与阅读菜单/设置"
+                fallback -> "系统已关闭窗口模糊，当前暂以实色卡片显示"
+                else -> "应用于顶栏、封面卡片、弹层、提示与阅读控件。阅读「轻量显示」使用实色"
             }
             Text(
                 hint,
@@ -117,16 +124,16 @@ internal fun PopupStyleCard(
             )
         }
         HorizontalDivider(Modifier.padding(horizontal = Dimens.listHorizontal))
-        Row(
+        FlowRow(
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = Dimens.touchTarget)
                 .padding(horizontal = Dimens.listHorizontal),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
                 "实时试弹",
+                modifier = Modifier.align(Alignment.CenterVertically),
                 style = MiuixTheme.textStyles.body2,
                 color = scheme.onSurfaceVariantSummary,
             )
@@ -138,6 +145,10 @@ internal fun PopupStyleCard(
                     AppDropdownMenu(
                         expanded = previewMenu,
                         onDismissRequest = { previewMenu = false },
+                        onDismissFinished = {
+                            pendingStyle?.let(onSelect)
+                            pendingStyle = null
+                        },
                         items = PopupStyle.entries.map { option ->
                             AppMenuItem(
                                 text = option.label,
@@ -147,7 +158,7 @@ internal fun PopupStyleCard(
                                     PopupStyle.SOLID -> "不透明实色卡片"
                                 },
                                 selected = option == selected,
-                                onClick = { onSelect(option) },
+                                onClick = { pendingStyle = option },
                             )
                         },
                     )
@@ -159,13 +170,13 @@ internal fun PopupStyleCard(
     if (previewSheet) {
         val next = PopupStyle.entries[(PopupStyle.entries.indexOf(selected) + 1) % PopupStyle.entries.size]
         AppBottomSheet(
-            title = "${selected.label}预览",
+            title = "${effective.label}预览",
             onDismissRequest = { previewSheet = false },
         ) {
             SettingGroup {
                 SettingRow(
-                    title = "当前风格：${selected.label}",
-                    subtitle = when (selected) {
+                    title = "当前风格：${effective.label}",
+                    subtitle = if (fallback) fallbackMessage else when (effective) {
                         PopupStyle.SOFT_GLASS -> "轻透柔光底色配 Miuix 光学边缘高光，层次通透明亮"
                         PopupStyle.GLASS -> "面板透出下方页面柔和色晕，内卡提亮并带高光细边"
                         PopupStyle.SOLID -> "面板与分组卡均为清晰利落的不透明实色"
@@ -175,10 +186,7 @@ internal fun PopupStyleCard(
                 SettingRow(
                     title = "切换为${next.label}",
                     subtitle = "关闭后再次试弹即可对比不同效果",
-                    onClick = {
-                        onSelect(next)
-                        dismiss()
-                    },
+                    onClick = { dismiss { onSelect(next) } },
                     position = SettingGroupPosition.Last,
                 )
             }
@@ -189,11 +197,11 @@ internal fun PopupStyleCard(
     if (previewDialog) {
         val next = PopupStyle.entries[(PopupStyle.entries.indexOf(selected) + 1) % PopupStyle.entries.size]
         AppAlertDialog(
-            title = "${selected.label}预览",
-            text = when (selected) {
-                PopupStyle.SOFT_GLASS -> "当前为柔光玻璃风格，顶栏、底部面板、对话框、弹出菜单、提示胶囊与阅读菜单/设置均呈现通透柔光与光学高光边。"
-                PopupStyle.GLASS -> "当前为磨砂玻璃风格，顶栏、底部面板、对话框、弹出菜单、提示胶囊与阅读菜单/设置均呈现通透磨砂层次。"
-                PopupStyle.SOLID -> "当前为实色卡片风格，顶栏、底部面板、对话框、弹出菜单、提示胶囊与阅读菜单/设置均以不透明实色呈现。"
+            title = "${effective.label}预览",
+            text = if (fallback) fallbackMessage else when (effective) {
+                PopupStyle.SOFT_GLASS -> "已选择柔光玻璃。轻度模糊保留更多背景色，卡片边缘带有柔光。"
+                PopupStyle.GLASS -> "已选择磨砂玻璃。更强的模糊和遮罩让背景细节更柔和。"
+                PopupStyle.SOLID -> "已选择实色卡片。使用不透明底色，不再采样背景。"
             },
             confirmText = "知道了",
             dismissText = "切到${next.label}",
@@ -218,7 +226,7 @@ internal fun PopupStyleCard(
                         verticalArrangement = Arrangement.spacedBy(Dimens.gapXS),
                     ) {
                         Text(
-                            when (selected) {
+                            when (effective) {
                                 PopupStyle.SOFT_GLASS -> "• 轻透模糊叠加顶部柔光晕，背后色彩更通透"
                                 PopupStyle.GLASS -> "• 保留背后页面柔和色晕，层次更轻盈"
                                 PopupStyle.SOLID -> "• 清晰利落，高对比度无透底干扰"
@@ -227,10 +235,10 @@ internal fun PopupStyleCard(
                             color = MiuixTheme.colorScheme.onSurfaceSecondary,
                         )
                         Text(
-                            when (selected) {
+                            when (effective) {
                                 PopupStyle.SOFT_GLASS -> "• 结合 Miuix 光学折射高光边，质感更细腻"
                                 PopupStyle.GLASS -> "• 静态烘焙模糊，流畅且随主题色联动"
-                                PopupStyle.SOLID -> "• 零模糊计算，省电且低端机更流畅"
+                                PopupStyle.SOLID -> "• 无需录制背景或计算玻璃模糊"
                             },
                             style = MiuixTheme.textStyles.footnote1,
                             color = MiuixTheme.colorScheme.onSurfaceSecondary,
@@ -254,7 +262,7 @@ private fun StylePreviewOption(
     val borderColor = if (selected) scheme.primary else scheme.dividerLine
     val borderWidth = if (selected) Dimens.strokeThick else Dimens.strokeThin
 
-    Column(
+    BoxWithConstraints(
         modifier
             .squircleSurface(tileBg, AppShapes.radiusLarge)
             .squircleBorder(borderWidth, borderColor, AppShapes.radiusLarge)
@@ -264,45 +272,61 @@ private fun StylePreviewOption(
                 onClick = onClick,
             )
             .padding(Dimens.gapS),
-        verticalArrangement = Arrangement.spacedBy(Dimens.gapS),
     ) {
-        MiniPopupScene(style = style)
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                style.label,
-                style = MiuixTheme.textStyles.footnote1,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) scheme.onTertiaryContainer else scheme.onSurface,
-                maxLines = 1,
-            )
-            Box(
-                Modifier
-                    .size(Dimens.iconSm)
-                    .clip(CircleShape)
-                    .then(
-                        if (selected) {
-                            Modifier.background(scheme.primary, CircleShape)
-                        } else {
-                            Modifier.border(Dimens.strokeThick, scheme.outline, CircleShape)
-                        },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (selected) {
-                    Icon(
-                        AppIcons.Ok,
-                        contentDescription = null,
-                        modifier = Modifier.size(Dimens.gapM),
-                        tint = scheme.onPrimary,
-                    )
+        val labelStyle = MiuixTheme.textStyles.footnote1
+        val em = with(LocalDensity.current) { labelStyle.fontSize.toDp() }
+        // 窄屏将选中标记移到预览图上，必要时按两个字一行排列。
+        val inline = maxWidth >= em * 4 + Dimens.iconSm + Dimens.gapS
+        val wrapLabel = maxWidth < em * 4
+        Column(verticalArrangement = Arrangement.spacedBy(Dimens.gapS)) {
+            Box {
+                MiniPopupScene(style)
+                if (!inline && selected) {
+                    PreviewSelectionMark(true, Modifier.align(Alignment.TopEnd).padding(Dimens.gapXS))
                 }
             }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (inline) Arrangement.SpaceBetween else Arrangement.Center,
+            ) {
+                Text(
+                    style.label,
+                    modifier = if (wrapLabel) Modifier.widthIn(max = em * 2.35f) else Modifier,
+                    style = labelStyle,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (selected) scheme.onTertiaryContainer else scheme.onSurface,
+                    textAlign = TextAlign.Center,
+                )
+                if (inline) PreviewSelectionMark(selected)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewSelectionMark(selected: Boolean, modifier: Modifier = Modifier) {
+    val scheme = MiuixTheme.colorScheme
+    Box(
+        modifier
+            .size(Dimens.iconSm)
+            .clip(CircleShape)
+            .then(
+                if (selected) {
+                    Modifier.background(scheme.primary, CircleShape)
+                } else {
+                    Modifier.border(Dimens.strokeThick, scheme.outline, CircleShape)
+                },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (selected) {
+            Icon(
+                AppIcons.Ok,
+                contentDescription = null,
+                modifier = Modifier.size(Dimens.gapM),
+                tint = scheme.onPrimary,
+            )
         }
     }
 }
@@ -314,6 +338,7 @@ private fun MiniPopupScene(style: PopupStyle) {
     val radius = AppShapes.radiusMedium
     val usesGlass = style.usesGlass
     val isSoft = style.isSoftGlass
+    val blurEnabled = LocalPopupStyle.current.usesGlass
     val sheetHeight = 62.dp
 
     Box(
@@ -344,7 +369,7 @@ private fun MiniPopupScene(style: PopupStyle) {
                         .height(114.dp)
                         .align(Alignment.BottomCenter)
                         .graphicsLayer {
-                            if (supportsGlassEffects()) {
+                            if (blurEnabled) {
                                 renderEffect = BlurEffect(blurPx, blurPx, TileMode.Clamp)
                             }
                         },

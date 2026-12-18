@@ -3,6 +3,7 @@ package com.radium.inkwell.reader.paginate
 import com.radium.inkwell.core.model.BookParagraphStyle
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.FootnoteBody
 import com.radium.inkwell.core.model.FootnoteRef
 import com.radium.inkwell.core.model.TextColorSpan
 import com.radium.inkwell.core.model.TextLink
@@ -41,6 +42,8 @@ class Paginator(private val measurer: TextMeasureFacade) {
         val complete: Boolean = true,
         val elementOffsets: IntArray = intArrayOf(),
         val textOffsets: ChapterTextOffsets = ChapterTextOffsets.Identity,
+        /** 与该次排版的注标一起发布和淘汰。首屏提前展示时也需要能点开同章弹注。 */
+        val footnotes: Map<String, FootnoteBody> = emptyMap(),
     )
 
     /**
@@ -112,6 +115,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
             complete,
             if (complete) elementOffsets else intArrayOf(),
             textOffsets,
+            content.footnotes,
         )
 
         fun sealPage(endOfChapter: Boolean) {
@@ -333,7 +337,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
         spec: LayoutSpec,
         bodyStyle: ResolvedTextStyle,
         images: (ContentElement.Image) -> ImageInfo?,
-    ): List<InlineImageSpan> = element.inlineImages.mapNotNull { inline ->
+    ): List<InlineImageSpan> = element.inlineImages.mapIndexedNotNull { index, inline ->
         val em = bodyStyle.fontSizePx
         val before = if (inline.spaceBefore) em / 4f else 0f
         val after = if (inline.spaceAfter) em / 4f else 0f
@@ -351,7 +355,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
             else -> null
         }
         if (size != null) {
-            InlineImageSpan(inline.offset, inline.image.resourceId, size.width, size.height, before, after)
+            InlineImageSpan(inline.offset, inline.image.resourceId, size.width, size.height, before, after, index)
         } else {
             // 图片隐藏或资源缺失时保留词间空白，字符进度仍按原文计算。
             if (before + after == 0f) null else InlineImageSpan(inline.offset, null, 0f, 0f, maxOf(before, after), 0f)

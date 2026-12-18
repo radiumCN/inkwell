@@ -4,18 +4,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import com.radium.inkwell.reader.api.ReaderTheme
-import com.radium.inkwell.ui.components.snackbarGlassFloor
+import com.radium.inkwell.ui.components.PopupStyle
+import com.radium.inkwell.ui.components.forReader
+import com.radium.inkwell.ui.components.glassMaterial
+import com.radium.inkwell.ui.components.snackbarGlassContrast
+import com.radium.inkwell.ui.components.softGlowAlpha
 import com.radium.inkwell.ui.theme.AppThemes
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * 阅读玻璃上的强调色字（自动换源胶囊的「撤销」）读不读得清。
- *
- * 底按 [readerGlassFloor] 算：浮层色叠八成压在一整片正文色上 —— 纸面上只有纸和字，糊开的底坏不过这个。
- * 强调色和阅读主题里一样取（[paperAccent] → 纸上够线），再经 [readerGlassAction] 推一档。
+ * 阅读页的玻璃文字应兼顾实底、正文、纸色与柔光高亮。
  */
 class ReaderGlassTest {
 
@@ -28,14 +30,81 @@ class ReaderGlassTest {
     private val presets = AppThemes.lightPresets + AppThemes.darkPresets
 
     @Test
+    fun `换源和全局规则提示只在实际绘制玻璃时使用透明底`() {
+        for (paper in ReaderTheme.ALL) {
+            val overlay = readerOverlayOf(Color(paper.background))
+            val scheme = readerColorScheme(paper, presets.first().scheme)
+            for (style in PopupStyle.entries) {
+                assertEquals(overlay, scheme.readerFloatingColors(style, false).background)
+                assertEquals(overlay, scheme.readerFloatingColors(style.forReader(lightweightEffects = true), true).background)
+                val expected = if (style == PopupStyle.SOLID) overlay else Color.Transparent
+                assertEquals(expected, scheme.readerFloatingColors(style, true).background, "${paper.label} × $style")
+            }
+        }
+    }
+
+    @Test
+    fun `手势读数选字提示与浮卡文字在柔光高亮和实色降级下均足够清晰`() {
+        val gray = ReaderTheme.custom(0xFF606060, 0xFFFFFFFF)
+        for (paper in ReaderTheme.ALL + gray) {
+            for (preset in presets) {
+                val scheme = readerColorScheme(paper, preset.scheme)
+                for (style in PopupStyle.entries) {
+                    val colors = scheme.readerFloatingColors(style, hasBackdrop = true)
+                    val label = "${paper.label} × ${preset.label} × $style"
+                    assertEquals(style.usesGlass && paper != gray, colors.glass, label)
+                    val tint = scheme.background
+                    val floors = mutableListOf(tint)
+                    if (colors.glass) {
+                        val veil = tint.copy(alpha = glassMaterial(style.isSoftGlass).readerTintAlpha)
+                        floors += veil.compositeOver(Color(paper.background))
+                        floors += veil.compositeOver(Color(paper.textColor))
+                        if (style.isSoftGlass) {
+                            val glow = Color.White.copy(alpha = softGlowAlpha(tint.luminance() < 0.5f))
+                            floors += floors.map { glow.compositeOver(it) }
+                        }
+                    }
+                    for (floor in floors) {
+                        assertTrue(contrast(colors.content, floor) >= 4.5f, "$label 正文")
+                        assertTrue(contrast(colors.action, floor) >= 4.5f, "$label 强调色")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `末页提示让位于换源刷新搜索和返回原处，浮层占用页脚时不展示提示`() {
+        fun hint(
+            available: Boolean = true,
+            speech: Boolean = false,
+            source: Boolean = false,
+            refresh: Boolean = false,
+            search: Boolean = false,
+            jump: Boolean = false,
+        ) = readerFooterHint(available, speech, source, refresh, search, jump, atBookEnd = true)
+
+        assertNull(hint(available = false, source = true))
+        assertNull(hint(available = false))
+        assertEquals(ReaderFooterHint.SOURCE, hint(source = true, refresh = true, search = true, jump = true))
+        assertEquals(ReaderFooterHint.REFRESH, hint(refresh = true, search = true, jump = true))
+        assertEquals(ReaderFooterHint.SEARCH, hint(search = true, jump = true))
+        assertEquals(ReaderFooterHint.JUMP, hint(jump = true))
+        assertEquals(ReaderFooterHint.BOOK_END, hint())
+        assertEquals(ReaderFooterHint.BOOK_END, hint(speech = true, jump = true))
+        assertNull(hint(speech = true, source = true))
+    }
+
+    @Test
     fun `书签提示与撤销键在纸张主题和实色降级中保持对比度`() {
         for (paper in ReaderTheme.ALL) {
             for (preset in presets) {
                 val scheme = readerColorScheme(paper, preset.scheme)
                 val solid = scheme.onSecondaryVariant
-                val floor = snackbarGlassFloor(solid)
+                val glass = snackbarGlassContrast(solid)
+                val floor = glass?.floor ?: solid
                 for (color in listOf(scheme.primary, scheme.secondaryVariant)) {
-                    val ink = AppThemes.readableOn(color, floor)
+                    val ink = glass?.readable(color) ?: AppThemes.readableOn(color, floor)
                     assertTrue(contrast(ink, floor) >= 4.5f, paper.label)
                     assertTrue(contrast(ink, solid) >= 4.5f, paper.label)
                 }
@@ -72,8 +141,7 @@ class ReaderGlassTest {
             val tint = readerOverlayOf(bg)
             for (preset in presets) {
                 val name = preset.label
-                val accent = readerColorScheme(paper, preset.scheme).primary
-                val action = readerGlassAction(accent, tint, ink)
+                val action = readerColorScheme(paper, preset.scheme).readerFloatingColors(PopupStyle.GLASS, true).action
                 val ratio = contrast(action, readerGlassFloor(tint, ink))
                 assertTrue(ratio >= 4.5f, "${paper.label} × $name：%.2f:1".format(ratio))
             }
@@ -87,12 +155,11 @@ class ReaderGlassTest {
     @Test
     fun `浅纸上的「撤销」往深里推，深纸上往亮里推`() {
         for (paper in ReaderTheme.ALL) {
-            val bg = Color(paper.background)
-            val tint = readerOverlayOf(bg)
             for (preset in presets) {
                 val name = preset.label
-                val accent = readerColorScheme(paper, preset.scheme).primary
-                val action = readerGlassAction(accent, tint, Color(paper.textColor))
+                val scheme = readerColorScheme(paper, preset.scheme)
+                val accent = scheme.primary
+                val action = scheme.readerFloatingColors(PopupStyle.GLASS, true).action
                 if (paper.isDark) {
                     assertTrue(action.luminance() >= accent.luminance(), "${paper.label} × $name：深纸上被压暗了")
                 } else {
@@ -221,8 +288,7 @@ class ReaderGlassTest {
                 assertTrue(contrast(glass.primary, surface) >= 4.5f, "${theme.label} 柔光顶底栏强调色对比度不足")
             }
             for (preset in presets) {
-                val accent = readerColorScheme(theme, preset.scheme).primary
-                val action = readerGlassAction(accent, tint, ink, soft = true)
+                val action = readerColorScheme(theme, preset.scheme).readerFloatingColors(PopupStyle.SOFT_GLASS, true).action
                 val ratio = contrast(action, readerGlassFloor(tint, ink, soft = true))
                 assertTrue(ratio >= 4.5f, "${theme.label} × ${preset.label} 柔光强调色：%.2f:1".format(ratio))
             }

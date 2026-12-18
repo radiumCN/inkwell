@@ -166,7 +166,8 @@ internal fun ExploreSourceCapsule(
     onHeightChange: (Dp) -> Unit,
 ) {
     val scheme = MiuixTheme.colorScheme
-    FloatingGlassBar(visible = visible, onHeightChange = onHeightChange) {
+    FloatingGlassBar(visible = visible, onHeightChange = onHeightChange) { contrast ->
+        val text = contrast.readable(scheme.onSurface)
         Row(
             Modifier
                 // 整条一个动作（开选择器）：一个可点区，读屏一个焦点
@@ -178,14 +179,14 @@ internal fun ExploreSourceCapsule(
             Icon(
                 AppIcons.Replace,
                 contentDescription = null,
-                tint = scheme.onSurface,
+                tint = text,
                 modifier = Modifier.size(Dimens.iconSm),
             )
             Text(
                 sourceName.ifBlank { "选择来源" },
                 style = MiuixTheme.textStyles.body2,
                 fontWeight = FontWeight.Medium,
-                color = scheme.onSurface,
+                color = text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
@@ -200,14 +201,14 @@ internal fun ExploreSourceCapsule(
             Text(
                 "切换来源",
                 style = MiuixTheme.textStyles.body2,
-                color = scheme.onSurface,
+                color = text,
                 maxLines = 1,
                 modifier = Modifier.padding(end = Dimens.gapXS),
             )
             Icon(
                 AppIcons.ArrowUpDown,
                 contentDescription = null,
-                tint = scheme.onSurface,
+                tint = text,
                 modifier = Modifier.size(Dimens.iconSm),
             )
         }

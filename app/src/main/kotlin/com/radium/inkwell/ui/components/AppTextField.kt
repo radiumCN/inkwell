@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
+import com.radium.inkwell.ui.theme.AppThemes
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SearchClearButton
 import top.yukonga.miuix.kmp.basic.Text
@@ -62,6 +64,7 @@ private fun rememberFieldStyle(
     interactionSource: MutableInteractionSource,
     container: Color = Color.Unspecified,
     placeholder: Color = MiuixTheme.colorScheme.onSecondaryContainer,
+    content: Color = MiuixTheme.colorScheme.onSurface,
     isError: Boolean = false,
 ): FieldStyle {
     val scheme = MiuixTheme.colorScheme
@@ -77,7 +80,7 @@ private fun rememberFieldStyle(
     return FieldStyle(
         container = effectiveContainer,
         cursor = scheme.primary,
-        content = scheme.onSurface,
+        content = content,
         placeholder = placeholder,
         focusedBorder = when {
             isError -> scheme.error
@@ -143,10 +146,13 @@ fun SearchField(
     val interactionSource = remember { MutableInteractionSource() }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    // 阅读弹层的搜索框坐在内卡上，自定义纸色的卡片与外层可能需要相反的字色。
+    val floor = resolvedContainer.compositeOver(glass?.hardestFloor ?: scheme.background)
     val style = rememberFieldStyle(
         interactionSource,
         container = resolvedContainer,
-        placeholder = scheme.onSurfaceContainerHigh,
+        placeholder = AppThemes.readableOn(scheme.onSurfaceContainerHigh.compositeOver(floor), floor),
+        content = AppThemes.readableOn(scheme.onSurface.compositeOver(floor), floor),
     )
     val textStyle = MiuixTheme.textStyles.body2.copy(color = style.content)
     BasicTextField(

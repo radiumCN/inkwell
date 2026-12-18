@@ -32,6 +32,17 @@ import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
 
+/** 返回键和遮罩共用这条路径。默认加载中不允许退出，后台任务可显式允许收起。 */
+internal fun requestDialogDismissal(
+    dismissEnabled: Boolean,
+    confirmLoading: Boolean,
+    onDismissWhileLoading: (() -> Unit)?,
+): Boolean {
+    if (!dismissEnabled) return false
+    if (confirmLoading) (onDismissWhileLoading ?: return false).invoke()
+    return true
+}
+
 /**
  * 确认 / 表单弹窗的统一出口：在 [AppScaffold] 内且开启玻璃效果（Android 13+ 与系统模糊开启）时使用同窗口
  * [OverlayDialog] 局部磨砂玻璃浮卡（背景清晰不糊、提亮次按钮与内块）；其余场景退回独立窗口 [WindowDialog]
@@ -64,6 +75,8 @@ import top.yukonga.miuix.kmp.window.WindowDialog
  *   边缘渐隐）。外面再套一层滚动的话，里面那层会量出无限高直接崩
  * @param closeOnConfirm 点确认先把弹窗收下去（键盘一起落），退场动画播完才回调 [onConfirm]（选字替换）。
  *   调用方在 [onConfirm] 里把弹窗摘掉的话，不开它就是「弹窗一下没了、键盘后脚才落」
+ * @param onDismissWhileLoading 允许加载时通过返回键或遮罩收起，在退场开始时通知后台任务。
+ *   退场完成后仍调用 [onDismissRequest]，次按钮仍只调用 [onDismiss]。
  */
 @Composable
 fun AppAlertDialog(
@@ -81,6 +94,7 @@ fun AppAlertDialog(
     scrollable: Boolean = true,
     closeOnConfirm: Boolean = false,
     bodyMaxHeight: Dp = Dimens.dialogBodyMaxHeight,
+    onDismissWhileLoading: (() -> Unit)? = null,
     content: @Composable (ColumnScope.() -> Unit)? = null,
 ) {
     var show by remember { mutableStateOf(true) }
@@ -97,8 +111,16 @@ fun AppAlertDialog(
     val latestConfirmEnabled by rememberUpdatedState(confirmEnabled)
     val latestConfirmLoading by rememberUpdatedState(confirmLoading)
     val latestDismissEnabled by rememberUpdatedState(dismissEnabled)
+    val latestDismissWhileLoading by rememberUpdatedState(onDismissWhileLoading)
     val latestText by rememberUpdatedState(text)
     val latestContent by rememberUpdatedState(content)
+    val requestDismiss: () -> Unit = remember {
+        {
+            if (show && requestDialogDismissal(latestDismissEnabled, latestConfirmLoading, latestDismissWhileLoading)) {
+                show = false
+            }
+        }
+    }
     // 确认键和内容里的「完成」键（LocalDialogConfirm）走同一条：收起中、禁用、加载中都吞掉
     val confirm: () -> Unit = remember {
         {
@@ -114,11 +136,13 @@ fun AppAlertDialog(
     }
     val overlayBackdrop = currentOverlayBackdrop()
     val pageColor = currentOverlayPageColor()
-    val currentStyle = LocalPopupStyle.current
-    val popupStyle = remember { currentStyle }
+    val popupStyle = LocalPopupStyle.current
     val preferGlass = popupStyle.usesGlass
     val softGlass = popupStyle.isSoftGlass
-    val useOverlayGlass = preferGlass && overlayBackdrop != null && rememberCrossWindowBlurEnabled()
+    // 仅固定本次展示的 Miuix 宿主。系统切换模糊或图层撤销时，原地改材质并保留退场回调。
+    val useOverlay = remember {
+        preferGlass && overlayBackdrop != null
+    }
 
     // 同 AppBottomSheet：声明在顶栏 actions 里的弹窗别继承顶栏玻璃组，同时清掉取样图层防止嵌套叠层。
     CompositionLocalProvider(
@@ -126,44 +150,22 @@ fun AppAlertDialog(
         LocalOverlayBackdrop provides null,
         LocalOverlayBackdropRegistry provides null,
     ) {
-        if (useOverlayGlass) {
-            val backdrop = overlayBackdrop
+        if (useOverlay) {
             val scheme = MiuixTheme.colorScheme
             val textStyles = MiuixTheme.textStyles
             val panelColor = scheme.background
             val dark = isDarkTheme(scheme)
             val topAlpha = dialogGlassTopAlpha(dark, softGlass)
-            val bottomAlpha = dialogGlassBottomAlpha(dark, softGlass)
-            val glassScheme = remember(
-                scheme.primary,
-                scheme.surface,
-                scheme.background,
-                scheme.onSurface,
-                scheme.onSurfaceSecondary,
-                scheme.onSurfaceVariantSummary,
-                scheme.onBackgroundVariant,
-                scheme.error,
-                panelColor,
-                topAlpha,
-                dark,
-                softGlass,
-            ) {
-                glassAdjustedScheme(scheme, panelColor, topAlpha, dark, softGlass)
-            }
-            val glassStyle = remember(
-                scheme.primary,
-                scheme.surfaceContainer,
-                scheme.surfaceContainerHigh,
-                scheme.surfaceContainerHighest,
-                panelColor,
-                topAlpha,
-                dark,
-                softGlass,
-            ) {
-                popupGlassStyle(scheme, panelColor, topAlpha, dark, softGlass)
-            }
-            val dialogLayer = remember(glassStyle.innerCardColor) {
-                CardLayer(color = glassStyle.innerCardColor, margin = 0.dp)
+            val palette = if (preferGlass && overlayBackdrop != null) {
+                rememberPopupGlassPalette(scheme, panelColor, topAlpha, dark, softGlass)
+            } else null
+            val backdrop = overlayBackdrop.takeIf { palette != null }
+            val bottomAlpha = if (backdrop == null) 1f else dialogGlassBottomAlpha(dark, softGlass)
+            val glassScheme = palette?.colors ?: scheme
+            val glassStyle = palette?.style
+            val cardColor = glassStyle?.innerCardColor ?: scheme.surfaceContainer
+            val dialogLayer = remember(cardColor) {
+                CardLayer(color = cardColor, margin = 0.dp)
             }
             OverlayDialog(
                 show = show,
@@ -173,7 +175,7 @@ fun AppAlertDialog(
                 cornerRadius = AppShapes.radiusDialog,
                 backgroundColor = panelColor.copy(alpha = bottomAlpha),
                 enableWindowDim = true,
-                dimColor = dialogGlassScrim(dark, scheme.onSurface),
+                dimColor = if (backdrop == null) scheme.windowDimming else dialogGlassScrim(dark, scheme.onSurface),
                 renderInRootScaffold = false,
                 surface = {
                     Modifier.popupGlassSurface(
@@ -190,7 +192,7 @@ fun AppAlertDialog(
                         softGlass = softGlass,
                     )
                 },
-                onDismissRequest = { if (!latestConfirmLoading && latestDismissEnabled) show = false },
+                onDismissRequest = requestDismiss,
                 onDismissFinished = {
                     when (exit) {
                         DialogExit.Request -> latestRequest()
@@ -240,14 +242,8 @@ fun AppAlertDialog(
                 modifier = modifier,
                 title = title,
                 cornerRadius = AppShapes.radiusDialog,
-                backgroundColor = if (preferGlass) {
-                    popupPanelColor(MiuixTheme.colorScheme.background)
-                } else {
-                    MiuixTheme.colorScheme.background
-                },
-                // 加载中、或调用方禁了取消（加入书架落库中）时，不让点外面 / 返回键把它关掉 ——
-                // 否则保存到一半弹窗没了，结果提示落在别的页面上。取消键灰着，外面那条路也得一起关
-                onDismissRequest = { if (!latestConfirmLoading && latestDismissEnabled) show = false },
+                backgroundColor = MiuixTheme.colorScheme.background,
+                onDismissRequest = requestDismiss,
                 onDismissFinished = {
                     when (exit) {
                         DialogExit.Request -> latestRequest()

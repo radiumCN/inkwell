@@ -13,13 +13,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.style.TextOverflow
 import com.radium.inkwell.ui.theme.AppShapes
-import com.radium.inkwell.ui.theme.AppThemes
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -32,14 +29,8 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
 import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.textureBlur
-import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
-import top.yukonga.miuix.kmp.material.GlassShape
-import top.yukonga.miuix.kmp.material.GlassStyles
-import top.yukonga.miuix.kmp.material.ShaderBrushCache
-import top.yukonga.miuix.kmp.material.drawGlassEdge
-import top.yukonga.miuix.kmp.material.drawGlassRim
 import top.yukonga.miuix.kmp.material.edgeStroke
-import top.yukonga.miuix.kmp.material.isRenderEffectSupported
+import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -108,52 +99,28 @@ fun AppSnackbar(
     val popupStyle = LocalPopupStyle.current
     val softGlass = popupStyle.isSoftGlass
     val candidate = LocalBarBackdrop.current.takeIf { popupStyle.usesGlass }
-    val floor = snackbarGlassFloor(container, soft = softGlass)
-    // 自定义纸色可能使玻璃横跨深浅两边。无法兼顾两端时，用同色实底。
-    val backdrop = candidate?.takeIf {
-        val content = AppThemes.readableOn(scheme.secondaryVariant, floor)
-        val action = AppThemes.readableOn(scheme.primary, floor)
-        AppThemes.contrast(content, container) >= 4.5f && AppThemes.contrast(action, container) >= 4.5f
+    val glassContrast = remember(container, softGlass, candidate != null) {
+        if (candidate == null) null else snackbarGlassContrast(container, softGlass)
     }
-    // 玻璃胶囊的操作键按「最坏的页面透上来」那种底推：实色胶囊上刚好够 4.5:1 的颜色，胶囊一透就不够了
-    val actionOn = if (backdrop != null) floor else container
-    val action = remember(scheme.primary, actionOn) { AppThemes.readableOn(scheme.primary, actionOn) }
-    val rimCache = remember(softGlass) { if (softGlass) ShaderBrushCache() else null }
-    val edgeCache = remember(softGlass) { if (softGlass) ShaderBrushCache() else null }
+    val backdrop = candidate.takeIf { glassContrast != null }
+    val contrast = glassContrast ?: GlassContrast.solid(container)
+    val action = contrast.readable(scheme.primary)
     val glass = if (backdrop != null) {
         val shape = remember { squircleShape(AppShapes.radiusExtraLarge) }
         val containerDark = container.luminance() < 0.5f
         val alpha = if (softGlass) SNACKBAR_SOFT_GLASS_ALPHA else SNACKBAR_GLASS_ALPHA
-        val blurRadius = if (softGlass) SNACKBAR_SOFT_GLASS_BLUR_RADIUS else SNACKBAR_GLASS_BLUR_RADIUS
+        val blurRadius = glassMaterial(softGlass).snackbarBlur
         val colors = BlurDefaults.blurColors(
             blendColors = listOf(BlendColorEntry(color = container.copy(alpha = alpha))),
         )
-        val base = Modifier.background(container, shape).textureBlur(
+        val base = Modifier.squircleClip(AppShapes.radiusExtraLarge).background(container, shape).textureBlur(
             backdrop = backdrop,
             shape = shape,
             blurRadius = blurRadius,
             colors = colors,
         )
-        if (softGlass && isRenderEffectSupported() && rimCache != null && edgeCache != null) {
-            val glassShape = remember { GlassShape(AppShapes.radiusExtraLarge) }
-            val glassStyle = remember(containerDark) {
-                GlassStyles.forTheme(containerDark, GlassStyles.CommonSmallRegular, GlassStyles.CommonMediumRegularDark)
-            }
-            val edgeStrokeToken = remember(containerDark) {
-                GlassEdgeStrokes.forTheme(containerDark, GlassEdgeStrokes.SmallLight, GlassEdgeStrokes.SmallDark)
-            }
-            val glowColor = Color.White.copy(alpha = if (containerDark) 0.10f else 0.24f)
-            base.drawWithContent {
-                drawRect(
-                    Brush.verticalGradient(
-                        listOf(glowColor, Color.Transparent),
-                        endY = (size.height * 0.55f).coerceAtLeast(1f),
-                    ),
-                )
-                drawContent()
-                drawGlassRim(glassShape, glassStyle, container, 0.90f, rimCache)
-                drawGlassEdge(glassShape, edgeStrokeToken, glassStyle, container, 0.88f, edgeCache)
-            }
+        if (softGlass) {
+            base.softGlassEdge(container, AppShapes.radiusExtraLarge, containerDark)
         } else {
             base.edgeStroke(shape, smallGlassStroke(dark = containerDark))
         }
@@ -165,7 +132,7 @@ fun AppSnackbar(
         // 点在提示字上别漏给下面那一行
         modifier = modifier.then(glass).blockTouchesBelow(),
         color = if (backdrop != null) Color.Transparent else container,
-        contentColor = AppThemes.readableOn(scheme.secondaryVariant, actionOn),
+        contentColor = contrast.readable(scheme.secondaryVariant),
     ) {
         Row(
             Modifier.padding(
@@ -201,26 +168,10 @@ fun AppSnackbar(
 internal const val SNACKBAR_GLASS_ALPHA = 0.85f
 internal const val SNACKBAR_SOFT_GLASS_ALPHA = 0.76f
 
-/**
- * 玻璃胶囊最坏时的底色：胶囊色叠 [SNACKBAR_GLASS_ALPHA]（柔光模式叠 [SNACKBAR_SOFT_GLASS_ALPHA]）
- * 压在和它反着的一片纯色上（深色胶囊下面纯白、浅色胶囊下面纯黑）。操作键的颜色按它推，正文的对比度也按它测
- */
-internal fun snackbarGlassFloor(container: Color, soft: Boolean = false): Color {
-    // 纯黑纸的提示底是中灰，亮度不到 0.5 但仍用深色字。按文字对比度选择最坏背景。
-    val under = if (AppThemes.contrast(container, Color.Black) >= AppThemes.contrast(container, Color.White)) {
-        Color.Black
-    } else Color.White
-    val a = if (soft) SNACKBAR_SOFT_GLASS_ALPHA else SNACKBAR_GLASS_ALPHA
-    return Color(
-        red = container.red * a + under.red * (1 - a),
-        green = container.green * a + under.green * (1 - a),
-        blue = container.blue * a + under.blue * (1 - a),
-    )
+internal fun snackbarGlassContrast(container: Color, soft: Boolean = false): GlassContrast? {
+    val alpha = if (soft) SNACKBAR_SOFT_GLASS_ALPHA else SNACKBAR_GLASS_ALPHA
+    return GlassContrast.over(container.copy(alpha = alpha), container.luminance() < 0.5f, soft)
 }
-
-/** dp。胶囊小、底下多半是一行行字，糊得狠些才摊成一层看不出字形的雾（同阅读菜单的道理） */
-private const val SNACKBAR_GLASS_BLUR_RADIUS = 60f
-private const val SNACKBAR_SOFT_GLASS_BLUR_RADIUS = 28f
 
 /**
  * 替代裸 `SnackbarHost`：把 [AppSnackbar] 居中托起（Miuix [SnackbarHost]，[SnackbarHostState] 也是 Miuix 的那个）。

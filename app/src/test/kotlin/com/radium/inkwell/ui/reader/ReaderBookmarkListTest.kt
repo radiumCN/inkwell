@@ -8,6 +8,7 @@ import com.radium.inkwell.ui.components.POPUP_PANEL_ALPHA
 import com.radium.inkwell.ui.theme.AppThemes
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import com.radium.inkwell.ui.components.PopupStyle
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -45,9 +46,10 @@ class ReaderBookmarkListTest {
         for (paper in ReaderTheme.ALL + gray) {
             for (preset in AppThemes.lightPresets + AppThemes.darkPresets) {
                 val scheme = readerColorScheme(paper, preset.scheme)
-                val glass = scheme.tocHeaderColors(glass = true)
+                val material = scheme.readerTocMaterial(PopupStyle.GLASS, hasBackdrop = true)
+                val glass = material.glass
                 if (paper == gray) assertNull(glass) else assertNotNull(glass)
-                val panel = glass ?: assertNotNull(scheme.tocHeaderColors(glass = false))
+                val panel = material.scheme
                 val tint = panel.background.copy(alpha = if (glass == null) 1f else POPUP_PANEL_ALPHA)
                 for (background in listOf(Color.Black, Color.White)) {
                     val surface = tint.compositeOver(background)

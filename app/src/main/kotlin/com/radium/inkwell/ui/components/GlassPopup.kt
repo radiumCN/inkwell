@@ -1,6 +1,5 @@
 package com.radium.inkwell.ui.components
 
-import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.EnterTransition
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -36,14 +34,12 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -60,7 +56,6 @@ import androidx.core.view.WindowCompat
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
 import com.radium.inkwell.ui.theme.AppThemes
-import java.util.function.Consumer
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.DropdownDefaults
@@ -87,13 +82,12 @@ import top.yukonga.miuix.kmp.window.WindowListPopup
  *
  * - **同窗口局部磨砂（首选，Android 13+ 且位于 [AppScaffold] 内）**：经 [MiuixPopupUtils.PopupLayout]
  *   渲染到 `Scaffold` 顶部的同窗口宿主，沿用 [ListPopupDefaults.DropdownPositionProvider] 锚点定位，
- *   卡片本身用 [popupGlassSurface] 对页面图层做 1/4 降采样局部模糊，底层页面保持清晰不糊、仅叠极轻遮罩与顶缘高光。
+ *   卡片本身用 [popupGlassSurface] 根据材质对页面图层降采样并局部模糊，底层页面保持清晰不糊、仅叠极轻遮罩与顶缘高光。
  * - **跨窗口与实色降级**：不在 `AppScaffold` 内、Android 12 及以下、WebView 页、系统关闭模糊或
  *   `enableWindowBackdrop = false`（阅读设置内菜单）时，沿用 [WindowListPopup]；支持跨窗口模糊时叠 [DialogWindowBlur]，
  *   关闭模糊时退回实色卡片。
  *
- * 字读不读得清按**最坏的页面**算（同 CoverGlassTest 里的玻璃卡）：浅色主题卡片下面一片纯黑、深色主题一片纯白。
- * 叠色厚度保证正文够 4.5:1；说明小字和选中项的强调色在这块最坏的底上现推（[AppThemes.readableOn]）。
+ * 正文、说明与选中项在黑白底及顶端柔光下均需达到 4.5:1。两种宿主由 [dropdownMaterial] 统一配色。
  *
  * 用法与 Miuix 弹层一样：**和锚点放进同一个父布局**，弹层按那个父布局的位置定位、靠右对齐（[PopupPositionProvider.Align.End]）。
  * 点了某项先轻震、执行它的 onClick，再收起（收起走 [onDismissRequest]，退场动画播完调 [onDismissFinished]）。
@@ -106,23 +100,15 @@ internal fun GlassDropdownPopup(
     enableWindowBackdrop: Boolean = true,
     onDismissFinished: () -> Unit = {},
 ) {
-    // 锚点一直留在页面，只有在展开或退场动画期间才监听系统模糊开关、选择同窗口/跨窗口路径。
+    // 锚点留在页面。展开到完全退场期间只锁定宿主，取样源和材质跟随实时状态。
     var active by remember { mutableStateOf(show) }
     if (show) active = true
     val currentPopupStyle = LocalPopupStyle.current
     val preferGlass = currentPopupStyle.usesGlass
     val overlayBackdrop = currentOverlayBackdrop()
-    val canQueryBlur = active && enableWindowBackdrop && preferGlass && overlayBackdrop != null
-    val overlayGlassNow = canQueryBlur && rememberCrossWindowBlurEnabled()
-    var latchedOverlayGlass by remember { mutableStateOf(false) }
-    var latchedSoftGlass by remember { mutableStateOf(false) }
-    var latchedBackdrop by remember { mutableStateOf<LayerBackdrop?>(null) }
-    if (show) {
-        latchedOverlayGlass = overlayGlassNow
-        latchedSoftGlass = currentPopupStyle.isSoftGlass
-        latchedBackdrop = if (overlayGlassNow) overlayBackdrop else null
+    val useOverlay = remember(active) {
+        active && enableWindowBackdrop && preferGlass && overlayBackdrop != null
     }
-
     val scheme = MiuixTheme.colorScheme
     val textStyles = MiuixTheme.textStyles
     val pageColor = currentOverlayPageColor()
@@ -134,22 +120,20 @@ internal fun GlassDropdownPopup(
     val finishDismiss: () -> Unit = remember {
         {
             active = false
-            latchedBackdrop = null
             latestDismissFinished()
         }
     }
 
-    val activeBackdrop = if (latchedOverlayGlass) (overlayBackdrop ?: latchedBackdrop) else null
-    if (latchedOverlayGlass && activeBackdrop != null) {
+    if (useOverlay) {
         OverlayGlassDropdownPopup(
             show = show,
             active = active,
-            backdrop = activeBackdrop,
+            backdrop = overlayBackdrop,
             pageColor = pageColor,
             scheme = scheme,
             textStyles = textStyles,
             items = currentItems,
-            softGlass = latchedSoftGlass,
+            style = currentPopupStyle,
             onDismissRequest = { latestDismissRequest() },
             onDismissFinished = finishDismiss,
             onItemClick = { i ->
@@ -169,30 +153,23 @@ internal fun GlassDropdownPopup(
             onDismissRequest = onDismissRequest,
             onDismissFinished = finishDismiss,
         ) {
-            // 锚点一直留在页面，只有窗口实际存在时才监听系统模糊开关、推算文字对比度。
+            // 锚点一直留在页面，只有窗口实际存在时才推算文字对比度。
             // 侧滑露出书架和设置页时，关闭的菜单无需做这些工作。退场期间窗口仍在组合中。
-            val glass = enableWindowBackdrop && preferGlass && rememberCrossWindowBlurEnabled()
-            val dark = scheme.surface.luminance() < 0.5f
-            val container = scheme.surfaceContainer
-            val floor = if (glass) popupGlassFloor(container, dark) else container
-            // Miuix 的 Colors 原地改值，以具体槽位作 key。
-            val content = remember(scheme.onSurfaceContainer, floor) { AppThemes.readableOn(scheme.onSurfaceContainer, floor) }
-            val summary = remember(scheme.onSurfaceVariantSummary, floor) { AppThemes.readableOn(scheme.onSurfaceVariantSummary, floor) }
-            val accent = remember(scheme.primary, floor) { AppThemes.readableOn(scheme.primary, floor, minRatio = GLASS_ACCENT_MIN_CONTRAST) }
-            val colors = DropdownDefaults.dropdownColors(
-                contentColor = content,
-                summaryColor = summary,
-                containerColor = Color.Transparent,
-                selectedContentColor = accent,
-                selectedSummaryColor = accent,
-                selectedContainerColor = Color.Transparent,
-                selectedIndicatorColor = accent,
+            val material = rememberDropdownMaterial(
+                scheme, if (enableWindowBackdrop) currentPopupStyle else PopupStyle.SOLID, overlay = false,
             )
-            val cardColor = if (glass) container.copy(alpha = popupGlassAlpha(dark)) else container
+            val colors = material.dropdownColors()
+            val dark = isDarkTheme(scheme)
+            val glass = material.style.usesGlass
+            val softGlass = material.style.isSoftGlass
             if (glass) DialogWindowBlur(visible = show)
             if (!enableWindowBackdrop) FollowHostSystemBarAppearance()
             val dismiss = LocalDismissState.current
-            Box(Modifier.squircleSurface(cardColor, AppShapes.radiusPopup)) {
+            val surface = Modifier.squircleSurface(material.container, AppShapes.radiusPopup)
+            Box(
+                if (softGlass) surface.softGlassEdge(material.container, AppShapes.radiusPopup, dark)
+                else surface,
+            ) {
                 ListPopupColumn {
                     items.forEachIndexed { index, item ->
                         DropdownImpl(
@@ -210,7 +187,7 @@ internal fun GlassDropdownPopup(
                         )
                     }
                 }
-                if (glass) {
+                if (glass && !softGlass) {
                     GlassRim(dark, Modifier.matchParentSize())
                 } else if (!enableWindowBackdrop) {
                     Box(
@@ -231,12 +208,12 @@ internal fun GlassDropdownPopup(
 private fun OverlayGlassDropdownPopup(
     show: Boolean,
     active: Boolean,
-    backdrop: LayerBackdrop,
+    backdrop: LayerBackdrop?,
     pageColor: Color,
     scheme: Colors,
     textStyles: TextStyles,
     items: List<DropdownItem>,
-    softGlass: Boolean = false,
+    style: PopupStyle,
     onDismissRequest: () -> Unit,
     onDismissFinished: () -> Unit,
     onItemClick: (Int) -> Unit,
@@ -281,31 +258,11 @@ private fun OverlayGlassDropdownPopup(
     }
 
     val dark = isDarkTheme(scheme)
-    val topAlpha = menuGlassTopAlpha(dark, softGlass)
-    val bottomAlpha = menuGlassBottomAlpha(dark, softGlass)
-    val container = scheme.surfaceContainer
-    val floor = overlayGlassFloor(container, topAlpha, dark)
-    val contentColor = remember(scheme.onSurfaceContainer, floor) {
-        val opaque = if (scheme.onSurfaceContainer.alpha < 1f) scheme.onSurfaceContainer.compositeOver(floor) else scheme.onSurfaceContainer
-        AppThemes.readableOn(opaque, floor)
-    }
-    val summaryColor = remember(scheme.onSurfaceVariantSummary, floor) {
-        val opaque = if (scheme.onSurfaceVariantSummary.alpha < 1f) scheme.onSurfaceVariantSummary.compositeOver(floor) else scheme.onSurfaceVariantSummary
-        AppThemes.readableOn(opaque, floor)
-    }
-    // 对齐 Miuix DropdownDefaults.dropdownColors()：无通栏选中色带，以鲜明主题蓝字与勾选标识标示当前项。
-    val accentColor = remember(scheme.primary, floor) {
-        AppThemes.readableOn(scheme.primary, floor, minRatio = GLASS_ACCENT_MIN_CONTRAST)
-    }
-    val dropdownColors = DropdownDefaults.dropdownColors(
-        contentColor = contentColor,
-        summaryColor = summaryColor,
-        containerColor = Color.Transparent,
-        selectedContentColor = accentColor,
-        selectedSummaryColor = accentColor,
-        selectedContainerColor = Color.Transparent,
-        selectedIndicatorColor = accentColor,
+    val material = rememberDropdownMaterial(
+        scheme, if (backdrop == null) PopupStyle.SOLID else style, overlay = true,
     )
+    val softGlass = material.style.isSoftGlass
+    val dropdownColors = material.dropdownColors()
     val scrimBase = menuGlassScrim(dark, scheme.onSurface)
 
     MiuixPopupUtils.PopupLayout(
@@ -386,7 +343,7 @@ private fun OverlayGlassDropdownPopup(
 
         MiuixTheme(colors = scheme, textStyles = textStyles) {
             CompositionLocalProvider(
-                LocalContentColor provides contentColor,
+                LocalContentColor provides material.content,
                 LocalDismissState provides { latestDismissRequest() },
                 LocalOverlayBackdrop provides null,
                 LocalOverlayBackdropRegistry provides null,
@@ -425,12 +382,12 @@ private fun OverlayGlassDropdownPopup(
                             .then(if (maxPopupHeight != Dp.Unspecified) Modifier.heightIn(max = maxPopupHeight) else Modifier)
                             .blockTouchesBelow()
                             .popupGlassSurface(
-                                backdrop = backdrop,
+                                backdrop = backdrop.takeIf { material.style.usesGlass },
                                 pageColor = pageColor,
-                                tintColor = container,
+                                tintColor = material.container,
                                 inkColor = scheme.onSurface,
-                                topAlpha = topAlpha,
-                                bottomAlpha = bottomAlpha,
+                                topAlpha = material.topAlpha,
+                                bottomAlpha = material.bottomAlpha,
                                 blurRadius = popupGlassBlurMenu(softGlass),
                                 topCornerRadius = AppShapes.radiusPopup,
                                 bottomCornerRadius = AppShapes.radiusPopup,
@@ -478,11 +435,7 @@ private fun FollowHostSystemBarAppearance() {
  * 这里用竖向渐变画顶光。描边和卡片都沿 [AppShapes.radiusPopup] 的连续圆角绘制。
  * 画在卡片的内容里（在 Miuix 展开动画的裁切以内），展开时跟着卡片一起长出来。线一半落在裁切外面，粗档画出来是一道细线。
  *
- * **这里用 SrcOver 混合**。Plus 边缘高光要求底下不透明 ——
- * 主窗口里的玻璃底下是页面，没事；弹层是自己的透明窗口，卡片只有 [POPUP_GLASS_ALPHA_LIGHT] 那么厚，
- * Plus 把高光那一圈的**透明度**也加满了，透出窗口底下的黑：beta.5 借 `drawBackdrop` 画成一圈纯黑，
- * beta.6 直接画着色器，那一圈成了「卡片叠在黑底上」的灰，中间剩一块直角的亮矩形（真机截图量过：亮块 242 = 卡片叠在页面上，灰圈 217 = 卡片叠在纯黑上）。
- * 白线按普通的 SrcOver 画，只会提亮，不会把卡片变不透明。
+ * 白线按普通的 SrcOver 画，避免展开时透明窗口的边缘出现暗圈。
  */
 @Composable
 private fun GlassRim(dark: Boolean, modifier: Modifier) {
@@ -527,61 +480,67 @@ private fun TransparentPopupBackground(
     }
 }
 
-/** 大面积的弹层使用较厚的底色。用户选择实色卡片或系统关闭跨窗口模糊时，直接使用主题底色。 */
-@Composable
-internal fun popupPanelColor(color: Color): Color =
-    if (LocalPopupStyle.current.usesGlass && rememberCrossWindowBlurEnabled() && color.alpha == 1f) {
-        color.copy(alpha = POPUP_PANEL_ALPHA)
-    } else {
-        color
-    }
-
-internal const val POPUP_PANEL_ALPHA = 0.94f
-
-/**
- * 应用启用玻璃效果后，再跟随系统跨窗口模糊开关。省电模式、开发者选项会随时关掉它。
- * 弹层据此决定玻璃还是实色：没有模糊垫着的半透明卡片是读不了的
- */
-@Composable
-internal fun rememberCrossWindowBlurEnabled(): Boolean {
-    if (!supportsGlassEffects()) return false
-    val context = LocalContext.current
-    val windowManager = remember(context) { context.getSystemService(WindowManager::class.java) }
-    var enabled by remember(windowManager) { mutableStateOf(windowManager?.isCrossWindowBlurEnabled == true) }
-    DisposableEffect(windowManager) {
-        if (windowManager == null) return@DisposableEffect onDispose { }
-        val listener = Consumer<Boolean> { enabled = it }
-        windowManager.addCrossWindowBlurEnabledListener(listener)
-        onDispose { windowManager.removeCrossWindowBlurEnabledListener(listener) }
-    }
-    return enabled
-}
-
-internal fun popupGlassAlpha(dark: Boolean): Float = if (dark) POPUP_GLASS_ALPHA_DARK else POPUP_GLASS_ALPHA_LIGHT
+internal data class DropdownMaterial(
+    val style: PopupStyle,
+    val container: Color,
+    val topAlpha: Float,
+    val bottomAlpha: Float,
+    val content: Color,
+    val summary: Color,
+    val accent: Color,
+)
 
 /**
- * 玻璃卡片最坏时的底色：卡片色按 [popupGlassAlpha] 叠在和字反着的一片纯色上（浅色主题纯黑、深色主题纯白）。
- * 卡片上各种字的颜色都按它推、对比度也按它测（CoverGlassTest）
+ * 同窗口菜单的最薄处既可能透出纯黑，也可能透出纯白并叠上顶光。实色首帧与渐变底部都在这两端之内。
+ * 夜色纸张的卡色比面板亮，若顶端过薄，先用底部那档厚度保留玻璃。自定义配色仍无法兼顾时才退实色。
+ * 独立窗口只模糊窗口背后的页面，菜单本身始终不透底，柔光仍需计入白光。
  */
-internal fun popupGlassFloor(container: Color, dark: Boolean): Color {
-    val under = if (dark) Color.White else Color.Black
-    val a = popupGlassAlpha(dark)
-    return Color(
-        red = container.red * a + under.red * (1 - a),
-        green = container.green * a + under.green * (1 - a),
-        blue = container.blue * a + under.blue * (1 - a),
+internal fun Colors.dropdownMaterial(style: PopupStyle, overlay: Boolean): DropdownMaterial {
+    val container = surfaceContainer.copy(alpha = 1f)
+    val dark = isDarkTheme(this)
+    val soft = style.isSoftGlass
+    val bottom = if (overlay) menuGlassBottomAlpha(dark, soft) else 1f
+    fun glass(top: Float): DropdownMaterial? {
+        val contrast = GlassContrast.over(container.copy(alpha = top), dark, soft) ?: return null
+        return DropdownMaterial(
+            style, container, top, bottom,
+            content = contrast.readable(onSurfaceContainer),
+            summary = contrast.readable(onSurfaceVariantSummary),
+            accent = contrast.readable(primary),
+        )
+    }
+    if (style.usesGlass) {
+        if (overlay) glass(menuGlassTopAlpha(dark, soft))?.let { return it }
+        glass(bottom)?.let { return it }
+    }
+    fun solid(color: Color) = AppThemes.readableOn(color.compositeOver(container), container)
+    return DropdownMaterial(
+        PopupStyle.SOLID, container, 1f, 1f,
+        content = solid(onSurfaceContainer),
+        summary = solid(onSurfaceVariantSummary),
+        accent = solid(primary),
     )
 }
 
-// 卡片叠多厚：CoverGlassTest 按所有预设和几组极端配色算「正文最少要多厚」，这里往上取整。
-// 再薄的话说明小字、选中项要推得太狠，和正文分不出层级
-internal const val POPUP_GLASS_ALPHA_LIGHT = 0.85f
-internal const val POPUP_GLASS_ALPHA_DARK = 0.85f
+@Composable
+private fun rememberDropdownMaterial(scheme: Colors, style: PopupStyle, overlay: Boolean): DropdownMaterial =
+    // Miuix 的 Colors 原地改值，以具体槽位作 key。
+    remember(
+        scheme.surface, scheme.surfaceContainer, scheme.onSurfaceContainer,
+        scheme.onSurfaceVariantSummary, scheme.primary, style, overlay,
+    ) { scheme.dropdownMaterial(style, overlay) }
 
-/**
- * 卡片边那道线的上下两头：上头亮（顶光照着的那条边），往下渐渐淡下去。浅色下卡片本身就白，线只是把边磨亮一点；
- * 深色下靠它分出卡片的轮廓。平均下来和从前那道匀称的线（浅 0.6 / 深 0.14）差不多亮
- */
+@Composable
+private fun DropdownMaterial.dropdownColors() = DropdownDefaults.dropdownColors(
+    contentColor = content,
+    summaryColor = summary,
+    containerColor = Color.Transparent,
+    selectedContentColor = accent,
+    selectedSummaryColor = accent,
+    selectedContainerColor = Color.Transparent,
+    selectedIndicatorColor = accent,
+)
+
 /**
  * 计算同窗口锚点菜单在宿主坐标系里的可用边界：把窗口级系统栏 / 挖孔留白折算到宿主局部坐标，
  * 再给左右两侧补一点屏幕安全边距，避免靠边网格书封的菜单直接贴在 x=0 上。

@@ -18,25 +18,37 @@ import kotlinx.coroutines.launch
 
 /** 应用级更新下载状态：独立于设置页生命周期，退到后台或切页不断连、不丢进度。 */
 sealed interface UpdateDownloadState {
-    data object Idle : UpdateDownloadState
+    /** 发起下载时设置页选中的来源和渠道，包括仅本次改用中转服务器的情况。 */
+    val target: String?
+    val info: UpdateInfo?
+
+    data object Idle : UpdateDownloadState {
+        override val target: String? = null
+        override val info: UpdateInfo? = null
+    }
 
     data class Downloading(
         val runId: Long,
-        val info: UpdateInfo,
+        override val target: String,
+        override val info: UpdateInfo,
         val progress: Float,
         val resumed: Boolean = false,
     ) : UpdateDownloadState
 
     data class ReadyToInstall(
-        val info: UpdateInfo,
+        override val target: String,
+        override val info: UpdateInfo,
         val apk: File,
     ) : UpdateDownloadState
 
     data class Failed(
-        val info: UpdateInfo,
+        override val target: String,
+        override val info: UpdateInfo,
         val message: String,
         val progress: Float,
     ) : UpdateDownloadState
+
+    fun forTarget(selected: String): UpdateDownloadState = if (target == selected) this else Idle
 }
 
 /**
@@ -57,10 +69,11 @@ class UpdateDownloader(
     private var job: Job? = null
 
     @Synchronized
-    fun start(info: UpdateInfo): Boolean {
+    fun start(info: UpdateInfo, target: String): Boolean {
         val direct = info.directInstall ?: return false
         val current = _state.value
         if (current is UpdateDownloadState.Downloading &&
+            current.target == target &&
             job?.isActive == true &&
             current.info.directInstall?.sha256.equals(direct.sha256, ignoreCase = true)
         ) {
@@ -71,6 +84,7 @@ class UpdateDownloader(
         val initialProgress = updateManager.resumableProgress(direct, context.cacheDir)
         _state.value = UpdateDownloadState.Downloading(
             runId = runId,
+            target = target,
             info = info,
             progress = initialProgress,
             resumed = initialProgress > 0f,
@@ -98,7 +112,7 @@ class UpdateDownloader(
                 synchronized(this@UpdateDownloader) {
                     if (job === self) {
                         job = null
-                        _state.value = UpdateDownloadState.ReadyToInstall(info, apk)
+                        _state.value = UpdateDownloadState.ReadyToInstall(target, info, apk)
                     }
                 }
             } catch (e: CancellationException) {
@@ -115,6 +129,7 @@ class UpdateDownloader(
                     if (job === self) {
                         job = null
                         _state.value = UpdateDownloadState.Failed(
+                            target = target,
                             info = info,
                             message = "下载失败: ${e.message?.take(80)}",
                             progress = savedProgress,
@@ -146,6 +161,7 @@ class UpdateDownloader(
         job = null
         _state.value = if (reason == "timeout") {
             UpdateDownloadState.Failed(
+                target = current.target,
                 info = current.info,
                 message = "已达到系统后台运行时限，请重新点击继续下载",
                 progress = current.progress,
@@ -156,8 +172,8 @@ class UpdateDownloader(
     }
 
     @Synchronized
-    fun clearErrorOrReady() {
-        if (_state.value !is UpdateDownloadState.Downloading) {
+    fun clearErrorOrReady(expected: UpdateDownloadState) {
+        if (_state.value === expected && expected !is UpdateDownloadState.Downloading) {
             _state.value = UpdateDownloadState.Idle
         }
     }

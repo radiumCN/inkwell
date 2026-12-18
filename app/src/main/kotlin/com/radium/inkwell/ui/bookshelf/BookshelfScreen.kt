@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.text.font.FontWeight
 import com.radium.inkwell.ui.components.FloatingGlassBar
-import com.radium.inkwell.ui.theme.AppThemes
 import top.yukonga.miuix.kmp.basic.VerticalDivider
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import androidx.compose.foundation.layout.Box
@@ -1341,7 +1340,7 @@ private fun HiddenCapsule(
     onCollapse: () -> Unit,
 ) {
     val scheme = MiuixTheme.colorScheme
-    FloatingGlassBar(visible = visible) { floor ->
+    FloatingGlassBar(visible = visible) { contrast ->
         // 只在胶囊显示时查询锁屏状态，避免侧滑露出普通书架时同步访问系统。
         // 从系统设置回来时刷新。展开前的验证仍由 revealHidden 现查。
         val context = LocalContext.current
@@ -1350,10 +1349,8 @@ private fun HiddenCapsule(
             biometricAvailable = BiometricAuth.isAvailable(context)
         }
         val toggleEnabled = biometricAvailable || requireAuth
-        // 「拨不了」时那行字用说明色：玻璃上按最坏的底推一档（见 FloatingGlassBar 的 floor）
-        val summary = remember(scheme.onSurfaceVariantSummary, floor) {
-            AppThemes.readableOn(scheme.onSurfaceVariantSummary, floor)
-        }
+        val text = contrast.readable(scheme.onSurface)
+        val summary = contrast.readable(scheme.onSurfaceVariantSummary)
         Row(
             Modifier.padding(start = Dimens.gapL, end = Dimens.gapXS),
             verticalAlignment = Alignment.CenterVertically,
@@ -1361,14 +1358,14 @@ private fun HiddenCapsule(
             Icon(
                 AppIcons.Unlock,
                 contentDescription = null,
-                tint = scheme.onSurface,
+                tint = text,
                 modifier = Modifier.size(Dimens.iconSm),
             )
             Text(
                 "隐藏区",
                 style = MiuixTheme.textStyles.body2,
                 fontWeight = FontWeight.Medium,
-                color = scheme.onSurface,
+                color = text,
                 maxLines = 1,
                 modifier = Modifier.padding(start = Dimens.gapXS),
             )
@@ -1400,7 +1397,7 @@ private fun HiddenCapsule(
                         else -> "无法上锁"
                     },
                     style = MiuixTheme.textStyles.body2,
-                    color = if (biometricAvailable) scheme.onSurface else summary,
+                    color = if (biometricAvailable) text else summary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
