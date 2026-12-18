@@ -23,6 +23,7 @@ import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.ui.components.ProvidePopupStyle
 import com.radium.inkwell.ui.components.PopupStyle
 import com.radium.inkwell.ui.nav.InkwellNavDisplay
+import com.radium.inkwell.ui.reader.ReaderBrightnessHost
 import com.radium.inkwell.ui.reader.ReaderSpeechService
 import com.radium.inkwell.ui.reader.ReaderWindowBrightness
 import com.radium.inkwell.ui.theme.InkwellTheme
@@ -40,9 +41,9 @@ import org.koin.android.ext.android.inject
  * 继承 FragmentActivity 而不是 ComponentActivity：BiometricPrompt 只认 FragmentActivity。
  * 除此之外与 ComponentActivity 没有区别（我们不用 Fragment）。
  */
-class MainActivity : androidx.fragment.app.FragmentActivity() {
+class MainActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnessHost {
 
-    internal val readerBrightness by lazy { ReaderWindowBrightness(this) }
+    override val readerBrightness by lazy { ReaderWindowBrightness(this) }
     private val keyEventBus: KeyEventBus by inject()
     private val appPrefs: AppPrefs by inject()
     private val updateNotifier: UpdateNotifier by inject()

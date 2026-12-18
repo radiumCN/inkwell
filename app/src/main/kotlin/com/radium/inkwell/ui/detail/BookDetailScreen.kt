@@ -37,6 +37,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,13 +45,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImagePainter
+import com.radium.inkwell.ui.nav.BookLaunchSource
+import com.radium.inkwell.ui.nav.CoverAnchor
+import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.ui.components.AppIconButton
@@ -101,7 +109,7 @@ internal fun bookDetailBarColor(listState: LazyListState): Color =
 
 @Composable
 fun BookDetailScreen(
-    onRead: () -> Unit,
+    onRead: (BookLaunchSource) -> Unit,
     onBack: () -> Unit,
     /** 宽屏 list-detail 并排时隐藏返回；窄屏仍显示 */
     showBack: Boolean = true,
@@ -123,11 +131,32 @@ fun BookDetailScreen(
     }
     val snackbar = remember { SnackbarHostState() }
     CollectMessages(viewModel.messages, snackbar)
+    val book = state.book
+    val coverAnchor = remember(book?.id, book?.displayCoverPath) { CoverAnchor() }
+    val windowSize = LocalWindowInfo.current.containerSize
+    val coverCornerPx = with(LocalDensity.current) { AppShapes.radiusSmall.toPx() }
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val launchRead: () -> Unit = {
+        val current = state.book
+        val source = if (current != null) {
+            BookLaunchSource.fromAnchor(
+                anchor = coverAnchor,
+                windowSize = windowSize,
+                title = current.displayTitle,
+                cornerRadiusPx = coverCornerPx,
+                placeholderChars = 8,
+                isRtl = isRtl,
+            )
+        } else {
+            BookLaunchSource.Center
+        }
+        onRead(source)
+    }
+    val latestLaunchRead by rememberUpdatedState(launchRead)
     // 点目录：进度写完才进阅读器（见 BookDetailViewModel.openChapter）
     LaunchedEffect(Unit) {
-        viewModel.openReader.collect { onRead() }
+        viewModel.openReader.collect { latestLaunchRead() }
     }
-    val book = state.book
     var renaming by rememberSaveable(book?.id) { mutableStateOf(false) }
     if (book?.type == BookType.LOCAL_SERIES) {
         seriesVolumes?.let { volumes ->
@@ -269,13 +298,14 @@ fun BookDetailScreen(
                     Header(
                         book = b,
                         plainIntro = state.plainIntro,
+                        coverAnchor = coverAnchor,
                         titleModifier = reveal.title,
                         topInset = padding.calculateTopPadding(),
                         chapterCount = chapters.size.takeIf { it > 0 } ?: b.totalChapters,
                         currentTitle = shownChapters.getOrNull(currentPos)?.title,
                         cachedCount = cachedCount,
                         download = download,
-                        onRead = if (state.missingLocalFile) ({ filePicker.launch(arrayOf("*/*")) }) else onRead,
+                        onRead = if (state.missingLocalFile) ({ filePicker.launch(arrayOf("*/*")) }) else launchRead,
                         missingLocalFile = state.missingLocalFile,
                         recovering = recovering,
                         onStartDownload = viewModel::startDownload,
@@ -445,6 +475,7 @@ private fun offlineRangeHint(range: OfflineRange): String = when (range) {
 private fun Header(
     book: BookEntity,
     plainIntro: String,
+    coverAnchor: CoverAnchor,
     /** 挂在书名上：它滚到栏底下以后，栏里才淡出书名（ToolbarTitleReveal） */
     titleModifier: Modifier,
     topInset: Dp,
@@ -478,15 +509,21 @@ private fun Header(
                 BookCover(
                     title = book.displayTitle,
                     coverModel = book.displayCoverPath,
-                    modifier = Modifier.size(
-                        width = Dimens.coverDetailWidth,
-                        height = Dimens.coverDetailHeight,
-                    ),
+                    modifier = Modifier
+                        .size(
+                            width = Dimens.coverDetailWidth,
+                            height = Dimens.coverDetailHeight,
+                        )
+                        .onPlaced { coverAnchor.coordinates = it },
                     placeholderChars = 8,
                     fixedSize = DpSize(Dimens.coverDetailWidth, Dimens.coverDetailHeight),
                     // 磁盘命中直接显示，不在 120Hz 进场滑入途中跑逐帧淡入动画、反复触发页面重绘。
                     shelfThumbnail = true,
-                    onCoverResult = { artwork = (it as? AsyncImagePainter.State.Success)?.painter },
+                    onCoverResult = { result ->
+                        val success = result as? AsyncImagePainter.State.Success
+                        artwork = success?.painter
+                        coverAnchor.coverImage = success?.result?.image
+                    },
                     // 书名就在右边，封面不再进读屏
                     contentDescription = null,
                 )

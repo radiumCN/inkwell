@@ -25,13 +25,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.DpSize
 import coil3.compose.AsyncImagePainter
+import com.radium.inkwell.ui.nav.CoverAnchor
 import com.radium.inkwell.util.UsageLog
 import com.radium.inkwell.ui.theme.AppTheme
 import androidx.compose.ui.layout.onPlaced
@@ -77,11 +77,11 @@ import com.radium.inkwell.ui.components.tiltOnPress
 internal fun ContinueReadingCard(
     book: BookEntity,
     loadChapterTitle: suspend (String, Int) -> String?,
-    onClick: (Rect?) -> Unit,
+    onClick: (CoverAnchor) -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val cover = remember { CoverAnchor() }
+    val cover = remember(book.id, book.displayCoverPath) { CoverAnchor() }
     val progress = book.readingProgress()
     val author = book.author.compactWhitespace().replaceFirst(AUTHOR_PREFIX, "")
     val latestChapter = book.latestChapterTitle
@@ -131,7 +131,7 @@ internal fun ContinueReadingCard(
                     interactionSource = press,
                     indication = LocalIndication.current,
                     role = Role.Button,
-                    onClick = { onClick(cover.boundsInWindow()) },
+                    onClick = { onClick(cover) },
                     onLongClick = onLongClick,
                 )
                 .padding(Dimens.gapL),
@@ -150,6 +150,7 @@ internal fun ContinueReadingCard(
                     onCoverResult = { state ->
                         val success = state as? AsyncImagePainter.State.Success
                         artwork = state
+                        cover.coverImage = success?.result?.image
                         UsageLog.event("bookshelf.continue.cover",
                             "result" to (success?.result?.dataSource?.name ?: "error"),
                             "duration_ms" to SystemClock.elapsedRealtime() - coverStarted)

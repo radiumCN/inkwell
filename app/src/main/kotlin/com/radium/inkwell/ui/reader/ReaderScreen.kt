@@ -3,7 +3,6 @@ package com.radium.inkwell.ui.reader
 import android.app.Activity
 import android.content.ClipData
 import android.view.WindowManager
-import com.radium.inkwell.MainActivity
 import com.radium.inkwell.ui.theme.AppTheme
 import com.radium.inkwell.util.UsageLog
 import androidx.activity.compose.BackHandler
@@ -604,7 +603,7 @@ private fun ReaderScreenContent(
     }
 
     val activity = LocalActivity.current
-    BrightnessEffect((activity as? MainActivity)?.readerBrightness, session.settings.brightnessOverride)
+    BrightnessEffect((activity as? ReaderBrightnessHost)?.readerBrightness, session.settings.brightnessOverride)
     KeepScreenOnEffect(activity, session.settings.keepScreenOn)
     ReaderSystemBarsEffect(
         activity,

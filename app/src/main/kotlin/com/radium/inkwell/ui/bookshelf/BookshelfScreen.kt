@@ -90,16 +90,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImagePainter
+import com.radium.inkwell.ui.nav.BookLaunchSource
+import com.radium.inkwell.ui.nav.CoverAnchor
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import com.radium.inkwell.util.BiometricAuth
@@ -151,23 +151,9 @@ import com.radium.inkwell.ui.components.sinkOnPress
 private const val CONTINUE_READING_KEY = "continue-reading"
 private const val DUPLICATE_HINT_KEY = "duplicate-hint"
 
-internal class CoverAnchor {
-    var coordinates: LayoutCoordinates? = null
-
-    fun boundsInWindow(): Rect? = coordinates?.takeIf { it.isAttached }?.boundsInWindow()
-}
-
-private fun originOf(bounds: Rect?, window: IntSize): TransformOrigin {
-    if (bounds == null || window.width <= 0 || window.height <= 0) return TransformOrigin.Center
-    return TransformOrigin(
-        (bounds.center.x / window.width).coerceIn(0f, 1f),
-        (bounds.center.y / window.height).coerceIn(0f, 1f),
-    )
-}
-
 @Composable
 fun BookshelfScreen(
-    onOpenBook: (String, TransformOrigin) -> Unit,
+    onOpenBook: (String, BookLaunchSource) -> Unit,
     onOpenDetail: (String) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -222,9 +208,13 @@ fun BookshelfScreen(
             viewModel.releaseShelfOrder()
         }
     }
-    // 换算进书展开原点用：把封面在窗口里的坐标除以窗口尺寸
+    // 换算进书展开原点与 SharedView Kit 圆角（px）用
     val windowSize = LocalWindowInfo.current.containerSize
-    val titleLines = with(LocalDensity.current) {
+    val density = LocalDensity.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val coverCornerPx = with(density) { AppShapes.radiusSmall.toPx() }
+    val speechCoverCornerPx = with(density) { (Dimens.barButton / 2).toPx() }
+    val titleLines = with(density) {
         if (fontScale > 1f || columns > ShelfColumns.DEFAULT || windowSize.width.toDp() < 360.dp) 2 else 1
     }
     val selected by viewModel.selected.collectAsStateWithLifecycle()
@@ -677,9 +667,19 @@ fun BookshelfScreen(
                             book = speechBook,
                             speech = speech,
                             visible = showSpeechPlayer,
-                            onOpen = { bounds ->
+                            onOpen = { anchor ->
                                 viewModel.freezeShelfOrder(books)
-                                onOpenBook(speechBook.id, originOf(bounds, windowSize))
+                                onOpenBook(
+                                    speechBook.id,
+                                    BookLaunchSource.fromAnchor(
+                                        anchor = anchor,
+                                        windowSize = windowSize,
+                                        title = speechBook.displayTitle,
+                                        cornerRadiusPx = speechCoverCornerPx,
+                                        placeholderChars = 1,
+                                        isRtl = isRtl,
+                                    ),
+                                )
                             },
                         )
                     }
@@ -790,12 +790,22 @@ fun BookshelfScreen(
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     if (selectionMode) viewModel.toggleSelect(book.id) else actionTarget = book
                 }
-                fun click(book: BookEntity, bounds: Rect?) {
+                fun click(book: BookEntity, anchor: CoverAnchor, placeholderChars: Int = 14) {
                     if (selectionMode) viewModel.toggleSelect(book.id)
                     else {
                         // 先冻住书架顺序再进书：开书会把它顶到第一位，退出动画却要缩回这里
                         viewModel.freezeShelfOrder(books)
-                        onOpenBook(book.id, originOf(bounds, windowSize))
+                        onOpenBook(
+                            book.id,
+                            BookLaunchSource.fromAnchor(
+                                anchor = anchor,
+                                windowSize = windowSize,
+                                title = book.displayTitle,
+                                cornerRadiusPx = coverCornerPx,
+                                placeholderChars = placeholderChars,
+                                isRtl = isRtl,
+                            ),
+                        )
                     }
                 }
                 when {
@@ -848,7 +858,7 @@ fun BookshelfScreen(
                                     ContinueReadingCard(
                                         book = hero,
                                         loadChapterTitle = viewModel::chapterTitle,
-                                        onClick = { bounds -> click(hero, bounds) },
+                                        onClick = { anchor -> click(hero, anchor, placeholderChars = 14) },
                                         onLongClick = { longPress(hero) },
                                     )
                                     bookMenu(hero)
@@ -884,7 +894,7 @@ fun BookshelfScreen(
                                     selectionMode = selectionMode,
                                     showLatestChapter = ShelfColumns.showsLatestChapter(columns),
                                     titleLines = titleLines,
-                                    onClick = { bounds -> click(book, bounds) },
+                                    onClick = { anchor -> click(book, anchor, placeholderChars = 14) },
                                     onLongClick = { longPress(book) },
                                 )
                                 bookMenu(book)
@@ -920,7 +930,7 @@ fun BookshelfScreen(
                                     ContinueReadingCard(
                                         book = hero,
                                         loadChapterTitle = viewModel::chapterTitle,
-                                        onClick = { bounds -> click(hero, bounds) },
+                                        onClick = { anchor -> click(hero, anchor, placeholderChars = 14) },
                                         onLongClick = { longPress(hero) },
                                     )
                                     bookMenu(hero)
@@ -957,7 +967,7 @@ fun BookshelfScreen(
                                     selected = book.id in selected,
                                     selectionMode = selectionMode,
                                     position = groupPosition(index, shelfItems.size),
-                                    onClick = { bounds -> click(book, bounds) },
+                                    onClick = { anchor -> click(book, anchor, placeholderChars = 2) },
                                     onLongClick = { longPress(book) },
                                 )
                                 bookMenu(book)
@@ -1054,11 +1064,11 @@ private fun BookShelfListRow(
     selected: Boolean,
     selectionMode: Boolean,
     position: SettingGroupPosition,
-    onClick: (Rect?) -> Unit,
+    onClick: (CoverAnchor) -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val cover = remember { CoverAnchor() }
+    val cover = remember(book.id, book.displayCoverPath) { CoverAnchor() }
     val leadingContent: @Composable () -> Unit = {
         BookShelfListLeading(
             book = book,
@@ -1103,7 +1113,7 @@ private fun BookShelfListRow(
     if (selectionMode) {
         ContentListItem(
             checked = selected,
-            onCheckedChange = { onClick(cover.boundsInWindow()) },
+            onCheckedChange = { onClick(cover) },
             onLongClick = onLongClick,
             modifier = modifier,
             leadingContent = leadingContent,
@@ -1116,7 +1126,7 @@ private fun BookShelfListRow(
         )
     } else {
         ContentListItem(
-            onClick = { onClick(cover.boundsInWindow()) },
+            onClick = { onClick(cover) },
             onLongClick = onLongClick,
             modifier = modifier,
             leadingContent = leadingContent,
@@ -1151,6 +1161,9 @@ private fun BookShelfListLeading(
             placeholderChars = 2,
             shelfThumbnail = true,
             fixedSize = DpSize(Dimens.coverThumbWidth, Dimens.coverThumbHeight),
+            onCoverResult = { state ->
+                anchor.coverImage = (state as? AsyncImagePainter.State.Success)?.result?.image
+            },
             // 书名是这一行的标题，封面不再进读屏
             contentDescription = null,
         )
@@ -1194,12 +1207,12 @@ private fun BookCard(
     /** 每行 5 本时格子太窄，最新章不印（见 [ShelfColumns.showsLatestChapter]） */
     showLatestChapter: Boolean,
     titleLines: Int,
-    onClick: (Rect?) -> Unit,
+    onClick: (CoverAnchor) -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // 用封面（而不是整张卡片）的位置：展开动画应该从书封长出来，标题那一行不算
-    val cover = remember { CoverAnchor() }
+    val cover = remember(book.id, book.displayCoverPath) { CoverAnchor() }
     // 与 BookCover 的 shape 对齐 —— 选中描边若用 medium，封面却是 small，就会看出「框套框」
     val coverShape = AppShapes.small
     // 按下整本书（封面连书名）微微沉下去，HyperOS 桌面图标那种手感；见 sinkOnPress
@@ -1221,7 +1234,7 @@ private fun BookCard(
                 indication = null,
                 // 平时整张卡就是一个按钮（点开读、长按出菜单）；多选时角色由上面的 Checkbox 给
                 role = if (selectionMode) null else Role.Button,
-                onClick = { onClick(cover.boundsInWindow()) },
+                onClick = { onClick(cover) },
                 onLongClick = onLongClick,
             )
     ) {
@@ -1242,6 +1255,9 @@ private fun BookCard(
                 // 默认封面有三行可用，别把书名截半截：「女总裁的全能兵王」take(6) = 「女总裁的全能」
                 placeholderChars = 14,
                 shelfThumbnail = true,
+                onCoverResult = { state ->
+                    cover.coverImage = (state as? AsyncImagePainter.State.Success)?.result?.image
+                },
                 // 卡片下面就印着书名，封面不再进读屏
                 contentDescription = null,
             )

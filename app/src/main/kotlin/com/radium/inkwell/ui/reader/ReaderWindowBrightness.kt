@@ -8,8 +8,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** 承载阅读页的 Activity 需暴露自身窗口的亮度控制器，供 [ReaderScreen] 统一接管与交还自动亮度。 */
+interface ReaderBrightnessHost {
+    val readerBrightness: ReaderWindowBrightness
+}
+
 /** 亮度属于 Activity 的窗口，退出阅读后也要能完成自动亮度的交还。 */
-internal class ReaderWindowBrightness(private val activity: ComponentActivity) {
+class ReaderWindowBrightness(private val activity: ComponentActivity) {
     private var activeReader: Any? = null
     private var beforeOverride: Float? = null
     private var handoff: Job? = null
