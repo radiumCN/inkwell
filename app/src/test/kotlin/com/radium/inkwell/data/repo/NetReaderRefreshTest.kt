@@ -117,7 +117,7 @@ class NetReaderRefreshTest {
     @Test
     fun `旧文字首屏和预取不联网，后台补全在响应到达后才更新缓存`() = runBlocking {
         cache.write("book", url, old)
-        root.resolve("book").listFiles()!!.single().writeText("\u0001V4\n原来的正文")
+        root.resolve("book").listFiles()!!.single { it.extension == "txt" }.writeText("\u0001V4\n原来的正文")
         val imageUrl = server.url("/illustration.png").toString()
         val release = holdResponse(
             MockResponse().setBody("<div id='content'><p>原来的正文</p><img src='$imageUrl'></div>"),

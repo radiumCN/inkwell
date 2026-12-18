@@ -261,6 +261,7 @@ internal fun DuplicateBooksSheet(
                 title = "删除 $removing 本重复的书",
                 text = "其中 $removingLocal 本是本地导入的书，书文件会一起删掉，删了找不回来。留下的那份不受影响。",
                 confirmText = "删除",
+                closeOnConfirm = true,
                 onConfirm = {
                     confirmLocal = false
                     dismiss { onApply(merges) }

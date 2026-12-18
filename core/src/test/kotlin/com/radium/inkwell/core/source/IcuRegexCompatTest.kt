@@ -64,11 +64,15 @@ class IcuRegexCompatTest {
         return if (body.matches(Regex("\\d+(,\\d*)?"))) close else null
     }
 
-    private fun sourceFiles(): List<File> =
-        File("..").walkTopDown()
-            .filter { it.isFile && it.extension == "kt" && "build" !in it.path.split(File.separator) }
+    private fun sourceFiles(): List<File> {
+        val root = File("..")
+        val ignored = setOf("tmp", ".git", ".gradle", ".kotlin")
+        return root.walkTopDown()
+            .onEnter { it.name != "build" && (it.parentFile != root || it.name !in ignored) }
+            .filter { it.isFile && it.extension == "kt" }
             .toList()
             .also { check(it.size > 20) { "没找到源码，工作目录不对：${File("..").absolutePath}" } }
+    }
 
     /** 抽出 Regex("…") / Pattern.compile("…") / Regex("""…""") 里的正则，返回 (实际 pattern, 源码偏移) */
     private fun regexLiterals(text: String): List<Pair<String, Int>> {

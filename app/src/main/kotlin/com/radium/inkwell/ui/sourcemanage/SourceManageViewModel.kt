@@ -40,6 +40,7 @@ data class SourceCheck(val ok: Boolean, val message: String, val respondMs: Long
 
 /** 校验进度；null = 没在校验 */
 data class CheckProgress(
+    val runId: Long,
     val done: Int,
     val total: Int,
     /** 这一轮已经判成失效的个数：概况行跟着涨，不用等跑完才知道坏了多少 */
@@ -338,15 +339,17 @@ class SourceManageViewModel(
         ) { args ->
             @Suppress("UNCHECKED_CAST")
             val list = args[0] as List<BookSourceListItem>
-            val q = args[1] as String
+            val q = (args[1] as String).trim()
             val f = args[2] as SourceFilter
             val o = args[3] as SourceSort
             val g = args[4] as String?
             @Suppress("UNCHECKED_CAST")
             val info = args[5] as Map<String, SourceRuleInfo>?
             list.asSequence()
-                .filter { matchesQuery(it, q) }
-                .filter { matchesFilter(it, f, info?.get(it.id)?.takeIf { rule -> rule.updatedAt == it.updatedAt }) }
+                .filter { source ->
+                    val rule = info?.get(source.id)?.takeIf { it.updatedAt == source.updatedAt }
+                    matchesQuery(source, q, rule) && matchesFilter(source, f, rule)
+                }
                 .filter { g == null || g in splitGroups(it.groupName) }
                 .sortedWith(sourceComparator(o))
                 .toList()
@@ -365,11 +368,10 @@ class SourceManageViewModel(
         }
     }
 
-    private fun matchesQuery(s: BookSourceListItem, q: String): Boolean {
-        if (q.isBlank()) return true
-        val k = q.trim()
-        return s.name.contains(k, true) || s.id.contains(k, true) || s.groupName.contains(k, true)
-    }
+    private fun matchesQuery(s: BookSourceListItem, q: String, rule: SourceRuleInfo?): Boolean =
+        q.isEmpty() || s.name.contains(q, true) || s.groupName.contains(q, true) ||
+            rule?.origin?.contains(q, true) == true ||
+            (s.id.startsWith(com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX) && s.id.contains(q, true))
 
     private fun matchesFilter(s: BookSourceListItem, f: SourceFilter, info: SourceRuleInfo?): Boolean = when (f) {
         SourceFilter.ALL -> true

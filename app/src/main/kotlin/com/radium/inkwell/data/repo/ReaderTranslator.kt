@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.RemoteException
 import android.util.AtomicFile
 import androidx.activity.ComponentActivity
+import com.radium.inkwell.core.cache.ReaderFileCaches
 import com.radium.inkwell.translation.TranslationEngineContract as Engine
 import java.io.File
 import java.security.MessageDigest
@@ -26,7 +27,10 @@ internal enum class TranslationLanguage(val label: String, val promptName: Strin
     SPANISH("西班牙语", "Spanish"),
 }
 
-internal data class InstalledTranslationModel(val model: TranslationModel, val downloadId: Long)
+internal data class InstalledTranslationModel(
+    val model: TranslationModel,
+    val download: TranslationModelDownload,
+)
 
 internal data class TranslationRequest(
     val model: InstalledTranslationModel,
@@ -63,7 +67,7 @@ internal class ReaderTranslator(context: Context, activity: ComponentActivity? =
             TranslationModel.EUROLLM, TranslationModel.SEED_X, TranslationModel.MIMO,
         ).mapNotNull { model ->
             val download = states[model]?.takeIf { it.status == DownloadManager.STATUS_SUCCESSFUL }
-            download?.let { InstalledTranslationModel(model, it.id) }
+            download?.let { InstalledTranslationModel(model, it) }
         }
     }
 
@@ -74,7 +78,7 @@ internal class ReaderTranslator(context: Context, activity: ComponentActivity? =
             readCache(cached)?.let { return@withLock it }
             val remote = engine.connect()
             val descriptor = try {
-                downloads.openFile(request.model.downloadId)
+                downloads.openFile(request.model.download)
             } catch (_: Exception) {
                 error("模型文件无法读取，请在「翻译模型」中检查下载")
             }
@@ -84,7 +88,7 @@ internal class ReaderTranslator(context: Context, activity: ComponentActivity? =
                     coroutineContext.ensureActive()
                     val limit = (part.length * 3 + 96).coerceIn(160, Engine.MAX_OUTPUT_TOKENS)
                     val response = try {
-                        remote.translate(it, request.model.downloadId, translationPrompt(request.model.model, request.language, part), limit)
+                        remote.translate(it, request.model.download.id, translationPrompt(request.model.model, request.language, part), limit)
                     } catch (_: RemoteException) {
                         withContext(NonCancellable) { engine.close() }
                         error("翻译引擎连接已断开，请重试")
@@ -98,7 +102,7 @@ internal class ReaderTranslator(context: Context, activity: ComponentActivity? =
             }
             val result = translated.joinToString("\n\n")
             coroutineContext.ensureActive()
-            writeCache(AtomicFile(cached), result)
+            writeCache(cached, result)
             result
         }
     }
@@ -117,18 +121,21 @@ internal class ReaderTranslator(context: Context, activity: ComponentActivity? =
     private fun cacheFile(request: TranslationRequest) = File(cacheDir, cacheKey(request))
 
     private fun readCache(file: File): String? =
-        runCatching { file.readText() }.getOrNull()?.takeIf { it.isNotBlank() }
+        runCatching { ReaderFileCaches.readTranslation(file) }.getOrNull()
 
-    private fun writeCache(file: AtomicFile, text: String) {
+    private fun writeCache(cached: File, text: String) {
         runCatching {
-            cacheDir.mkdirs()
-            val stream = file.startWrite()
-            try {
-                stream.write(text.encodeToByteArray())
-                file.finishWrite(stream)
-            } catch (error: Exception) {
-                file.failWrite(stream)
-                throw error
+            ReaderFileCaches.writeTranslation(cached) {
+                cacheDir.mkdirs()
+                val file = AtomicFile(cached)
+                val stream = file.startWrite()
+                try {
+                    stream.write(text.encodeToByteArray())
+                    file.finishWrite(stream)
+                } catch (error: Exception) {
+                    file.failWrite(stream)
+                    throw error
+                }
             }
         }
     }

@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.components
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import com.radium.inkwell.ui.theme.AppShapes
+import com.radium.inkwell.ui.theme.AppThemes
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import top.yukonga.miuix.kmp.basic.Card
@@ -155,6 +157,10 @@ internal val LocalCardLayer = staticCompositionLocalOf<CardLayer?> { null }
 @ReadOnlyComposable
 fun settingsCardColor(): Color = LocalCardLayer.current?.color ?: MiuixTheme.colorScheme.surfaceContainer
 
+/** 玻璃内卡与弹层共用黑白取样两端校验过的字色。实色卡按自己的底色校正，保留按钮的原始填色。 */
+internal fun cardAccentColor(primary: Color, card: Color, glass: PopupGlassStyle?): Color =
+    if (glass != null && card == glass.innerCardColor) glass.readablePrimary else AppThemes.readableOn(primary, card)
+
 /** 卡片离两边的距离：页面上 [Dimens.listHorizontal]，面板里见 [CardLayer] */
 @Composable
 @ReadOnlyComposable
@@ -188,8 +194,14 @@ internal fun SettingCard(
     color: Color = settingsCardColor(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val glass = LocalPopupGlass.current
+    val bordered = if (glass != null) {
+        modifier.squircleOverlayBorder(Dimens.strokeThin, glass.innerCardBorder, AppShapes.radiusLarge)
+    } else {
+        modifier
+    }
     Card(
-        modifier = modifier,
+        modifier = bordered,
         cornerRadius = AppShapes.radiusLarge,
         insideMargin = PaddingValues(0.dp),
         colors = CardDefaults.defaultColors(color = color),
@@ -306,7 +318,7 @@ fun SpinnerSettingRow(
     val scheme = MiuixTheme.colorScheme
     val actionColor = when {
         !actualEnabled -> scheme.disabledOnSecondaryVariant
-        pressed || focused || expanded -> scheme.primary
+        pressed || focused || expanded -> cardAccentColor(scheme.primary, settingsCardColor(), LocalPopupGlass.current)
         else -> scheme.onSurfaceVariantActions
     }
     val current = options.firstOrNull { it.id == selectedId }
@@ -314,7 +326,7 @@ fun SpinnerSettingRow(
     BasicComponent(
         modifier = chrome.clickable(
             interactionSource = interactionSource,
-            indication = null,
+            indication = LocalIndication.current,
             enabled = actualEnabled,
             role = Role.DropdownList,
         ) {

@@ -1,6 +1,7 @@
 package com.radium.inkwell.ui.bookshelf
 
 import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.data.db.entity.ShelfGroups
 
 /** 首屏用同一份书架数据决定筛选栏、书籍位置和继续阅读卡。 */
 internal data class BookshelfContent(
@@ -12,6 +13,10 @@ internal data class BookshelfContent(
     val continuingBook: BookEntity?,
 ) {
     val booksBelowContinueCard = if (continuingBook == null) books else books.filter { it.id != continuingBook.id }
+
+    /** 收起隐藏区时，后台筛选的新快照和收窄的选中集合都可能还没到。 */
+    fun selectedBooks(selected: Set<String>, showHidden: Boolean): List<BookEntity> =
+        if (selected.isEmpty()) emptyList() else books.filter { it.id in selected && (showHidden || !it.hidden) }
 }
 
 internal fun bookshelfContent(
@@ -22,18 +27,24 @@ internal fun bookshelfContent(
 ): BookshelfContent {
     val accessible = if (showHidden) allBooks else allBooks.filterNot { it.hidden }
     val groups = accessible.asSequence()
-        .map { it.groupName.trim() }
-        .filter { it.isNotEmpty() }
+        .flatMap { ShelfGroups.names(it.groupName) }
         .distinct()
         .sorted()
         .toList()
     // 分组删除或收起隐藏区后也在同一帧回到「全部」，避免中间露出一个空分组。
     val activeGroup = group?.takeIf { it == BookshelfViewModel.UNGROUPED || it in groups }
     val visible = if (activeGroup == null) accessible else accessible.filter { it.inBookshelfGroup(activeGroup) }
-    val ordered = if (frozenOrder == null) visible else {
-        val rank = HashMap<String, Int>(frozenOrder.size * 2)
-        frozenOrder.forEachIndexed { index, id -> rank[id] = index }
-        visible.sortedBy { rank[it.id] ?: Int.MAX_VALUE }
+    val ordered = when {
+        frozenOrder == null -> visible
+        visible.size == frozenOrder.size && visible.indices.all { visible[it].id == frozenOrder[it] } -> visible
+        else -> {
+            // 只从当前可见书里取最新实体。按旧顺序取走后，新增书保持当前的相对顺序。
+            val remaining = visible.associateByTo(LinkedHashMap<String, BookEntity>(visible.size * 2)) { it.id }
+            buildList(visible.size) {
+                for (id in frozenOrder) remaining.remove(id)?.let { add(it) }
+                addAll(remaining.values)
+            }
+        }
     }
     return BookshelfContent(
         allBooks = allBooks,
@@ -49,5 +60,5 @@ internal fun bookshelfContent(
 internal fun BookEntity.inBookshelfGroup(group: String?): Boolean = when (group) {
     null -> true
     BookshelfViewModel.UNGROUPED -> groupName.isBlank()
-    else -> groupName.trim() == group
+    else -> group in ShelfGroups.names(groupName)
 }

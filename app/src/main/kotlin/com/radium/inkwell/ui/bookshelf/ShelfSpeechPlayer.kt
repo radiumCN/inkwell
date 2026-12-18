@@ -36,7 +36,6 @@ import com.radium.inkwell.ui.reader.ReaderSpeech
 import com.radium.inkwell.ui.reader.SpeechStatus
 import com.radium.inkwell.ui.reader.description
 import com.radium.inkwell.ui.reader.speechRateLabel
-import com.radium.inkwell.ui.theme.AppThemes
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Icon
@@ -55,10 +54,10 @@ internal fun ShelfSpeechPlayer(
     val progress by speech.chapterProgress.collectAsStateWithLifecycle()
     val cover = remember(book.id) { CoverAnchor() }
     val show = visible && state.active && state.status != SpeechStatus.COMPLETE
-    FloatingGlassBar(visible = show) { floor ->
+    FloatingGlassBar(visible = show) { contrast ->
         val scheme = MiuixTheme.colorScheme
-        val summary = AppThemes.readableOn(scheme.onSurfaceVariantSummary, floor)
-        val accent = AppThemes.readableOn(scheme.primary, floor)
+        val summary = contrast.readable(scheme.onSurfaceVariantSummary)
+        val accent = contrast.readable(scheme.primary)
         val playing = state.status == SpeechStatus.PLAYING
         Row(
             Modifier.widthIn(max = Dimens.shelfSpeechPlayerMaxWidth).fillMaxWidth()
@@ -69,7 +68,7 @@ internal fun ShelfSpeechPlayer(
                 modifier = Modifier.weight(1f).semantics { contentDescription = "返回阅读《${book.displayTitle}》" },
                 enabled = show,
                 contentPadding = PaddingValues(end = Dimens.gapXS),
-                contentColor = scheme.onSurface,
+                contentColor = contrast.readable(scheme.onSurface),
                 onClick = {
                     speech.service?.let { service ->
                         service.savePlaybackCheckpoint()

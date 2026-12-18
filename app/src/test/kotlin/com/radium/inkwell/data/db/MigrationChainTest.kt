@@ -19,7 +19,28 @@ import kotlin.test.assertTrue
 
 /** v1 夹具取自 be399b89 的三个实体，再核对 Room 导出的最新结构。 */
 class MigrationChainTest {
-    private val currentVersion = 28
+    private val currentVersion = 30
+
+    @Test fun `upgraded bookmarks deduplicate ranges independently per book and chapter`() = runBlocking {
+        BundledSQLiteDriver().open(":memory:").use { db ->
+            InkwellDb.MIGRATION_29_30.migrate(db)
+            db.execSQL("""
+                INSERT OR IGNORE INTO bookmark
+                (id, bookId, chapterIndex, chapterUrl, chapterTitle, charOffset, endOffset, excerpt, createdAt)
+                VALUES
+                    ('page', 'a', 1, '', '渡口', 3, 3, '春水', 10),
+                    ('duplicate', 'a', 1, '', '渡口', 3, 3, '春水一涨', 20),
+                    ('quote', 'a', 1, '', '渡口', 3, 5, '春水', 30),
+                    ('next', 'a', 2, '', '归途', 3, 3, '归途', 40),
+                    ('other', 'b', 1, '', '渡口', 3, 3, '春水', 50)
+            """.trimIndent())
+            val ids = db.prepare("SELECT id FROM bookmark ORDER BY createdAt").use { st ->
+                buildList { while (st.step()) add(st.getText(0)) }
+            }
+            assertEquals(listOf("page", "quote", "next", "other"), ids)
+        }
+    }
+
     private fun SQLiteConnection.seedV1() {
         execSQL("""CREATE TABLE book (
             id TEXT NOT NULL PRIMARY KEY, type INTEGER NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL,
@@ -59,8 +80,20 @@ class MigrationChainTest {
                     """.trimIndent())
                 }
                 migration.migrate(db)
+                if (migration.endVersion == 8) {
+                    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bookmark'").use {
+                        assertFalse(it.step())
+                    }
+                }
                 if (migration.endVersion == 9) {
                     db.execSQL("INSERT INTO rss_source (id, name, json, groupName, icon, sortOrder) VALUES ('rss', '订阅', '{}', '技术', 'icon.png', 7)")
+                }
+                if (migration.endVersion == 21) {
+                    db.execSQL("""
+                        INSERT INTO rss_article
+                        (feed, articleKey, sourceId, title, link, description, pubTime, firstSeenAt, lastSeenAt, position, readAt)
+                        VALUES ('feed', 'a', 'rss', '旧文章', 'https://example.com/a', '旧正文', 10, 20, 30, 0, 40)
+                    """.trimIndent())
                 }
                 if (migration.endVersion == 26) {
                     db.execSQL("""
@@ -99,6 +132,11 @@ class MigrationChainTest {
                 assertEquals(7L, it.getLong(2))
                 assertEquals(0L, it.getLong(3))
             }
+            db.prepare("SELECT description, readAt FROM rss_article WHERE feed = 'feed' AND articleKey = 'a'").use {
+                assertTrue(it.step())
+                assertEquals("旧正文", it.getText(0))
+                assertEquals(40L, it.getLong(1))
+            }
             // v11→12 是已发布的来源格式切换，明确清空旧格式来源；这不是本轮新增的数据删除。
             db.prepare("SELECT COUNT(*) FROM book_source WHERE id = 'legacy'").use {
                 assertTrue(it.step())
@@ -128,7 +166,7 @@ class MigrationChainTest {
             buildSet { while (st.step()) add(st.getText(0)) }
         }
         assertEquals(expectedTables, actualTables)
-        assertFalse("bookmark" in actualTables)
+        assertTrue("bookmark" in actualTables)
         entities.forEach { entity ->
             val table = entity.string("tableName")
             val pk = entity.getValue("primaryKey").jsonObject.getValue("columnNames").jsonArray.map { it.jsonPrimitive.content }

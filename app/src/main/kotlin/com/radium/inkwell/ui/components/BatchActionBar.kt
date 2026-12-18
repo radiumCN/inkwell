@@ -23,10 +23,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.radium.inkwell.ui.theme.AppThemes
 import top.yukonga.miuix.kmp.basic.FloatingToolbar
 import top.yukonga.miuix.kmp.basic.FloatingToolbarDefaults
 import top.yukonga.miuix.kmp.blur.BlurDefaults
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.material.edgeStroke
 import top.yukonga.miuix.kmp.basic.Icon
@@ -92,24 +92,24 @@ fun BatchActionBar(
     more: List<AppMenuItem> = emptyList(),
 ) {
     val scheme = MiuixTheme.colorScheme
-    FloatingGlassBar(visible = visible, onHeightChange = onHeightChange) { floor ->
+    FloatingGlassBar(visible = visible, onHeightChange = onHeightChange) { contrast ->
         Row(Modifier.padding(horizontal = Dimens.gapS)) {
-            // 「删除」的红字：玻璃上按最坏的底推一档（有的配色里 error 红放在实色卡片上都不到 4.5:1），实色照旧
-            val delete = remember(scheme.error, floor) { AppThemes.readableOn(scheme.error, floor) }
+            val delete = contrast.readable(scheme.error)
+            val text = contrast.readable(scheme.onSurface)
             actions.forEach { action ->
                 IconLabelButton(
                     icon = action.icon,
                     label = action.label,
                     onClick = action.onClick,
                     enabled = action.enabled,
-                    contentColor = if (action.destructive) delete else scheme.onSurface,
+                    contentColor = if (action.destructive) delete else text,
                 )
             }
             if (more.isNotEmpty()) {
                 var open by remember { mutableStateOf(false) }
                 // 菜单和「更多」放进同一个 Box，从按钮上弹出来（见 AppDropdownMenu）
                 Box {
-                    IconLabelButton(icon = AppIcons.More, label = "更多", onClick = { open = true })
+                    IconLabelButton(icon = AppIcons.More, label = "更多", onClick = { open = true }, contentColor = text)
                     AppDropdownMenu(
                         expanded = open,
                         onDismissRequest = { open = false },
@@ -127,7 +127,7 @@ fun BatchActionBar(
  * 放进 [AppScaffold] 的 `floatingToolbar`，出现 / 收起时从底部滑入滑出（[bottomBarEnter] / [bottomBarExit]）。
  * 使用同一位置的浮条按状态互斥。书架的朗读条和隐藏区胶囊可以垂直叠放。
  *
- * **玻璃**（在 AppScaffold 里才有可取样的页面图层）：对列表取样、糊开 [TOOLBAR_BLUR_RADIUS]，Small Container 那档边缘高光，
+ * **玻璃**（在 AppScaffold 里才有可取样的页面图层）：对列表取样、糊开 [GlassMaterial.toolbarBlur]，Small Container 那档边缘高光，
  * 上面只垫一层卡片色薄底（同封面玻璃卡：底下是一本黑封面时字照样读得清，厚度见 CoverGlassTest）—— 照 Miuix 示例 App 的悬浮导航栏。
  * 从前是糊 100 + Colored Thick 混色 + 薄底：100 比胶囊还高一截，底下连同四周一大片被平均成近白，混色里还有一层 20% 的灰，
  * 压着封面的那截也是同一片浅灰，被指出「玻璃怎么没有透明的效果」。胶囊的形状自己裁：
@@ -138,36 +138,30 @@ fun BatchActionBar(
  * 单条显示时把这段高度垫到列表末尾。叠放时用 [onFloatingToolbarHeightChanged] 测量整组。
  * 提示条（Snackbar）不用管：Miuix Scaffold 自己把它摆在悬浮工具条上面。
  *
- * @param content 胶囊里的内容。参数是玻璃最坏时的底色（[toolbarGlassFloor]；实色时就是卡片色）：
- *   说明和强调文字按这个底色用 `AppThemes.readableOn` 计算，见 CLAUDE.md「浮层与卡片」。
+ * @param content 标题、说明、操作和图标都用传入的 [GlassContrast.readable] 在实际背景上取色。
  */
 @Composable
-fun FloatingGlassBar(
+internal fun FloatingGlassBar(
     visible: Boolean,
     onHeightChange: ((Dp) -> Unit)? = null,
-    content: @Composable (floor: Color) -> Unit,
+    content: @Composable (GlassContrast) -> Unit,
 ) {
-    val backdrop = LocalBarBackdrop.current
+    val popupStyle = LocalPopupStyle.current
+    val softGlass = popupStyle.isSoftGlass
+    val candidate = LocalBarBackdrop.current.takeIf { popupStyle.usesGlass }
     val scheme = MiuixTheme.colorScheme
     val dark = scheme.surface.luminance() < 0.5f
+    val card = scheme.surfaceContainer
+    val contrast = remember(card, dark, softGlass, candidate != null) {
+        if (candidate == null) null else toolbarGlassContrast(card, dark, softGlass)
+    }
+    val backdrop = candidate.takeIf { contrast != null }
     val radius = FloatingToolbarDefaults.CornerRadius
     val glass = if (backdrop != null) {
-        val shape = remember(radius) { squircleShape(radius) }
-        Modifier
-            .squircleClip(radius)
-            .textureBlur(
-                backdrop = backdrop,
-                shape = shape,
-                blurRadius = TOOLBAR_BLUR_RADIUS,
-                // 不混色：透不透看的是糊多狠，发灰的那层正出在 Colored Thick 里（见上面 KDoc）。字的对比度只靠下面那层薄底
-                colors = BlurDefaults.blurColors(),
-            )
-            .edgeStroke(shape, smallGlassStroke(dark))
-            .background(toolbarGlassVeil(scheme.surfaceContainer, dark))
+        Modifier.toolbarGlass(backdrop, radius, scheme.surfaceContainer, dark, softGlass)
     } else {
         Modifier
     }
-    val floor = if (backdrop != null) toolbarGlassFloor(scheme.surfaceContainer, dark) else scheme.surfaceContainer
     AnimatedVisibility(visible = visible, enter = bottomBarEnter(), exit = bottomBarExit()) {
         FloatingToolbar(
             // 量的是连同外边距在内的整块：Scaffold 就按这一块的高度往导航栏上面摆。
@@ -178,14 +172,14 @@ fun FloatingGlassBar(
                 .then(glass)
                 // 只挡胶囊本身（在外边距之后）：按钮之间的空隙别点到下面那本书 / 那一行
                 .blockTouchesBelow(),
-            color = if (backdrop != null) Color.Transparent else FloatingToolbarDefaults.defaultColor(),
+            color = if (backdrop != null) Color.Transparent else card,
             outSidePadding = PaddingValues(0.dp),
             // 玻璃不投影、不描实心的边：Miuix 的投影和那圈「分隔线」都是画在胶囊底下的实心块，半透明的玻璃会把它们透出来，
             // 胶囊里糊着一层灰。玻璃的边由边缘高光来画。没有玻璃（实色）时照旧描边
             shadowElevation = if (backdrop != null) 0.dp else FLAT_TOOLBAR_SHADOW,
             showDivider = backdrop == null,
         ) {
-            content(floor)
+            content(contrast ?: GlassContrast.solid(card))
         }
     }
 }
@@ -211,26 +205,46 @@ private val FLAT_TOOLBAR_SHADOW = Dimens.gapXS
  * 别再调回 100（示例「Texture Blur」那一档）：那是给整张卡片铺满的，放在 56dp 高的胶囊上，底下一大片被平均成一个颜色，看着就是实心。
  * 顶栏的玻璃圆按钮 / 胶囊（[BarButtonGroup]）是同一块玻璃，也读它
  */
-internal const val TOOLBAR_BLUR_RADIUS = 25f
+@Composable
+internal fun Modifier.toolbarGlass(
+    backdrop: LayerBackdrop?,
+    radius: Dp,
+    tint: Color,
+    dark: Boolean,
+    soft: Boolean,
+): Modifier {
+    val shape = remember(radius) { squircleShape(radius) }
+    // 仅顶栏延迟取样时传 null。先在平滑头图上画同一层叠色和细边，滑入时不提前启动模糊和光学着色器。
+    val clipped = squircleClip(radius)
+    val sampled = if (backdrop == null) clipped else clipped.textureBlur(
+        backdrop = backdrop,
+        shape = shape,
+        blurRadius = glassMaterial(soft).toolbarBlur,
+        colors = BlurDefaults.blurColors(),
+    )
+    val base = sampled.background(toolbarGlassVeil(tint, dark, soft))
+    return if (soft && backdrop != null) base.softGlassEdge(tint, radius, dark)
+    else base.edgeStroke(shape, smallGlassStroke(dark))
+}
 
 /** 操作条玻璃上那层卡片色（为什么要有它见 [BatchActionBar]） */
-internal fun toolbarGlassVeil(card: Color, dark: Boolean): Color =
-    card.copy(alpha = if (dark) TOOLBAR_VEIL_DARK else TOOLBAR_VEIL_LIGHT)
-
-/**
- * 操作条玻璃最坏时的底色：薄底叠在和字反着的一片纯色上（浅色主题纯黑、深色主题纯白，同封面玻璃卡）。
- * 「删除」的红字按它推（玻璃不混色，糊开的底就是这么坏；模糊再小也不会比「一整片纯色」更坏）
- */
-internal fun toolbarGlassFloor(card: Color, dark: Boolean): Color {
-    val under = if (dark) Color.White else Color.Black
-    val a = toolbarGlassVeil(card, dark).alpha
-    return Color(
-        red = card.red * a + under.red * (1 - a),
-        green = card.green * a + under.green * (1 - a),
-        blue = card.blue * a + under.blue * (1 - a),
-    )
+internal fun toolbarGlassVeil(card: Color, dark: Boolean, soft: Boolean = false): Color {
+    val alpha = when {
+        soft && dark -> TOOLBAR_SOFT_VEIL_DARK
+        soft -> TOOLBAR_SOFT_VEIL_LIGHT
+        dark -> TOOLBAR_VEIL_DARK
+        else -> TOOLBAR_VEIL_LIGHT
+    }
+    return card.copy(alpha = alpha)
 }
+
+/** 在黑白取样与柔光两端之间没有通用字色时，不再取样，保留 Miuix 的实色工具条。 */
+internal fun toolbarGlassContrast(card: Color, dark: Boolean, soft: Boolean = false): GlassContrast? =
+    GlassContrast.over(toolbarGlassVeil(card, dark, soft), dark, soft)
 
 // 薄底厚度：CoverGlassTest 按所有预设算「正文压在最坏的页面上够 4.5:1」最少要多厚，这里往上取整
 internal const val TOOLBAR_VEIL_LIGHT = 0.55f
 internal const val TOOLBAR_VEIL_DARK = 0.75f
+// 暗色顶部还会叠 8% 白光。遮罩至少需 0.75 / (1 - 0.08)，避免浅色正文在白底下失去对比度。
+internal const val TOOLBAR_SOFT_VEIL_LIGHT = TOOLBAR_VEIL_LIGHT
+internal const val TOOLBAR_SOFT_VEIL_DARK = 0.82f

@@ -10,6 +10,7 @@ import com.radium.inkwell.core.source.BookSourceRule
 import com.radium.inkwell.core.source.SearchPage
 import com.radium.inkwell.core.source.SearchPageTiming
 import com.radium.inkwell.core.source.SearchResult
+import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.prefs.normalizeSearchKeyword
 import com.radium.inkwell.data.repo.AutoSourceSwitcher
@@ -21,6 +22,7 @@ import com.radium.inkwell.data.repo.TitleMatch
 import com.radium.inkwell.ui.bookshelf.revealsHiddenBook
 import com.radium.inkwell.ui.bookshelf.ShelfIndex
 import com.radium.inkwell.ui.bookshelf.searchableShelf
+import com.radium.inkwell.ui.bookshelf.visibleSearchHistory
 import com.radium.inkwell.ui.components.MessageBus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -37,6 +39,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -288,11 +291,16 @@ class SearchViewModel(
                 currentCoroutineContext().ensureActive()
             }
         }
-        // 书架变动时刷新"已加入"标记（本页加书、别处加/删、跨书源加了同名书都算）。
-        // 隐藏区上了锁时隐藏的书不算在架 —— 否则一次搜索就绕开了那把锁，见 searchableShelf
+        // DataStore 每次写入都会推送锁状态，搜一个词写历史不需要重建整架索引。
+        val booksAndLock = combine(shelfBooks, appPrefs.hiddenRequireAuth.distinctUntilChanged()) { books, locked ->
+            books to locked
+        }
         viewModelScope.launch {
-            combine(shelfBooks, appPrefs.hiddenRequireAuth, ::searchableShelf).collect { shelf ->
-                _state.value = _state.value.copy(shelf = shelf)
+            booksAndLock.collectLatest { (books, locked) ->
+                // 锁定时先撤掉旧标记。书架或锁变化会取消旧计算，不能用上次的结果覆盖新状态。
+                if (locked) _state.update { it.copy(shelf = ShelfIndex()) }
+                val shelf = withContext(Dispatchers.Default) { searchableShelf(books, locked) }
+                _state.update { it.copy(shelf = shelf) }
             }
         }
         viewModelScope.launch {
@@ -300,16 +308,22 @@ class SearchViewModel(
             // 「关着却显示历史」比「多判一次」代价大得多。
             // 指向上锁隐藏书的词也滤掉：记录时已经拦了，但上锁之前记下的、或后来才藏起来的书，
             // 词早就在历史里了 —— 锁一上，它们就该跟着看不见
+            var checkedShelf: Pair<List<BookEntity>, Boolean>? = null
             combine(
                 appPrefs.searchHistoryEnabled,
                 appPrefs.searchHistory,
-                shelfBooks,
-                appPrefs.hiddenRequireAuth,
-            ) { on, list, books, locked ->
-                if (!on) emptyList()
-                else list.filterNot { revealsHiddenBook(it, books, locked) }
-            }.distinctUntilChanged().collect { list ->
-                _state.value = _state.value.copy(history = list, historyLoaded = true)
+                booksAndLock,
+            ) { on, list, shelf ->
+                (if (on) list else emptyList()) to shelf
+            }.collectLatest { (list, shelf) ->
+                val (books, locked) = shelf
+                val visible = if (locked && list.isNotEmpty()) {
+                    // 仅书架或锁状态变化时撤掉旧历史。单独删词时留住列表及滚动位置。
+                    if (checkedShelf !== shelf) _state.update { it.copy(history = emptyList(), historyLoaded = false) }
+                    withContext(Dispatchers.Default) { visibleSearchHistory(list, books) }
+                } else list
+                checkedShelf = shelf
+                _state.update { it.copy(history = visible, historyLoaded = true) }
             }
         }
     }
@@ -379,9 +393,9 @@ class SearchViewModel(
         // 单独起协程、不挂在 searchJob 上：紧接着再搜一次会 cancel 掉 searchJob，这条历史不该跟着丢。
         // 没有可用书源也照记 —— 用户导好书源回来，正好点历史重搜。
         // 指向上锁隐藏书的词不记（见 revealsHiddenBook）：搜索页不经验证就能打开
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.Default) {
             val locked = appPrefs.hiddenRequireAuth.first()
-            if (!revealsHiddenBook(keyword, bookRepo.books.first(), locked)) {
+            if (!locked || !revealsHiddenBook(keyword, bookRepo.books.first(), locked)) {
                 appPrefs.addSearchHistory(keyword)
             }
         }

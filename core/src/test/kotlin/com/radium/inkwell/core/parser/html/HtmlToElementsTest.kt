@@ -95,7 +95,7 @@ class HtmlToElementsTest {
         }).convert(Jsoup.parse(html).body())
 
     /**
-     * EPUB 的整页插画是 svg 包着一个 image（svg 只为按页面等比缩放）。订阅里的 svg 多是图标，照旧整块丢；
+     * EPUB 的整页插画是 svg 包着一个 image（svg 只为按页面等比缩放）。网页里的 svg 多是图标，照旧整块丢；
      * 书里得收，不然轻小说的彩页一张都出不来。图前后的段落各自成段、顺序不乱
      */
     @Test
@@ -150,13 +150,13 @@ class HtmlToElementsTest {
         assertEquals(listOf("第一段", "第二段"), paras)
     }
 
-    // ---- keepImages：只给订阅文章开 ----
+    // ---- keepImages：保留网页插图 ----
 
     private fun withImages(html: String, base: String = "https://site.com/post/1") =
         HtmlToElements(keepImages = true).convert(Jsoup.parse(html, base).body())
 
     @Test
-    fun `订阅文章留图，相对地址按页面补全，图注自成一段`() {
+    fun `网页留图，相对地址按页面补全，图注自成一段`() {
         val els = withImages(
             "<p>前文</p><figure><img src=\"/img/a.png\" alt=\"示意\"/><figcaption>图注</figcaption></figure>后文",
         )

@@ -21,6 +21,42 @@ class BackupMergerTest {
         BackupPayload(deviceId = "test", exportedAt = 0, books = books.toList(), sources = sources)
 
     @Test
+    fun `迁入章名和空章名标志随进度跨设备传递 删除时清空`() {
+        val old = book("a", readChapter = 7, readAt = 100, updatedAt = 300).copy(type = 3, sourceId = "old")
+        for (title in listOf(null, "", "归途")) for (source in listOf("old", "new")) {
+            val imported = old.copy(
+                sourceId = source, readAt = 200, updatedAt = 200, readChapterIndex = 2, pendingChapterTitle = title,
+            )
+            val received = BackupCodec.decode(BackupCodec.encode(payload(imported)))
+            assertEquals(imported, received.books.single())
+            val stale = payload(old.copy(pendingChapterTitle = "错误的旧章"))
+            for ((a, b) in listOf(stale to received, received to stale)) {
+                val merged = BackupMerger.merge(a, b).books.single()
+                assertEquals(title, merged.pendingChapterTitle)
+                assertEquals(2, merged.readChapterIndex)
+                assertEquals(source, merged.sourceId)
+            }
+            val deleted = imported.copy(deleted = true, updatedAt = 400)
+            assertEquals(null, BackupMerger.merge(received, payload(deleted)).books.single().pendingChapterTitle)
+        }
+    }
+
+    @Test
+    fun `墓碑不能从旧副本取回进度也不能把旧位置带给重新加入的书`() {
+        val old = book("a", readChapter = 17, readAt = 250, updatedAt = 100).copy(readCharOffset = 3)
+        val deleted = old.copy(deleted = true, updatedAt = 200)
+        val cleared = book("a", updatedAt = 200).copy(deleted = true)
+        val fresh = book("a", updatedAt = 300)
+        assertEquals(cleared, BackupMerger.merge(payload(), payload(deleted)).books.single())
+        assertEquals(cleared, BackupMerger.merge(payload(cleared), payload(old)).books.single())
+        assertEquals(cleared, BackupMerger.merge(payload(old), payload(cleared)).books.single())
+        assertEquals(fresh, BackupMerger.merge(payload(deleted), payload(fresh)).books.single())
+        assertEquals(fresh, BackupMerger.merge(payload(fresh), payload(deleted)).books.single())
+        val removed = old.copy(removedFromShelf = true, updatedAt = 200)
+        assertEquals(removed, BackupMerger.merge(payload(old), payload(removed)).books.single())
+    }
+
+    @Test
     fun `newer progress wins regardless of side`() {
         val local = payload(book("a", readChapter = 10, readAt = 200))
         val remote = payload(book("a", readChapter = 5, readAt = 100))

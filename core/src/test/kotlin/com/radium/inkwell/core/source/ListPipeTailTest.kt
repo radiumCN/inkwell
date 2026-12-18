@@ -8,7 +8,7 @@ import kotlin.test.assertEquals
  * 列表规则写成「脚本 + 尾规则」（`<js>…</js>` 换行接一条 CSS / XPath / JSONPath）、在 XML 上写规则、`java.setContent`。
  *
  * 前两种从前都取不到东西：尾规则是 CSS 的列表为空，是 XPath 的取到一串纯文本节点（书名、链接全空）；
- * feed 按 HTML 解析，`<link>` 的地址被挤出元素。书源里三十来个搜索 / 目录这么写，翻译类订阅源全是这样。
+ * XML 按 HTML 解析，`<link>` 的地址被挤出元素。书源里的搜索、目录也用这种管道写法。
  */
 class ListPipeTailTest {
 
@@ -57,7 +57,7 @@ class ListPipeTailTest {
         assertEquals(listOf("https://x.com/p/1", "https://x.com/p/2"), list(feed, "item", "link@text"))
         assertEquals(listOf("https://x.com/p/1", "https://x.com/p/2"), list(feed, "//item", "link@text"))
         assertEquals(listOf("https://x.com/p/1", "https://x.com/p/2"), list(feed, "//item", "//link/text()"))
-        // 翻译类订阅源：脚本先把整份 feed 过一遍，再 `//item`
+        // 脚本先处理整份 XML，再用 `//item` 选择节点。
         assertEquals(listOf("第一篇", "第二篇"), list(feed, "<js>result</js>\n//item", "title@text"))
         assertEquals(listOf("https://x.com/p/1", "https://x.com/p/2"), list(feed, "<js>result</js>\nitem", "link@text"))
     }

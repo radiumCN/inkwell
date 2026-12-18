@@ -7,15 +7,24 @@ import com.radium.inkwell.core.model.BookParser
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ChapterRef
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.FootnoteBody
 import com.radium.inkwell.core.model.ImageBlob
+import com.radium.inkwell.core.model.LinkTarget
 import com.radium.inkwell.core.model.TocEntry
+import com.radium.inkwell.core.parser.html.FootnoteCandidate
 import com.radium.inkwell.core.parser.html.HtmlToElements
 import com.radium.inkwell.core.parser.html.hasBlockDisplay
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.Node
+import org.jsoup.nodes.TextNode
 import org.jsoup.parser.Parser
+import org.jsoup.select.NodeFilter
+import org.jsoup.select.NodeFilter.FilterResult
+import java.io.DataInputStream
 import java.io.File
+import java.io.IOException
 import java.net.URLDecoder
 import java.util.zip.ZipFile
 import java.util.Base64
@@ -63,8 +72,13 @@ private class EpubBookHandle(
     override val toc: List<TocEntry>,
     /** spine index → zip 内规范化路径 */
     private val spinePaths: List<String>,
+    private val spineIndexByPath: Map<String, Int>,
     private val entryIndex: Map<String, String>,
 ) : BookHandle {
+    // 集中尾注通常只占一个文件。每章单独一份时也不能随阅读进度无限增长。
+    private val crossFileNotesCache = object : LinkedHashMap<String, Map<String, FootnoteBody>>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, FootnoteBody>>): Boolean = size > 3
+    }
 
     override fun loadChapter(index: Int): ChapterContent {
         val path = spinePaths[index]
@@ -74,28 +88,230 @@ private class EpubBookHandle(
         // 插图照收（阅读页显示不显示是阅读设置的事，见 HtmlToElements）。地址是相对本章文件的包内路径，
         // svg 包着的整页插画写在 xlink:href 上
         val dir = path.substringBeforeLast('/', "")
-        val converter = HtmlToElements(keepImages = true, keepBlocks = false, resolveImage = { img ->
-            val src = img.attr("src").ifBlank { img.attr("xlink:href") }.ifBlank { img.attr("href") }.trim()
-            when {
-                src.isEmpty() -> null
-                src.startsWith("data:image/", ignoreCase = true) -> src
-                src.startsWith("data:", ignoreCase = true) -> null
-                else -> resolvePath(dir, src.substringBefore('#').substringBefore('?'))
-            }
-        }, keepInlineImages = true, blockImages = blockImages(doc, dir))
-        val content = converter.convertBook(doc.body(), trackAnchors = true)
+        // 一章里图片、段落和整页背景共用同一组样式，避免反复解压。
+        val sheets = stylesheets(doc, dir).toList()
+        val layout = EpubStyles(sheets.asSequence().flatMap { STYLE_RULE.findAll(it.css) })
+        val body = doc.body()
+        val extracted = extractChapterFootnotes(body, layout)
+        val converter = HtmlToElements(
+            keepImages = true,
+            keepBlocks = false,
+            resolveImage = { img ->
+                val src = img.attr("src").ifBlank { img.attr("xlink:href") }.ifBlank { img.attr("href") }.trim()
+                when {
+                    src.isEmpty() -> null
+                    src.startsWith("data:image/", ignoreCase = true) -> src
+                    src.startsWith("data:", ignoreCase = true) -> null
+                    else -> resolvePath(dir, src.substringBefore('#').substringBefore('?'))
+                }
+            },
+            keepInlineImages = true,
+            blockImages = blockImages(doc, sheets),
+            resolveLink = { a -> resolveAnchorTarget(a, index, dir) },
+            resolveFootnote = { a -> resolveFootnoteTrigger(a, dir, extracted.bodies) },
+            omittedFootnotes = extracted.omittedElements,
+            chapterFootnotes = extracted.bodies,
+        )
+        val content = converter.convertBook(body, trackAnchors = true, layout = layout)
         // 有些简介、分卷页的正文只有占位空格，整页内容画在 body 的背景图里。
         // 只给这种空页补图，普通正文的底纹和插图继续按阅读器自己的版式处理。
         if (content.elements.isNotEmpty()) return content
-        val background = pageBackground(doc, dir) ?: return content
+        val background = pageBackground(doc, dir, sheets) ?: return content
         return content.copy(elements = listOf(ContentElement.Image(background, isPageArtwork = true)))
     }
 
+    /** 跨文件尾注按需解析（key 格式为 `"normalizedPath#anchor"`），避免加载正文时提前解压整本尾注文件。 */
+    override fun resolveFootnote(noteId: String): FootnoteBody? {
+        val hash = noteId.indexOf('#')
+        if (hash <= 0 || hash >= noteId.lastIndex) return null
+        val path = noteId.substring(0, hash)
+        val anchor = noteId.substring(hash + 1)
+        val map = synchronized(crossFileNotesCache) {
+            crossFileNotesCache.getOrPut(path.lowercase()) {
+                val bytes = readEntry(path) ?: return@getOrPut emptyMap()
+                val doc = Jsoup.parse(bytes.inputStream(), null, "")
+                val body = doc.body()
+                val extracted = extractChapterFootnotes(body, null).bodies.toMutableMap()
+                // 若目标锚点是普通段落/列表项（EPUB2 集中尾注页），直接按 id 提取单条。
+                body.select("[id]").forEach { el ->
+                    val id = el.id()
+                    if (id.isNotEmpty() && id !in extracted) {
+                        extractFootnoteBody(el)?.let { extracted[id] = it }
+                    }
+                }
+                extracted
+            }
+        }
+        return map[anchor]
+    }
+
+    private data class ExtractedFootnotes(
+        val bodies: Map<String, FootnoteBody>,
+        val omittedElements: Set<Element>,
+    )
+
+    private fun extractChapterFootnotes(body: Element, layout: EpubStyles?): ExtractedFootnotes {
+        val bodies = linkedMapOf<String, FootnoteBody>()
+        val omitted = linkedSetOf<Element>()
+
+        // 1. EPUB 3 标准：<aside epub:type="footnote|rearnote|note"> 或 [role=doc-footnote|doc-endnote]
+        body.select("aside, [role=doc-footnote], [role=doc-endnote]").forEach { el ->
+            val types = el.attr("epub:type").lowercase().split(WHITESPACE)
+            val role = el.attr("role").lowercase()
+            val isNote = role == "doc-footnote" || role == "doc-endnote" ||
+                types.any { it == "footnote" || it == "rearnote" || it == "note" }
+            if (isNote && el.id().isNotEmpty()) {
+                extractFootnoteBody(el)?.let {
+                    bodies[el.id()] = it
+                    omitted.add(el)
+                }
+            }
+        }
+
+        // 2. 多看（Duokan）弹注格式：<ol class="duokan-footnote-content"><li id="...">...</li></ol>
+        body.select(".duokan-footnote-content, .duokan-footnote-item").forEach { el ->
+            if (el.hasClass("duokan-footnote-content")) {
+                el.select("li[id]").forEach { li ->
+                    extractFootnoteBody(li)?.let {
+                        bodies[li.id()] = it
+                        omitted.add(li)
+                    }
+                }
+            } else if (el.id().isNotEmpty()) {
+                extractFootnoteBody(el)?.let {
+                    bodies[el.id()] = it
+                    omitted.add(el)
+                }
+            }
+        }
+
+        // 3. 被同章注标引用且 CSS display:none 隐藏或显式带 footnote/endnote 类名的注释体
+        val localNoteRefs = body.select("a[href^=#]").mapNotNull { a ->
+            if (!looksLikeFootnoteLink(a)) null else epubFragment(a.attr("href"))
+        }.toSet()
+        for (id in localNoteRefs) {
+            if (id in bodies) continue
+            val target = body.getElementById(id) ?: continue
+            val hidden = layout?.isHidden(target) == true ||
+                target.classNames().any { c -> c.contains("footnote", true) || c.contains("endnote", true) }
+            if (hidden) {
+                extractFootnoteBody(target)?.let {
+                    bodies[id] = it
+                    omitted.add(target)
+                }
+            }
+        }
+        return ExtractedFootnotes(bodies, omitted)
+    }
+
+    private fun extractFootnoteBody(el: Element): FootnoteBody? {
+        // 只收一次叶子文字。li 可以包 p，也可以在段落两侧夹裸文本。
+        val paragraphs = mutableListOf<String>()
+        val text = StringBuilder()
+        fun flush() {
+            if (text.isEmpty()) return
+            val value = text.toString().replace('\u00a0', ' ').trim().replace(WHITESPACE, " ")
+            if (value.isNotEmpty()) paragraphs += value
+            text.clear()
+        }
+        el.filter(object : NodeFilter {
+            override fun head(node: Node, depth: Int): FilterResult {
+                when (node) {
+                    is TextNode -> text.append(node.wholeText)
+                    is Element -> {
+                        if (node.normalName() == "a" && (node.text().trim() in BACKLINK_LABELS ||
+                                node.attr("epub:type").contains("backlink", true) ||
+                                node.attr("role").equals("doc-backlink", true))
+                        ) return FilterResult.SKIP_ENTIRELY
+                        if (node.isBlock || node.normalName() == "br") flush()
+                    }
+                }
+                return FilterResult.CONTINUE
+            }
+
+            override fun tail(node: Node, depth: Int): FilterResult {
+                if (node is Element && node.isBlock) flush()
+                return FilterResult.CONTINUE
+            }
+        })
+        flush()
+        if (paragraphs.isEmpty()) return null
+        return FootnoteBody(paragraphs = paragraphs)
+    }
+
+    private fun resolveFootnoteTrigger(
+        a: Element,
+        dir: String,
+        localBodies: Map<String, FootnoteBody>,
+    ): FootnoteCandidate? {
+        val href = a.attr("href").trim()
+        if (href.isEmpty() || EXTERNAL_STYLE.containsMatchIn(href)) return null
+        val anchor = epubFragment(href) ?: return null
+        // 导航页的数字、图标和上标都是链接，不能因形似注标就优先走弹注。
+        if (isNavigationLink(a)) return null
+        if (href.startsWith("#")) {
+            if (anchor in localBodies) {
+                // 同章注释体已从正文移除，没有可供跳转的原文位置。
+                return FootnoteCandidate(anchor)
+            }
+            return null
+        }
+        val targetPath = resolvePath(dir, href.substringBefore('#').substringBefore('?'))
+        if (targetPath.lowercase() !in entryIndex) return null
+        val fallback = spineIndexByPath[targetPath.lowercase()]?.let { LinkTarget.Internal(it, anchor) }
+        // 在阅读顺序内，普通数字也可能是章节或页码，仅凭数字推断时再核对目标名。
+        // 不在 spine 的独立尾注文件没有正文可跳，仍允许按需解压读取。
+        if (!looksLikeFootnoteLink(a, targetPath.takeIf { fallback != null }, anchor)) return null
+        return FootnoteCandidate("$targetPath#$anchor", fallbackTarget = fallback)
+    }
+
+    private fun isNavigationLink(a: Element): Boolean = generateSequence(a) { it.parent() }.any { node ->
+        node.normalName() == "nav" ||
+            node.attr("role").lowercase() in NAV_ROLES ||
+            (node.hasAttr("epub:type") && node.attr("epub:type").lowercase().split(WHITESPACE).any { it in NAV_TYPES })
+    }
+
+    private fun isExplicitFootnoteLink(a: Element): Boolean {
+        val types = a.attr("epub:type").lowercase().split(WHITESPACE)
+        if ("noteref" in types) return true
+        if (a.attr("role").equals("doc-noteref", true)) return true
+        return a.classNames().any {
+            it.equals("duokan-footnote", true) || it.contains("noteref", true) || it.contains("footnote", true)
+        }
+    }
+
+    private fun looksLikeFootnoteLink(a: Element, spineTarget: String? = null, anchor: String = ""): Boolean {
+        if (isExplicitFootnoteLink(a)) return true
+        val text = a.text().trim()
+        val hasOnlyIcon = text.isEmpty() && a.selectFirst("img") != null
+        val inSup = a.parent()?.normalName() == "sup" || a.selectFirst("sup") != null
+        if (hasOnlyIcon || (inSup && text.length <= 8)) return true
+        if (text.length !in 1..6 || !FOOTNOTE_MARKER.matches(text)) return false
+        return spineTarget == null || !text.all { it.isDigit() } ||
+            NOTE_TARGET.containsMatchIn(anchor) || NOTE_TARGET.containsMatchIn(spineTarget.substringAfterLast('/'))
+    }
+
+    private fun resolveAnchorTarget(a: Element, chapterIndex: Int, dir: String): LinkTarget? {
+        val href = a.attr("href").trim()
+        if (href.isEmpty() || href.startsWith("javascript:", true)) return null
+        if (href.startsWith("http://", true) || href.startsWith("https://", true)) {
+            return LinkTarget.External(href)
+        }
+        if (EXTERNAL_STYLE.containsMatchIn(href)) return null
+        if (href.startsWith("#")) {
+            val anchor = epubFragment(href) ?: return null
+            return LinkTarget.Internal(chapterIndex, anchor)
+        }
+        val path = resolvePath(dir, href.substringBefore('#').substringBefore('?'))
+        val targetIdx = spineIndexByPath[path.lowercase()] ?: return null
+        return LinkTarget.Internal(targetIdx, epubFragment(href))
+    }
+
     /** 只读包内样式的块级图片声明，避免与图注同段的大图被压成字高。 */
-    private fun blockImages(doc: Document, dir: String): Set<Element> {
+    private fun blockImages(doc: Document, sheets: List<Stylesheet>): Set<Element> {
         if (doc.getElementsByTag("img").isEmpty()) return emptySet()
         return buildSet {
-            for (sheet in stylesheets(doc, dir)) {
+            for (sheet in sheets) {
                 for (rule in STYLE_RULE.findAll(sheet.css)) {
                     if (!hasBlockDisplay(rule.groupValues[2])) continue
                     rule.groupValues[1].split(',').forEach { raw ->
@@ -115,22 +331,54 @@ private class EpubBookHandle(
     private data class Stylesheet(val directory: String, val css: String)
 
     private fun stylesheets(doc: Document, dir: String): Sequence<Stylesheet> = sequence {
+        // 正文也需要读取书内样式表。限制每章解压量，超大样式无需为了重排加载到内存。
+        var remaining = MAX_CSS_BYTES
         for (style in doc.select("style, link[href]")) {
             if (style.normalName() == "style") {
-                yield(Stylesheet(dir, CSS_COMMENT.replace(style.data(), "")))
+                val css = style.data()
+                if (css.length > remaining) continue
+                remaining -= css.length
+                yield(Stylesheet(dir, withoutCssComments(css)))
             } else if (style.attr("rel").equals("stylesheet", ignoreCase = true)) {
                 val href = style.attr("href").trim().substringBefore('#').substringBefore('?')
                 if (href.isEmpty() || EXTERNAL_STYLE.containsMatchIn(href)) continue
                 val path = resolvePath(dir, href)
-                val css = readEntry(path)?.decodeToString() ?: continue
-                yield(Stylesheet(path.substringBeforeLast('/', ""), CSS_COMMENT.replace(css, "")))
+                val name = entryIndex[path.lowercase()] ?: continue
+                val entry = zip.getEntry(name) ?: continue
+                if (entry.size !in 1..remaining) continue
+                val bytes = ByteArray(entry.size.toInt())
+                remaining -= bytes.size
+                try {
+                    DataInputStream(zip.getInputStream(entry)).use { it.readFully(bytes) }
+                } catch (_: IOException) {
+                    // 样式表损坏仍应允许打开正文。
+                    continue
+                }
+                yield(Stylesheet(path.substringBeforeLast('/', ""), withoutCssComments(bytes.decodeToString())))
             }
+        }
+    }
+
+    /** 遇到未闭合注释直接忽略尾部，避免反复从每一个起始符搜索到文件末。 */
+    private fun withoutCssComments(css: String): String {
+        var start = css.indexOf("/*")
+        if (start < 0) return css
+        return buildString {
+            var offset = 0
+            while (start >= 0) {
+                append(css, offset, start)
+                val end = css.indexOf("*/", start + 2)
+                if (end < 0) return@buildString
+                offset = end + 2
+                start = css.indexOf("/*", offset)
+            }
+            append(css, offset, css.length)
         }
     }
 
     private data class Background(val directory: String, val value: String, val specificity: Int, val important: Boolean)
 
-    private fun pageBackground(doc: Document, dir: String): String? {
+    private fun pageBackground(doc: Document, dir: String, sheets: List<Stylesheet>): String? {
         val body = doc.body()
         var winner: Background? = null
         fun consider(style: String, directory: String, specificity: Int) {
@@ -144,7 +392,7 @@ private class EpubBookHandle(
             }
         }
 
-        for (sheet in stylesheets(doc, dir)) {
+        for (sheet in sheets) {
             for (rule in STYLE_RULE.findAll(sheet.css)) {
                 // 支持 body 及直接匹配它的类、ID。相同优先级时后写的背景覆盖前面的。
                 val specificity = rule.groupValues[1].split(',').asSequence().map(String::trim)
@@ -180,8 +428,8 @@ private class EpubBookHandle(
     }
 
     companion object {
+        private const val MAX_CSS_BYTES = 1024 * 1024
         private val EXTERNAL_STYLE = Regex("(?i)^(?:[a-z][a-z0-9+.-]*:|//)")
-        private val CSS_COMMENT = Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL)
         private val STYLE_RULE = Regex("(?<![^{};])([^{};]+)\\{([^{}]*)\\}")
         private val IMAGE_SELECTOR = Regex("[\\p{L}\\p{N}_#.*>+~\\s-]+")
         private val PAGE_SELECTOR = Regex("""(?:body)?(?:[.#][\p{L}\p{N}_-]+)*""", RegexOption.IGNORE_CASE)
@@ -189,6 +437,12 @@ private class EpubBookHandle(
         private val CSS_IMPORTANT = Regex("""!\s*important\s*$""", RegexOption.IGNORE_CASE)
         private val CSS_URL = Regex("""\burl\(\s*(?:"([^"]+)"|'([^']+)'|([^"')]+))\s*\)""", RegexOption.IGNORE_CASE)
         private const val INLINE_SPECIFICITY = 1_000
+        private val WHITESPACE = Regex("\\s+")
+        private val NAV_TYPES = setOf("toc", "page-list", "landmarks", "pagebreak")
+        private val NAV_ROLES = setOf("doc-toc", "doc-pagelist", "doc-pagebreak")
+        private val NOTE_TARGET = Regex("""(?:^|[-_.])(?:n|fn|notes?|footnotes?|endnotes?|rearnotes?)(?=$|[-_.\d])""", RegexOption.IGNORE_CASE)
+        private val FOOTNOTE_MARKER = Regex("""^(?:\[\d{1,3}]|\(\d{1,3}\)|（\d{1,3}）|【\d{1,3}】|[①-⑳㉑-㉟]|[*†‡]+|注\d{0,3}|\d{1,3})$""")
+        private val BACKLINK_LABELS = setOf("↩", "↩︎", "↑", "⇑", "返回", "[返回]", "【返回】", "back", "[back]")
 
         fun create(zip: ZipFile): EpubBookHandle {
             // 大小写不敏感的 entry 索引（真实 EPUB 常见 href 大小写不匹配）
@@ -295,6 +549,7 @@ private class EpubBookHandle(
                 chapters = chapters,
                 toc = toc.ifEmpty { chapters.map { TocEntry(it.title, it.index) } },
                 spinePaths = spinePaths,
+                spineIndexByPath = spineIndexByPath,
                 entryIndex = entryIndex,
             )
         }
@@ -321,7 +576,7 @@ private class EpubBookHandle(
                     val a = li.selectFirst("> a")
                     if (a != null) {
                         val href = a.attr("href")
-                        val path = resolvePath(navDir, href.substringBefore('#'))
+                        val path = resolvePath(navDir, href.substringBefore('#').substringBefore('?'))
                         val anchor = epubFragment(href)
                         spineIndexByPath[path.lowercase()]?.let { idx ->
                             out += TocEntry(a.text().trim(), idx, anchor, level)
@@ -362,7 +617,7 @@ private class EpubBookHandle(
                 val label = navPoint.select("> navLabel > text").firstOrNull()?.text()?.trim() ?: ""
                 val src = navPoint.select("> content").firstOrNull()?.attr("src") ?: ""
                 if (label.isNotEmpty() && src.isNotEmpty()) {
-                    val path = resolvePath(ncxDir, src.substringBefore('#'))
+                    val path = resolvePath(ncxDir, src.substringBefore('#').substringBefore('?'))
                     val anchor = epubFragment(src)
                     spineIndexByPath[path.lowercase()]?.let { idx ->
                         out += TocEntry(label, idx, anchor, level)

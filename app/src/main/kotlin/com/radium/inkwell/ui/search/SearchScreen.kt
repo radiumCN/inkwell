@@ -27,6 +27,7 @@ import com.radium.inkwell.ui.components.AppMenuItem
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
+import com.radium.inkwell.ui.components.animationsEnabled
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
@@ -49,6 +50,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -183,6 +186,8 @@ fun SearchScreen(
     AppScaffold(
         avoidIme = true,
         containerColor = pageColor,
+        // 从「发现」切回居中空态时，等来源胶囊退场再停止取样，避免它滑出前先变成实色。
+        blurBars = showExplore || showHistory || shelfBooks.isNotEmpty() || showOnlineResults || sourceBarHeight > 0.dp,
         topBar = {
             // 留窄栏：标题位放的是输入框。换成 AppTopBar 的大标题，输入框没处放 ——
             // 大标题那一行只收文字，Miuix 的顶栏标题也只收字符串
@@ -192,7 +197,10 @@ fun SearchScreen(
                 },
                 containerColor = pageColor,
                 actions = {
-                    AppIconButton(onClick = submitSearch) {
+                    AppIconButton(
+                        onClick = submitSearch,
+                        enabled = shelfKeyword.isNotEmpty(),
+                    ) {
                         Icon(AppIcons.Search, contentDescription = "在线搜索")
                     }
                 },
@@ -311,16 +319,20 @@ fun SearchScreen(
                 ) {
                     if (shelfBooks.isNotEmpty()) {
                         item(key = "shelf-header") {
+                            val animateScroll = animationsEnabled()
                             val jumpToOnline: (@Composable () -> Unit)? = if (onlineResults.isNotEmpty()) {
                                 {
                                     AppTextButton("查看在线结果", onClick = {
-                                        scrollScope.launch { listState.animateScrollToItem(shelfBooks.size + 1) }
+                                        scrollScope.launch {
+                                            if (animateScroll) listState.animateScrollToItem(shelfBooks.size + 1)
+                                            else listState.scrollToItem(shelfBooks.size + 1)
+                                        }
                                     })
                                 }
                             } else null
                             SectionHeader("书架", trailing = jumpToOnline)
                         }
-                        itemsIndexed(shelfBooks, key = { _, book -> "shelf:${book.id}" }) { index, book ->
+                        itemsIndexed(shelfBooks, key = { _, book -> "shelf:${book.id}" }, contentType = { _, _ -> "shelf" }) { index, book ->
                             BookListRow(
                                 title = book.displayTitle,
                                 subtitle = book.author,
@@ -346,7 +358,7 @@ fun SearchScreen(
                     }
                     // key 必须与合并键是同一个（SearchHit.key）：拿代表条目的 sourceId|bookUrl 当 key 的话，
                     // 一个书源把同一地址列成两本书就撞 key 崩溃，见 searchKey
-                    itemsIndexed(onlineResults, key = { _, hit -> hit.key }) { index, hit ->
+                    itemsIndexed(onlineResults, key = { _, hit -> hit.key }, contentType = { _, _ -> "online" }) { index, hit ->
                         val result = hit.result
                         // 合并进这一行的任何一个源已经在架，这一行就是「已加入」（见 ShelfIndex）
                         val inShelf = hit.results.any { it in state.shelf }
@@ -403,14 +415,14 @@ fun SearchScreen(
                 EmptyState(
                     icon = AppIcons.Search,
                     title = "书架上没有匹配的书",
-                    hint = if (isOnlineQuery) "试试更短的书名或作者名" else "点搜索按钮可查找在线书籍",
+                    hint = if (isOnlineQuery) "试试更短的书名或作者名" else "点右上角搜索查找在线书籍",
                     modifier = Modifier.padding(padding),
                 )
             } else if (shelfKeyword.isEmpty() && state.historyLoaded) {
                 EmptyState(
                     icon = AppIcons.Search,
-                    title = "输入书名或作者搜索书架",
-                    hint = "点搜索按钮可查找在线书籍",
+                    title = "输入即搜书架",
+                    hint = "点右上角搜索或按键盘搜索键联网查找",
                     modifier = Modifier.padding(padding),
                 )
             }
@@ -433,6 +445,7 @@ fun SearchScreen(
             onDismissRequest = { confirmClearHistory = false },
             title = "清空搜索历史？",
             confirmText = "清空",
+            closeOnConfirm = true,
             onConfirm = {
                 confirmClearHistory = false
                 viewModel.clearHistory()
@@ -480,6 +493,7 @@ private fun SearchHistoryList(
     onClear: () -> Unit,
 ) {
     val motion = AppTheme.motionScheme
+    val animate = animationsEnabled()
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(top = topInset, bottom = Dimens.gapL + bottomInset),
@@ -496,9 +510,9 @@ private fun SearchHistoryList(
                 // 删一条时它淡出、下面的挪上来补位；否则那一行是硬消失，看不出删的是哪条
                 modifier = Modifier
                     .animateItem(
-                        fadeInSpec = motion.defaultEffectsSpec(),
-                        placementSpec = motion.defaultSpatialSpec(),
-                        fadeOutSpec = motion.fastEffectsSpec(),
+                        fadeInSpec = if (animate) motion.defaultEffectsSpec() else null,
+                        placementSpec = if (animate) motion.defaultSpatialSpec() else null,
+                        fadeOutSpec = if (animate) motion.fastEffectsSpec() else null,
                     )
                     .groupedCardItem(index, history.size),
                 // 行尾 48dp 的 × 比一行字高：它撑开行高，上下只留 8dp（照默认的 16dp 会胖成 80dp）

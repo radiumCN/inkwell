@@ -13,6 +13,18 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class FontIoTest {
+    @Test fun `font import limit allows up to 100 MiB`() = runBlocking {
+        assertEquals(100L * 1024 * 1024, ReaderFontStore.MAX_FONT_BYTES)
+        val overLimit = object : InputStream() {
+            override fun read(): Int = 1
+            override fun read(b: ByteArray, off: Int, len: Int): Int = len
+        }
+        val err = assertFailsWith<java.io.IOException> {
+            copyFontBytes(overLimit, java.io.OutputStream.nullOutputStream(), ReaderFontStore.MAX_FONT_BYTES)
+        }
+        assertTrue(err.message.orEmpty().contains("100 MiB"))
+    }
+
     @Test fun `oversized stream stops at boundary without copying entire input`() = runBlocking {
         var read = 0
         val stream = object : InputStream() {

@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,6 +34,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppFormField
+import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.CompactTextField
 import com.radium.inkwell.ui.components.SettingGroup
@@ -44,6 +46,8 @@ import com.radium.inkwell.ui.components.EmptyState
 import com.radium.inkwell.ui.components.LoadingState
 import com.radium.inkwell.ui.components.PrimaryButton
 import com.radium.inkwell.ui.components.SettingRow
+import com.radium.inkwell.ui.components.SettingFootnote
+import com.radium.inkwell.ui.components.SettingGroupPosition
 import com.radium.inkwell.ui.components.settingsPageColor
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
@@ -59,6 +63,7 @@ fun SourceDetailScreen(
     val snackbar = remember { SnackbarHostState() }
     val repair = state.repair
     var discardRepair by remember { mutableStateOf(false) }
+    var showRule by rememberSaveable(sourceId) { mutableStateOf(false) }
     val navigateBack: () -> Unit = {
         when {
             repair == null -> onBack()
@@ -129,7 +134,7 @@ fun SourceDetailScreen(
                 .padding(padding.horizontalOnly())
                 .pageScroll()
                 .verticalScroll(scroll, overscrollEffect = null)
-                .padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()),
+                .padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + Dimens.gapXL),
         ) {
             if (repair != null) {
                 SourceRepairForm(repair, viewModel)
@@ -162,9 +167,14 @@ fun SourceDetailScreen(
                 }
             }
             // 控件装进卡里（设置类页面的骨架）：输入框的底是卡上的那一档，直接铺在灰底上几乎看不出框
-            SectionHeader("全链路测试")
+            SectionHeader("测试来源")
             SettingGroup {
                 SettingBlock {
+                    val focus = LocalFocusManager.current
+                    val test: () -> Unit = {
+                        focus.clearFocus()
+                        viewModel.testSearchChain()
+                    }
                     // 一键冒烟：源好不好，跑一遍搜索→详情→目录→正文最直观
                     Row(
                         Modifier.fillMaxWidth(),
@@ -174,14 +184,15 @@ fun SourceDetailScreen(
                             value = state.testKeyword,
                             onValueChange = viewModel::setTestKeyword,
                             placeholder = if (state.searchable) "测试关键词" else "书的网址",
+                            onDone = test,
+                            readOnly = state.testing,
                             modifier = Modifier.weight(1f).align(Alignment.CenterVertically),
                         )
-                        SecondaryButton(
-                            text = "全链路测试",
-                            onClick = viewModel::testSearchChain,
+                        AppTextButton(
+                            text = if (state.testing) "测试中" else "测试",
+                            onClick = test,
                             enabled = !state.testing,
-                            loading = state.testing,
-                            modifier = Modifier.weight(1f).align(Alignment.CenterVertically),
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
                     }
                     if (state.testReport.isNotBlank()) {
@@ -194,16 +205,27 @@ fun SourceDetailScreen(
             }
 
             val revision = state.revision
-            SectionHeader(if (revision == null) "规则（只读，要改请重新导入或重新新建）" else "规则")
-            if (revision != null) {
-                SettingRow(
-                    title = "修复来源",
-                    subtitle = "原生 V1 · 修订 $revision",
-                    onClick = if (state.testing) null else viewModel::openRepair,
-                )
-            }
+            SectionHeader("规则")
             SettingGroup {
-                SettingBlock {
+                if (revision != null) {
+                    SettingRow(
+                        title = "修复来源",
+                        subtitle = "原生 V1 · 修订 $revision",
+                        onClick = if (state.testing) null else viewModel::openRepair,
+                        position = SettingGroupPosition.First,
+                    )
+                }
+                SettingRow(
+                    title = if (showRule) "收起原始规则" else "查看原始规则",
+                    onClick = { showRule = !showRule },
+                    position = when {
+                        revision == null && !showRule -> SettingGroupPosition.Alone
+                        revision == null -> SettingGroupPosition.First
+                        showRule -> SettingGroupPosition.Middle
+                        else -> SettingGroupPosition.Last
+                    },
+                )
+                if (showRule) SettingBlock {
                     // 只读展示：可选中复制，横向滚动避免长规则折行
                     SelectionContainer {
                         Text(
@@ -214,6 +236,7 @@ fun SourceDetailScreen(
                     }
                 }
             }
+            if (revision == null) SettingFootnote("规则只读。如需修改，请重新导入或新建来源。")
         }
     }
 }

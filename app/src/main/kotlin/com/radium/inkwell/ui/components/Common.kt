@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,6 +20,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -31,10 +32,12 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalDensity
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
@@ -220,8 +223,6 @@ fun ReadingProgressMeter(
  * @param contentDescription 读屏念的名字。书名就印在旁边（列表行标题、书架卡片下的书名、详情页抬头）
  *   时传 null —— 封面整块不进读屏，否则同一个书名连念两遍（默认封面上那行字还会再念一遍截断的）。
  *   默认仍是书名，给「只有一张封面、旁边没字」的地方用（进书 splash）。
- * @param retryReferer 取不到时带上这个 Referer 再取一次（防盗链的图床，见 [referer]）。订阅文章的配图给文章网站的来源；
- *   书封不给 —— 书源的图床另有书源自己的请求头那一套
  */
 @Composable
 fun BookCover(
@@ -230,70 +231,65 @@ fun BookCover(
     modifier: Modifier = Modifier,
     placeholderChars: Int = 4,
     contentDescription: String? = title,
-    retryReferer: String? = null,
     shelfThumbnail: Boolean = false,
     fixedSize: DpSize? = null,
     onCoverResult: ((AsyncImagePainter.State) -> Unit)? = null,
 ) {
-    Box(
-        (if (contentDescription == null) modifier.clearAndSetSemantics {} else modifier)
-            .clip(AppShapes.small)
-            .background(MiuixTheme.colorScheme.surfaceContainerHigh),
-    ) {
+    val frame = (if (contentDescription == null) modifier.clearAndSetSemantics {} else modifier).clip(AppShapes.small)
+    Box(if (coverModel == null) frame else frame.background(MiuixTheme.colorScheme.surfaceContainerHigh)) {
+        // 没有图片地址的本地书只画素封面。滚入网格时不用给每本书建动画和启动协程。
+        if (coverModel == null) {
+            DefaultCover(title, placeholderChars)
+            return@Box
+        }
         var display by remember(coverModel, shelfThumbnail) {
-            mutableStateOf(coverDisplay(shelfThumbnail, coverModel != null, source = null))
+            mutableStateOf(coverDisplay(shelfThumbnail, hasModel = true, source = null))
         }
-        val fade = remember(coverModel) { Animatable(0f) }
-        val fadeSpec = AppTheme.motionScheme.defaultEffectsSpec<Float>()
-        LaunchedEffect(fade, display) {
-            when (display) {
-                CoverDisplay.FADE -> fade.animateTo(1f, fadeSpec)
-                CoverDisplay.DIRECT -> fade.snapTo(1f)
-                else -> fade.snapTo(0f)
+        // 只有确实需要淡入的图片才创建动画。命中缓存的缩略图也不用保留透明度图层。
+        val fade = if (display == CoverDisplay.FADE) {
+            val opacity = remember(coverModel) { Animatable(0f) }
+            val spec = AppTheme.motionScheme.defaultEffectsSpec<Float>()
+            LaunchedEffect(opacity) {
+                opacity.animateTo(1f, spec)
+                if (display == CoverDisplay.FADE) display = CoverDisplay.DIRECT
             }
-        }
-        val fading by remember(fade) { derivedStateOf { fade.value < 1f } }
-        if (display == CoverDisplay.TITLE || (display == CoverDisplay.FADE && !shelfThumbnail && fading)) {
+            opacity
+        } else null
+        if (display == CoverDisplay.TITLE || (!shelfThumbnail && fade != null)) {
             DefaultCover(title, placeholderChars)
         }
-        if (coverModel != null) {
-            val context = LocalPlatformContext.current
-            // 先不带 Referer；取不到、又给了 retryReferer 的，带上它再来一次
-            var withReferer by remember(coverModel) { mutableStateOf(false) }
-            val density = LocalDensity.current
-            val request = remember(coverModel, context, withReferer, fixedSize, density) {
-                ImageRequest.Builder(context)
-                    .data(coverModel)
-                    .referer(if (withReferer) retryReferer else null)
-                    // 已知尺寸的首屏缩略图直接开始解码；网格继续按实际布局约束取尺寸。
-                    .apply {
-                        if (fixedSize != null) with(density) {
-                            size(fixedSize.width.roundToPx(), fixedSize.height.roundToPx())
-                        }
+        val image = Modifier.fillMaxSize()
+        val context = LocalPlatformContext.current
+        val density = LocalDensity.current
+        val request = remember(coverModel, context, fixedSize, density) {
+            ImageRequest.Builder(context)
+                .data(coverModel)
+                // 已知尺寸的首屏缩略图直接开始解码；网格继续按实际布局约束取尺寸。
+                .apply {
+                    if (fixedSize != null) with(density) {
+                        size(fixedSize.width.roundToPx(), fixedSize.height.roundToPx())
                     }
-                    .precision(Precision.INEXACT)
-                    .build()
-            }
-            AsyncImage(
-                model = request,
-                contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = if (display == CoverDisplay.DIRECT) 1f else fade.value },
-                onSuccess = { s ->
-                    display = coverDisplay(shelfThumbnail, hasModel = true, source = s.result.dataSource)
-                    onCoverResult?.invoke(s)
-                },
-                onError = {
-                    if (!withReferer && retryReferer != null) withReferer = true
-                    else {
-                        display = CoverDisplay.TITLE
-                        onCoverResult?.invoke(it)
-                    }
-                },
-            )
+                }
+                .precision(Precision.INEXACT)
+                .build()
         }
+        AsyncImage(
+            model = request,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = if (display == CoverDisplay.DIRECT) image else image.graphicsLayer {
+                // 内存命中可能早于第一次绘制，下一次重组撤掉图层前就显示这张图。
+                alpha = if (display == CoverDisplay.DIRECT) 1f else fade?.value ?: 0f
+            },
+            onSuccess = { s ->
+                display = coverDisplay(shelfThumbnail, hasModel = true, source = s.result.dataSource)
+                onCoverResult?.invoke(s)
+            },
+            onError = {
+                display = CoverDisplay.TITLE
+                onCoverResult?.invoke(it)
+            },
+        )
     }
 }
 
@@ -317,22 +313,36 @@ internal fun coverDisplay(shelfThumbnail: Boolean, hasModel: Boolean, source: Da
 @Composable
 private fun DefaultCover(title: String, maxChars: Int) {
     val base = remember(title) { COVER_PALETTE[colorIndex(title)] }
-    Box(Modifier.fillMaxSize().background(base)) {
-        // 书脊：左侧一道压深的窄条。没有它，纯色块看着像色卡而不像书
-        Box(
-            Modifier
-                .fillMaxHeight()
-                .fillMaxWidth(0.07f)
-                .background(Color.Black.copy(alpha = 0.16f))
+    Box(Modifier.fillMaxSize().drawBehind {
+        drawRect(base)
+        val spine = size.width * COVER_SPINE_FRACTION
+        drawRect(
+            Color.Black.copy(alpha = 0.16f),
+            topLeft = if (layoutDirection == LayoutDirection.Ltr) Offset.Zero else Offset(size.width - spine, 0f),
+            size = Size(spine, size.height),
         )
+    }) {
+        // 仅给玻璃取色时不排空文本。小缩略图也按实际书脊宽度居中，避免固定缩进挤走第二个字。
+        if (maxChars == 0) return@Box
+        val label = remember(title, maxChars) { defaultCoverLabel(title, maxChars) }
+        val subtitle = MiuixTheme.textStyles.subtitle
+        val body2 = MiuixTheme.textStyles.body2
+        val hasLongLatinWord = remember(label) { hasLongAsciiToken(label) }
+        val baseStyle = if (hasLongLatinWord) {
+            remember(body2, subtitle) { body2.copy(fontWeight = subtitle.fontWeight) }
+        } else {
+            subtitle
+        }
         Text(
-            title.take(maxChars),
+            label,
             Modifier
-                .align(Alignment.Center)
-                // 左边多让一格给书脊，字才看着落在「封面」正中而不是压着书脊
-                .padding(start = Dimens.gapM, end = Dimens.gapXS),
-            style = MiuixTheme.textStyles.subtitle,
-            color = Color.White.copy(alpha = 0.92f),
+                .align(Alignment.CenterEnd)
+                .fillMaxWidth(1f - COVER_SPINE_FRACTION)
+                .padding(horizontal = Dimens.gapXS),
+            style = if (label.length <= 4) baseStyle else remember(baseStyle) {
+                baseStyle.copy(lineBreak = LineBreak.Heading)
+            },
+            color = COVER_TITLE_INK,
             textAlign = TextAlign.Center,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
@@ -340,16 +350,64 @@ private fun DefaultCover(title: String, maxChars: Int) {
     }
 }
 
+private const val COVER_SPINE_FRACTION = 0.07f
+
+/** 是否包含较长的连续 ASCII 词（纯英文书名在窄封面上略微收小字号，减少中途断词）。 */
+private fun hasLongAsciiToken(text: String): Boolean {
+    var run = 0
+    for (ch in text) {
+        if (ch.code in 0x21..0x7E) {
+            run++
+            if (run >= 8) return true
+        } else {
+            run = 0
+        }
+    }
+    return false
+}
+
+/**
+ * 素封面标题按视觉宽度截断：全角/汉字占 2 个半角宽度单位，ASCII 占 1 个单位（预算 = maxChars × 2），
+ * 让纯英文书名在相同封面宽度下也能完整展示（如详情页封面完整显示 "Benchmark" 而非 "Benc"）。
+ */
+internal fun defaultCoverLabel(title: String, maxChars: Int): String {
+    if (maxChars <= 0 || title.isEmpty()) return ""
+    val maxUnits = maxChars * 2
+    var usedUnits = 0
+    var end = 0
+    while (end < title.length) {
+        val cp = title.codePointAt(end)
+        val unit = if (cp <= 0x7F) 1 else 2
+        if (usedUnits + unit > maxUnits) break
+        usedUnits += unit
+        end += Character.charCount(cp)
+    }
+    return if (end == title.length) title else title.substring(0, end).trimEnd()
+}
+
+/** 按码点取字，避免把扩展汉字或 emoji 的代理对截成半个。 */
+internal fun coverTitleExcerpt(title: String, maxChars: Int): String {
+    if (title.length <= maxChars) return title
+    var end = 0
+    repeat(maxChars) {
+        if (end == title.length) return title
+        end += Character.charCount(title.codePointAt(end))
+    }
+    return title.substring(0, end).trimEnd()
+}
+
+internal val COVER_TITLE_INK = Color.White.copy(alpha = 0.92f)
+
 /** 墨/纸语汇里的深色调；都够深，白字直接压得住 */
-private val COVER_PALETTE = listOf(
-    Color(0xFF92400E), // 赭石（品牌主色）
-    Color(0xFF2B3A55), // 墨蓝
-    Color(0xFF3E6B4F), // 竹绿
-    Color(0xFF7C4A21), // 牛皮
-    Color(0xFF5B4B7A), // 紫檀
-    Color(0xFF6B3A3A), // 绛
-    Color(0xFF44615E), // 苍
-    Color(0xFF7A5C2E), // 秋香
+internal val COVER_PALETTE = listOf(
+    Color(0xFF855035), // 赭石
+    Color(0xFF354258), // 墨蓝
+    Color(0xFF486553), // 竹绿
+    Color(0xFF735238), // 牛皮
+    Color(0xFF59516E), // 紫檀
+    Color(0xFF694446), // 绛
+    Color(0xFF485F5D), // 苍
+    Color(0xFF735E3F), // 秋香
 )
 
 /** 按书名取色。hashCode 在 JVM 上是规范定义的，同一本书跨设备、跨启动都是同一个色 */
@@ -358,6 +416,16 @@ internal fun colorIndex(title: String): Int {
     // Int.MIN_VALUE 取绝对值还是它自己（负数），直接 % 会得到负下标
     return ((h % COVER_PALETTE.size) + COVER_PALETTE.size) % COVER_PALETTE.size
 }
+
+private val REPEATED_SPACES = Regex(" {2,}")
+
+/** 列表说明只显示一行。保留原有的换行和普通空格处理，不折叠正文内的制表符等其他空白。 */
+internal fun plainBookCaption(caption: String?): String? =
+    caption?.htmlToPlainText()
+        ?.replace('\n', ' ')
+        ?.replace(REPEATED_SPACES, " ")
+        ?.trim()
+        ?.takeIf { it.isNotBlank() }
 
 /**
  * 书籍列表行：封面 + 标题/副标题/来源 + 尾部动作，搜索与发现共用；onClick 非空时整行可点。
@@ -384,13 +452,7 @@ fun BookListRow(
             Text(it, style = ContentListDefaults.overlineStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
-    val plainCaption = remember(caption) {
-        caption?.htmlToPlainText()
-            ?.replace('\n', ' ')
-            ?.replace(Regex(" {2,}"), " ")
-            ?.trim()
-            ?.takeIf { it.isNotBlank() }
-    }
+    val plainCaption = remember(caption) { plainBookCaption(caption) }
     val supporting: (@Composable () -> Unit)? = plainCaption?.let {
         {
             // 书源名/最新章节是要读的信息：走槽位给的摘要色，不另取更淡的装饰色
@@ -421,7 +483,6 @@ fun BookListRow(
                     Text(
                         trailingLabel,
                         style = MiuixTheme.textStyles.body2,
-                        fontWeight = FontWeight.Medium,
                         color = if (trailingLoading) Color.Transparent else LocalContentColor.current,
                     )
                 }
@@ -469,23 +530,29 @@ fun BookListRow(
  * 详情页与预览页共用。从前两页各手写一份，按钮常驻 —— 简介本来就不到四行时，点了什么都不变。
  */
 @Composable
-fun BookIntro(intro: String, modifier: Modifier = Modifier) {
+fun BookIntro(
+    intro: String,
+    modifier: Modifier = Modifier,
+    actionColor: Color = LocalPopupGlass.current?.readablePrimary ?: MiuixTheme.colorScheme.primary,
+    titleColor: Color = Color.Unspecified,
+    bodyColor: Color = MiuixTheme.colorScheme.onSurfaceSecondary,
+) {
     var expanded by rememberSaveable(intro) { mutableStateOf(false) }
     // 收起状态下排版有没有被截：展开后就看不出来了，所以只在收起时更新
     var overflows by remember(intro) { mutableStateOf(false) }
     Column(modifier) {
-        Text("简介", style = MiuixTheme.textStyles.headline2, fontWeight = FontWeight.Medium)
+        Text("简介", color = titleColor, style = MiuixTheme.textStyles.headline2, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(Dimens.gapXS))
         Text(
             intro,
             style = MiuixTheme.textStyles.body2,
-            color = MiuixTheme.colorScheme.onSurfaceSecondary,
+            color = bodyColor,
             maxLines = if (expanded) Int.MAX_VALUE else INTRO_COLLAPSED_LINES,
             overflow = TextOverflow.Ellipsis,
             onTextLayout = { if (!expanded) overflows = it.hasVisualOverflow },
         )
         if (expanded || overflows) {
-            AppTextButton(onClick = { expanded = !expanded }) {
+            AppTextButton(onClick = { expanded = !expanded }, contentColor = actionColor) {
                 Text(if (expanded) "收起" else "展开", style = MiuixTheme.textStyles.body2)
             }
         }

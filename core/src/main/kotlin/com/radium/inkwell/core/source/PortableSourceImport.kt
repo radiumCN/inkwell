@@ -12,6 +12,12 @@ import java.util.regex.Pattern
 
 /** The common Legado subset which can be represented as a portable V1 file without dropping rules. */
 object PortableSourceImport {
+    /** 书架迁移时也要认出由同一网址转换的本机来源。 */
+    fun sourceId(originalId: String): String = NATIVE_SOURCE_ID_PREFIX + "legado." + originHash(originalId)
+
+    private fun originHash(originalId: String): String =
+        MessageDigest.getInstance("SHA-256").digest(originalId.toByteArray()).toHex()
+
     private val sourceUrl = Regex("""https?://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[A-Za-z0-9/_.-]*)?(?:#[^\s]*)?""")
     private const val NAME = "[A-Za-z_][A-Za-z0-9_-]*"
     private const val ATTRIBUTE = """\[$NAME(?:[~|^$*]?=(?:[A-Za-z0-9_.:-]+|"[A-Za-z0-9_.:;#% -]+"|'[A-Za-z0-9_.:;#% -]+'))?]"""
@@ -96,7 +102,7 @@ object PortableSourceImport {
                 NativeDiscover(categories)
             } else NativeDiscover(categories, list(rules.text("bookList")), rules.fields(searchFields))
         } else null
-        val id = MessageDigest.getInstance("SHA-256").digest(originalId.toByteArray()).toHex()
+        val id = originHash(originalId)
         val definition = NativeDefinition(
             format = "inkwell.book-source", schemaVersion = JsonPrimitive(1), id = "legado.$id",
             name = raw.text("bookSourceName").ifBlank { originalId }, revision = 1,

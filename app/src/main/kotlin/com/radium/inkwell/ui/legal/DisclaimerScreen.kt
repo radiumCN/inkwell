@@ -19,13 +19,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onPlaced
@@ -39,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.em
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppScaffold
+import com.radium.inkwell.ui.components.rememberBarBlurDeferral
 import com.radium.inkwell.ui.components.AppSnackbarHost
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.AppTopBar
@@ -61,8 +67,12 @@ import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
 import com.radium.inkwell.update.UpdateChecker
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
@@ -87,8 +97,11 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 fun DisclaimerScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val doc = remember { parseDisclaimer(loadDisclaimer(context)) }
-    val sections = doc.sections
+    // 文件读取和条文解析离开主线程。正文保留同一个选择区，可跨节复制。
+    val doc = produceState<DisclaimerDoc?>(null, context) {
+        value = withContext(Dispatchers.IO) { parseDisclaimer(loadDisclaimer(context)) }
+    }.value
+    val sections = doc?.sections.orEmpty()
     val messages = remember { MessageBus() }
     val snackbar = remember { SnackbarHostState() }
     CollectMessages(messages, snackbar)
@@ -97,7 +110,6 @@ fun DisclaimerScreen(onBack: () -> Unit) {
     val pageColor = settingsPageColor()
     val topBarScroll = rememberAppTopBarScroll()
     val scroll = rememberScrollState()
-    val scope = rememberCoroutineScope()
     val animate = animationsEnabled()
     val spatial = AppTheme.motionScheme.defaultSpatialSpec<Float>()
     val density = LocalDensity.current
@@ -106,53 +118,54 @@ fun DisclaimerScreen(onBack: () -> Unit) {
 
     // 每一节在正文里的纵坐标（px，从正文顶端算，不含顶栏）。节 chip 据它跳过去、滚动时据它亮哪一节
     val sectionTops = remember { mutableStateMapOf<Int, Int>() }
-    // 点 chip 跳过去的那一节：跳的途中（at = null）和跳完停着没动时（at = 停下的位置）亮它，别跟着滚动亮。
-    // 末尾几节的标题滚不到栏底下（正文到底了），不钉住的话点了「协议变更」亮的却是「免责」
-    var pinned by remember { mutableStateOf<PinnedSection?>(null) }
-    val spied by remember {
-        // 一节的上沿滚到栏底（差 gapS 以内）就算进了这一节；停的位置同 jumpTo 的算法
-        derivedStateOf { activeSection(sectionTops, sections.size, scroll.value - topGapPx + spyTolerancePx) }
-    }
-    // 包进 derivedStateOf：滚动的每一帧只在这里算，亮的那颗真换了才重组（只有顶栏里那条 chip 读它）
-    val selected by remember {
-        derivedStateOf { pinned?.takeIf { it.at == null || it.at == scroll.value }?.index ?: spied }
+    // 末节滚不到顶栏下。重建时按所选章节重新定位，不能拿旧字号下的像素位置反推章节。
+    var pinned by rememberSaveable { mutableStateOf<Int?>(null) }
+    var animateJump by remember { mutableStateOf(false) }
+    // 条文加载后重建索引，避免滚动时仍按初始的空文档选节。只有亮起的节变化才重组顶栏。
+    val selected by remember(sections.size, topGapPx, spyTolerancePx) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            pinned ?: activeSection(sectionTops, sections.size, scroll.value - topGapPx + spyTolerancePx)
+        }
     }
 
     /**
-     * 跳到第 [index] 节：这一节停在收起后的窄栏底下。程序滚动不走 nestedScroll，顶栏不会自己收起，
+     * 选中的一节停在收起后的窄栏底下。程序滚动不走 nestedScroll，顶栏不会自己收起，
      * 这里一起把它收了 —— 否则大标题还撑着，节标题落在它下面一大截。
      * 停的位置和顶栏高度无关：正文顶上垫的是「顶栏高度 + [CONTENT_TOP_GAP]」，滚过「节的纵坐标 + [CONTENT_TOP_GAP]」，
      * 这一节的上沿就正好贴着栏底（标题自己带着上边距）。
      */
-    fun jumpTo(index: Int) {
-        val top = sectionTops[index] ?: return
-        pinned = PinnedSection(index, at = null)
-        scope.launch {
-            try {
-                coroutineScope {
-                    val bar = topBarScroll.state
-                    launch {
-                        if (animate) {
-                            animate(bar.heightOffset, bar.heightOffsetLimit, animationSpec = spatial) { v, _ -> bar.heightOffset = v }
-                        } else {
-                            bar.heightOffset = bar.heightOffsetLimit
-                        }
-                    }
-                    launch {
-                        val target = top + topGapPx
-                        if (animate) scroll.animateScrollTo(target, spatial) else scroll.scrollTo(target)
-                    }
-                }
-            } finally {
-                // 被手指打断也落在这里：停在哪就钉在哪，一滚动就交回给滚动去亮
-                pinned = PinnedSection(index, at = scroll.value)
-            }
+    LaunchedEffect(pinned, doc) {
+        val index = pinned ?: return@LaunchedEffect
+        if (doc == null) return@LaunchedEffect
+        if (index !in sections.indices) {
+            pinned = null
+            return@LaunchedEffect
         }
+        // 等分帧排版完成。连点其他节时，旧的等待、顶栏动画和正文动画一起取消。
+        val top = snapshotFlow { sectionTops[index] }.filterNotNull().first()
+        val bar = topBarScroll.state
+        val target = top + topGapPx
+        if (animate && animateJump) {
+            coroutineScope {
+                launch {
+                    animate(bar.heightOffset, bar.heightOffsetLimit, animationSpec = spatial) { v, _ -> bar.heightOffset = v }
+                }
+                launch { scroll.animateScrollTo(target, spatial) }
+            }
+        } else {
+            bar.heightOffset = bar.heightOffsetLimit
+            scroll.scrollTo(target)
+        }
+        // 手动滚动后解除固定，即使滚回相同像素也不再恢复旧选择。
+        val stoppedAt = scroll.value
+        snapshotFlow { scroll.value }.first { it != stoppedAt }
+        if (pinned == index) pinned = null
     }
 
     AppScaffold(
         modifier = Modifier.topBarScroll(topBarScroll),
         containerColor = pageColor,
+        deferBarBlur = rememberBarBlurDeferral(scroll),
         snackbarHost = { AppSnackbarHost(snackbar) },
         topBar = {
             AppTopBar(
@@ -165,7 +178,10 @@ fun DisclaimerScreen(onBack: () -> Unit) {
                         ChipRow(
                             options = remember(sections) { sections.map { it.shortTitle } },
                             selectedIndex = selected,
-                            onSelect = ::jumpTo,
+                            onSelect = {
+                                animateJump = true
+                                pinned = it
+                            },
                             contentPadding = PaddingValues(horizontal = Dimens.listHorizontal, vertical = Dimens.gapXS),
                             bringSelectedIntoView = true,
                         )
@@ -174,6 +190,17 @@ fun DisclaimerScreen(onBack: () -> Unit) {
             )
         },
     ) { padding ->
+        // 等正文就绪再挂滚动容器，否则恢复页面时空内容会把上次的滚动位置夹到 0。
+        if (doc == null) return@AppScaffold
+        // 首屏先排提示和前两节，其余条文分帧追加。恢复滚动位置或移除动画时直接排全文。
+        val count = doc.blocks.size
+        val initial = remember(doc) { if (animate && scroll.value == 0) minOf(3, count) else count }
+        val visible by produceState(initial, doc) {
+            while (value < count) {
+                withFrameNanos { }
+                value = minOf(value + 3, count)
+            }
+        }
         // 顶栏、导航栏的高度都垫在滚动内容首尾：内容能滚到玻璃顶栏和手势条下面（见 AppScaffold）
         Column(
             Modifier
@@ -189,8 +216,8 @@ fun DisclaimerScreen(onBack: () -> Unit) {
             SelectionContainer {
                 Column {
                     var sectionIndex = 0
-                    doc.blocks.forEach { block ->
-                        when (block) {
+                    repeat(visible) { index ->
+                        when (val block = doc.blocks[index]) {
                             is DisclaimerBlock.Notice -> NoticeCard(block)
                             is DisclaimerBlock.Paragraph -> Text(
                                 block.text,
@@ -215,6 +242,7 @@ fun DisclaimerScreen(onBack: () -> Unit) {
                     }
                 }
             }
+            if (visible < count) return@Column
             SettingFootnote(
                 "本页与开源仓库中的 DISCLAIMER.md 同文。长按文字可以选中复制。",
                 modifier = Modifier.padding(top = Dimens.gapL),
@@ -344,8 +372,6 @@ internal fun activeSection(tops: Map<Int, Int>, count: Int, line: Int): Int {
     }
     return active
 }
-
-private data class PinnedSection(val index: Int, val at: Int?)
 
 private fun loadDisclaimer(context: Context): String =
     runCatching {

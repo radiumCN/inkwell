@@ -4,6 +4,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,6 +28,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -106,7 +109,14 @@ fun SwatchChoice(
                 )
             }
         }
-        SwatchLabel(label, selected, if (selected) scheme.primary else scheme.onSurfaceVariantSummary)
+        SwatchLabel(
+            label = label,
+            selected = selected,
+            color = if (selected) {
+                cardAccentColor(scheme.primary, settingsCardColor(), LocalPopupGlass.current)
+            } else scheme.onSurfaceVariantSummary,
+            modifier = Modifier.padding(top = Dimens.gapXS).clearAndSetSemantics {},
+        )
     }
 }
 
@@ -125,6 +135,8 @@ internal fun ColorSwatchChoice(
     val strokeWidth = if (selected) Dimens.strokeThick else Dimens.strokeThin
     val check = if (selected) rememberVectorPainter(AppIcons.Ok) else null
     val press = remember { MutableInteractionSource() }
+    val pressed by press.collectIsPressedAsState()
+    val pressTint = scheme.onSurface.copy(alpha = 0.08f)
     SwatchLabel(
         label = label,
         selected = selected,
@@ -149,6 +161,7 @@ internal fun ColorSwatchChoice(
                 onDrawWithContent {
                     drawCircle(bg, radius, center)
                     drawCircle(accent, dotRadius, center)
+                    if (pressed) drawCircle(pressTint, radius, center)
                     drawCircle(outline, radius - stroke / 2f, center, style = border)
                     if (check != null) {
                         drawCircle(scheme.primary, dotRadius, badge)

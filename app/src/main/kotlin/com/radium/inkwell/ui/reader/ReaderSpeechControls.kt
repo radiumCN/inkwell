@@ -343,7 +343,7 @@ private fun SpeechRateControl(rate: Float, onChange: (Float) -> Unit) {
                 AppIconButton(
                     onClick = { slower?.let(onChange) },
                     enabled = slower != null,
-                    backgroundColor = MiuixTheme.colorScheme.secondaryContainer,
+                    backgroundColor = MiuixTheme.colorScheme.secondaryVariant,
                     modifier = Modifier.semantics(mergeDescendants = true) {
                         contentDescription = "降低语速"
                         if (slower == null) disabled()
@@ -353,7 +353,7 @@ private fun SpeechRateControl(rate: Float, onChange: (Float) -> Unit) {
                 AppIconButton(
                     onClick = { faster?.let(onChange) },
                     enabled = faster != null,
-                    backgroundColor = MiuixTheme.colorScheme.secondaryContainer,
+                    backgroundColor = MiuixTheme.colorScheme.secondaryVariant,
                     modifier = Modifier.semantics(mergeDescendants = true) {
                         contentDescription = "提高语速"
                         if (faster == null) disabled()
@@ -501,7 +501,7 @@ internal fun MiniSpeechPlayer(
     onOpen: () -> Unit,
     onHeightChange: (Dp) -> Unit,
 ) {
-    FloatingGlassBar(visible = visible, onHeightChange = onHeightChange) { floor ->
+    FloatingGlassBar(visible = visible, onHeightChange = onHeightChange) { contrast ->
         val playing = state.status == SpeechStatus.PLAYING
         Row(
             Modifier.padding(horizontal = Dimens.gapM),
@@ -511,7 +511,7 @@ internal fun MiniSpeechPlayer(
                 // 单独的标题动作，和右侧播放键各只有一个焦点。
                 onClick = onOpen,
                 modifier = Modifier.weight(1f, fill = false),
-                contentColor = com.radium.inkwell.ui.theme.AppThemes.readableOn(MiuixTheme.colorScheme.onSurface, floor),
+                contentColor = contrast.readable(MiuixTheme.colorScheme.onSurface),
             ) {
                 Column {
                     Text("${state.description()} · ${state.rate.speechRateLabel()}", style = MiuixTheme.textStyles.body2)
@@ -526,7 +526,10 @@ internal fun MiniSpeechPlayer(
                 }
             }
             if (state.status == SpeechStatus.PLAYING || state.status == SpeechStatus.PAUSED) {
-                AppIconButton(onClick = { if (playing) speech.service?.pause() else speech.service?.play() }) {
+                AppIconButton(
+                    onClick = { if (playing) speech.service?.pause() else speech.service?.play() },
+                    contentColor = contrast.readable(MiuixTheme.colorScheme.onSurface),
+                ) {
                     Icon(if (playing) AppIcons.Pause else AppIcons.Play, contentDescription = if (playing) "暂停朗读" else "继续朗读")
                 }
             }

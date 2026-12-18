@@ -1,6 +1,7 @@
 package com.radium.inkwell.ui.nav
 
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -31,6 +32,7 @@ import com.radium.inkwell.data.prefs.FeedbackReceipt
 import com.radium.inkwell.data.repo.FeedbackRepository
 import com.radium.inkwell.ui.components.AppAlertDialog
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,7 +44,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
+import androidx.navigation3.runtime.NavEntryDecorator
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
@@ -52,10 +56,10 @@ import com.radium.inkwell.ui.bookshelf.BookshelfScreen
 import com.radium.inkwell.ui.bookshelf.BookshelfViewModel
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.Motion
+import com.radium.inkwell.ui.components.ScreenOverlayHost
 import com.radium.inkwell.ui.components.animationsEnabled
 import com.radium.inkwell.ui.detail.BookDetailScreen
 import com.radium.inkwell.ui.detail.BookDetailViewModel
-import androidx.navigationevent.NavigationEventTransitionState
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import com.radium.inkwell.ui.explore.ExploreViewModel
 import com.radium.inkwell.ui.feedback.FeedbackScreen
@@ -71,12 +75,6 @@ import com.radium.inkwell.ui.reader.rememberReaderOrientation
 import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.ui.replace.ReplaceRuleScreen
 import com.radium.inkwell.ui.replace.ReplaceRuleViewModel
-import com.radium.inkwell.ui.rss.RssArticleScreen
-import com.radium.inkwell.ui.rss.RssArticleViewModel
-import com.radium.inkwell.ui.rss.RssTimelineScreen
-import com.radium.inkwell.ui.rss.RssTimelineViewModel
-import com.radium.inkwell.ui.rss.RssSourceScreen
-import com.radium.inkwell.ui.rss.RssSourceViewModel
 import com.radium.inkwell.ui.search.SearchScreen
 import com.radium.inkwell.ui.search.SearchViewModel
 import com.radium.inkwell.ui.settings.AboutSettingsScreen
@@ -110,20 +108,26 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
 fun InkwellNavDisplay(
-    externalBook: Intent? = null,
-    onExternalBookHandled: (Intent) -> Unit = {},
+    externalFile: Intent? = null,
+    onExternalFileHandled: (Intent) -> Unit = {},
     externalSourceUrl: String? = null,
     onExternalSourceHandled: (String) -> Unit = {},
     openPlayingBook: Boolean = false,
     onPlayingBookOpened: () -> Unit = {},
-) {
+) = key("nav-stack-v2") {
+    // Nav3 在应用拿到栈之前就会按保存的类名恢复页面。移除路由时一并隔离旧栈、
+    // 分栏场景和各页的保存状态，避免反射加载已不存在的类；同版本重建仍按原栈恢复。
     val backStack = rememberNavBackStack(BookshelfRoute)
+    val nav = remember(backStack) { InkwellNavigator(backStack) }
     val readerOrientation = rememberReaderOrientation(reading = backStack.lastOrNull() is ReaderRoute)
-    val nav = remember(backStack) {
-        backStack.migrateExploreRoute()
-        InkwellNavigator(backStack)
+    // 来源文件沿用分享链接的等待逻辑。管理页接手前，原始请求仍在 Activity 队列里。
+    var sourceFile by remember(externalFile) { mutableStateOf<Uri?>(null) }
+    val sharedSource = if (externalFile != null) sourceFile else externalSourceUrl?.toUri()
+    val onSharedSourceHandled: () -> Unit = {
+        if (externalFile != null) onExternalFileHandled(externalFile)
+        else if (externalSourceUrl != null) onExternalSourceHandled(externalSourceUrl)
     }
-    if (externalSourceUrl != null) key(externalSourceUrl) {
+    if (sharedSource != null) key(sharedSource) {
         var waitingForEditor by remember { mutableStateOf(false) }
         var acknowledged by rememberSaveable { mutableStateOf(false) }
         LaunchedEffect(backStack.lastOrNull()) {
@@ -131,13 +135,13 @@ fun InkwellNavDisplay(
         }
         if (waitingForEditor && !acknowledged) {
             AppAlertDialog(
-                title = "收到来源链接",
+                title = if (externalFile != null) "收到来源文件" else "收到来源链接",
                 text = "退出当前页面后，将继续预览这份来源。",
                 confirmText = "稍后导入",
-                dismissText = "忽略链接",
+                dismissText = if (externalFile != null) "忽略文件" else "忽略链接",
                 closeOnConfirm = true,
                 onConfirm = { acknowledged = true },
-                onDismissRequest = { onExternalSourceHandled(externalSourceUrl) },
+                onDismissRequest = onSharedSourceHandled,
             )
         }
     }
@@ -165,27 +169,17 @@ fun InkwellNavDisplay(
     val activity = LocalActivity.current
     var showExit by remember { mutableStateOf(false) }
     BackHandler(confirmExit && backStack.size == 1 && backStack.lastOrNull() == BookshelfRoute) { showExit = true }
-    if (showExit) {
-        AppAlertDialog(
-            title = "返回桌面？",
-            text = "返回桌面后，可随时继续阅读。",
-            confirmText = "返回桌面",
-            dismissText = "继续使用",
-            onDismissRequest = { showExit = false },
-            closeOnConfirm = true,
-            onConfirm = { showExit = false; activity?.moveTaskToBack(true) },
-        )
-    }
 
-    if (externalBook != null) key(externalBook) {
-        ExternalBookImportDialog(
-            request = externalBook,
-            onDismiss = { onExternalBookHandled(externalBook) },
+    if (externalFile != null && sourceFile == null) key(externalFile) {
+        ExternalFileImport(
+            request = externalFile,
+            onSource = { sourceFile = it },
+            onDismiss = { onExternalFileHandled(externalFile) },
             onOpen = { id ->
                 nav.openOrigin.value = TransformOrigin.Center
                 if (backStack.lastOrNull() is ReaderRoute) nav.go(ReaderRoute(id))
                 else nav.openBook(id, TransformOrigin.Center)
-                onExternalBookHandled(externalBook)
+                onExternalFileHandled(externalFile)
             },
         )
     }
@@ -215,9 +209,7 @@ fun InkwellNavDisplay(
     // 各个 transitionSpec 只负责记下这次是哪种转场。
     val pageSlide = remember { PageSlideState() }
     // 侧滑手势是否正在进行。只读 dispatcher 的状态流，不注册处理者，不改变手势归谁。
-    val gestures = LocalNavigationEventDispatcherOwner.current?.navigationEventDispatcher
-    fun gestureInProgress() =
-        gestures?.transitionState?.value is NavigationEventTransitionState.InProgress
+    val gestures = LocalNavigationEventDispatcherOwner.current?.navigationEventDispatcher?.transitionState
 
     val readerMeta = remember(animate, nav) {
         val shrinkBack = {
@@ -262,19 +254,16 @@ fun InkwellNavDisplay(
         entryDecorators = listOf(
             rememberSaveableStateHolderNavEntryDecorator(),
             rememberViewModelStoreNavEntryDecorator(),
-            rememberPageSlideDecorator(pageSlide),
+            rememberPageSlideDecorator(pageSlide, gestures?.collectAsState()),
+            remember { NavEntryDecorator<NavKey> { entry -> ScreenOverlayHost { entry.Content() } } },
         ),
-        sceneStrategies = listOf(listDetailStrategy),
-        // 侧滑手势进行中时，无论 NavDisplay 走到哪个分支都给侧滑转场。
-        //
-        // 前进转场还没收尾（spatial spring 带回弹，尾巴拖几百毫秒）时就开始侧滑，被退回的那页
-        // 还以「退场中」留在 AnimatedContent 里：NavDisplay 先按侧滑取一次转场，紧接着又按「前进」
-        // 再取一次 —— 实测是后者生效，于是旧页往左让、底层页把刚才的退场倒着播回来，方向全反，
-        // 画面卡在半截直到松手。离上次前进不到半秒的侧滑必中（日志里 9～290ms 全部出错，
-        // 790ms 以上全部正常），手快的人进设置就划回来，恰好撞上
+        // 窄屏的分栏策略最终也会回退到单页，直接用默认单页，省去构造预览时的分栏计算。
+        sceneStrategies = if (dualPane) listOf(listDetailStrategy) else emptyList(),
+        // 前进未收尾就侧滑时，旧页仍在退场。NavDisplay 可能先取侧滑转场再取前进转场，
+        // 后一次也要沿用手势方向，否则页面会反向滑动并停在半途。
         transitionSpec = {
             pageSlide.mode =
-                if (gestureInProgress()) PageSlideMode.Predictive else PageSlideMode.Push
+                if (gestures?.value.backProgress() != null) PageSlideMode.Predictive else PageSlideMode.Push
             PageSlideTransform
         },
         popTransitionSpec = {
@@ -287,18 +276,16 @@ fun InkwellNavDisplay(
             PageSlideTransform
         },
         entryProvider = entryProvider {
-            entry<BookshelfRoute>(
-                metadata = ListDetailSceneStrategy.listPane(
-                    sceneKey = NavPaneGroup.BOOKSHELF,
-                    detailPlaceholder = { PanePlaceholder("选择一本书查看详情") },
-                ),
-            ) {
+            entry<BookshelfRoute>(metadata = NavPaneGroup.BOOKSHELF.list) {
                 val vm = koinViewModel<BookshelfViewModel>()
+                // 已在组合里的书架即使被快速进退打断，也不要切换正在取样的图层。
+                val openedForPreview = remember {
+                    animate && !dualPane && pageSlide.mode == PageSlideMode.Predictive
+                }
                 BookshelfScreen(
                     onOpenBook = { id, origin -> nav.openBook(id, origin) },
                     onOpenDetail = { nav.go(BookDetailRoute(it)) },
                     onOpenSearch = { nav.go(SearchRoute()) },
-                    onOpenRss = { nav.go(RssTimelineRoute()) },
                     onOpenSettings = { nav.go(SettingsRoute) },
                     onOpenWebDav = { nav.go(WebDavSettingsRoute) },
                     onOpenDisclaimer = { nav.go(DisclaimerRoute) },
@@ -307,11 +294,22 @@ fun InkwellNavDisplay(
                     onHiddenCollapsed = { ids -> if (dualPane) nav.closeBookDetail(ids) },
                     viewModel = vm,
                     readerOpen = backStack.any { it is ReaderRoute },
+                    openedForPreview = openedForPreview,
                 )
+                // 由导航层决定何时拦截返回，确认框须在书架的 ScreenOverlayHost 内取样。
+                if (showExit) {
+                    AppAlertDialog(
+                        title = "返回桌面？",
+                        text = "返回桌面后，可随时继续阅读。",
+                        confirmText = "返回桌面",
+                        dismissText = "继续使用",
+                        onDismissRequest = { showExit = false },
+                        closeOnConfirm = true,
+                        onConfirm = { showExit = false; activity?.moveTaskToBack(true) },
+                    )
+                }
             }
-            entry<BookDetailRoute>(
-                metadata = ListDetailSceneStrategy.detailPane(sceneKey = NavPaneGroup.BOOKSHELF),
-            ) { route ->
+            entry<BookDetailRoute>(metadata = NavPaneGroup.BOOKSHELF.detail) { route ->
                 val vm = koinViewModel<BookDetailViewModel> { parametersOf(route.bookId) }
                 BookDetailScreen(
                     showBack = !dualPane,
@@ -358,22 +356,18 @@ fun InkwellNavDisplay(
             }
             // 三级及以上一律 extraPane：二级 detail 被盖住时仍保持组合，返回不用冷启动。
             // 两级都标 detail 的话 scaffold 只渲染最后一个 Detail，被盖住的那层直接卸掉。
-            entry<SourceManageRoute>(
-                metadata = ListDetailSceneStrategy.extraPane(sceneKey = NavPaneGroup.SETTINGS),
-            ) {
+            entry<SourceManageRoute>(metadata = NavPaneGroup.SETTINGS.extra) {
                 val vm = koinViewModel<SourceManageViewModel>()
                 SourceManageScreen(
                     onBack = { nav.back() },
                     onOpen = { nav.go(SourceDetailRoute(it)) },
                     onCreate = { nav.go(SourceWizardRoute) },
                     viewModel = vm,
-                    sharedSourceUrl = externalSourceUrl.takeIf { backStack.lastOrNull() == SourceManageRoute },
-                    onSharedSourceHandled = onExternalSourceHandled,
+                    sharedSource = sharedSource.takeIf { backStack.lastOrNull() == SourceManageRoute },
+                    onSharedSourceHandled = onSharedSourceHandled,
                 )
             }
-            entry<SourceWizardRoute>(
-                metadata = ListDetailSceneStrategy.extraPane(sceneKey = NavPaneGroup.SETTINGS),
-            ) {
+            entry<SourceWizardRoute>(metadata = NavPaneGroup.SETTINGS.extra) {
                 val vm = koinViewModel<com.radium.inkwell.ui.sourcewizard.SourceWizardViewModel>()
                 com.radium.inkwell.ui.sourcewizard.SourceWizardScreen(
                     onBack = { nav.back() },
@@ -386,9 +380,7 @@ fun InkwellNavDisplay(
                     viewModel = vm,
                 )
             }
-            entry<SourceDetailRoute>(
-                metadata = ListDetailSceneStrategy.extraPane(sceneKey = NavPaneGroup.SETTINGS),
-            ) { route ->
+            entry<SourceDetailRoute>(metadata = NavPaneGroup.SETTINGS.extra) { route ->
                 val vm = koinViewModel<SourceDetailViewModel> { parametersOf(route.sourceId) }
                 SourceDetailScreen(
                     sourceId = route.sourceId,
@@ -396,54 +388,38 @@ fun InkwellNavDisplay(
                     viewModel = vm,
                 )
             }
-            entry<SettingsRoute>(
-                metadata = ListDetailSceneStrategy.listPane(
-                    sceneKey = NavPaneGroup.SETTINGS,
-                    detailPlaceholder = { PanePlaceholder("选择一项设置") },
-                ),
-            ) {
+            entry<SettingsRoute>(metadata = NavPaneGroup.SETTINGS.list) {
                 SettingsScreen(
                     onBack = { nav.back() },
                     onOpenReadingStats = { nav.go(ReadingStatsRoute) },
                     onOpenAppearance = { nav.go(AppearanceSettingsRoute) },
                     onOpenReading = { nav.go(ReadingSettingsRoute) },
                     onOpenTranslationModels = { nav.go(TranslationModelsRoute) },
-                    onOpenRss = { nav.go(RssSourceRoute) },
                     onOpenWebDav = { nav.go(WebDavSettingsRoute) },
                     onOpenAbout = { nav.go(AboutSettingsRoute) },
                 )
             }
-            entry<ReadingStatsRoute>(
-                metadata = ListDetailSceneStrategy.detailPane(sceneKey = NavPaneGroup.SETTINGS),
-            ) {
+            entry<ReadingStatsRoute>(metadata = NavPaneGroup.SETTINGS.detail) {
                 val vm = koinViewModel<com.radium.inkwell.ui.stats.ReadingStatsViewModel>()
                 com.radium.inkwell.ui.stats.ReadingStatsScreen(onBack = { nav.back() }, viewModel = vm)
             }
-            entry<AppearanceSettingsRoute>(
-                metadata = ListDetailSceneStrategy.detailPane(sceneKey = NavPaneGroup.SETTINGS),
-            ) {
+            entry<AppearanceSettingsRoute>(metadata = NavPaneGroup.SETTINGS.detail) {
                 AppearanceSettingsScreen(
                     onBack = { nav.back() },
                     onOpenTheme = { nav.go(ThemeSettingsRoute) },
                 )
             }
-            entry<ReadingSettingsRoute>(
-                metadata = ListDetailSceneStrategy.detailPane(sceneKey = NavPaneGroup.SETTINGS),
-            ) {
+            entry<ReadingSettingsRoute>(metadata = NavPaneGroup.SETTINGS.detail) {
                 ReadingSettingsScreen(
                     onBack = { nav.back() },
                     onOpenSources = { nav.go(SourceManageRoute) },
                     onOpenReplaceRules = { nav.go(ReplaceRuleRoute) },
                 )
             }
-            entry<TranslationModelsRoute>(
-                metadata = ListDetailSceneStrategy.detailPane(sceneKey = NavPaneGroup.SETTINGS),
-            ) {
+            entry<TranslationModelsRoute>(metadata = NavPaneGroup.SETTINGS.detail) {
                 TranslationModelsScreen(onBack = { nav.back() })
             }
-            entry<AboutSettingsRoute>(
-                metadata = ListDetailSceneStrategy.detailPane(sceneKey = NavPaneGroup.SETTINGS),
-            ) {
+            entry<AboutSettingsRoute>(metadata = NavPaneGroup.SETTINGS.detail) {
                 AboutSettingsScreen(
                     onBack = { nav.back() },
                     onOpenFeedback = { nav.go(FeedbackRoute) },
@@ -451,82 +427,18 @@ fun InkwellNavDisplay(
                     onOpenDeveloper = { nav.go(DeveloperSettingsRoute) },
                 )
             }
-            entry<RssSourceRoute>(
-                metadata = ListDetailSceneStrategy.detailPane(sceneKey = NavPaneGroup.SETTINGS),
-            ) {
-                val vm = koinViewModel<RssSourceViewModel>()
-                RssSourceScreen(
-                    onBack = { nav.back() },
-                    // 点一个源 = 只看它的订阅页（同一个页，chip 停在这个源上）
-                    onOpenSource = { nav.go(RssTimelineRoute(it)) },
-                    onOpenWebSource = { nav.go(RssWebRoute(it)) },
-                    viewModel = vm,
-                )
-            }
-            entry<RssWebRoute>(
-                metadata = ListDetailSceneStrategy.extraPane(sceneKey = NavPaneGroup.SETTINGS),
-            ) { route ->
-                // 后两个参数是文章的原网页才有的地址、标题，单网页源给空（见 AppModules）
-                val vm = koinViewModel<com.radium.inkwell.ui.rss.RssWebViewModel> { parametersOf(route.sourceId, "", "") }
-                com.radium.inkwell.ui.rss.RssWebScreen(onBack = { nav.back() }, viewModel = vm)
-            }
-            // 订阅自己一组（NavPaneGroup.RSS）：宽屏下订阅页在左、文章在右，原网页再叠一栏。
-            // 不挂在设置树里 —— 书架顶栏直接进，手机上返回回书架，不经过设置页
-            entry<RssTimelineRoute>(
-                metadata = ListDetailSceneStrategy.listPane(
-                    sceneKey = NavPaneGroup.RSS,
-                    detailPlaceholder = { PanePlaceholder("选一篇文章") },
-                ),
-            ) { route ->
-                val vm = koinViewModel<RssTimelineViewModel> { parametersOf(route.sourceId) }
-                RssTimelineScreen(
-                    onBack = { nav.back() },
-                    // 从订阅源页点进来的，再点「订阅源」是回去，不是再叠一层
-                    onOpenSources = { nav.goOrPop(RssSourceRoute) },
-                    onOpenArticle = { nav.go(RssArticleRoute.of(it)) },
-                    viewModel = vm,
-                )
-            }
-            entry<RssArticleRoute>(
-                metadata = ListDetailSceneStrategy.detailPane(sceneKey = NavPaneGroup.RSS),
-            ) { route ->
-                val vm = koinViewModel<RssArticleViewModel> { parametersOf(route.args) }
-                val args = route.args
-                RssArticleScreen(
-                    args = args,
-                    onBack = { nav.back() },
-                    onOpenWebPage = { url, title -> nav.go(RssArticleWebRoute(args.sourceId, url, title)) },
-                    viewModel = vm,
-                )
-            }
-            entry<RssArticleWebRoute>(
-                metadata = ListDetailSceneStrategy.extraPane(sceneKey = NavPaneGroup.RSS),
-            ) { route ->
-                val vm = koinViewModel<com.radium.inkwell.ui.rss.RssWebViewModel> {
-                    parametersOf(route.sourceId, route.url, route.title)
-                }
-                com.radium.inkwell.ui.rss.RssWebScreen(onBack = { nav.back() }, viewModel = vm)
-            }
-            entry<ReplaceRuleRoute>(
-                metadata = ListDetailSceneStrategy.extraPane(sceneKey = NavPaneGroup.SETTINGS),
-            ) {
+            entry<ReplaceRuleRoute>(metadata = NavPaneGroup.SETTINGS.extra) {
                 val vm = koinViewModel<ReplaceRuleViewModel>()
                 ReplaceRuleScreen(onBack = { nav.back() }, viewModel = vm)
             }
-            entry<ThemeSettingsRoute>(
-                metadata = ListDetailSceneStrategy.extraPane(sceneKey = NavPaneGroup.SETTINGS),
-            ) {
+            entry<ThemeSettingsRoute>(metadata = NavPaneGroup.SETTINGS.extra) {
                 ThemeSettingsScreen(onBack = { nav.back() })
             }
-            entry<WebDavSettingsRoute>(
-                metadata = ListDetailSceneStrategy.detailPane(sceneKey = NavPaneGroup.SETTINGS),
-            ) {
+            entry<WebDavSettingsRoute>(metadata = NavPaneGroup.SETTINGS.detail) {
                 val vm = koinViewModel<WebDavViewModel>()
                 WebDavSettingsScreen(onBack = { nav.back() }, viewModel = vm)
             }
-            entry<FeedbackRoute>(
-                metadata = ListDetailSceneStrategy.extraPane(sceneKey = NavPaneGroup.SETTINGS),
-            ) {
+            entry<FeedbackRoute>(metadata = NavPaneGroup.SETTINGS.extra) {
                 val vm = koinViewModel<FeedbackViewModel>()
                 FeedbackScreen(
                     onBack = { nav.back() },
@@ -561,19 +473,33 @@ fun InkwellNavDisplay(
                     onBack = { nav.back() },
                 )
             }
-            entry<DisclaimerRoute>(
-                metadata = ListDetailSceneStrategy.extraPane(sceneKey = NavPaneGroup.SETTINGS),
-            ) {
+            entry<DisclaimerRoute>(metadata = NavPaneGroup.SETTINGS.extra) {
                 com.radium.inkwell.ui.legal.DisclaimerScreen(onBack = { nav.back() })
             }
-            entry<DeveloperSettingsRoute>(
-                metadata = ListDetailSceneStrategy.extraPane(sceneKey = NavPaneGroup.SETTINGS),
-            ) {
+            entry<DeveloperSettingsRoute>(metadata = NavPaneGroup.SETTINGS.extra) {
                 val vm = koinViewModel<com.radium.inkwell.ui.settings.DeveloperViewModel>()
                 com.radium.inkwell.ui.settings.DeveloperSettingsScreen(onBack = { nav.back() }, viewModel = vm)
             }
         },
     )
+}
+
+/**
+ * 分栏元数据按组和角色复用。ListDetailSceneStrategy 的元数据按引用比较，NavEntry 判等又包含它。
+ * 若在 entryProvider 里每次新建，侧滑松手出栈后，预览中的书架和重新构建的书架就成了两个场景，
+ * 正在滑出的设置页会被提前移除，只剩书架单独回位。
+ */
+@OptIn(ExperimentalMaterial3AdaptiveApi::class)
+internal enum class NavPaneGroup(sceneKey: String, placeholder: String) {
+    BOOKSHELF("bookshelf", "选择一本书查看详情"),
+    SETTINGS("settings", "选择一项设置");
+
+    val list = ListDetailSceneStrategy.listPane(
+        sceneKey = sceneKey,
+        detailPlaceholder = { PanePlaceholder(placeholder) },
+    )
+    val detail = ListDetailSceneStrategy.detailPane(sceneKey = sceneKey)
+    val extra = ListDetailSceneStrategy.extraPane(sceneKey = sceneKey)
 }
 
 @Composable

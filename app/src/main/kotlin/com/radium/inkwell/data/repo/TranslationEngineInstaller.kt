@@ -53,8 +53,15 @@ internal class TranslationEngineInstaller(private val app: Context, private val 
 
     fun install(context: Context, apk: File) = installer.install(context, apk)
 
-    suspend fun clearInstalledDownload() = withContext(Dispatchers.IO) {
-        downloadLock.withLock { cachedApk.delete() }
+    suspend fun clearInstalledDownload() = pruneInstalledDownloads()
+
+    suspend fun pruneInstalledDownloads() {
+        if (!downloadLock.tryLock()) return
+        try {
+            installer.pruneInstalledDownloads(app, cache, engine.name)
+        } finally {
+            downloadLock.unlock()
+        }
     }
 
     @Serializable

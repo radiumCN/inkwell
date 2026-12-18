@@ -5,12 +5,12 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -49,9 +49,11 @@ const val NO_BROWSER_MESSAGE = "没有可以打开链接的应用，请先安装
 
 /** [rememberExternalLinkOpener] 给的打开器：[open] 先弹确认，用户点了「打开」才跳出去 */
 @Stable
-class ExternalLinkOpener internal constructor(private val request: (String) -> Unit) {
+class ExternalLinkOpener internal constructor(private val pending: MutableState<String?>) {
+    internal val confirmationVisible: Boolean get() = pending.value != null
+
     fun open(url: String) {
-        if (url.isNotBlank()) request(url)
+        if (url.isNotBlank()) pending.value = url
     }
 }
 
@@ -59,7 +61,7 @@ class ExternalLinkOpener internal constructor(private val request: (String) -> U
  * 点链接跳出 App 前先问一句：「打开外部链接」，正文把**完整的链接**亮出来，确认了才交给浏览器。
  *
  * 为什么要问：点一行「官网」「开源地址」就直接被甩进浏览器，人还没看清要去哪儿就离开了 App；
- * 订阅文章、反馈进展这类链接的地址来自外面（订阅源、服务端），先让人看一眼域名，也免得被带去一个不认识的站点。
+ * 反馈进展等链接的地址来自服务端，先让人看一眼域名，也免得被带去一个不认识的站点。
  *
  * 弹窗由这里自己挂（调用方不用管显示状态），转屏后还在。拉不起浏览器时回调 [onNoBrowser]，
  * 调用方照旧发 [NO_BROWSER_MESSAGE]。
@@ -67,20 +69,21 @@ class ExternalLinkOpener internal constructor(private val request: (String) -> U
 @Composable
 fun rememberExternalLinkOpener(onNoBrowser: () -> Unit): ExternalLinkOpener {
     val context = LocalContext.current
-    var pending by rememberSaveable { mutableStateOf<String?>(null) }
+    val pending = rememberSaveable { mutableStateOf<String?>(null) }
     val latestOnNoBrowser by rememberUpdatedState(onNoBrowser)
-    pending?.let { url ->
+    pending.value?.let { url ->
         AppAlertDialog(
-            onDismissRequest = { pending = null },
+            onDismissRequest = { pending.value = null },
             title = "打开外部链接",
             text = "将离开 Inkwell，用浏览器打开",
             confirmText = "打开",
+            closeOnConfirm = true,
             onConfirm = {
-                pending = null
+                pending.value = null
                 if (!context.openExternalLink(url)) latestOnNoBrowser()
             },
         ) {
-            // 链接原样亮出来、居中：人要核对的是域名。太长的（订阅文章带一串参数）截在三行，域名总在最前面
+            // 链接原样亮出来、居中：人要核对的是域名。太长的截在三行，域名总在最前面
             Text(
                 url,
                 modifier = Modifier.fillMaxWidth(),
@@ -92,7 +95,7 @@ fun rememberExternalLinkOpener(onNoBrowser: () -> Unit): ExternalLinkOpener {
             )
         }
     }
-    return remember { ExternalLinkOpener { pending = it } }
+    return remember(pending) { ExternalLinkOpener(pending) }
 }
 
 private const val LINK_MAX_LINES = 3

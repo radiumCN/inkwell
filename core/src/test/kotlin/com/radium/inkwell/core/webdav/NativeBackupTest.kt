@@ -25,6 +25,40 @@ class NativeBackupTest {
         GZIPOutputStream(output).use { it.write(File("../docs/book-source-v1/fixtures/native-sync.json").readBytes()) }
     }.toByteArray()
 
+    @Test fun firstResolvedMigrationAnchorWinsOverHigherUnresolvedIndexAtSameTime() {
+        val old = NativeBackupBook(BackupBook(
+            id = "b", type = 3, title = "来信", sourceId = "inkwell-v1:a", bookUrl = "https://a/book",
+            readChapterIndex = 5, readCharOffset = 12, readAt = 100, pendingChapterTitle = "归途",
+        ))
+        val aligned = NativeBackupBook(
+            old.book.copy(readChapterIndex = 4, pendingChapterTitle = null), NativeReadingAnchor("https://a/return"),
+        )
+        fun snapshot(entry: NativeBackupBook) = NativeBackup(books = listOf(entry))
+        val before = snapshot(old)
+        val after = snapshot(aligned)
+        assertEquals(after, NativeBackupMerge.merge(after, before, before))
+        assertEquals(after, NativeBackupMerge.merge(before, after, before))
+        assertEquals(after, mergeNativeDevices(after, listOf(before), before, null))
+        assertEquals(after, mergeNativeDevices(before, listOf(after), before, null))
+        val newer = snapshot(old.copy(book = old.book.copy(readAt = 101)))
+        assertEquals(newer, NativeBackupMerge.merge(after, newer, before))
+    }
+
+    @Test fun nativeTombstonesNeverRestoreProgressOrAnchors() {
+        val old = NativeBackupBook(BackupBook(
+            id = "b", type = 3, title = "来信", updatedAt = 10, readAt = 20, readChapterIndex = 5, readCharOffset = 12,
+        ), NativeReadingAnchor("https://a/return"))
+        val stale = old.copy(book = old.book.copy(deleted = true, updatedAt = 30))
+        val cleared = NativeBackupBook(stale.book.copy(readAt = 0, readChapterIndex = 0, readCharOffset = 0))
+        val fresh = NativeBackupBook(cleared.book.copy(deleted = false, updatedAt = 40))
+        fun snapshot(entry: NativeBackupBook) = NativeBackup(books = listOf(entry))
+        assertEquals(snapshot(cleared), NativeBackupMerge.merge(NativeBackup(), snapshot(stale)))
+        assertEquals(snapshot(cleared), NativeBackupMerge.merge(snapshot(old), snapshot(stale)))
+        assertEquals(snapshot(cleared), mergeNativeDevices(snapshot(cleared), listOf(snapshot(old)), null, null))
+        assertEquals(snapshot(fresh), NativeBackupMerge.merge(snapshot(fresh), snapshot(stale), snapshot(stale)))
+        assertEquals(snapshot(fresh), mergeNativeDevices(snapshot(stale), listOf(snapshot(fresh)), null, null))
+    }
+
     @Test fun sharedEnvelopeAndRuleConflict() {
         val base = NativeBackupCodec.decode(fixture)
         assertEquals(base, NativeBackupCodec.decode(NativeBackupCodec.encode(base)))

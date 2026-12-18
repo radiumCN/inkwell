@@ -10,8 +10,16 @@ import com.radium.inkwell.data.db.entity.DetailChapter
 import com.radium.inkwell.data.db.entity.TocRow
 import kotlinx.coroutines.flow.Flow
 
+data class CacheChapter(val index: Int, val url: String?, val isCached: Boolean)
+
 @Dao
 interface ChapterDao {
+    @Query("SELECT `index`, url, isCached FROM chapter WHERE bookId = :bookId ORDER BY `index`")
+    suspend fun cacheChapters(bookId: String): List<CacheChapter>
+
+    @Query("UPDATE chapter SET isCached = :cached WHERE bookId = :bookId AND url IN (:urls)")
+    suspend fun setCachedUrls(bookId: String, urls: List<String>, cached: Boolean)
+
     @Query("SELECT * FROM chapter WHERE bookId = :bookId ORDER BY `index`")
     suspend fun getByBook(bookId: String): List<ChapterEntity>
 

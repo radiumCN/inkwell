@@ -15,8 +15,7 @@ import org.jsoup.select.Elements
 /*
  * 阅读来源脚本里直接用 Jsoup 的写法（`org.jsoup.Jsoup.parse(html).select("p").text()`）的**替身**。
  *
- * 阅读给脚本开了整个 JVM，来源作者顺手就拿 Jsoup 解析 ajax 回来的页面、改写正文、逐个翻译文字节点 ——
- * 两份书源合集里九十多个、订阅源合集里七十多个这么写（翻译类学术订阅源共用的那份脚本库就是满篇 Jsoup）。
+ * 阅读给脚本开了整个 JVM，来源作者顺手就拿 Jsoup 解析 ajax 回来的页面、改写正文、逐个翻译文字节点。
  * 我们的沙箱只放行桥所在的包（RhinoScriptRuntime.BRIDGE_ONLY），`org` 根本不存在，这些规则一律落空。
  *
  * 同 JdkCompat 的取舍：**不把真的 Jsoup 交给脚本**。Jsoup 的对象能一路摸到 `Connection`（自己发请求、绕过私网防护）、

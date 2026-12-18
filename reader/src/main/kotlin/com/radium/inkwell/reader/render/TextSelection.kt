@@ -2,6 +2,7 @@ package com.radium.inkwell.reader.render
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.ResolvedTextDirection
@@ -32,6 +33,8 @@ data class TextSelection(
     val text: String,
     /** 终点所在的排版元素；单段选区就是 [elementIndex] */
     val endElementIndex: Int = elementIndex,
+    /** 仅作定位提示时在绘制阶段取底色，淡出无需逐帧重组阅读页。 */
+    val highlightTint: (() -> Color)? = null,
 ) {
     val isSingleParagraph: Boolean get() = endElementIndex == elementIndex
     val isEmpty: Boolean get() = (isSingleParagraph && end <= start) || text.isBlank()
@@ -46,6 +49,10 @@ data class SelectionHandlePosition(val anchor: Offset, val lineCenterY: Float)
 
 /** 选区和手柄共用实际排版的字框，包含对齐后行末的字符宽度。 */
 internal inline fun TextLayoutResult.forEachSelectionBox(start: Int, end: Int, action: (Rect) -> Unit) {
+    forEachGlyphBox(start, end) { _, box -> action(box) }
+}
+
+internal inline fun TextLayoutResult.forEachGlyphBox(start: Int, end: Int, action: (Int, Rect) -> Unit) {
     val bounds = multiParagraph.fillBoundingBoxes(TextRange(start, end), FloatArray((end - start) * 4), 0)
     // 批量字框的纵坐标可能从选区所在的子段落重新起算；中文两端对齐会给每行建一个子段落。
     for (line in getLineForOffset(start)..getLineForOffset(end - 1)) {
@@ -57,7 +64,7 @@ internal inline fun TextLayoutResult.forEachSelectionBox(start: Int, end: Int, a
             val i = (offset - start) * 4
             val left = bounds[i]
             val right = bounds[i + 2]
-            if (left < right) action(Rect(left, top, right, bottom))
+            if (left < right) action(offset, Rect(left, top, right, bottom))
         }
     }
 }

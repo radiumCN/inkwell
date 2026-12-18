@@ -4,21 +4,44 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.reader.api.ReaderBookSource
 import com.radium.inkwell.reader.paginate.ImageInfo
+import com.radium.inkwell.reader.paginate.PageItem
+import com.radium.inkwell.reader.render.RenderablePage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.ConcurrentHashMap
+
+internal data class ReaderImageKey(val resourceId: String, val width: Int, val height: Int)
+
+internal fun PageItem.ImageBox.imageKey() =
+    ReaderImageKey(resourceId, width.toInt().coerceAtLeast(1), height.toInt().coerceAtLeast(1))
+
+/** 同一资源可能有多个尺寸、多个行内位置。只替换匹配的框，保留其他已显示的图。 */
+internal fun RenderablePage.withImage(key: ReaderImageKey, bitmap: ImageBitmap?, failed: Boolean): RenderablePage {
+    var updated: MutableMap<Int, ImageBitmap>? = null
+    var failures: MutableSet<Int>? = null
+    for (box in spec.items) {
+        if (box !is PageItem.ImageBox || box.failed || box.resourceId != key.resourceId || box.imageKey() != key) continue
+        val index = box.bitmapKey
+        if (bitmap != null && images[index] !== bitmap) {
+            (updated ?: images.toMutableMap().also { updated = it })[index] = bitmap
+        }
+        if ((index in failedImages) != failed && (bitmap != null || index !in images)) {
+            val set = failures ?: failedImages.toMutableSet().also { failures = it }
+            if (failed) set.add(index) else set.remove(index)
+        }
+    }
+    if (updated == null && failures == null) return this
+    return RenderablePage(spec, measured, updated ?: images, header, footer, failures ?: failedImages)
+}
 
 /**
  * 阅读页的正文插图（阅读设置「正文显示图片」开着时才用得上）。三件事：
@@ -29,29 +52,50 @@ import java.util.concurrent.ConcurrentHashMap
  * - **看大图**（[decodeForViewer]）：长按时另解一张大一些的，给双指放大留余量，不进 LRU。
  *
  * 字节从 [ReaderBookSource.loadImage] 来：本地书读包里的资源，网上的书走正文缓存旁边的图片缓存、没有再下载。
- * 尺寸表只记在这个阅读会话里（几十个数，不占地方），重进书再量一遍 —— 本地书和缓存过的图量一次几毫秒。
+ * 尺寸表和失败记录只保存近期访问的图，分页期间需要的完整尺寸由本章快照保存。
  */
 internal class ReaderImages {
 
     /** resourceId → 量好的尺寸 / 没取到。没量过的不在表里 */
-    private val sizes = ConcurrentHashMap<String, ImageInfo>()
+    private val sizes = ImageMetadata<String, ImageInfo>(512)
+    private val undecodable = ImageMetadata<ReaderImageKey, Unit>(128)
 
-    /** 同时取几张：网上的书一章十几张图时别一起打过去，限流的站会把后面的全拒了 */
+    /** 相邻多章同时预排时，合计最多读取并测量三张。 */
     private val permits = Semaphore(MEASURE_PARALLELISM)
 
     /** 解好的位图，按字节数算容量。不手动 recycle：页对象可能还拿着它，交给 GC */
-    private val bitmaps = object : LruCache<String, ImageBitmap>(bitmapBudgetBytes()) {
-        override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
+    private val bitmaps = object : LruCache<ReaderImageKey, ImageBitmap>(1) {
+        override fun sizeOf(key: ReaderImageKey, value: ImageBitmap) = value.asAndroidBitmap().allocationByteCount
     }
 
-    /** 这一张量好了没有、多大；没量过返回 null（分页当它不排） */
-    fun info(resourceId: String): ImageInfo? = sizes[resourceId]
+    private var hasImages = false
+
+    /** 纯文字阅读不挤占封面缓存。离开阅读页时释放 LRU，保留页面仍在绘制的图。 */
+    var visible = false
+        set(value) {
+            field = value
+            if (hasImages) ImageMemory.reading(this, value)
+        }
+
+    /** 阅读设置关闭插图后立即归还正文预算，重新开启时等第一次解码再申请。 */
+    fun stopCaching() {
+        hasImages = false
+        ImageMemory.reading(this, active = false)
+    }
+
+    fun resizeCache(bytes: Int) {
+        // Android LruCache 的 maxSize 必须为正，最小软件位图也超过 1 字节。
+        bitmaps.resize(bytes.coerceAtLeast(1))
+    }
+
+    fun trimCache(critical: Boolean) {
+        if (critical) bitmaps.evictAll() else bitmaps.trimToSize(bitmaps.size() / 2)
+    }
 
     /**
-     * 量这一章里没量过的图。慢网下整章最多等 [CHAPTER_BUDGET_MS]：到点还没回来的记成没取到，先把字排出来，
-     * 那几张由读者点「重试」再取 —— 不然一章二十张图的漫画式插图章能让人对着转圈等一分钟。
+     * 量本地章节里没量过的图。到点还没读完的先记成没取到，允许读者点「重试」。
      */
-    suspend fun measure(src: ReaderBookSource, content: ChapterContent) {
+    suspend fun measure(src: ReaderBookSource, content: ChapterContent): Map<String, ImageInfo> {
         val ids = buildSet {
             for (element in content.elements) {
                 when (element) {
@@ -60,60 +104,52 @@ internal class ReaderImages {
                     else -> Unit
                 }
             }
-        }.filter { !sizes.containsKey(it) }
-        if (ids.isEmpty()) return
-        val finished = withTimeoutOrNull(CHAPTER_BUDGET_MS) {
-            coroutineScope { ids.map { id -> async { measureOne(src, id) } }.awaitAll() }
         }
-        if (finished == null) ids.forEach { sizes.putIfAbsent(it, ImageInfo.Failed) }
+        return measureChapterImages(ids, sizes) { measureOne(src, it) }
     }
 
     /** 点「重试」：忘掉失败记录、再取一次；返回这次取到没有 */
     suspend fun retry(src: ReaderBookSource, resourceId: String): Boolean {
         sizes.remove(resourceId)
-        return measureOne(src, resourceId) is ImageInfo.Sized
+        val info = measureOne(src, resourceId)
+        sizes.put(resourceId, info, failed = info == ImageInfo.Failed)
+        return info is ImageInfo.Sized
     }
 
     /** 新的阅读会话（进书、换源）：上次没取到的不再记着，让它们有机会重新取 */
     fun forgetFailures() {
-        sizes.entries.removeAll { it.value == ImageInfo.Failed }
-        undecodable.clear()
+        sizes.forgetFailures()
+        undecodable.forgetFailures()
     }
 
-    private suspend fun measureOne(src: ReaderBookSource, id: String): ImageInfo {
-        sizes[id]?.let { return it }
-        val bytes = permits.withPermit { withTimeoutOrNull(IMAGE_TIMEOUT_MS) { loadBytes(src, id) } }
-        val info = bytes?.let { withContext(Dispatchers.Default) { boundsOf(it) } } ?: ImageInfo.Failed
-        sizes[id] = info
-        return info
-    }
+    private suspend fun measureOne(src: ReaderBookSource, id: String): ImageInfo =
+        permits.withPermit {
+            val bytes = withTimeoutOrNull(IMAGE_TIMEOUT_MS) { loadBytes(src, id) }
+            bytes?.let { withContext(Dispatchers.Default) { boundsOf(it) } } ?: ImageInfo.Failed
+        }
 
     /** 已经解好、正好是这个大小的位图；没有返回 null（调用方再去 [decode]） */
-    fun bitmap(resourceId: String, width: Int, height: Int): ImageBitmap? = bitmaps.get(key(resourceId, width, height))
+    fun bitmap(key: ReaderImageKey): ImageBitmap? = bitmaps.get(key)
 
-    /**
-     * 量得出尺寸、却解不出整张的图（文件后半截坏了、解码时内存不够）。记下来别再排队：
-     * 不记的话「解不出 → 刷新页面 → 页面又要这张 → 再解」会一直空转。框里留着那块淡底
-     */
-    private val undecodable = ConcurrentHashMap.newKeySet<String>()
+    /** 网络失败或文件损坏时，短时间内反复翻到同一页不重复加载。 */
+    fun isUndecodable(key: ReaderImageKey): Boolean = undecodable[key] != null
 
-    fun isUndecodable(resourceId: String, width: Int, height: Int): Boolean =
-        key(resourceId, width, height) in undecodable
-
-    fun allowRetry(resourceId: String, width: Int, height: Int) {
-        undecodable.remove(key(resourceId, width, height))
+    fun allowRetry(key: ReaderImageKey) {
+        undecodable.remove(key)
     }
 
     /** 按页上的框解一张：先按 2 的幂降采样到不小于框，再缩到正好框的大小（框的比例就是原图的比例） */
     suspend fun decode(
         src: ReaderBookSource,
-        resourceId: String,
-        width: Int,
-        height: Int,
+        key: ReaderImageKey,
         fit: Boolean,
     ): ImageBitmap? {
-        val key = key(resourceId, width, height)
+        if (!hasImages) {
+            hasImages = true
+            if (visible) ImageMemory.reading(this, active = true)
+        }
         bitmaps.get(key)?.let { return it }
+        val (resourceId, width, height) = key
         val bytes = withTimeoutOrNull(IMAGE_TIMEOUT_MS) { loadBytes(src, resourceId) }
         val bmp = bytes?.let {
             withContext(Dispatchers.Default) {
@@ -121,10 +157,13 @@ internal class ReaderImages {
             }
         }
         if (bmp == null) {
-            undecodable += key
+            undecodable.put(key, Unit, failed = true)
             return null
         }
-        return bmp.asImageBitmap().also { bitmaps.put(key, it) }
+        return bmp.asImageBitmap().also {
+            // 单张超预算时直接交给活跃页，避免把同一页的其他小图全部挤掉。
+            if (bmp.allocationByteCount <= bitmaps.maxSize()) bitmaps.put(key, it)
+        }
     }
 
     /** 看大图：解到不超过 [maxWidth]×[maxHeight]（调用方给屏幕的两倍，放大了也不糊），不进缓存 */
@@ -150,20 +189,9 @@ internal class ReaderImages {
         null
     }
 
-    private fun key(id: String, w: Int, h: Int) = "$id\u0000$w\u0000$h"
-
     private companion object {
-        const val MEASURE_PARALLELISM = 3
-
         /** 一张图最多等这么久（网上的书）。本地书几毫秒就回来，用不着它 */
         const val IMAGE_TIMEOUT_MS = 15_000L
-
-        /** 一章的图最多一共等这么久，到点没回来的先记成没取到，见 [measure] */
-        const val CHAPTER_BUDGET_MS = 20_000L
-
-        /** 位图缓存：可用堆的八分之一，最多 48MB —— 够前后三页的图，仿真翻页还要另占两张整页 */
-        fun bitmapBudgetBytes(): Int =
-            minOf(Runtime.getRuntime().maxMemory() / 8, 48L * 1024 * 1024).toInt()
 
         fun boundsOf(bytes: ByteArray): ImageInfo {
             val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }

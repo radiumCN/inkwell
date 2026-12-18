@@ -46,6 +46,25 @@ class DeviceBackupSyncTest {
         }
     }
 
+    @Test fun `device upgrade preserves legacy subscriptions when replacing its own snapshot`() = runBlocking {
+        withDav { client, dav ->
+            val source = BackupRssSource(id = "a", name = "旧源", json = "{}", groupName = "技术", updatedAt = 1)
+            val deleted = source.copy(id = "b", deleted = true, updatedAt = 2)
+            sync(client, "android:a", payload("before").copy(rssSources = listOf(source, deleted)))
+            val previous = dav.files.keys.single()
+            val shared = BackupCodec.encode(payload("shared").copy(rssSources = listOf(source.copy(id = "b"))))
+            dav.files["/dav/$LEGACY"] = shared
+
+            val local = sync(client, "android:a", payload("after"))
+            assertTrue(local.rssSources.isEmpty())
+            assertEquals(setOf("before", "shared", "after"), local.books.map { it.id }.toSet())
+            assertTrue(previous !in dav.files.keys)
+            assertContentEquals(shared, dav.files["/dav/$LEGACY"])
+            val published = dav.files.filterKeys { it.startsWith(DEVICE_DIR) }.values.single()
+            assertEquals(setOf(source, deleted), BackupCodec.decode(published).rssSources.toSet())
+        }
+    }
+
     @Test fun `an incomplete upload leaves the previous verified backup usable`() = runBlocking {
         withDav { client, dav ->
             val before = sync(client, "android:a", payload("a"))

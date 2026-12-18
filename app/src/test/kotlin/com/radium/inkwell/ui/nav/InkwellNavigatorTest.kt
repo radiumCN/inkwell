@@ -1,6 +1,7 @@
 package com.radium.inkwell.ui.nav
 
 import androidx.navigation3.runtime.NavBackStack
+import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.NavKey
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -17,6 +18,19 @@ import org.junit.Test
 class InkwellNavigatorTest {
 
     private fun stack(vararg keys: NavKey) = mutableListOf(*keys)
+
+    @Test
+    fun `侧滑预览和松手出栈后重新构建的分栏条目相等`() {
+        // NavDisplay 靠条目判等接续预览。固定内容，单独检查各组分栏元数据在重建时是否稳定。
+        fun entries(group: NavPaneGroup) = listOf(group.list, group.detail, group.extra).map { metadata ->
+            NavEntry(BookshelfRoute, metadata = metadata) {}
+        }
+        for (group in NavPaneGroup.entries) {
+            val preview = entries(group)
+            assertEquals(preview, entries(group), group.name)
+            assertEquals(3, preview.distinct().size, group.name)
+        }
+    }
 
     @Test fun `incoming source waits for the editor to finish without popping its entry`() {
         for (editor in listOf(SourceDetailRoute("draft"), SourceWizardRoute, BookPreviewRoute("saved"))) {
@@ -87,38 +101,19 @@ class InkwellNavigatorTest {
         )
     }
 
-    /** 订阅页 → 文章 → 应用内的原网页：一路叠上去，返回一层层回到订阅页 */
     @Test
-    fun `订阅页打开文章再打开原网页一路叠上去`() {
-        val s = stack(BookshelfRoute, RssTimelineRoute())
-        val article = RssArticleRoute("arg")
-        val web = RssArticleWebRoute("feed", "https://sspai.com/post/1", "扫雷")
-        s.navigateTo(article)
-        s.navigateTo(web)
-        assertEquals(listOf(BookshelfRoute, RssTimelineRoute(), article, web), s)
-    }
-
-    /** 宽屏左边列表里点另一篇：右栏那篇换掉，不叠栈（同书籍详情） */
-    @Test
-    fun `换一篇文章时替换而不叠栈`() {
-        val s = stack(BookshelfRoute, RssTimelineRoute(), RssArticleRoute("a"))
-        s.navigateTo(RssArticleRoute("b"))
-        assertEquals(listOf(BookshelfRoute, RssTimelineRoute(), RssArticleRoute("b")), s)
-    }
-
-    /** 订阅源页点一个源进订阅页，订阅页再点「订阅源」：回去，不是再叠一层 */
-    @Test
-    fun `下面紧挨着的就是目标页时退回去`() {
-        val s = stack(BookshelfRoute, SettingsRoute, RssSourceRoute, RssTimelineRoute("feed"))
-        assertTrue(s.popIfBelow(RssSourceRoute))
-        assertEquals(listOf(BookshelfRoute, SettingsRoute, RssSourceRoute), s)
-    }
-
-    @Test
-    fun `下面不是目标页时不动`() {
-        val s = stack(BookshelfRoute, RssTimelineRoute())
-        assertFalse(s.popIfBelow(RssSourceRoute))
-        assertEquals(listOf(BookshelfRoute, RssTimelineRoute()), s)
+    fun `设置中切换翻译模型与同步后逐层返回设置和书架`() {
+        for (dualPane in listOf(false, true)) {
+            val pages = NavBackStack<NavKey>(BookshelfRoute, SettingsRoute)
+            val nav = InkwellNavigator(pages).apply { this.dualPane = dualPane }
+            nav.go(TranslationModelsRoute)
+            nav.go(WebDavSettingsRoute)
+            assertEquals(listOf<NavKey>(BookshelfRoute, SettingsRoute, WebDavSettingsRoute), pages.toList())
+            nav.back()
+            assertEquals(SettingsRoute, pages.last())
+            nav.back()
+            assertEquals(listOf<NavKey>(BookshelfRoute), pages.toList())
+        }
     }
 
     /**
@@ -194,10 +189,11 @@ class InkwellNavigatorTest {
 
     @Test
     fun `宽屏从探索进书源管理会补上设置列表`() {
-        val s = stack(BookshelfRoute, ExploreRoute)
+        val search = SearchRoute(initiallyExplore = true)
+        val s = stack(BookshelfRoute, search)
         s.navigateTo(SourceManageRoute)
         s.ensureSettingsList()
-        assertEquals(listOf(BookshelfRoute, ExploreRoute, SettingsRoute, SourceManageRoute), s)
+        assertEquals(listOf(BookshelfRoute, search, SettingsRoute, SourceManageRoute), s)
     }
 
     @Test
@@ -209,22 +205,35 @@ class InkwellNavigatorTest {
     }
 
     @Test
-    fun `窄屏从订阅页进订阅源不垫设置列表，返回回到订阅页`() {
-        // 手机上设置列表是一整页：垫上的话从订阅源按返回先落到设置页，人明明是从订阅页来的
-        val s = stack(BookshelfRoute, RssTimelineRoute())
-        s.navigateTo(RssSourceRoute)
-        s.navigateTo(RssWebRoute("web"))
-        assertEquals(listOf(BookshelfRoute, RssTimelineRoute(), RssSourceRoute, RssWebRoute("web")), s)
+    fun `窄屏从发现进入书源详情逐层返回发现`() {
+        val search = SearchRoute(initiallyExplore = true)
+        val pages = NavBackStack<NavKey>(BookshelfRoute, search)
+        val nav = InkwellNavigator(pages)
+        nav.go(SourceManageRoute)
+        nav.go(SourceDetailRoute("src"))
+        nav.back()
+        assertEquals(SourceManageRoute, pages.last())
+        nav.back()
+        assertEquals(listOf<NavKey>(BookshelfRoute, search), pages.toList())
     }
 
     @Test
     fun `窄屏的栈展开成宽屏时补在第一张设置页前面`() {
-        val s = stack(BookshelfRoute, RssTimelineRoute(), RssSourceRoute, RssWebRoute("web"))
-        s.ensureSettingsList()
+        val search = SearchRoute(initiallyExplore = true)
+        val detail = SourceDetailRoute("src")
+        val pages = NavBackStack<NavKey>(BookshelfRoute, search, SourceManageRoute, detail)
+        val nav = InkwellNavigator(pages)
+        repeat(2) { nav.dualPane = true }
         assertEquals(
-            listOf(BookshelfRoute, RssTimelineRoute(), SettingsRoute, RssSourceRoute, RssWebRoute("web")),
-            s,
+            listOf<NavKey>(BookshelfRoute, search, SettingsRoute, SourceManageRoute, detail),
+            pages.toList(),
         )
+        nav.back()
+        assertEquals(SourceManageRoute, pages.last())
+        nav.back()
+        assertEquals(SettingsRoute, pages.last())
+        nav.back()
+        assertEquals(search, pages.last())
     }
 
     @Test
@@ -295,10 +304,10 @@ class InkwellNavigatorTest {
     }
 
     @Test
-    fun `恢复旧发现页时保留上方的书籍预览`() {
-        val preview = BookPreviewRoute("preview")
-        val s = stack(BookshelfRoute, ExploreRoute, preview)
-        s.migrateExploreRoute()
-        assertEquals(listOf(BookshelfRoute, SearchRoute(initiallyExplore = true), preview), s)
+    fun `恢复书籍预览后返回搜索页的发现页签`() {
+        val search = SearchRoute(initiallyExplore = true)
+        val pages = NavBackStack<NavKey>(BookshelfRoute, search, BookPreviewRoute("preview"))
+        InkwellNavigator(pages).back()
+        assertEquals(listOf<NavKey>(BookshelfRoute, search), pages.toList())
     }
 }

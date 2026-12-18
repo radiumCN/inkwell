@@ -145,7 +145,8 @@ object Motion {
  * - `0.5` / `1` / `2`…：阅读器与页面进退的动画由框架 `MotionDurationScale` 自动乘倍率
  *
  * 用 ContentObserver 实时听，别 `remember {}` 读一次 —— 用户改完设置应立刻生效。
- * 同一组合里只挂一处观察者；[animationsEnabled] 复用本函数，避免双重监听。
+ * 主题根节点订阅一次。只关心开关的页面通过 [animationsEnabled] 复用主题的判断，
+ * 避免侧滑预览重新组合上一页时逐个向系统注册观察者。
  */
 @Composable
 fun rememberAnimatorDurationScale(): Float {
@@ -178,7 +179,7 @@ fun rememberAnimatorDurationScale(): Float {
  * （如 LazyGrid 的 `animateItem` 直接传 null，省掉每帧的插值开销）。
  */
 @Composable
-fun animationsEnabled(): Boolean = rememberAnimatorDurationScale() != 0f
+fun animationsEnabled(): Boolean = AppTheme.motionScheme !== AppMotionScheme.Instant
 
 /** 顶栏：从上方滑入 + 淡入 */
 @Composable

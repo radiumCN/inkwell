@@ -10,6 +10,9 @@ import com.radium.inkwell.data.db.entity.BookSourceListItem
 import com.radium.inkwell.data.db.entity.EnabledSourceMeta
 import kotlinx.coroutines.flow.Flow
 
+data class WarmupSource(val id: String, val updatedAt: Long)
+data class SourcePayload(val id: String, val updatedAt: Long, val json: String)
+
 @Dao
 interface BookSourceDao {
     /**
@@ -28,7 +31,7 @@ interface BookSourceDao {
     fun observeAll(): Flow<List<BookSourceListItem>>
 
     /**
-     * 启用源的元数据，顺序即书源管理里的手动顺序。规则正文用 [getById] 逐条取（避免一次 Cursor 塞满大 JSON），
+     * 启用源的元数据，顺序即书源管理里的手动顺序。规则正文由仓库分批取，
      * 仓库先按 updatedAt 查解码缓存，命中就不必取。
      */
     @Query(
@@ -40,6 +43,31 @@ interface BookSourceDao {
         """,
     )
     suspend fun getEnabledMeta(): List<EnabledSourceMeta>
+
+    /** 先取在读书和最近搜索的来源。排序、截断都交给 SQLite，不加载整库 JSON。 */
+    @Query(
+        """
+        SELECT s.id, s.updatedAt FROM book_source s
+        LEFT JOIN (
+            SELECT sourceId, MAX(MAX(readAt, openedAt)) AS lastRead
+            FROM book WHERE deleted = 0 AND inShelf = 1 AND sourceId IS NOT NULL
+            GROUP BY sourceId
+        ) recent ON recent.sourceId = s.id
+        WHERE s.enabled = 1 AND s.deleted = 0
+        ORDER BY recent.lastRead DESC, s.searchAt DESC, s.sortOrder, s.name, s.id
+        LIMIT :count
+        """,
+    )
+    suspend fun getWarmupSources(count: Int): List<WarmupSource>
+
+    /** 每批至多 16 条，每条地址和 JSON 共 32 KiB 以内。更大的规则走原有单行读取。 */
+    @Query(
+        """
+        SELECT id, updatedAt, json FROM book_source
+        WHERE id IN (:ids) AND length(CAST(json AS BLOB)) + length(CAST(id AS BLOB)) <= 32768
+        """,
+    )
+    suspend fun getSmallRules(ids: List<String>): List<SourcePayload>
 
     @Query("SELECT * FROM book_source WHERE id = :id")
     suspend fun getById(id: String): BookSourceEntity?

@@ -33,12 +33,12 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import com.radium.inkwell.reader.api.ReaderSettings
-import com.radium.inkwell.ui.components.AppSurface
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.scrimEnter
 import com.radium.inkwell.ui.components.scrimExit
 import com.radium.inkwell.ui.theme.AppShapes
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.abs
@@ -245,7 +245,7 @@ private const val DEFAULT_BRIGHTNESS_MAX = 255
  * 读屏：变化时念出来（liveRegion），手势本身读屏用不上，但万一开着读屏也不至于一声不吭。
  */
 @Composable
-internal fun BoxScope.QuickAdjustOverlay(adjust: QuickAdjust?) {
+internal fun BoxScope.QuickAdjustOverlay(adjust: QuickAdjust?, pageBackdrop: LayerBackdrop?) {
     // 退场动画播放期间 adjust 已经是 null，留住最后一次的读数
     var last by remember { mutableStateOf<QuickAdjust?>(null) }
     if (adjust != null) last = adjust
@@ -259,8 +259,8 @@ internal fun BoxScope.QuickAdjustOverlay(adjust: QuickAdjust?) {
             .padding(top = Dimens.gapXXL),
     ) {
         val sp = (last as? QuickAdjust.FontSize)?.sp ?: return@AnimatedVisibility
-        AppSurface(
-            color = readerOverlayColor(),
+        ReaderFloatingSurface(
+            pageBackdrop = pageBackdrop,
             cornerRadius = AppShapes.radiusLarge,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         ) {
@@ -282,29 +282,32 @@ internal fun BoxScope.QuickAdjustOverlay(adjust: QuickAdjust?) {
     ) {
         val level = (last as? QuickAdjust.Brightness)?.level ?: return@AnimatedVisibility
         val scheme = MiuixTheme.colorScheme
-        Box(
-            Modifier
+        ReaderFloatingSurface(
+            pageBackdrop = pageBackdrop,
+            cornerRadius = AppShapes.radiusLarge,
+            modifier = Modifier
                 .width(Dimens.touchTarget)
                 .height(Dimens.brightnessHudHeight)
-                .squircleBackground(readerOverlayColor(), AppShapes.radiusLarge)
                 .semantics { liveRegion = LiveRegionMode.Polite },
-        ) {
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .fillMaxHeight(level)
-                    .squircleBackground(scheme.primary, AppShapes.radiusLarge),
-            )
-            Text(
-                "${(level * 100).roundToInt()}",
-                style = MiuixTheme.textStyles.footnote1,
-                fontWeight = FontWeight.Medium,
-                color = if (level > HUD_LABEL_FLIP) scheme.onPrimary else scheme.onSurface,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = Dimens.gapS),
-            )
+        ) { colors ->
+            Box {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .fillMaxHeight(level)
+                        .squircleBackground(scheme.primary, AppShapes.radiusLarge),
+                )
+                Text(
+                    "${(level * 100).roundToInt()}",
+                    style = MiuixTheme.textStyles.footnote1,
+                    fontWeight = FontWeight.Medium,
+                    color = if (level > HUD_LABEL_FLIP) scheme.onPrimary else colors.content,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = Dimens.gapS),
+                )
+            }
         }
     }
 }

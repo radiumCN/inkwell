@@ -5,7 +5,10 @@ import com.radium.inkwell.core.model.BookMetadata
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ChapterRef
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.FootnoteBody
 import com.radium.inkwell.core.model.ImageBlob
+import com.radium.inkwell.core.model.LinkTarget
+import com.radium.inkwell.core.model.TextLink
 import com.radium.inkwell.core.model.TocEntry
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
@@ -167,17 +170,34 @@ internal class LocalSeriesHandle(
         val (bookId, chapterIndex) = checkNotNull(seriesPosition(volumes, index))
         val volume = indexById.getValue(bookId)
         val content = withVolume(volume) { it.loadChapter(chapterIndex) }
+        // 目录与正文共用合订本章号。跨文件尾注按分卷路由，不同卷可以有同名的 notes.xhtml。
+        val offset = index - chapterIndex
+        fun LinkTarget.inSeries() = if (this is LinkTarget.Internal) copy(chapterIndex = offset + this.chapterIndex) else this
+        fun List<TextLink>.inSeries() = map { it.copy(target = it.target.inSeries()) }
         return content.copy(elements = content.elements.map { element ->
             when (element) {
                 is ContentElement.Image -> element.copy(resourceId = "$volume:${element.resourceId}")
-                is ContentElement.Paragraph -> if (element.inlineImages.isEmpty()) element else element.copy(
+                is ContentElement.Heading -> if (element.links.isEmpty()) element else element.copy(links = element.links.inSeries())
+                is ContentElement.Paragraph -> if (element.inlineImages.isEmpty() && element.links.isEmpty() &&
+                    element.footnotes.isEmpty()
+                ) element else element.copy(
                     inlineImages = element.inlineImages.map { inline ->
                         inline.copy(image = inline.image.copy(resourceId = "$volume:${inline.image.resourceId}"))
+                    },
+                    links = element.links.inSeries(),
+                    footnotes = element.footnotes.map { note ->
+                        note.copy(noteId = "$volume:${note.noteId}", fallbackTarget = note.fallbackTarget?.inSeries())
                     },
                 )
                 else -> element
             }
-        })
+        }, footnotes = content.footnotes.mapKeys { "$volume:${it.key}" })
+    }
+
+    override fun resolveFootnote(noteId: String): FootnoteBody? {
+        val volume = noteId.substringBefore(':', "").toIntOrNull() ?: return null
+        if (volume !in volumes.indices) return null
+        return withVolume(volume) { it.resolveFootnote(noteId.substringAfter(':')) }
     }
 
     override fun loadResource(resourceId: String): ImageBlob? {

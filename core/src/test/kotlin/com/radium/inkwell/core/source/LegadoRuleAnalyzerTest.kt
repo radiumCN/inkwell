@@ -247,7 +247,7 @@ class LegadoRuleAnalyzerTest {
         assertEquals(listOf("b1", "c1", "b2", "c2", "a1"), strs("$.b[*]%%$.c[*]&&$.a[*]", jsonCtx(json)))
     }
 
-    // ---- 晋江书单那类订阅源：模板、脚本、整组管道 ----
+    // ---- 晋江书单：模板、脚本、整组管道 ----
 
     private val item = """{"listid":356320,"recommend_count":"","booknum":12,"fav_count":345,"tags":[{"t":"言情"},{"t":"古代"}]}"""
 

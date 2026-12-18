@@ -32,11 +32,11 @@ import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.BookCover
+import com.radium.inkwell.ui.components.CardViewport
 import com.radium.inkwell.ui.components.CompactTextField
 import com.radium.inkwell.ui.components.ContentListDefaults
 import com.radium.inkwell.ui.components.ContentListItem
 import com.radium.inkwell.ui.components.Dimens
-import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.sheetBottomInset
@@ -104,7 +104,7 @@ internal fun BookCoverEditorSheet(
 }
 
 @Composable
-private fun CoverEditorContent(
+internal fun CoverEditorContent(
     state: CoverEditorState,
     onQuery: (String) -> Unit,
     onSearch: () -> Unit,
@@ -126,79 +126,79 @@ private fun CoverEditorContent(
         else -> "找到 ${state.results.size} 张封面"
     }
     val selectedSource = (state.selected as? CoverSelection.Source)?.candidate
-    LazyColumn(
-        Modifier.fillMaxWidth().heightIn(max = Dimens.sheetListMaxHeight).pageScroll(),
-        contentPadding = PaddingValues(bottom = sheetBottomInset() + Dimens.gapM),
-        overscrollEffect = null,
-    ) {
-        item {
-            Column(
-                Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
-            ) {
-                LocalCoverRow(
-                    cover = state.selected as? CoverSelection.Local,
-                    enabled = !state.busy,
-                    onPick = {
-                        keyboard?.hide()
-                        onPickLocal()
-                    },
-                )
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = cardMargin()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
+    // 横屏、大字号或键盘挤压时，固定的本地图片行与搜索区会吃光结果视口。
+    // 控件和结果共用一个滚动区，保留面板顶栏的关闭与保存操作。
+    CardViewport {
+        LazyColumn(
+            Modifier.fillMaxWidth().heightIn(max = Dimens.sheetEditorMaxHeight).pageScroll(),
+            contentPadding = PaddingValues(bottom = sheetBottomInset() + Dimens.gapM),
+            overscrollEffect = null,
+        ) {
+            item {
+                Column(
+                    Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
                 ) {
-                    CompactTextField(
-                        value = state.query,
-                        onValueChange = onQuery,
-                        placeholder = "输入书名",
-                        modifier = Modifier.weight(1f),
-                        onDone = search,
-                        readOnly = state.searching || state.busy,
+                    LocalCoverRow(
+                        cover = state.selected as? CoverSelection.Local,
+                        enabled = !state.busy,
+                        onPick = {
+                            keyboard?.hide()
+                            onPickLocal()
+                        },
                     )
-                    AppTextButton(
-                        text = if (state.searching) "停止" else "搜索",
-                        onClick = if (state.searching) onStop else search,
-                        enabled = !state.busy && state.query.isNotBlank(),
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
+                    ) {
+                        CompactTextField(
+                            value = state.query,
+                            onValueChange = onQuery,
+                            placeholder = "输入书名",
+                            modifier = Modifier.weight(1f),
+                            onDone = search,
+                            readOnly = state.searching || state.busy,
+                        )
+                        AppTextButton(
+                            text = if (state.searching) "停止" else "搜索",
+                            onClick = if (state.searching) onStop else search,
+                            enabled = !state.busy && state.query.isNotBlank(),
+                        )
+                    }
+                    Text(
+                        status,
+                        Modifier.padding(bottom = if (state.results.isNotEmpty()) Dimens.gapM else 0.dp),
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = if (state.error == null) MiuixTheme.colorScheme.onSurfaceVariantSummary else MiuixTheme.colorScheme.error,
                     )
                 }
-                Text(
-                    status,
-                    Modifier.padding(
-                        start = cardMargin(),
-                        end = cardMargin(),
-                        bottom = if (state.results.isNotEmpty()) Dimens.gapM else 0.dp,
-                    ),
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = if (state.error == null) MiuixTheme.colorScheme.onSurfaceVariantSummary else MiuixTheme.colorScheme.error,
-                )
             }
-        }
-        itemsIndexed(state.results, key = { _, candidate -> candidate.url }) { index, candidate ->
-            ContentListItem(
-                selected = selectedSource == candidate,
-                onClick = { onSelect(candidate) },
-                enabled = !state.busy,
-                modifier = Modifier.groupedCardItem(index, state.results.size),
-                leadingContent = {
-                    BookCover(
-                        title = candidate.title,
-                        coverModel = candidate.url,
-                        modifier = Modifier.size(Dimens.coverThumbWidth, Dimens.coverThumbHeight),
-                        contentDescription = null,
-                    )
-                },
-                supportingContent = {
-                    Text(
-                        listOfNotNull(candidate.sourceName, candidate.author?.takeIf { it.isNotBlank() }).joinToString(" · "),
-                        style = ContentListDefaults.supportingStyle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-            ) {
-                Text(candidate.title, style = ContentListDefaults.titleStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            itemsIndexed(state.results, key = { _, candidate -> candidate.url }) { index, candidate ->
+                ContentListItem(
+                    selected = selectedSource == candidate,
+                    onClick = { onSelect(candidate) },
+                    enabled = !state.busy,
+                    modifier = Modifier.groupedCardItem(index, state.results.size),
+                    leadingContent = {
+                        BookCover(
+                            title = candidate.title,
+                            coverModel = candidate.url,
+                            modifier = Modifier.size(Dimens.coverThumbWidth, Dimens.coverThumbHeight),
+                            contentDescription = null,
+                        )
+                    },
+                    supportingContent = {
+                        Text(
+                            listOfNotNull(candidate.sourceName, candidate.author?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                            style = ContentListDefaults.supportingStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                ) {
+                    Text(candidate.title, style = ContentListDefaults.titleStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }

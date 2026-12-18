@@ -1,6 +1,11 @@
 package com.radium.inkwell
 
 import android.app.Application
+import android.content.ComponentCallbacks2
+import com.radium.inkwell.core.cache.ReaderFileCaches
+import com.radium.inkwell.data.repo.TranslationEngineInstaller
+import com.radium.inkwell.ui.reader.ImageMemory
+import com.radium.inkwell.update.UpdateInstaller
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -8,8 +13,6 @@ import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.prefs.ReaderPrefs
 import com.radium.inkwell.data.prefs.WebDavPrefs
 import com.radium.inkwell.data.repo.BookSourceRepository
-import com.radium.inkwell.data.repo.RssFeedRepository
-import com.radium.inkwell.data.repo.RssRepository
 import com.radium.inkwell.data.repo.WebDavRepository
 import com.radium.inkwell.di.appModule
 import com.radium.inkwell.util.RunLogRecorder
@@ -27,8 +30,8 @@ import kotlinx.coroutines.withContext
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import coil3.serviceLoaderEnabled
 import coil3.disk.DiskCache
-import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.radium.inkwell.core.source.guardPrivateNetwork
 import okhttp3.OkHttpClient
@@ -64,12 +67,16 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
         koin.get<ReaderPrefs>()
         // App 主题同理（AppPrefs.themeState）：MainActivity 要等它到了才放首帧，越早开读越不用等
         koin.get<AppPrefs>()
-        // 有没有开着的订阅源（RssRepository.hasEnabledSourceState）：书架顶栏的「订阅」按钮跟着它。
-        // 在库里，比偏好晚到，提前拉起来，免得按钮在首帧之后才冒出来、把旁边的按钮挤一下。
-        // 放后台：构造它要连带建网络客户端，别占 onCreate 的主线程
-        appScope.launch { runCatching { koin.get<RssRepository>() } }
         appScope.launch { koin.get<BookRepository>().migrateSeriesManifests() }
-        appScope.launch { koin.get<BookSourceRepository>().prepareExistingNativeRules() }
+        // 预热只做一次。先让首屏完成，后台启动的进程无需解码书源。
+        val warmup = appScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            delay(2_000)
+            maintain {
+                val repo = koin.get<BookSourceRepository>()
+                sourceRepo = repo
+                repo.prepareExistingNativeRules()
+            }
+        }
 
         // 开发者模式下的运行日志：开关跟着偏好走，设置页拨开关、关开发者模式都在这里生效。
         // 放得靠前 —— 越早起 logcat，越不用担心启动那段被系统缓冲区挤掉
@@ -104,19 +111,27 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
 
         // 正文缓存的全书架清理：进书时只清那一本，不再打开的书没人管（见 BookRepository.sweepContentCache）。
         // 同样让开冷启动；失败不打扰用户，下次启动再来
-        appScope.launch {
+        appScope.launch(Dispatchers.IO) {
             delay(COLD_START_SWEEP_DELAY_MS)
-            runCatching {
+            launch { maintain { ReaderFileCaches.maintain(cacheDir) } }
+            maintain {
+                if (cacheDir.resolve("updates").isDirectory || cacheDir.resolve("update-staging").isDirectory) {
+                    koin.get<UpdateInstaller>().pruneInstalledDownloads(this@InkwellApp)
+                }
+            }
+            maintain {
+                if (cacheDir.resolve("translation-engine").isDirectory) {
+                    koin.get<TranslationEngineInstaller>().pruneInstalledDownloads()
+                }
+            }
+            maintain {
                 val days = koin.get<AppPrefs>().cacheAutoPruneDays.first()
                 koin.get<BookRepository>().sweepContentCache(days)
-                // 订阅页缓存的文章跟同一个天数走：订阅源里撤下、这么多天没再取到的清掉（见 RssFeedRepository.prune）
-                koin.get<RssFeedRepository>().prune(days)
-            }.onFailure { if (it is CancellationException) throw it }
-            // 规则更新过、删掉了的来源留下的登录会话（见 SourceLoginSessions.prune）
-            runCatching {
+            }
+            maintain {
                 koin.get<com.radium.inkwell.data.source.SourceLoginSessions>()
-                    .prune { koin.get<com.radium.inkwell.data.repo.BookSourceRepository>().loginSessionIds() }
-            }.onFailure { if (it is CancellationException) throw it }
+                    .prune { koin.get<BookSourceRepository>().loginSessionIds() }
+            }
         }
 
         // 退到后台时再同步一次。
@@ -126,33 +141,51 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {
+                    ImageMemory.foreground()
+                    warmup.start()
                     UsageLog.event("app.foreground")
                 }
 
                 override fun onStop(owner: LifecycleOwner) {
                     UsageLog.event("app.background")
+                    warmup.cancel()
+                    ImageMemory.background()
+                    appScope.launch(Dispatchers.IO) { maintain { ReaderFileCaches.trim(cacheDir) } }
                     appScope.launch { autoSync(koin) }
                 }
             }
         )
     }
 
-    /**
-     * 封面缩略图专用 ImageLoader。内存缓存按设备内存给，夹在 [COVER_CACHE_MIN_BYTES]..[COVER_CACHE_MAX_BYTES]：
-     * 不用 Coil 默认的「进程内存 20%」，那在大内存机器上是几百 MB。
-     *
-     * 从前固定 15MB，三列网格一张封面解出来半 MB 多，只装得下二十几本 —— 书架超过两屏，
-     * 往回滑就从磁盘重解，默认封面先露一下、真封面再冒出来。当初卡这么死是怕把**原图**堆进内存；
-     * 现在 BookCover 按格子的布局尺寸解码，缓存里只有缩略图，放宽到几十 MB 就能把常见的书架整架留住。
-     * 不靠 RGB565 省内存：渐变插画封面会出色带。
-     */
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        ImageMemory.trim(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        ) {
+            sourceRepo?.trimRules()
+        }
+    }
+
+    @Volatile private var sourceRepo: BookSourceRepository? = null
+
+    /** 各类维护相互独立，某个缓存不可读时继续处理其余目录。 */
+    private suspend fun maintain(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // 私有缓存可重建，下一轮再试。
+        }
+    }
+
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
-            .memoryCache {
-                MemoryCache.Builder()
-                    .maxSizeBytes(coverMemoryCacheBytes())
-                    .build()
-            }
+            // 当前唯一的网络组件在下面显式注册，避免重复发现无网络限制的默认工厂。
+            .serviceLoaderEnabled(false)
+            .memoryCache { ImageMemory.newCoverCache() }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("coil").toOkioPath())
@@ -162,7 +195,7 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
             .components {
                 // 封面地址来自书源（第三方），同样不许打到内网。从前走 Coil 默认的 OkHttp 客户端：
                 // coverUrl 写成 http://192.168.1.1/… 就是一次对路由器后台的盲 GET —— 不少路由器的
-                // 改设置接口就是 GET。装上与书源抓取同一套拦截（手动加的组件优先于自动加载的那个）
+                // 改设置接口就是 GET。装上与书源抓取同一套拦截
                 add(OkHttpNetworkFetcherFactory(callFactory = { OkHttpClient.Builder().guardPrivateNetwork().build() }))
             }
             .build()
@@ -184,15 +217,7 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
         }
     }
 
-    /** 应用可用堆的十分之一，夹在上下限之间（见 [newImageLoader]） */
-    private fun coverMemoryCacheBytes(): Long {
-        val memoryClassMb = getSystemService(android.app.ActivityManager::class.java)?.memoryClass ?: 0
-        return (memoryClassMb * 1024L * 1024L / 10).coerceIn(COVER_CACHE_MIN_BYTES, COVER_CACHE_MAX_BYTES)
-    }
-
     private companion object {
-        const val COVER_CACHE_MIN_BYTES = 15L * 1024 * 1024
-        const val COVER_CACHE_MAX_BYTES = 48L * 1024 * 1024
         const val MIN_SYNC_INTERVAL_MS = 60_000L
         const val COLD_START_SWEEP_DELAY_MS = 10_000L
     }

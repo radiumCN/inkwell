@@ -4,23 +4,19 @@ import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -28,20 +24,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.colorResource
-import androidx.compose.ui.semantics.isTraversalGroup
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.ui.components.AppScaffold
+import com.radium.inkwell.ui.components.rememberBarBlurDeferral
 import com.radium.inkwell.ui.components.AppSlider
 import com.radium.inkwell.ui.components.AppSurface
 import com.radium.inkwell.ui.components.AppTopBar
 import com.radium.inkwell.ui.components.ColorSwatchChoice
 import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.components.ReadingProgressMeter
 import com.radium.inkwell.ui.components.SectionHeader
 import com.radium.inkwell.ui.components.SegmentedChoice
 import com.radium.inkwell.ui.components.SettingBlock
@@ -49,7 +51,6 @@ import com.radium.inkwell.ui.components.SettingGroup
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.rememberAppTopBarScroll
-import com.radium.inkwell.ui.components.rememberDeferredBarBlur
 import com.radium.inkwell.ui.components.settingsCardColor
 import com.radium.inkwell.ui.components.settingsPageColor
 import com.radium.inkwell.ui.components.topBarScroll
@@ -83,18 +84,19 @@ fun ThemeSettingsScreen(onBack: () -> Unit) {
 
     val pageColor = settingsPageColor()
     val topBarScroll = rememberAppTopBarScroll()
+    val scroll = rememberScrollState()
     AppScaffold(
         modifier = Modifier.topBarScroll(topBarScroll),
         topBar = { AppTopBar("主题外观", topBarScroll, onBack = onBack, containerColor = pageColor) },
         containerColor = pageColor,
-        blurBars = rememberDeferredBarBlur(),
+        deferBarBlur = rememberBarBlurDeferral(scroll),
     ) { padding ->
         Column(
             Modifier
                 .fillMaxSize()
                 .padding(padding.horizontalOnly())
                 .pageScroll()
-                .verticalScroll(rememberScrollState(), overscrollEffect = null)
+                .verticalScroll(scroll, overscrollEffect = null)
                 .padding(
                     top = padding.calculateTopPadding() + Dimens.gapS,
                     bottom = padding.calculateBottomPadding() + Dimens.gapXXL,
@@ -221,67 +223,61 @@ private fun PresetRow(
         withFrameNanos { }
         selectedRequester.bringIntoView()
     }
-    Box {
-        Row(
-            Modifier
-                .horizontalScroll(scroll)
-                // 内缩放在滚动内容里：色板随内容滚到卡片边缘，而不是在内缩线上被截断
-                .padding(horizontal = Dimens.listHorizontal),
-            horizontalArrangement = Arrangement.spacedBy(Dimens.gapM),
-        ) {
-            val bring = { id: String ->
-                if (selectedId == id) Modifier.bringIntoViewRequester(selectedRequester) else Modifier
+    // 两侧渐隐只需覆盖色板边缘。在绘制阶段读滚动边界，不为显隐重新布局整行。
+    val fade = settingsCardColor()
+    Row(
+        Modifier
+            .drawWithCache {
+                val width = Dimens.gapXL.toPx().coerceAtMost(size.width / 2f)
+                val strip = Size(width, size.height)
+                val right = Offset(size.width - width, 0f)
+                val clear = fade.copy(alpha = 0f)
+                val leftFade = Brush.horizontalGradient(listOf(fade, clear), endX = width)
+                val rightFade = Brush.horizontalGradient(listOf(clear, fade), startX = right.x, endX = size.width)
+                val rtl = layoutDirection == LayoutDirection.Rtl
+                onDrawWithContent {
+                    drawContent()
+                    val showLeft = if (rtl) scroll.canScrollForward else scroll.canScrollBackward
+                    val showRight = if (rtl) scroll.canScrollBackward else scroll.canScrollForward
+                    if (showLeft) drawRect(leftFade, size = strip)
+                    if (showRight) drawRect(rightFade, right, strip)
+                }
             }
+            .horizontalScroll(scroll)
+            .selectableGroup()
+            // 内缩放在滚动内容里：色板随内容滚到卡片边缘，而不是在内缩线上被截断
+            .padding(horizontal = Dimens.listHorizontal),
+        horizontalArrangement = Arrangement.spacedBy(Dimens.gapM),
+    ) {
+        val bring = { id: String ->
+            if (selectedId == id) Modifier.bringIntoViewRequester(selectedRequester) else Modifier
+        }
+        ColorSwatchChoice(
+            bg = wallpaper.first,
+            accent = wallpaper.second,
+            label = "跟随壁纸",
+            selected = selectedId == AppThemes.DYNAMIC,
+            onClick = { onSelect(AppThemes.DYNAMIC) },
+            modifier = bring(AppThemes.DYNAMIC),
+        )
+        presets.forEach { preset ->
             ColorSwatchChoice(
-                bg = wallpaper.first,
-                accent = wallpaper.second,
-                label = "跟随壁纸",
-                selected = selectedId == AppThemes.DYNAMIC,
-                onClick = { onSelect(AppThemes.DYNAMIC) },
-                modifier = bring(AppThemes.DYNAMIC),
-            )
-            presets.forEach { preset ->
-                ColorSwatchChoice(
-                    bg = preset.previewBg,
-                    accent = preset.previewAccent,
-                    label = preset.label,
-                    selected = selectedId == preset.id,
-                    onClick = { onSelect(preset.id) },
-                    modifier = bring(preset.id),
-                )
-            }
-            ColorSwatchChoice(
-                bg = customBg,
-                accent = customAccent,
-                label = "自定义",
-                selected = selectedId == AppThemes.CUSTOM,
-                onClick = { onSelect(AppThemes.CUSTOM) },
-                modifier = bring(AppThemes.CUSTOM),
+                bg = preset.previewBg,
+                accent = preset.previewAccent,
+                label = preset.label,
+                selected = selectedId == preset.id,
+                onClick = { onSelect(preset.id) },
+                modifier = bring(preset.id),
             )
         }
-        // 有余量的那一侧压一道渐隐（与卡片同色）：被截断的色板是「右边还有」的提示，
-        // 渐隐让它读作内容延伸而不是渲染坏了；滚到底后渐隐换到左边
-        val fade = settingsCardColor()
-        val showStart by remember { derivedStateOf { scroll.value > 0 } }
-        val showEnd by remember { derivedStateOf { scroll.value < scroll.maxValue } }
-        if (showStart) {
-            Box(
-                Modifier
-                    .align(Alignment.CenterStart)
-                    .width(Dimens.gapXL)
-                    .fillMaxHeight()
-                    .background(Brush.horizontalGradient(listOf(fade, Color.Transparent))),
-            )
-        }
-        if (showEnd) {
-            Box(
-                Modifier
-                    .align(Alignment.CenterEnd)
-                    .width(Dimens.gapXL)
-                    .fillMaxHeight()
-                    .background(Brush.horizontalGradient(listOf(Color.Transparent, fade))),
-            )
-        }
+        ColorSwatchChoice(
+            bg = customBg,
+            accent = customAccent,
+            label = "自定义",
+            selected = selectedId == AppThemes.CUSTOM,
+            onClick = { onSelect(AppThemes.CUSTOM) },
+            modifier = bring(AppThemes.CUSTOM),
+        )
     }
 }
 
@@ -298,7 +294,7 @@ private fun SchemePreview(scheme: Colors, modifier: Modifier = Modifier) {
     Column(
         modifier
             .fillMaxWidth()
-            .semantics { isTraversalGroup = true }
+            .clearAndSetSemantics { contentDescription = "主题效果预览，示例书籍和阅读进度" }
             .squircleSurface(scheme.surface, radius)
             .squircleBorder(Dimens.strokeThin, MiuixTheme.colorScheme.dividerLine, radius)
             .padding(Dimens.gapM),
@@ -306,19 +302,19 @@ private fun SchemePreview(scheme: Colors, modifier: Modifier = Modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    "预览标题",
+                    "小院记",
                     style = textStyles.headline2,
                     fontWeight = FontWeight.Medium,
                     color = scheme.onSurface,
                 )
                 Text(
-                    "正文文字效果",
+                    "阅读预览 · 已读 38%",
                     style = textStyles.footnote1,
                     color = scheme.onSurfaceVariantSummary,
                 )
             }
             Text(
-                "按钮",
+                "继续阅读",
                 Modifier
                     .background(scheme.primary, AppShapes.small)
                     .padding(horizontal = Dimens.gapM, vertical = Dimens.gapXS),
@@ -326,44 +322,45 @@ private fun SchemePreview(scheme: Colors, modifier: Modifier = Modifier) {
                 color = scheme.onPrimary,
             )
         }
-        Row(
+        ReadingProgressMeter(
+            progress = 0.38f,
+            color = scheme.primary,
+            trackColor = scheme.surfaceContainerHighest,
+            modifier = Modifier.padding(top = Dimens.gapM),
+        )
+        Column(
             Modifier
                 .fillMaxWidth()
-                .padding(top = Dimens.gapS)
+                .padding(top = Dimens.gapM)
                 .squircleSurface(scheme.surfaceContainer, radius)
-                .padding(horizontal = Dimens.gapM, vertical = Dimens.listVertical),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(Dimens.gapXS),
         ) {
-            Spacer(
-                Modifier
-                    .size(width = Dimens.coverThumbWidth, height = Dimens.coverThumbHeight)
-                    .background(scheme.tertiaryContainer, AppShapes.small),
+            Text(
+                "第 5 章　檐下",
+                Modifier.padding(horizontal = Dimens.gapM, vertical = Dimens.listVertical),
+                style = textStyles.body2,
+                color = scheme.onSurfaceContainer,
             )
-            Column(Modifier.padding(start = Dimens.gapM).weight(1f)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .squircleSurface(scheme.tertiaryContainer, AppShapes.radiusSmall)
+                    .padding(horizontal = Dimens.gapM, vertical = Dimens.listVertical),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    "列表行标题",
-                    style = textStyles.body1,
-                    color = scheme.onSurfaceContainer,
-                    maxLines = 1,
+                    "第 6 章　春雨",
+                    Modifier.weight(1f),
+                    style = textStyles.body2,
+                    color = scheme.onTertiaryContainer,
                 )
                 Text(
-                    "容器色与正文对比",
+                    "在读",
                     style = textStyles.footnote1,
-                    color = scheme.onSurfaceVariantSummary,
-                    maxLines = 1,
+                    color = scheme.onTertiaryContainer,
                 )
             }
         }
-        Text(
-            "选中的列表行",
-            Modifier
-                .fillMaxWidth()
-                .padding(top = Dimens.gapXS)
-                .squircleSurface(scheme.tertiaryContainer, radius)
-                .padding(horizontal = Dimens.gapM, vertical = Dimens.listVertical),
-            style = textStyles.body2,
-            color = scheme.onTertiaryContainer,
-        )
     }
 }
 

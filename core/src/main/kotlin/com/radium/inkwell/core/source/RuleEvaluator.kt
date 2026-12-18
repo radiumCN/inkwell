@@ -8,7 +8,6 @@ import com.radium.inkwell.core.source.js.EngineJsHttp
 import com.radium.inkwell.core.source.js.ScriptJson
 import com.radium.inkwell.core.source.js.SourceBridge
 import com.radium.inkwell.core.source.js.StrResponse
-import com.radium.inkwell.core.source.rss.RssXmlParser
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import org.jsoup.Jsoup
@@ -224,7 +223,7 @@ class RuleEvaluator(
      *
      * 从前整条管道先求成字符串、再把字符串转回节点：尾规则是 CSS 的，不带 `@text` 的选择器求不出字符串，列表直接为空；
      * 是 XPath 的，取到的是各项的文字，后面的书名、链接规则落在纯文本上，一个也取不到。
-     * 书源里三十来个搜索 / 目录这么写，翻译类订阅源的文章列表也是（脚本先把整份 feed 过一遍翻译，再 `//item`）。
+     * 搜索和目录规则中常见这种写法。
      * JSON 收尾的（`<js>…</js>$.data.list`）原来那条路是对的，走这里结果一样，只是少序列化一遍。
      */
     private fun tailRuleNodes(node: RuleNode.Pipe, ctx: EvalContext): List<EvalContext>? {
@@ -514,7 +513,7 @@ class RuleEvaluator(
     /**
      * 纯 JSON 上下文（列表里的一条 JSON、脚本吐出来的对象）上的裸字段名：`title`、`data.list[*]`。
      * Legado 对 JSON 内容默认按 JSONPath 求值，jayway 自己会补上 `$.`；我们默认交给 Jsoup，上下文里又没有元素，
-     * 从前一律空 —— 订阅源 `"ruleTitle": "title"` 这种写法，标题、链接全空。
+     * 直接交给 Jsoup 会丢掉标题和链接。
      * 有元素的上下文（HTML 页面）、`@` 开头的、带模板的不动。
      */
     private fun bareJsonPath(rule: String, ctx: EvalContext): String? {
@@ -1144,19 +1143,43 @@ internal fun replaceLegadoFirstMatch(regex: Regex, value: String, replacement: S
 // ---- 页面解析 ----
 
 /**
- * 抓回来的内容（整页、脚本产物）→ Jsoup 文档。以 `<?xml` 开头的按 **XML** 解析，同 Legado 的 AnalyzeByJSoup / AnalyzeByXPath。
- *
- * HTML 解析器认 HTML 的标签语义，拿它解析 RSS 会丢东西：`<link>` 在 HTML 里是空元素，
- * `<link>https://…</link>` 的地址被挤到元素外面，`link@text`、`//link/text()` 一律取空 —— 订阅源写规则取 feed 的，
- * 文章链接就这么全没了。只看开头、不先 trim：阅读也只认紧贴开头的声明，开头带空白的 XHTML 页照旧按 HTML 解析。
+ * 书源规则处理整页或脚本产物时，XML 文档要保留 `<link>` 内的文本。
+ * HTML 解析器会把它当成空元素，导致 `link@text` 和 `//link/text()` 取不到地址。
  */
 internal fun parsePage(text: String, baseUrl: String): Document =
     if (isXmlText(text)) Jsoup.parse(text, baseUrl, org.jsoup.parser.Parser.xmlParser())
     else Jsoup.parse(text, baseUrl)
 
-private fun isXmlText(text: String): Boolean =
-    text.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("<?xml", ignoreCase = true) ||
-        RssXmlParser.looksLikeFeed(text)
+private fun isXmlText(text: String): Boolean {
+    if (text.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("<?xml", ignoreCase = true)) return true
+    // 部分 XML 接口省略声明，仅检查根标签，避免把包含同名元素的 HTML 当成 XML。
+    var start = if (text.startsWith('\uFEFF')) 1 else 0
+    while (start < text.length) {
+        while (start < text.length && text[start].isWhitespace()) start++
+        val end = when {
+            text.startsWith("<?", start) -> "?>"
+            text.startsWith("<!--", start) -> "-->"
+            text.startsWith("<!DOCTYPE", start, ignoreCase = true) -> {
+                var name = start + "<!DOCTYPE".length
+                while (name < text.length && text[name].isWhitespace()) name++
+                var endName = name
+                while (endName < text.length && text[endName] !in " \t\r\n>[") endName++
+                if (text.substring(name, endName).lowercase() !in XML_ROOT_NAMES) return false
+                // 交给 XML 解析器跳过 DTD；声明里可能含有内嵌的标签和引号。
+                val root = Jsoup.parse(text, "", org.jsoup.parser.Parser.xmlParser()).children().firstOrNull()
+                return root?.tagName()?.lowercase() in XML_ROOT_NAMES
+            }
+            else -> return XML_ROOT.matchesAt(text, start)
+        }
+        val close = text.indexOf(end, start)
+        if (close < 0) return false
+        start = close + end.length
+    }
+    return false
+}
+
+private val XML_ROOT_NAMES = setOf("rss", "feed", "rdf:rdf")
+private val XML_ROOT = Regex("<(?:rss|feed|rdf:RDF)(?=[\\s/>])", RegexOption.IGNORE_CASE)
 
 // ---- JSON 工具 ----
 

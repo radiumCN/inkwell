@@ -14,7 +14,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.FootnoteRef
 import com.radium.inkwell.core.model.InlineImage
+import com.radium.inkwell.core.model.LinkTarget
+import com.radium.inkwell.core.model.TextLink
 import com.radium.inkwell.reader.flip.CurlRenderer
 import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.reader.measure.ComposeTextMeasureFacade
@@ -22,9 +25,11 @@ import com.radium.inkwell.reader.paginate.ImageInfo
 import com.radium.inkwell.reader.paginate.LayoutSpec
 import com.radium.inkwell.reader.paginate.PageItem
 import com.radium.inkwell.reader.paginate.Paginator
+import com.radium.inkwell.reader.render.PageAnnotationHit
 import com.radium.inkwell.reader.render.RenderablePage
 import com.radium.inkwell.reader.render.SelectionEnd
 import com.radium.inkwell.reader.render.TextSelection
+import com.radium.inkwell.reader.render.annotationAt
 import com.radium.inkwell.reader.render.drawPage
 import com.radium.inkwell.reader.render.imageAt
 import com.radium.inkwell.reader.render.readableSelectionText
@@ -37,6 +42,118 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class ReaderRenderingTest {
+    @Test
+    fun wrappedFootnoteDrawsAndReceivesTapsOnlyAtEachLineEnd() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val paginator = Paginator(ComposeTextMeasureFacade(createFontFamilyResolver(context), Density(1f)))
+        val spec = LayoutSpec(440, 500, 0f, 0f, 0f, 0f, 0f, 0f, 32f, 48f, 0f, firstLineIndentEm = 0f)
+        val body = ContentElement.Paragraph("春江潮水连海平".repeat(6))
+        fun page(element: ContentElement.Paragraph): RenderablePage {
+            val result = paginator.paginate(1, "", ChapterContent(listOf(element)), spec)
+            return RenderablePage(result.chapter.pages.single(), result.measured)
+        }
+        val plain = page(body)
+        val slice = plain.spec.items.filterIsInstance<PageItem.TextSlice>().single()
+        val layout = plain.measured.getValue(slice.elementIndex).renderHandle as TextLayoutResult
+        val split = layout.getLineStart(1)
+        val note = FootnoteRef(split - 1, split + 1, "n")
+        val mid = split / 2
+        val link = TextLink(mid, mid + 1, LinkTarget.Internal(2, "target"))
+        val linked = body.copy(links = listOf(link))
+        val withNote = page(linked.copy(footnotes = listOf(note)))
+        fun hit(offset: Int): PageAnnotationHit? {
+            val center = layout.getBoundingBox(offset).center
+            return withNote.annotationAt(center.x + slice.textLeft, center.y + slice.yTopInPage, spec)
+        }
+        val end = hit(split - 1) as PageAnnotationHit.Footnote
+        val start = hit(split) as PageAnnotationHit.Footnote
+        assertEquals(note, end.ref)
+        assertEquals(note, start.ref)
+        assertTrue(end.anchorRect.left > start.anchorRect.right)
+        assertTrue(end.anchorRect.top < start.anchorRect.top)
+        assertEquals(link, (hit(mid) as PageAnnotationHit.Link).link)
+        assertEquals(null, hit(split + mid))
+
+        val before = render(page(linked), spec)
+        val after = render(withNote, spec)
+        val width = spec.viewportWidthPx
+        assertTrue(!before.contentEquals(after))
+        assertTrue(before.indices.none { it % width in width / 3..2 * width / 3 && before[it] != after[it] })
+    }
+
+    @Test
+    fun inlineNoteDrawsAndReceivesTapsOnlyOnItsOwnPage() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val paginator = Paginator(ComposeTextMeasureFacade(createFontFamilyResolver(context), Density(1f)))
+        val note = FootnoteRef(37, 37, "fn1", inlineImageIndex = 1)
+        val body = ContentElement.Paragraph(
+            "春江潮水连海平".repeat(12),
+            inlineImages = listOf(
+                InlineImage(1, ContentElement.Image("missing")),
+                InlineImage(note.start, ContentElement.Image("icon")),
+                InlineImage(72, ContentElement.Image("other")),
+            ),
+            footnotes = listOf(note),
+        )
+        for (show in listOf(true, false)) {
+            val spec = LayoutSpec(
+                180, 170, 0f, 0f, 0f, 0f, 0f, 0f, 32f, 48f, 0f, firstLineIndentEm = 0f, showImages = show,
+            )
+            fun pages(element: ContentElement.Paragraph): List<RenderablePage> {
+                val result = paginator.paginate(7, "", ChapterContent(listOf(element)), spec) {
+                    if (it.resourceId == "missing") null else ImageInfo.Sized(28, 28)
+                }
+                return result.chapter.pages.map { RenderablePage(it, result.measured) }
+            }
+            val pages = pages(body)
+            val plain = pages(body.copy(footnotes = emptyList()))
+            assertTrue(pages.size >= 3)
+            val expected = pages.indices.single { index ->
+                pages[index].spec.items.filterIsInstance<PageItem.TextSlice>().any { slice ->
+                    val paragraph = pages[index].measured.getValue(slice.elementIndex)
+                    val layout = paragraph.renderHandle as TextLayoutResult
+                    val line = if (show) paragraph.inlineImages.single { it.span.resourceId == "icon" }.line
+                        else layout.getLineForOffset(note.start)
+                    line in slice.lineRange
+                }
+            }
+            val drawn = pages.indices.filter { !render(pages[it], spec).contentEquals(render(plain[it], spec)) }
+            assertEquals(listOf(expected), drawn)
+            val origin = 54f // 滚动模式中相邻页的顶部不在屏幕原点
+            val hits = pages.mapIndexedNotNull { index, page ->
+                for (y in 0 until spec.viewportHeightPx step 8) {
+                    for (x in 0 until spec.viewportWidthPx step 8) {
+                        val hit = page.annotationAt(x.toFloat(), origin + y, spec, origin)
+                        if (hit is PageAnnotationHit.Footnote) {
+                            assertEquals(7, hit.chapterIndex)
+                            assertEquals(note, hit.ref)
+                            return@mapIndexedNotNull index
+                        }
+                    }
+                }
+                null
+            }
+            assertEquals(listOf(expected), hits)
+        }
+    }
+
+    private fun render(page: RenderablePage, spec: LayoutSpec): IntArray {
+        val width = spec.viewportWidthPx
+        val height = spec.viewportHeightPx
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            CanvasDrawScope().draw(
+                Density(1f), LayoutDirection.Ltr, androidx.compose.ui.graphics.Canvas(bitmap.asImageBitmap()),
+                Size(width.toFloat(), height.toFloat()),
+            ) {
+                drawPage(page, spec, ReaderTheme.PAPER)
+            }
+            return IntArray(width * height).also { bitmap.getPixels(it, 0, width, 0, 0, width, height) }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
     @Test
     fun tableAndCodeDrawAndRetainSelectableText() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

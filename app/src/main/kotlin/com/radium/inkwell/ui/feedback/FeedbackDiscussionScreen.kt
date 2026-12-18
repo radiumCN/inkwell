@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
@@ -42,8 +44,8 @@ import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppSnackbarHost
-import com.radium.inkwell.ui.components.AppToolbar
-import com.radium.inkwell.ui.components.BackButton
+import com.radium.inkwell.ui.components.AppTextButton
+import com.radium.inkwell.ui.components.AppTopBar
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.CompactTextArea
 import com.radium.inkwell.ui.components.ContentListDefaults
@@ -58,10 +60,15 @@ import com.radium.inkwell.ui.components.SettingBlock
 import com.radium.inkwell.ui.components.SettingFootnote
 import com.radium.inkwell.ui.components.SettingGroup
 import com.radium.inkwell.ui.components.SettingRow
-import com.radium.inkwell.ui.components.ToolbarTitle
+import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.groupPosition
+import com.radium.inkwell.ui.components.groupedCardItem
+import com.radium.inkwell.ui.components.horizontalOnly
+import com.radium.inkwell.ui.components.pageScroll
+import com.radium.inkwell.ui.components.rememberAppTopBarScroll
 import com.radium.inkwell.ui.components.rememberExternalLinkOpener
 import com.radium.inkwell.ui.components.settingsPageColor
+import com.radium.inkwell.ui.components.topBarScroll
 import com.radium.inkwell.util.RunLogRecorder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +80,10 @@ import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
 import java.util.UUID
 
 @Composable
@@ -82,24 +93,47 @@ internal fun FeedbackHistoryScreen(
     onBack: () -> Unit,
 ) {
     FeedbackPage("反馈记录", onBack) { padding ->
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
+        val largeText = LocalDensity.current.fontScale >= 1.3f
+        LazyColumn(
+            Modifier
+                .fillMaxSize()
+                .padding(padding.horizontalOnly())
+                .pageScroll(),
+            contentPadding = PaddingValues(
+                top = padding.calculateTopPadding() + Dimens.gapS,
+                bottom = padding.calculateBottomPadding() + Dimens.gapXL,
+            ),
+            overscrollEffect = null,
+        ) {
             if (receipts.isEmpty()) {
                 item { SettingFootnote("暂无本机反馈记录。新的反馈提交成功后会显示在这里。") }
             } else {
-                item {
-                    SettingGroup {
-                        receipts.forEachIndexed { index, receipt ->
-                            SettingRow(
-                                title = receipt.title,
-                                subtitle = "#${receipt.issue}",
-                                position = groupPosition(index, receipts.size),
-                                onClick = { onSelect(receipt) },
-                            )
-                        }
+                itemsIndexed(receipts, key = { _, receipt -> receipt.url }) { index, receipt ->
+                    val number: @Composable () -> Unit = {
+                        Text("#${receipt.issue}", style = ContentListDefaults.supportingStyle)
+                    }
+                    ContentListItem(
+                        onClick = { onSelect(receipt) },
+                        modifier = Modifier.groupedCardItem(index, receipts.size),
+                        supportingContent = if (largeText) number else null,
+                        trailingContent = if (largeText) null else number,
+                    ) {
+                        Text(receipt.title, style = ContentListDefaults.titleStyle)
                     }
                 }
             }
         }
+    }
+}
+
+private val commentTimeFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
+
+internal fun feedbackCommentTime(raw: String, zone: ZoneId): String? {
+    if (raw.isBlank()) return null
+    return try {
+        commentTimeFormat.format(Instant.parse(raw).atZone(zone))
+    } catch (_: DateTimeParseException) {
+        raw
     }
 }
 
@@ -233,13 +267,22 @@ internal fun FeedbackDiscussionScreen(
 
     FeedbackPage("处理进展", onBack, snackbar, avoidIme = true) { padding ->
         LazyColumn(
-            Modifier.fillMaxSize(),
-            contentPadding = padding,
+            Modifier
+                .fillMaxSize()
+                .padding(padding.horizontalOnly())
+                .pageScroll(),
+            contentPadding = PaddingValues(
+                top = padding.calculateTopPadding(),
+                bottom = padding.calculateBottomPadding() + Dimens.gapXL,
+            ),
             verticalArrangement = Arrangement.spacedBy(Dimens.gapS),
+            overscrollEffect = null,
         ) {
             item {
-                SectionHeader(receipt.title)
-                val rowCount = if (hasReplyToken) 4 else 3
+                SectionHeader(receipt.title, trailing = {
+                    AppTextButton("刷新", enabled = !discussionBusy, onClick = { scope.launch { load() } })
+                })
+                val rowCount = if (hasReplyToken) 3 else 2
                 SettingGroup {
                     SettingRow(
                         title = "公开状态",
@@ -247,20 +290,15 @@ internal fun FeedbackDiscussionScreen(
                         position = groupPosition(0, rowCount),
                     )
                     SettingRow(
-                        title = "刷新进展",
-                        position = groupPosition(1, rowCount),
-                        onClick = if (discussionBusy) null else ({ scope.launch { load() } }),
-                    )
-                    SettingRow(
                         title = "在 GitHub 查看讨论",
-                        position = groupPosition(2, rowCount),
+                        position = groupPosition(1, rowCount),
                         onClick = { links.open(receipt.url) },
                     )
                     if (hasReplyToken) {
                         SettingRow(
                             title = "追加应用日志",
                             value = if (uploadingLogs) "正在上传…" else null,
-                            position = groupPosition(3, rowCount),
+                            position = groupPosition(2, rowCount),
                             onClick = if (discussionBusy) null else ({ confirmLogUpload = true }),
                         )
                     }
@@ -271,14 +309,17 @@ internal fun FeedbackDiscussionScreen(
                 SettingGroup {
                     SettingBlock {
                         Column(verticalArrangement = Arrangement.spacedBy(Dimens.gapXS)) {
-                            val time = comment.createdAt.takeIf(String::isNotBlank)
-                                ?.let { it.replace('T', ' ').removeSuffix("Z") + " UTC" }
+                            val time = remember(comment.createdAt) {
+                                feedbackCommentTime(comment.createdAt, ZoneId.systemDefault())
+                            }
                             Text(
                                 listOfNotNull(comment.authorLabel, time).joinToString(" · "),
                                 style = MiuixTheme.textStyles.footnote1,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             )
-                            Text(comment.message, style = MiuixTheme.textStyles.body1)
+                            SelectionContainer {
+                                Text(comment.message, style = MiuixTheme.textStyles.body1)
+                            }
                         }
                     }
                 }
@@ -300,7 +341,7 @@ internal fun FeedbackDiscussionScreen(
                         text = "加载更多",
                         enabled = !discussionBusy,
                         onClick = { scope.launch { load(cursor) } },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = cardMargin()),
                     )
                 }
             }
@@ -346,7 +387,7 @@ internal fun FeedbackDiscussionScreen(
                                 draft.length <= FeedbackRepository.MAX_CONTENT_LENGTH,
                             loading = sending,
                             onClick = ::sendReply,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = Dimens.screenPadding),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = cardMargin()),
                         )
                     }
                 }
@@ -443,13 +484,13 @@ private fun FeedbackPage(
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val pageColor = settingsPageColor()
+    val topBarScroll = rememberAppTopBarScroll()
     AppScaffold(
+        modifier = Modifier.topBarScroll(topBarScroll),
         containerColor = pageColor,
         avoidIme = avoidIme,
         topBar = {
-            AppToolbar(navigationIcon = { BackButton(onClick = onBack) }, containerColor = pageColor) {
-                ToolbarTitle(title)
-            }
+            AppTopBar(title, topBarScroll, onBack = onBack, containerColor = pageColor)
         },
         snackbarHost = { if (snackbar != null) AppSnackbarHost(snackbar) },
         content = content,

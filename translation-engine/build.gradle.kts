@@ -55,4 +55,5 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     // AAR 对外只有 Kotlin、协程与平台 API。组件没有界面，跳过其传递的 AndroidX 依赖。
     implementation(libs.llama.android) { isTransitive = false }
+    testImplementation(libs.junit)
 }

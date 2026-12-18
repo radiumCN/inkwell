@@ -69,7 +69,7 @@ class NativeBackupRestoreTest {
                 val sourceDao = db.bookSourceDao()
                 val books = BookRepository(context, db, bookDao, chapterDao, db.bookSourceHitDao(),
                     db.replaceRuleDao(), BookParserRegistry(emptyList()), cache)
-                val dav = WebDavRepository(db, bookDao, chapterDao, sourceDao, db.rssSourceDao(),
+                val dav = WebDavRepository(db, bookDao, chapterDao, sourceDao,
                     cache, prefs, ReaderPrefs(context), AppPrefs(context), ReplaceRuleRepository(db.replaceRuleDao()),
                     LocalNetworkAccess(context), books, OkHttpClient(), ReadingStatsRepository(db, db.readingStatDao(), prefs))
                 val engine = BookSourceEngine(SourceHttpClient(allowPrivateNetwork = true))
@@ -105,7 +105,7 @@ class NativeBackupRestoreTest {
                     davServer.dispatcher = object : Dispatcher() {
                         override fun dispatch(request: RecordedRequest): MockResponse = when (request.method) {
                             "MKCOL" -> MockResponse().setResponseCode(201)
-                            "PROPFIND" -> MockResponse().setResponseCode(207).setBody("<multistatus/>")
+                            "PROPFIND" -> MockResponse().setResponseCode(207).setBody("""<multistatus xmlns="DAV:"/>""")
                             "GET" -> if (request.path == "/$NATIVE_BACKUP_PATH") MockResponse().setBody(Buffer().write(bytes))
                                 else MockResponse().setResponseCode(404)
                             "PUT" -> MockResponse().setResponseCode(507)
@@ -159,6 +159,7 @@ class NativeBackupRestoreTest {
                 val pending = checkNotNull(bookDao.getById(book.id))
                 assertNull(pending.tocUrl)
                 assertEquals(9, pending.readCharOffset)
+                assertEquals(NativeReadingAnchor(""), dav.nativeAnchor(pending))
                 server.enqueue(MockResponse().setBody("<a id='new' href='/new'>新目录</a>"))
                 server.enqueue(MockResponse().setBody("<li><a href='/chapter'>新目录中的章节</a></li>"))
                 netBooks.refreshToc(pending, BookSourceRule.fromJson(resolved.json)).getOrThrow()
@@ -175,6 +176,54 @@ class NativeBackupRestoreTest {
                 val readLocally = checkNotNull(bookDao.getById(book.id))
                 assertNull(readLocally.nativeChapterUrl)
                 assertNull(readLocally.nativeTextHash)
+
+                // 迁移后先同步再打开，基线里只有原章号，第一次抓目录应按迁入章名续读。
+                val imported = readLocally.copy(
+                    id = "migrated", title = "来信", bookUrl = server.url("/letter").toString(),
+                    pendingChapterTitle = "归途", readChapterIndex = 5, readCharOffset = 12, readAt = 600L,
+                )
+                bookDao.upsert(imported)
+                val firstSync = NativeBackupCodec.decode(dav.exportNativeBackup())
+                assertNull(firstSync.books.single { it.book.id == imported.id }.anchor)
+                assertEquals("归途", firstSync.books.single { it.book.id == imported.id }.book.pendingChapterTitle)
+                // 模拟另一设备首次接收，不能借用本机迁移时写入的章名。
+                bookDao.hardDelete(imported.id)
+                restore(firstSync)
+                val firstOpen = checkNotNull(bookDao.getById(imported.id))
+                assertEquals("归途", firstOpen.pendingChapterTitle)
+                assertNull(firstOpen.nativeChapterUrl)
+                val syncedAnchor = dav.nativeAnchor(firstOpen)
+                server.enqueue(MockResponse().setBody("<li><a href='/intro'>序</a></li><li><a href='/return'>归途</a></li>"))
+                assertEquals(0, netBooks.refreshToc(firstOpen, BookSourceRule.fromJson(resolved.json), syncedAnchor).getOrThrow())
+                val aligned = checkNotNull(bookDao.getById(imported.id))
+                assertEquals(1, aligned.readChapterIndex)
+                assertEquals(12, aligned.readCharOffset)
+                assertNull(aligned.pendingChapterTitle)
+                assertNull(syncedAnchor)
+                assertNull(dav.nativeAnchor(aligned))
+                val nextSync = NativeBackupCodec.decode(dav.exportNativeBackup())
+                assertEquals(server.url("/return").toString(), nextSync.books.single { it.book.id == imported.id }.anchor?.chapterUrl)
+                restore(firstSync)
+                assertEquals(1, bookDao.getById(imported.id)?.readChapterIndex)
+
+                // 同一来源的远端删除也要使本机目录、离线计划和写入中的缓存失效。
+                val epoch = cache.epoch(imported.id)
+                val url = server.url("/return").toString()
+                cache.write(imported.id, url, body)
+                assertTrue(cache.writeOfflinePlan(imported.id, "{}", epoch))
+                val record = nextSync.books.single { it.book.id == imported.id }
+                val deleted = record.copy(book = record.book.copy(deleted = true, updatedAt = record.book.updatedAt + 1))
+                restore(nextSync.copy(books = listOf(deleted)))
+                val tombstone = checkNotNull(bookDao.getById(imported.id))
+                assertTrue(tombstone.deleted)
+                assertEquals(0, tombstone.readChapterIndex)
+                assertEquals(0, tombstone.readCharOffset)
+                assertEquals(0L, tombstone.readAt)
+                assertNull(tombstone.nativeChapterUrl)
+                assertTrue(chapterDao.getByBook(imported.id).isEmpty())
+                assertNull(cache.read(imported.id, url))
+                assertNull(cache.readOfflinePlan(imported.id))
+                assertTrue(cache.epoch(imported.id) != epoch)
             }
         } finally {
             scope.cancel()

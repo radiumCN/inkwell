@@ -4,8 +4,11 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import com.radium.inkwell.data.db.dao.FIND_LOCAL_BOOKS_SQL
 import com.radium.inkwell.data.db.dao.FIND_SHELF_BOOK_ID_SQL
+import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.data.db.entity.BookType
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class LocalBookLookupTest {
     @Test fun `SQL trim character set equals Kotlin whitespace semantics`() {
@@ -30,11 +33,14 @@ class LocalBookLookupTest {
                     ('lowercase', 'fog harbor', '', 0, 0, 1, 0),
                     ('uppercase', 'Fog Harbor', '', 0, 0, 1, 0)
             """.trimIndent())
-            fun lookup(includeRemoved: Boolean, title: String = "书名", author: String = "作者"): Set<String> = db.prepare(FIND_LOCAL_BOOKS_SQL).use {
+            fun lookup(
+                includeRemoved: Boolean, title: String = "书名", author: String = "作者", includeTxt: Boolean = false,
+            ): Set<String> = db.prepare(FIND_LOCAL_BOOKS_SQL).use {
                 it.bindLong(1, if (includeRemoved) 1 else 0)
                 it.bindText(2, BOOK_KEY_WHITESPACE)
                 it.bindText(3, title)
                 it.bindText(4, author)
+                it.bindLong(5, if (includeTxt) 1 else 0)
                 buildSet { while (it.step()) add(it.getText(0)) }
             }
             val onShelf = variants.indices.mapTo(HashSet()) { "v$it" }
@@ -44,6 +50,14 @@ class LocalBookLookupTest {
             assertEquals(setOf("uppercase"), lookup(false, "Fog Harbor", ""))
             assertEquals(setOf("punctuation"), lookup(false, "《书名》"))
             assertEquals(setOf("other-author"), lookup(false, author = "另一作者"))
+            db.execSQL("""
+                INSERT INTO book VALUES
+                    ('txt', '书名', '　', 0, 0, 1, 0),
+                    ('epub', '书名', '', 1, 0, 1, 0)
+            """.trimIndent())
+            assertEquals(onShelf, lookup(false))
+            assertEquals(onShelf + "txt", lookup(false, includeTxt = true))
+            assertEquals(onShelf + setOf("txt", "epub", "other-author", "removed"), lookup(true, author = "", includeTxt = true))
         }
     }
 
@@ -79,5 +93,37 @@ class LocalBookLookupTest {
             assertEquals(null, lookup("Fog Harbor", "作者"))
             assertEquals("hidden", lookup("Fog Harbor", "作者", includeHidden = true))
         }
+    }
+
+    @Test fun `removed local book only relinks when file hash matches`() = kotlinx.coroutines.runBlocking {
+        val clearedOld = BookEntity(
+            id = "removed-cleared",
+            type = BookType.LOCAL_EPUB,
+            title = "冬夜渡口",
+            author = "沈知远",
+            localPath = null,
+            localFileHash = "hash-v1",
+            inShelf = false,
+            removedFromShelf = true,
+            addedAt = 1L,
+            updatedAt = 1L,
+        )
+        val keptOld = BookEntity(
+            id = "removed-kept",
+            type = BookType.LOCAL_EPUB,
+            title = "冬夜渡口",
+            author = "沈知远",
+            localPath = "/tmp/old.epub",
+            localFileHash = "hash-v1",
+            inShelf = false,
+            removedFromShelf = true,
+            addedAt = 1L,
+            updatedAt = 1L,
+        )
+        // 同名修订版（哈希不同）：既不报错也不误还原旧版，返回 null 让导入流程作为新书入架。
+        assertNull(findMatchingRemovedLocalBook(listOf(clearedOld, keptOld), "hash-v2") { "hash-v1" })
+        // 相同文件重新导入：命中已移出记录，恢复原阅读进度。
+        assertEquals("removed-cleared", findMatchingRemovedLocalBook(listOf(clearedOld), "hash-v1") { null }?.id)
+        assertEquals("removed-kept", findMatchingRemovedLocalBook(listOf(keptOld), "hash-v1") { "hash-v1" }?.id)
     }
 }

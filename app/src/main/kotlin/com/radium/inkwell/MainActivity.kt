@@ -20,6 +20,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.os.BundleCompat
 import androidx.core.view.WindowCompat
 import com.radium.inkwell.data.prefs.AppPrefs
+import com.radium.inkwell.ui.components.ProvidePopupStyle
+import com.radium.inkwell.ui.components.PopupStyle
 import com.radium.inkwell.ui.nav.InkwellNavDisplay
 import com.radium.inkwell.ui.reader.ReaderSpeechService
 import com.radium.inkwell.ui.reader.ReaderWindowBrightness
@@ -44,7 +46,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     private val keyEventBus: KeyEventBus by inject()
     private val appPrefs: AppPrefs by inject()
     private val updateNotifier: UpdateNotifier by inject()
-    private var externalBooks by mutableStateOf<List<Intent>>(emptyList())
+    private var externalFiles by mutableStateOf<List<Intent>>(emptyList())
     private val externalSources = PendingSourceLinks()
     private var openPlayingBook by mutableStateOf(false)
 
@@ -54,13 +56,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         openPlayingBook = savedInstanceState?.getBoolean(ReaderSpeechService.OPEN_PLAYING_BOOK)
             ?: (intent.action == ReaderSpeechService.OPEN_PLAYING_BOOK)
         if (savedInstanceState == null) {
-            receiveExternalBook(intent)
+            receiveExternalFile(intent)
             receiveExternalSource(intent)
         } else {
             val savedUrls = savedInstanceState.getStringArrayList(EXTERNAL_SOURCE_URLS)
                 ?: listOfNotNull(savedInstanceState.getString(EXTERNAL_SOURCE_URL))
             savedUrls.forEach(externalSources::add)
-            externalBooks = BundleCompat.getParcelableArrayList(savedInstanceState, EXTERNAL_BOOKS, Intent::class.java)
+            externalFiles = BundleCompat.getParcelableArrayList(savedInstanceState, EXTERNAL_FILES, Intent::class.java)
                 .orEmpty()
         }
         // 夹具开关先判：正式包里这个 extra 谁都能塞进来（桌面 alias 是 exported 的），见 ProfileSeed
@@ -75,9 +77,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         if (!ProfileSeed.enabled(this)) updateNotifier.scheduleLaunchCheck()
         setContent {
             val loadedTheme by appPrefs.themeState.collectAsStateWithLifecycle()
+            val popupStyle by appPrefs.popupStyleState.collectAsStateWithLifecycle()
             val themeConfig = loadedTheme ?: ThemeConfig()
-            // 组合真用上了读到的主题才放首帧：值到了不等于这一帧已经按它重组过
-            SideEffect { if (loadedTheme != null) themed = true }
+            // 主题和弹层风格独立预热。等两项都参与本次组合再放首帧，避免先显示默认实色。
+            val appearanceReady = loadedTheme != null && popupStyle != null
+            SideEffect { if (appearanceReady) themed = true }
             val systemDark = isSystemInDarkTheme()
             // 状态栏/导航栏图标明暗、以及 Activity 窗体底色，都跟随「当前生效的 App 主题」。
             // 用户强制了日/夜或换了纯黑等预设时，只靠 values-night 的默认暖黑盖不住；
@@ -94,37 +98,39 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 }
             }
             InkwellTheme(config = themeConfig) {
-                InkwellNavDisplay(
-                    externalBook = externalBooks.firstOrNull(),
-                    onExternalBookHandled = { request -> externalBooks = externalBooks.filterNot { it === request } },
-                    externalSourceUrl = externalSources.first,
-                    onExternalSourceHandled = externalSources::handled,
-                    openPlayingBook = openPlayingBook,
-                    onPlayingBookOpened = { openPlayingBook = false },
-                )
+                ProvidePopupStyle(popupStyle ?: PopupStyle.SOLID) {
+                    InkwellNavDisplay(
+                        externalFile = externalFiles.firstOrNull(),
+                        onExternalFileHandled = { request -> externalFiles = externalFiles.filterNot { it === request } },
+                        externalSourceUrl = externalSources.first,
+                        onExternalSourceHandled = externalSources::handled,
+                        openPlayingBook = openPlayingBook,
+                        onPlayingBookOpened = { openPlayingBook = false },
+                    )
+                }
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        receiveExternalBook(intent)
+        receiveExternalFile(intent)
         receiveExternalSource(intent)
         if (intent.action == ReaderSpeechService.OPEN_PLAYING_BOOK) openPlayingBook = true
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putParcelableArrayList(EXTERNAL_BOOKS, ArrayList(externalBooks))
+        outState.putParcelableArrayList(EXTERNAL_FILES, ArrayList(externalFiles))
         outState.putStringArrayList(EXTERNAL_SOURCE_URLS, externalSources.snapshot())
         outState.putBoolean(ReaderSpeechService.OPEN_PLAYING_BOOK, openPlayingBook)
     }
 
-    private fun receiveExternalBook(intent: Intent) {
+    private fun receiveExternalFile(intent: Intent) {
         val uri = intent.data ?: return
         if (intent.action != Intent.ACTION_VIEW || uri.scheme != "content") return
-        if (externalBooks.any { it.data == uri }) return
-        externalBooks = externalBooks + Intent(Intent.ACTION_VIEW).setDataAndType(uri, intent.type)
+        if (externalFiles.any { it.data == uri }) return
+        externalFiles = externalFiles + Intent(Intent.ACTION_VIEW).setDataAndType(uri, intent.type)
     }
 
     private fun receiveExternalSource(intent: Intent) {
@@ -132,7 +138,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         intent.data?.let(::sourceUrlFromDeepLink)?.let(externalSources::add)
     }
 
-    /** 首帧是否已按读到的主题组合过；见 [holdFirstFrameUntilThemed] */
+    /** 首帧是否已按读到的主题和弹层风格组合过；见 [holdFirstFrameUntilThemed] */
     @Volatile
     private var themed = false
 
@@ -144,7 +150,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
      * 通常赶得上；赶不上也最多等 [THEME_WAIT_MS] 就按默认画 —— 闪一下总比卡着不出强。
      */
     private fun holdFirstFrameUntilThemed() {
-        if (appPrefs.themeState.value != null && themed) return
+        if (themed) return
         val content = findViewById<View>(android.R.id.content)
         val start = SystemClock.uptimeMillis()
         content.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
@@ -158,7 +164,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
     private companion object {
         const val THEME_WAIT_MS = 300L
-        const val EXTERNAL_BOOKS = "external_book_requests"
+        const val EXTERNAL_FILES = "external_book_requests" // 沿用旧版的状态键
         const val EXTERNAL_SOURCE_URL = "external_source_url"
         const val EXTERNAL_SOURCE_URLS = "external_source_urls"
     }

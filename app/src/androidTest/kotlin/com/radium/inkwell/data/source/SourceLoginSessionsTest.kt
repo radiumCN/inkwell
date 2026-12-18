@@ -94,8 +94,15 @@ class SourceLoginSessionsTest {
             withContext(Dispatchers.Main) {
                 webView.destroy()
                 val profiles = ProfileStore.getInstance()
-                profiles.deleteProfile(firstProfile)
-                profiles.deleteProfile(secondProfile)
+                // 当前进程加载过的 Profile 可能仍在使用，不能立即删除。清空这次样本的
+                // Cookie，空 Profile 由下次启动的 SourceLoginSessions.prune 回收。
+                for (name in listOf(firstProfile, secondProfile)) {
+                    val manager = profiles.getProfile(name)?.cookieManager ?: continue
+                    val cleared = CompletableDeferred<Unit>()
+                    manager.removeAllCookies { cleared.complete(Unit) }
+                    withTimeout(5_000) { cleared.await() }
+                    assertTrue(manager.getCookie(url.toString()).isNullOrEmpty())
+                }
             }
         }
     }

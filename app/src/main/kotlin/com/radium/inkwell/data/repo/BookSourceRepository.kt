@@ -3,7 +3,7 @@ package com.radium.inkwell.data.repo
 import androidx.room3.withWriteTransaction
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.yield
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -11,6 +11,7 @@ import com.radium.inkwell.core.source.BookSourceRule
 import com.radium.inkwell.core.source.BookSourceTypes
 import com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX
 import com.radium.inkwell.core.source.PortableSourceImport
+import com.radium.inkwell.core.source.sourceOrigin
 import com.radium.inkwell.data.db.InkwellDb
 import com.radium.inkwell.data.db.dao.BookSourceDao
 import com.radium.inkwell.data.db.dao.BookSourceHitDao
@@ -24,6 +25,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeToSequence
+import kotlinx.serialization.json.DecodeSequenceMode
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.lang.ref.SoftReference
 import java.util.concurrent.ConcurrentHashMap
@@ -141,6 +144,31 @@ class BookSourceRepository(
             }
             db?.withWriteTransaction { write() } ?: write()
         }
+
+    /** 迁移只取书架中真正用到的文本来源，不接受夹带的原生规则，也不替换已有来源。 */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    internal suspend fun previewShelfSources(text: String, missing: Set<String>): Map<String, BookSourceRule> {
+        if (missing.isEmpty()) return emptyMap()
+        val wanted = linkedMapOf<String, JsonObject>()
+        text.byteInputStream().use { input ->
+            json.decodeToSequence<kotlinx.serialization.json.JsonElement>(input, DecodeSequenceMode.ARRAY_WRAPPED)
+                .forEach { item ->
+                    val obj = item as? JsonObject ?: return@forEach
+                    val id = (obj["bookSourceUrl"] as? JsonPrimitive)?.content ?: return@forEach
+                    if (id in missing && "format" !in obj) wanted[id] = obj
+                }
+        }
+        val (rules, _, portable) = parseImport(JsonArray(wanted.values.toList()).toString())
+        val selected = selectImports(rules, portable).associateBy { it.id }
+        return rules.mapNotNull { rule ->
+            val candidate = selected[rule.id] ?: portable[rule.id]?.let { selected[it.id] }
+            candidate?.let { rule.id to it }
+        }.toMap()
+    }
+
+    /** 调用者在同一写事务内复查缺失来源、写规则并绑定书籍。 */
+    internal suspend fun addShelfSources(rules: List<BookSourceRule>): Int =
+        if (rules.isEmpty()) 0 else upsertRules(rules).added
 
     private suspend fun selectImports(
         rules: List<BookSourceRule>,
@@ -353,16 +381,26 @@ class BookSourceRepository(
         if (ids.isNotEmpty()) dao.setEnabledForIds(ids.toList(), enabled, System.currentTimeMillis())
     }
 
-    suspend fun getRule(id: String): BookSourceRule? = loadEntity(id)?.let { entity ->
+    suspend fun getRule(id: String): BookSourceRule? = loadEntity(id)?.takeUnless { it.deleted }?.let { entity ->
         withContext(Dispatchers.Default) { decode(entity) }
     }
 
-    /** 升级后的进程启动即检查现有记录。逐条读，不在同一个游标中加载整库 JSON。 */
+    @Volatile private var bulkRulesRequested = false
+
+    /** 这里只填充进程内缓存。规则升级及校验仍随每次实际解码执行。 */
     suspend fun prepareExistingNativeRules() = withContext(Dispatchers.Default) {
-        for (id in dao.getAllIds()) {
-            loadEntity(id)?.let { decode(it) }
-            yield()
+        if (bulkRulesRequested) return@withContext
+        for ((index, source) in dao.getWarmupSources(WARMUP_LIMIT).withIndex()) {
+            if (index > 0 && index % 8 == 0) delay(50)
+            if (bulkRulesRequested) break
+            ruleAt(source.id, source.updatedAt)
         }
+    }
+
+    /** 正在搜索或阅读的调用者持有自己的引用，不会被打断。 */
+    internal fun trimRules() {
+        decoded.clear()
+        ruleInfo.clear()
     }
 
     /**
@@ -400,19 +438,25 @@ class BookSourceRepository(
         val updatedAt: Long,
         val searchKind: SearchKind,
         val usesNativeRules: Boolean,
+        val origin: String?,
     )
 
-    private fun decode(entity: BookSourceEntity): BookSourceRule? {
-        decoded[entity.id]?.takeIf { it.updatedAt == entity.updatedAt }?.ref?.get()?.let { return it }
-        val rule = runCatching { BookSourceRule.fromJson(entity.json) }.getOrNull() ?: return null
+    private fun cached(id: String, updatedAt: Long): BookSourceRule? =
+        decoded[id]?.takeIf { it.updatedAt == updatedAt }?.ref?.get()
+
+    private fun decode(entity: BookSourceEntity) = decode(entity.id, entity.updatedAt, entity.json)
+
+    private fun decode(id: String, updatedAt: Long, json: String): BookSourceRule? {
+        cached(id, updatedAt)?.let { return it }
+        val rule = runCatching { BookSourceRule.fromJson(json) }.getOrNull() ?: return null
         rule.prepareNativeRules()
-        decoded[entity.id] = Decoded(entity.updatedAt, rule)
+        decoded[id] = Decoded(updatedAt, rule)
         return rule
     }
 
     /** 按元数据里的 updatedAt 取规则：命中缓存就不读库；没命中（或行在这期间又变了）按条取最新行 */
     private suspend fun ruleAt(id: String, updatedAt: Long): BookSourceRule? {
-        decoded[id]?.takeIf { it.updatedAt == updatedAt }?.ref?.get()?.let { return it }
+        cached(id, updatedAt)?.let { return it }
         return loadEntity(id)?.let { decode(it) }
     }
 
@@ -422,6 +466,7 @@ class BookSourceRepository(
      */
     private suspend fun <T, R> inLanes(items: List<T>, f: suspend (T) -> R): List<R> = coroutineScope {
         if (items.isEmpty()) return@coroutineScope emptyList()
+        bulkRulesRequested = true
         val lanes = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
         val size = (items.size + lanes - 1) / lanes
         items.chunked(size).map { part -> async { part.map { f(it) } } }.awaitAll().flatten()
@@ -439,7 +484,7 @@ class BookSourceRepository(
      */
     internal suspend fun ruleInfoFor(items: List<Pair<String, Long>>): Map<String, SourceRuleInfo> =
         withContext(Dispatchers.Default) {
-            inLanes(items) { (id, updatedAt) ->
+            val result = inLanes(items) { (id, updatedAt) ->
                 val info = ruleInfo[id]?.takeIf { it.updatedAt == updatedAt }
                     ?: ruleAt(id, updatedAt)?.let { rule ->
                         val searchKind = when {
@@ -447,17 +492,52 @@ class BookSourceRepository(
                             rule.explore.isNotEmpty() -> SearchKind.EXPLORE_ONLY
                             else -> SearchKind.URL_ONLY
                         }
-                        SourceRuleInfo(updatedAt, searchKind, rule.usesNativeRules).also { ruleInfo[id] = it }
+                        // 列表只需要站点。不要把登录凭据、路径或查询参数带到列表和搜索索引里。
+                        val origin = rule.baseUrl.toHttpUrlOrNull()?.sourceOrigin()?.toString()?.removeSuffix("/")
+                        SourceRuleInfo(updatedAt, searchKind, rule.usesNativeRules, origin).also { ruleInfo[id] = it }
                     }
                 info?.let { id to it }
             }.filterNotNull().toMap()
+            // 同站来源保留自建序号，其余按同站 ID 顺序编号，列表重新排序时标记不变。
+            val sameSite = result.keys.groupBy { result.getValue(it).origin }
+                .filter { (origin, ids) -> origin != null && ids.size > 1 }
+            if (sameSite.isEmpty()) return@withContext result
+            val distinct = result.toMutableMap()
+            for ((origin, ids) in sameSite) {
+                ids.sorted().forEachIndexed { index, id ->
+                    val number = id.substringAfter(CREATED_SUFFIX, "")
+                    val label = if (CREATED_SUFFIX in id && number.all(Char::isDigit)) "自建$number" else "来源 ${index + 1}"
+                    distinct[id] = result.getValue(id).copy(origin = "$origin · $label")
+                }
+            }
+            distinct
         }
 
     suspend fun getEntity(id: String): BookSourceEntity? = loadEntity(id)
 
-    /** 逐条解码几百份规则 JSON：搜索/发现/预览一进页面就调，别在主线程上做 */
+    /** 仅批量取未命中的小规则，查询结果按原元数据顺序还原，避免每个来源都往返一次 Room。 */
+    private suspend fun <R : Any> mapEnabled(
+        sources: List<EnabledSourceMeta>,
+        transform: (EnabledSourceMeta, BookSourceRule) -> R,
+    ): List<R> = inLanes(sources.chunked(16)) { batch ->
+        val missing = batch.mapNotNull { if (cached(it.id, it.updatedAt) == null) it.id else null }
+        val rows = if (missing.size <= 1) emptyMap() else try {
+            dao.getSmallRules(missing).associateBy { it.id }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: IllegalStateException) {
+            // 单次查询失败时逐条降级，保留其余能读的来源。
+            emptyMap()
+        }
+        batch.mapNotNull { meta ->
+            val row = rows[meta.id]
+            val rule = if (row == null) ruleAt(meta.id, meta.updatedAt) else decode(row.id, row.updatedAt, row.json)
+            rule?.let { transform(meta, it) }
+        }
+    }.flatten()
+
     suspend fun getEnabledRules(): List<BookSourceRule> = withContext(Dispatchers.Default) {
-        inLanes(dao.getEnabledMeta()) { ruleAt(it.id, it.updatedAt) }.filterNotNull()
+        mapEnabled(dao.getEnabledMeta()) { _, rule -> rule }
     }
 
     suspend fun singleEnabledForSearchWarmup(): BookSourceRule? = withContext(Dispatchers.Default) {
@@ -476,8 +556,7 @@ class BookSourceRepository(
         val health = readHealth?.snapshot(now).orEmpty()
         // 校验结果与测速每次现查（元数据投影），只有规则正文走解码缓存：它们改了不动 updatedAt
         val enabled = dao.getEnabledMeta()
-        inLanes(if (ids == null) enabled else enabled.filter { it.id in ids }) { meta: EnabledSourceMeta ->
-            val rule = ruleAt(meta.id, meta.updatedAt) ?: return@inLanes null
+        mapEnabled(if (ids == null) enabled else enabled.filter { it.id in ids }) { meta, rule ->
             EnabledSource(
                 rule = rule,
                 checkStatus = meta.checkStatus,
@@ -491,7 +570,7 @@ class BookSourceRepository(
                 readHealthScore = readingHealthScore(rule, health[rule.id].orEmpty(), now),
                 checkedAt = meta.checkedAt,
             )
-        }.filterNotNull()
+        }
     }
 
     data class EnabledSource(
@@ -601,3 +680,5 @@ class BookSourceRepository(
             null
         }
 }
+
+private const val WARMUP_LIMIT = 32

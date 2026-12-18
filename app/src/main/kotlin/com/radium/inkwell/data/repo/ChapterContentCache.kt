@@ -5,7 +5,7 @@ import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.InlineImage
 import com.radium.inkwell.core.model.asParagraph
 import com.radium.inkwell.core.util.toHex
-import com.radium.inkwell.data.db.entity.ChapterEntity
+import com.radium.inkwell.data.db.dao.CacheChapter
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -14,7 +14,6 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
 
 internal const val TEXT_ONLY_UPGRADE_INTERVAL_MS = 10 * 60 * 1000L
 
@@ -35,7 +34,6 @@ internal const val TEXT_ONLY_UPGRADE_INTERVAL_MS = 10 * 60 * 1000L
 class ChapterContentCache(private val root: File) {
 
     private val digest = ThreadLocal.withInitial { MessageDigest.getInstance("MD5") }
-    private val touched = ConcurrentHashMap.newKeySet<String>()
 
     /**
      * 「这本书的缓存被整本清过几次」。后台整本缓存（OfflineDownloader）抓一章要好几秒，这期间书可能换了源、
@@ -44,6 +42,8 @@ class ChapterContentCache(private val root: File) {
      * 比较与清除在同一把锁里：查完、还没写的那一刻被清，也写不进去。
      */
     private val epochLock = Any()
+    // 目录快照到入库也要避开清理，防止追更把刚清掉的 isCached 写回来。
+    internal val maintenance = kotlinx.coroutines.sync.Mutex()
     private val bookEpochs = HashMap<String, Int>()
     private var allEpoch = 0
     private data class UpgradeKey(val bookId: String, val chapterUrl: String, val epoch: Long)
@@ -76,7 +76,7 @@ class ChapterContentCache(private val root: File) {
     }
 
     /** 每本书上次清理（[pruneBehindProgress]）的时刻，只记在进程里，见 [claimPrune] */
-    private val lastPrunedAt = ConcurrentHashMap<String, Long>()
+    private val lastPrunedAt = LinkedHashMap<String, Long>()
 
     /**
      * 这本书这会儿该不该清：同一本书 [PRUNE_INTERVAL_MS] 里只清一次，答应了就记下。
@@ -87,16 +87,14 @@ class ChapterContentCache(private val root: File) {
      * 只记在进程里：进程没了，冷启动那一轮本来就要整个书架过一遍。
      */
     fun claimPrune(bookId: String, nowMs: Long = System.currentTimeMillis()): Boolean {
-        var claimed = false
-        lastPrunedAt.compute(bookId) { _, last ->
-            if (last != null && nowMs - last in 0 until PRUNE_INTERVAL_MS) {
-                last
-            } else {
-                claimed = true
-                nowMs
-            }
+        synchronized(epochLock) {
+            val last = lastPrunedAt[bookId]
+            if (last != null && nowMs - last in 0 until PRUNE_INTERVAL_MS) return false
+            lastPrunedAt.remove(bookId)
+            lastPrunedAt[bookId] = nowMs
+            if (lastPrunedAt.size > 512) lastPrunedAt.remove(lastPrunedAt.keys.first())
+            return true
         }
-        return claimed
     }
 
     /**
@@ -123,12 +121,24 @@ class ChapterContentCache(private val root: File) {
         return md.digest(chapterUrl.toByteArray()).toHex()
     }
 
+    // 仅新建的临时缓存允许自动回收。旧版本无法区分已完成的离线任务，按整书保护。
+    private fun ensureBookDir(dir: File) {
+        if (dir.mkdirs()) dir.resolve(TRANSIENT).createNewFile()
+    }
+
+    private fun File.hasPlan() = resolve(OFFLINE_PLAN_FILE).isFile || resolve(TEXT_PLAN_FILE).isFile
+
+    internal fun isReclaimable(bookId: String): Boolean {
+        val dir = bookDir(bookId)
+        return dir.resolve(TRANSIENT).isFile && !dir.hasPlan()
+    }
+
     fun has(bookId: String, chapterUrl: String): Boolean = file(bookId, chapterUrl).isFile
 
     /** 这本书有没有任何正文缓存。全书架清理先问这一句，没有就不必去读它几千行的目录 */
     fun hasAny(bookId: String): Boolean =
         bookDir(bookId).list()?.any { name ->
-            name != OFFLINE_PLAN_FILE && name != TEXT_PLAN_FILE && !name.endsWith(".part")
+            name == IMAGE_DIR || name.endsWith(".txt")
         } == true
 
     internal fun readOfflinePlan(bookId: String, textOnly: Boolean = false): String? = synchronized(epochLock) {
@@ -140,7 +150,9 @@ class ChapterContentCache(private val root: File) {
             if (epoch(bookId) != epoch) return false
             val target = offlinePlanFile(bookId, textOnly)
             val dir = checkNotNull(target.parentFile)
-            dir.mkdirs()
+            ensureBookDir(dir)
+            // 手动离线包含共享插图，按整本保护，任务完成后仍然保留。全文搜索只是临时任务。
+            if (!textOnly) Files.deleteIfExists(dir.resolve(TRANSIENT).toPath())
             val temporary = File.createTempFile("offline-", ".part", dir)
             try {
                 temporary.writeText(plan)
@@ -190,55 +202,63 @@ class ChapterContentCache(private val root: File) {
 
     fun readEntry(bookId: String, chapterUrl: String, onIncompatible: (() -> Unit)? = null): Entry? {
         val f = file(bookId, chapterUrl)
-        if (!f.isFile) return null
-        val lines = f.readLines()
-        // 版本对不上就当没缓存，逼它重抓一遍。
-        // 这里存的是**解析结果**而不是原始 HTML —— 解析器修好了，磁盘上那份旧结果并不会
-        // 跟着变好。没有这道校验的话，用户已经读过（也就是最想看到修复效果）的章节
-        // 会永远停在旧解析上，升级完一看一模一样。见 [FORMAT_VERSION]。
-        val version = lines.firstOrNull()
-        if (!version.isUsable()) {
-            onIncompatible?.invoke()
+        val reader = try {
+            f.bufferedReader()
+        } catch (_: java.io.FileNotFoundException) {
             return null
         }
-        val elements = lines.drop(1).mapNotNull { line ->
-            when {
-                version == FORMAT_VERSION && line.startsWith(RICH_PREFIX) -> {
-                    val block = try {
-                        Json.decodeFromString<CachedText>(line.removePrefix(RICH_PREFIX))
-                    } catch (_: SerializationException) {
-                        onIncompatible?.invoke()
-                        return null
-                    }
-                    block.toContent()
-                }
-                // 转义过的普通段落：它本来长得像标记行（H1:/IMG:/---），存时加了前缀，这里先剥掉。
-                // 必须排在其它分支之前，否则又会被当成标记。
-                line.startsWith(ESCAPE) -> ContentElement.Paragraph(line.substring(ESCAPE.length))
-                line.isBlank() -> null
-                line == DIVIDER -> ContentElement.Divider
-                line.startsWith(IMG_PREFIX) -> line.substring(IMG_PREFIX.length).trim()
-                    .takeIf { it.isNotEmpty() }
-                    ?.let { ContentElement.Image(it) }
-                // 标题只认 `H<数字>:`。从前是「H 开头且含冒号」，会把 "He said: ..." 这类
-                // 英文段落误判成标题、冒号前整段丢失。
-                HEAD_REGEX.matchAt(line, 0) != null -> ContentElement.Heading(
-                    level = line.getOrNull(HEAD_PREFIX.length)?.digitToIntOrNull() ?: 1,
-                    text = line.substringAfter(':'),
-                )
-                else -> ContentElement.Paragraph(line)
+        return reader.use { input ->
+            // 版本对不上就当没缓存，逼它重抓一遍。
+            // 这里存的是**解析结果**而不是原始 HTML —— 解析器修好了，磁盘上那份旧结果并不会
+            // 跟着变好。没有这道校验的话，用户已经读过（也就是最想看到修复效果）的章节
+            // 会永远停在旧解析上，升级完一看一模一样。见 [FORMAT_VERSION]。
+            val version = input.readLine()
+            if (!version.isUsable()) {
+                onIncompatible?.invoke()
+                return null
             }
+            val elements = ArrayList<ContentElement>()
+            while (true) {
+                val line = input.readLine() ?: break
+                val element = when {
+                    version == FORMAT_VERSION && line.startsWith(RICH_PREFIX) -> {
+                        val block = try {
+                            Json.decodeFromString<CachedText>(line.removePrefix(RICH_PREFIX))
+                        } catch (_: SerializationException) {
+                            onIncompatible?.invoke()
+                            return null
+                        }
+                        block.toContent()
+                    }
+                    // 转义过的普通段落：它本来长得像标记行（H1:/IMG:/---），存时加了前缀，这里先剥掉。
+                    // 必须排在其它分支之前，否则又会被当成标记。
+                    line.startsWith(ESCAPE) -> ContentElement.Paragraph(line.substring(ESCAPE.length))
+                    line.isBlank() -> null
+                    line == DIVIDER -> ContentElement.Divider
+                    line.startsWith(IMG_PREFIX) -> line.substring(IMG_PREFIX.length).trim()
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { ContentElement.Image(it) }
+                    // 标题只认 `H<数字>:`。从前是「H 开头且含冒号」，会把 "He said: ..." 这类
+                    // 英文段落误判成标题、冒号前整段丢失。
+                    HEAD_REGEX.matchAt(line, 0) != null -> ContentElement.Heading(
+                        level = line.getOrNull(HEAD_PREFIX.length)?.digitToIntOrNull() ?: 1,
+                        text = line.substringAfter(':'),
+                    )
+                    else -> ContentElement.Paragraph(line)
+                }
+                if (element != null) elements.add(element)
+            }
+            touch(f)
+            Entry(ChapterContent(elements), withImages = version != TEXT_ONLY_VERSION, lossless = version == FORMAT_VERSION)
         }
-        // 命中即续命：自动清理按 lastModified 算「多久没碰过」。回看旧章时必须刷新，
-        // 否则「刚翻回去看」也会被当成过期缓存下一进书就删掉。
-        // 同一进程里同一文件只 touch 一次：预取连读会把闪存写砸在翻页动画上。
-        if (touched.add(f.absolutePath)) {
-            f.setLastModified(System.currentTimeMillis())
-        }
-        return Entry(ChapterContent(elements), withImages = version != TEXT_ONLY_VERSION, lossless = version == FORMAT_VERSION)
     }
 
-    /** 当前版本和旧文字版都能用于显示正文。 */
+    /** 按小时续期，长时间驻留也能刷新。翻页和预读不再把每个路径留在堆上。 */
+    private fun touch(file: File) {
+        val now = System.currentTimeMillis()
+        if (now - file.lastModified() !in 0 until TOUCH_INTERVAL_MS) file.setLastModified(now)
+    }
+
     private fun String?.isUsable(): Boolean = this == FORMAT_VERSION || this == IMAGE_VERSION || this == TEXT_ONLY_VERSION
 
     // ---- 正文插图 ----
@@ -253,12 +273,13 @@ class ChapterContentCache(private val root: File) {
         val f = imageFile(bookId, imageUrl)
         if (!f.isFile) return null
         val bytes = runCatching { f.readBytes() }.getOrNull() ?: return null
-        if (touched.add(f.absolutePath)) f.setLastModified(System.currentTimeMillis())
+        touch(f)
         return bytes
     }
 
     /** 同正文：先写临时文件再改名，进程被杀不留半张图被当成有效缓存 */
     fun writeImage(bookId: String, imageUrl: String, bytes: ByteArray) {
+        ensureBookDir(bookDir(bookId))
         val target = imageFile(bookId, imageUrl)
         target.parentFile?.mkdirs()
         val tmp = File.createTempFile("img", ".part", target.parentFile)
@@ -290,34 +311,38 @@ class ChapterContentCache(private val root: File) {
         return if (ambiguous) ESCAPE + text else text
     }
 
-    fun write(bookId: String, chapterUrl: String, content: ChapterContent) {
-        val body = content.elements.joinToString("\n") { el ->
-            when (el) {
-                is ContentElement.Paragraph -> if (el.inlineImages.isNotEmpty() || el.text.any { it == '\n' || it == '\r' }) {
-                    RICH_PREFIX + Json.encodeToString(CachedText(el.text, images = el.inlineImages.map(::CachedInlineImage)))
-                } else escapeIfAmbiguous(el.text)
-                is ContentElement.Heading -> if (el.text.any { it == '\n' || it == '\r' }) {
-                    RICH_PREFIX + Json.encodeToString(CachedText(el.text, level = el.level))
-                } else "$HEAD_PREFIX${el.level}:${el.text}"
-                is ContentElement.Image -> IMG_PREFIX + el.resourceId
-                ContentElement.Divider -> DIVIDER
-                // 本地书的块不进网络缓存，作为文本兜底。
-                is ContentElement.Code -> RICH_PREFIX + Json.encodeToString(CachedText(el.text))
-                is ContentElement.TableCell -> RICH_PREFIX + Json.encodeToString(CachedText(el.text))
-                is ContentElement.ListItem, is ContentElement.Quote ->
-                    escapeIfAmbiguous((el.asParagraph() as ContentElement.Paragraph).text)
-            }
+    private fun encodeElement(el: ContentElement): String =
+        when (el) {
+            is ContentElement.Paragraph -> if (el.inlineImages.isNotEmpty() || el.text.any { it == '\n' || it == '\r' }) {
+                RICH_PREFIX + Json.encodeToString(CachedText(el.text, images = el.inlineImages.map(::CachedInlineImage)))
+            } else escapeIfAmbiguous(el.text)
+            is ContentElement.Heading -> if (el.text.any { it == '\n' || it == '\r' }) {
+                RICH_PREFIX + Json.encodeToString(CachedText(el.text, level = el.level))
+            } else "$HEAD_PREFIX${el.level}:${el.text}"
+            is ContentElement.Image -> IMG_PREFIX + el.resourceId
+            ContentElement.Divider -> DIVIDER
+            // 本地书的块不进网络缓存，作为文本兜底。
+            is ContentElement.Code -> RICH_PREFIX + Json.encodeToString(CachedText(el.text))
+            is ContentElement.TableCell -> RICH_PREFIX + Json.encodeToString(CachedText(el.text))
+            is ContentElement.ListItem, is ContentElement.Quote ->
+                escapeIfAmbiguous((el.asParagraph() as ContentElement.Paragraph).text)
         }
-        // 文件名不变（仍是 MD5(url)），所以重抓时是**覆盖**同名文件 —— 旧版本的内容
-        // 自然被替换掉，不会在磁盘上留一份读不到又删不掉的垃圾
-        val text = FORMAT_VERSION + "\n" + body
+
+    fun write(bookId: String, chapterUrl: String, content: ChapterContent) {
         // 先写临时文件再原子改名：进程被杀留下的半截文件不会被 has()/read() 当成有效缓存，
         // 两个协程（前台加载 + 后台预取）同抓同章时也是「整文件替换」，不会交错出半截内容。
         val target = file(bookId, chapterUrl)
-        target.parentFile?.mkdirs()
+        ensureBookDir(bookDir(bookId))
         val tmp = File.createTempFile("tmp", ".part", target.parentFile)
         try {
-            tmp.writeText(text)
+            tmp.bufferedWriter().use { out ->
+                out.write(FORMAT_VERSION)
+                out.write("\n")
+                content.elements.forEachIndexed { index, element ->
+                    if (index > 0) out.write("\n")
+                    out.write(encodeElement(element))
+                }
+            }
             // 刷新失败时必须留住原文，不能先删目标再重试改名。
             try {
                 java.nio.file.Files.move(tmp.toPath(), target.toPath(),
@@ -349,21 +374,98 @@ class ChapterContentCache(private val root: File) {
             true
         }
 
-    /** 全部正文缓存占用的字节数（设置页要显示，用户得知道清的是多少东西） */
-    fun sizeBytes(): Long =
-        root.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    data class Usage(val books: Int = 0, val text: Long = 0, val images: Long = 0) {
+        val bytes get() = text + images
 
-    /** 清空所有书的正文缓存。目录与阅读进度不受影响，只是下次读要重新联网抓 */
+        operator fun plus(other: Usage) = Usage(books + other.books, text + other.text, images + other.images)
+    }
+
+    internal data class Target(val bookId: String, val epoch: Long, val modified: Long, val temporary: Boolean)
+
+    class Storage internal constructor(
+        val temporary: Usage,
+        val protected: Usage,
+        val unfinished: Usage,
+        internal val targets: List<Target>,
+    ) {
+        val total get() = temporary + protected + unfinished
+    }
+
+    internal fun storage(bookIds: List<String>): Storage {
+        var temporary = Usage()
+        var protected = Usage()
+        var unfinished = Usage()
+        val targets = mutableListOf<Target>()
+        for (id in bookIds) {
+            val dir = bookDir(id)
+            if (!dir.isDirectory) continue
+            val target = synchronized(epochLock) {
+                if (dir.hasPlan()) null
+                else Target(id, epoch(id), dir.lastModified(), dir.resolve(TRANSIENT).isFile)
+            }
+            val text = dir.listFiles()?.sumOf { if (it.extension == "txt") it.length() else 0L } ?: 0L
+            val images = dir.resolve(IMAGE_DIR).listFiles()?.sumOf { it.length() } ?: 0L
+            if (text + images == 0L) continue
+            val usage = Usage(1, text, images)
+            if (target == null) unfinished += usage else {
+                targets += target
+                if (target.temporary) temporary += usage else protected += usage
+            }
+        }
+        return Storage(temporary, protected, unfinished, targets)
+    }
+
+    // 标志独立于正文目录，进程在改名或 Room 写入前后中断均可重新核对。
+    private fun pending(bookId: String) = root.resolve(PENDING + bookDir(bookId).name)
+
+    internal fun needsRepair(bookId: String) = pending(bookId).isFile
+
+    internal fun repaired(bookId: String) {
+        Files.deleteIfExists(pending(bookId).toPath())
+    }
+
+    /** 改名与 epoch 一起生效。几千个文件的删除在锁外执行，不阻塞其它书的读写。 */
+    internal fun clearStorage(expected: Target, includeProtected: Boolean): Boolean {
+        val bookId = expected.bookId
+        val trash = synchronized(epochLock) {
+            val dir = bookDir(bookId)
+            if (!dir.isDirectory || dir.hasPlan()) return false
+            val temporary = dir.resolve(TRANSIENT).isFile
+            if (!includeProtected && !temporary) return false
+            if (expected != Target(bookId, epoch(bookId), dir.lastModified(), temporary)) return false
+            val trash = root.resolve(TRASH + java.util.UUID.randomUUID())
+            pending(bookId).createNewFile()
+            Files.move(dir.toPath(), trash.toPath(), ATOMIC_MOVE)
+            invalidate(bookId)
+            trash
+        }
+        if (!trash.deleteRecursively()) throw java.io.IOException("缓存待下次清理")
+        return true
+    }
+
+    internal fun cleanTrash() {
+        root.listFiles()?.forEach { if (it.name.startsWith(TRASH) && it.isDirectory) it.deleteRecursively() }
+    }
+
     fun clearAll() {
         synchronized(epochLock) {
             allEpoch++
+            bookEpochs.clear()
+            recentUpgrades.clear()
+            lastPrunedAt.clear()
             root.listFiles()?.forEach { it.deleteRecursively() }
         }
     }
 
+    private fun invalidate(bookId: String) {
+        bookEpochs[bookId] = (bookEpochs[bookId] ?: 0) + 1
+        recentUpgrades.keys.removeAll { it.bookId == bookId }
+        lastPrunedAt.remove(bookId)
+    }
+
     fun clear(bookId: String) {
         synchronized(epochLock) {
-            bookEpochs[bookId] = (bookEpochs[bookId] ?: 0) + 1
+            invalidate(bookId)
             bookDir(bookId).deleteRecursively()
         }
     }
@@ -379,68 +481,58 @@ class ChapterContentCache(private val root: File) {
      * 清掉「进度之前」且超过 [maxAgeMs] 未碰过的正文缓存。
      *
      * 当前章与其后（含预取）一律保留 —— 用户可能离线往后翻，或刚预取完还没用。
-     * [chapterUrls] 按下标对齐目录；返回被删章节的下标（孤儿文件无下标，不进列表）。
-     *
-     * 目录换过后对不上任何现 URL 的 `.txt` 算孤儿：同样超龄才删，避免误伤刚写入、
-     * 但 TOC 尚未刷新到的竞态窗口。
+     * 只索引磁盘上实际过期的文件，避免稀疏目录按最大章号分配数组。
+     * 同一 URL 对应多章时，保留当前章或之后仍使用的文件。
      */
-    fun pruneBehindProgress(
+    internal fun pruneBehindProgress(
         bookId: String,
         readChapterIndex: Int,
-        chapterUrls: List<String?>,
+        chapters: List<CacheChapter>,
         maxAgeMs: Long,
         nowMs: Long = System.currentTimeMillis(),
     ): List<Int> {
-        if (maxAgeMs <= 0L) return emptyList()
+        if (maxAgeMs <= 0L || !isReclaimable(bookId)) return emptyList()
         val cutoff = nowMs - maxAgeMs
-        val bookDir = bookDir(bookId)
-        if (!bookDir.isDirectory) return emptyList()
-
-        val liveKeys = chapterUrls.mapNotNullTo(HashSet()) { url ->
-            url?.takeIf { it.isNotBlank() }?.let { key(it) }
+        val dir = bookDir(bookId)
+        val expired = HashMap<String, Int>()
+        dir.listFiles()?.forEach { file ->
+            if (file.extension == "txt" && file.lastModified() <= cutoff) expired[file.nameWithoutExtension] = -1
+        }
+        for (chapter in chapters) {
+            if (expired.isEmpty()) break
+            val url = chapter.url?.takeIf { it.isNotBlank() } ?: continue
+            val name = key(url)
+            val previous = expired[name] ?: continue
+            if (chapter.index >= readChapterIndex) expired.remove(name)
+            else expired[name] = maxOf(previous, chapter.index)
         }
         val pruned = ArrayList<Int>()
-
-        // 进度为 0（还在第一章）时没有「进度之前」的章，跳过；孤儿仍要清。
-        if (readChapterIndex > 0) {
-            for (index in 0 until readChapterIndex.coerceAtMost(chapterUrls.size)) {
-                val url = chapterUrls.getOrNull(index)?.takeIf { it.isNotBlank() } ?: continue
-                val f = file(bookId, url)
-                if (!f.isFile) continue
-                if (f.lastModified() > cutoff) continue
-                if (f.delete()) pruned.add(index)
+        for ((name, index) in expired) {
+            synchronized(epochLock) {
+                if (!isReclaimable(bookId)) return pruned.sorted()
+                val file = dir.resolve("$name.txt")
+                if (file.isFile && file.lastModified() <= cutoff) {
+                    if (index >= 0 && pruned.isEmpty()) pending(bookId).createNewFile()
+                    if (file.delete() && index >= 0) pruned.add(index)
+                }
             }
         }
-
-        bookDir.listFiles()
-            ?.asSequence()
-            ?.filter { it.isFile && it.extension == "txt" }
-            ?.filter { it.nameWithoutExtension !in liveKeys }
-            // 旧按序号命名的残留也算孤儿；purgeLegacy 仍可另清，这里按年龄兜底
-            ?.filter { it.lastModified() <= cutoff }
-            ?.forEach { it.delete() }
-
-        // 插图不知道属于哪一章，只按「多久没碰过」清：往回翻看到的图读一次就续上命
-        File(bookDir, IMAGE_DIR).listFiles()
-            ?.filter { it.isFile && it.lastModified() <= cutoff }
-            ?.forEach { it.delete() }
-
-        return pruned
+        dir.resolve(IMAGE_DIR).listFiles()?.forEach { file ->
+            if (file.lastModified() <= cutoff) synchronized(epochLock) {
+                if (!isReclaimable(bookId)) return pruned.sorted()
+                if (file.isFile && file.lastModified() <= cutoff) file.delete()
+            }
+        }
+        return pruned.sorted()
     }
 
-    /**
-     * 删掉库里已经没有的书留下的整本缓存目录，返回删了几本。
-     *
-     * 删书、丢弃试读、同步来的远端删除都会顺手清缓存，可总有漏网的：老版本删书不清、清到一半进程被杀、
-     * 书行被别的路径删掉……这些目录没有任何入口能再读到，只会一直占着空间。
-     * 留 [graceMs] 的余地：刚开始加的书可能还没落库，别跟它抢。
-     */
+    /** 已经不在库里的网络书，保留原有的删除宽限期。 */
     fun pruneOrphanBooks(liveBookIds: Collection<String>, graceMs: Long, nowMs: Long = System.currentTimeMillis()): Int {
         val live = liveBookIds.mapTo(HashSet()) { bookDir(it).name }
         val cutoff = nowMs - graceMs
         var removed = 0
         root.listFiles()?.forEach { dir ->
-            if (!dir.isDirectory || dir.name in live) return@forEach
+            if (!dir.isDirectory || dir.name in live || dir.hasPlan() || !dir.resolve(TRANSIENT).isFile) return@forEach
             // 目录自己的 mtime 只随增删文件变；里面最近碰过的那个文件才说明它还有没有人用
             val newest = dir.listFiles()?.maxOfOrNull { it.lastModified() } ?: dir.lastModified()
             if (newest <= cutoff && dir.deleteRecursively()) removed++
@@ -449,6 +541,10 @@ class ChapterContentCache(private val root: File) {
     }
 
     private companion object {
+        const val TRANSIENT = ".transient"
+        const val PENDING = ".reconcile-"
+        const val TRASH = ".trash-"
+        const val TOUCH_INTERVAL_MS = 60 * 60 * 1000L
         const val OFFLINE_PLAN_FILE = "offline-plan.json"
         const val TEXT_PLAN_FILE = "text-search-plan.json"
         const val MAX_RECENT_UPGRADES = 256
@@ -524,14 +620,4 @@ private data class CachedInlineImage(
     )
 
     fun toContent() = InlineImage(offset, ContentElement.Image(url, alt), spaceBefore, spaceAfter)
-}
-
-/** 目录行 → 按章号对齐的地址表，喂给 [ChapterContentCache.pruneBehindProgress]。目录偶有空洞时不能用 list 位置冒充 chapter.index */
-fun chapterUrlsByIndex(chapters: List<ChapterEntity>): List<String?> {
-    val maxIndex = chapters.maxOfOrNull { it.index } ?: return emptyList()
-    val urls = MutableList<String?>(maxIndex + 1) { null }
-    for (c in chapters) {
-        if (c.index in urls.indices) urls[c.index] = c.url
-    }
-    return urls
 }

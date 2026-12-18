@@ -684,8 +684,7 @@ class BookSourceEngine(
      *
      * 带上来源的请求头（UA、Referer、Cookie 这些防盗链要看的）；地址自带 `,{"headers":…}` 的（阅读的写法）照它的来。
      * 来源没写 Referer、图床又拒了的，带上来源站点再取一次 —— 浏览器里看得见的图，是因为浏览器带着网页的来源。
-     * 不一上来就带：有的图床反过来，带了别的站就回一张「禁止外链」的占位图（正常返回，没有机会重试），
-     * 订阅文章的图也是这么取的（见 app 的 ImageReferer）。
+     * 不一上来就带：有的图床反过来，带了别的站就回一张「禁止外链」的占位图（正常返回，没有机会重试）。
      */
     suspend fun getImage(source: BookSourceRule, imageUrl: String): ByteArray = engineIo(source) {
         val split = splitUrlOptions(imageUrl)

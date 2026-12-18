@@ -73,4 +73,31 @@ class LazyPageContextTest {
         val items = evaluator.evalToNodes(node("//item"), page)
         assertEquals(listOf("https://a.com/1"), items.map { evaluator.evalToString(node("link@text"), it) })
     }
+
+    @Test
+    fun `无声明的 XML 书源保留链接文本，跳过根标签前的注释和处理指令`() {
+        val item = "<item><link>https://a.com/1</link></item>"
+        for (body in listOf(
+            "\uFEFF <!-- root --> <rss>$item</rss>",
+            "<?format text?> <feed>$item</feed>",
+            "<rdf:RDF>$item</rdf:RDF>",
+            "<!DOCTYPE rss><rss>$item</rss>",
+        )) {
+            val page = EvalContext.page(body, "https://a.com/")
+            val row = evaluator.evalToNodes(node("//item"), page).single()
+            assertEquals("https://a.com/1", evaluator.evalToString(node("link@text"), row), body)
+        }
+    }
+
+    @Test
+    fun `正文含相似标签的网页仍按 HTML 处理`() {
+        for (body in listOf(
+            "<!DOCTYPE html><html><body><feed></feed></body></html>",
+            "<!-- <rss> --><html></html>",
+            "<feedback></feedback>",
+        )) {
+            val doc = parsePage(body, "https://a.com/")
+            assertEquals(org.jsoup.nodes.Document.OutputSettings.Syntax.html, doc.outputSettings().syntax(), body)
+        }
+    }
 }

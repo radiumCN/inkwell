@@ -76,6 +76,7 @@ fun ReadingSettingsScreen(
                 )
                 SwitchRow(
                     title = "换源时匹配作者",
+                    subtitle = "手动和自动换源时，都按作者筛选同名书",
                     checked = checkAuthor,
                     onCheckedChange = { on -> scope.launch { appPrefs.setChangeSourceCheckAuthor(on) } },
                     position = SettingGroupPosition.Last,
@@ -94,7 +95,7 @@ fun ReadingSettingsScreen(
                 // 关掉会顺带清空已有历史（见 AppPrefs.setSearchHistoryEnabled），副标题得把这个后果说在前面
                 SwitchRow(
                     title = "记录搜索历史",
-                    subtitle = if (searchHistoryEnabled) "搜索页显示最近搜过的词，点一下直接重搜。关闭会清空已有记录"
+                    subtitle = if (searchHistoryEnabled) "关闭会清空已有记录。点按搜索历史可重新搜索"
                     else "已关闭，搜过的词不会留在这台设备上",
                     checked = searchHistoryEnabled,
                     onCheckedChange = { on -> scope.launch { appPrefs.setSearchHistoryEnabled(on) } },

@@ -16,6 +16,49 @@ import org.junit.Test
 
 class ReaderBookFormatOffsetsTest {
     @Test
+    fun `ruby positions return to base characters and the following paragraph still round trips`() {
+        val title = "第一章"
+        val sentence = "<ruby>春<rt>chūn</rt></ruby><ruby>𠀀<rt>xī</rt></ruby>"
+        val content = epubChapter(title, "<h2>$sentence</h2><p>${sentence.repeat(160)}</p><p>译文</p>")
+        val offsets = bookFormatOffsets(title, content)
+        val plain = "春𠀀"
+        val legacy = "春chūn𠀀xī"
+        assertEquals(plain.repeat(161) + "译文", content.elements.joinToString("") { it.textOrNull.orEmpty() })
+        repeat(161) { index ->
+            val old = title.length + index * legacy.length
+            val now = title.length + index * plain.length
+            assertEquals(now, offsets.toDisplay(old + 2))
+            assertEquals(now + 1, offsets.toDisplay(old + legacy.lastIndex))
+            assertEquals(old, offsets.toOriginal(now))
+            assertEquals(old + 5, offsets.toOriginal(now + 1))
+        }
+        val end = title.length + 161 * legacy.length
+        assertEquals(title.length + 161 * plain.length, offsets.toDisplay(end))
+        assertEquals(end + 2, offsets.toOriginal(offsets.toDisplay(end + 2)))
+        assertEquals(Int.MAX_VALUE, offsets.toOriginal(Int.MAX_VALUE))
+    }
+
+    @Test
+    fun `simplification and purification move readings along with the retained base`() {
+        val title = "短句"
+        val text = "删𠀀<ruby>春<rt>chūn</rt></ruby><ruby>风<rt>fēng</rt></ruby>"
+        val content = epubChapter(title, "<h2>$text</h2><p style='font-size:1.4em'>$text</p><p>译文</p>")
+        for (rule in listOf(PurifyRule("删", "", isRegex = false), PurifyRule("(?s)删", ""))) {
+            val cleaned = Purifier.strict(listOf(rule)).apply(content)
+            val result = simplifyReaderChapter(title, cleaned, { it.replace("𠀀", "甲") })
+            val heading = result.content.elements.first() as ContentElement.Heading
+            val p = result.content.elements[1] as ContentElement.Paragraph
+            assertEquals("甲春风", p.text)
+            assertEquals(listOf("春", "风"), p.ruby.map { p.text.substring(it.start, it.endExclusive) })
+            assertEquals(heading.ruby, p.ruby)
+            assertEquals(1.4f, p.bookStyle?.fontScale)
+            val end = title.length + "𠀀春chūn风fēng".length * 2
+            assertEquals(title.length + 6, result.offsets.toDisplay(end))
+            assertEquals(end, result.offsets.toOriginal(title.length + 6))
+        }
+    }
+
+    @Test
     fun `numbered short code lines keep their legacy offsets`() {
         val title = "示例"
         val raw = numberedChapter(title)

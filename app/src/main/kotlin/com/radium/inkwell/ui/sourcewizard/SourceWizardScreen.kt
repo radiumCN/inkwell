@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -17,6 +18,8 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.core.source.SearchResult
@@ -205,13 +208,15 @@ private fun WebStep(state: SourceWizardUiState, viewModel: SourceWizardViewModel
 @Composable
 private fun InputStep(state: SourceWizardUiState, viewModel: SourceWizardViewModel) {
     val busy = state.progress != null
-    SectionHeader("书的网址")
+    SectionHeader("粘贴目录、详情或正文页网址")
     SettingGroup {
         SettingBlock {
             CompactTextField(
                 value = state.url,
                 onValueChange = viewModel::setUrl,
                 placeholder = "https://",
+                onDone = { if (state.url.isNotBlank() && !busy) viewModel.submit() },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
             )
             PrimaryButton(
                 text = "开始识别",
@@ -225,8 +230,7 @@ private fun InputStep(state: SourceWizardUiState, viewModel: SourceWizardViewMod
     }
     state.inputError?.let { SettingFootnote(it, color = MiuixTheme.colorScheme.error) }
     SettingFootnote(
-        "在浏览器里打开这本书的目录页（列出全部章节的那一页）或详情页，复制地址粘贴到这里；" +
-            "正在读的某一章的地址也行。应用会认出目录和正文在页面上的位置，生成一个来源。",
+        "从浏览器复制这本书的网址。应用会识别目录和正文的位置，生成一个来源。",
     )
     SettingFootnote("识别只看这一本书的页面，不会搜索整个网站。需要登录、有人机验证的网站认不出来。")
 }

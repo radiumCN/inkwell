@@ -87,6 +87,7 @@ class SourceDetailViewModel internal constructor(
     /** 一次性提示：与其他管理页一样走共享 MessageBus + CollectMessages */
     val messages = MessageBus()
     private var rule: BookSourceRule? = null
+    private var ruleError: String? = null
     private var verifiedRepair: BookSourceRule? = null
     private var repairJob: Job? = null
     private var browserResult: CompletableDeferred<StrResponse?>? = null
@@ -100,11 +101,13 @@ class SourceDetailViewModel internal constructor(
                 return@launch
             }
             // 解析 + 美化一整份规则 JSON（带大段脚本的源几十 KB），别在主线程上做
-            val (loaded, pretty) = withContext(Dispatchers.Default) {
-                val parsed = sourceRepo.parseRule(entity.json).getOrNull()
-                parsed to (parsed?.let(sourceRepo::encodeRule) ?: entity.json)
+            val (result, pretty) = withContext(Dispatchers.Default) {
+                val parsed = sourceRepo.parseRule(entity.json)
+                parsed to (parsed.getOrNull()?.let(sourceRepo::encodeRule) ?: entity.json)
             }
+            val loaded = result.getOrNull()
             rule = loaded
+            ruleError = result.exceptionOrNull()?.message?.take(120)
             val searchable = loaded?.search != null
             _state.value = _state.value.copy(
                 loaded = true,
@@ -356,7 +359,7 @@ class SourceDetailViewModel internal constructor(
         val sessionId = source.loginSessionId ?: return
         val current = url.sourceLoginHttpUrl()?.takeIf { source.allowsLoginReturn(start, it) }
         if (current == null) {
-            showBrowserDiagnostic("请完成网页登录并返回书源站点后再确认")
+            showBrowserDiagnostic("请完成网页登录并返回来源站点后再确认")
             return
         }
         browserCompletion = viewModelScope.launch {
@@ -386,11 +389,15 @@ class SourceDetailViewModel internal constructor(
 
     /** 搜索→取第1本→详情→目录→第1章正文，一键冒烟；不能搜索的源从用户给的网址开始 */
     fun testSearchChain() {
-        val rule = sourceRepo.parseRule(_state.value.jsonText).getOrElse {
-            messages.emit("规则解析失败: ${it.message?.take(120)}")
+        val state = _state.value
+        if (!state.loaded || state.missing || state.testing || state.repair != null) return
+        // 加载和保存修复时已在后台解析。取本次测试的快照，避免再解析整份 JSON。
+        val rule = rule
+        if (rule == null) {
+            messages.emit("规则解析失败: ${ruleError ?: "请检查原始规则"}")
             return
         }
-        val input = _state.value.testKeyword.trim()
+        val input = state.testKeyword.trim()
         if (rule.search == null && input.isEmpty()) {
             messages.emit("这个来源不能搜索，请填一本书的网址")
             return

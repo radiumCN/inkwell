@@ -65,7 +65,8 @@ internal fun mergeNativeDevices(
     val books = sortedMapOf<String, NativeBackupBook>()
     for (snapshot in copies) for (book in snapshot.books) {
         val previous = books[book.book.id]
-        books[book.book.id] = if (previous == null) book else NativeBackupMerge.mergeBook(previous, book, null, replica = true)
+        books[book.book.id] = if (previous == null) book.clearDeletedProgress()
+            else NativeBackupMerge.mergeBook(previous, book, null, replica = true)
     }
     return NativeBackup(sources = sources, books = books.values.toList(), ruleHistory = history)
 }

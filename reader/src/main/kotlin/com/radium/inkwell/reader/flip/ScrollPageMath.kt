@@ -2,7 +2,6 @@ package com.radium.inkwell.reader.flip
 
 import com.radium.inkwell.reader.api.FlipDirection
 import com.radium.inkwell.reader.paginate.LayoutSpec
-import com.radium.inkwell.reader.paginate.PageItem
 import com.radium.inkwell.reader.render.RenderablePage
 
 /**
@@ -126,19 +125,4 @@ internal fun List<ScrollPagePlacement>.pageAt(
  * 页尾段距（[com.radium.inkwell.reader.paginate.PageSpec.trailingGapPx]）要算进来：下一页紧贴着
  * 这个高度往下接，只量到最后一行的底，恰好在段尾断页时两段就贴在一起，比页内段距窄一截。
  */
-fun scrollPageHeight(page: RenderablePage?): Float {
-    if (page == null) return 0f
-    val items = page.spec.items
-    if (items.isEmpty()) return 0f
-    var bottom = 0f
-    for (item in items) {
-        when (item) {
-            is PageItem.TextSlice -> {
-                val height = item.tableCell?.let { it.height - it.padding } ?: item.height
-                bottom = maxOf(bottom, item.yTopInPage + height)
-            }
-            is PageItem.ImageBox -> bottom = maxOf(bottom, item.top + item.height)
-        }
-    }
-    return bottom + page.spec.trailingGapPx
-}
+fun scrollPageHeight(page: RenderablePage?): Float = page?.spec?.scrollHeightPx ?: 0f

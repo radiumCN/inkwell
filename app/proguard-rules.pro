@@ -12,7 +12,9 @@
 -dontwarn org.slf4j.**
 
 # Rhino（JS 规则引擎）：内部反射构造 native 包装类
--keep class org.mozilla.javascript.** { *; }
+# Rhino 在 Android 上跳过 Codegen，ScriptRuntime 也固定使用解释模式。
+# 未启用 CommonJS 模块下载、脚本对象序列化。只让 R8 按引用处理这些包，保留反射和脚本桥。
+-keep class !org.mozilla.javascript.optimizer.**,!org.mozilla.javascript.commonjs.module.provider.**,!org.mozilla.javascript.serialize.**,org.mozilla.javascript.** { *; }
 -dontwarn org.mozilla.javascript.**
 -dontwarn org.mozilla.classfile.**
 

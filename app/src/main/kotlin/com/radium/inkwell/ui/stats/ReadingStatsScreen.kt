@@ -1,7 +1,6 @@
 package com.radium.inkwell.ui.stats
 
-import android.app.DatePickerDialog
-import android.content.Context
+import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
@@ -41,6 +40,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.ui.components.AppTopBar
 import com.radium.inkwell.ui.components.AppDropdownMenu
+import com.radium.inkwell.ui.components.AppIconButton
+import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.AppMenuItem
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.AppSnackbarHost
@@ -61,11 +62,13 @@ import com.radium.inkwell.ui.components.settingsPageColor
 import com.radium.inkwell.ui.components.topBarScroll
 import java.time.DayOfWeek
 import java.time.LocalDate
-import java.time.ZoneId
+import java.time.YearMonth
 import java.time.temporal.TemporalAdjusters
 import java.time.temporal.ChronoUnit
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.components.AppScaffold
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.NumberPicker
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.theme.LocalContentColor
@@ -103,21 +106,31 @@ fun ReadingStatsScreen(
             AppTopBar("阅读记录", topBarScroll, onBack = onBack, containerColor = pageColor) {
                 val snapshot = state
                 if (snapshot != null && !snapshot.rangeSummary.isEmpty) {
-                    AppTextButton("分享报告", enabled = !exporting, onClick = {
-                        exporting = true
-                        scope.launch {
-                            try {
-                                val file = exportReadingReport(context, snapshot)
-                                shareExportFile(context, file, "分享阅读报告", "image/png")
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                messages.emit("无法分享阅读报告，请重试")
-                            } finally {
-                                exporting = false
+                    AppIconButton(
+                        enabled = !exporting,
+                        modifier = if (exporting) Modifier.semantics { contentDescription = "正在生成阅读报告" } else Modifier,
+                        onClick = {
+                            exporting = true
+                            scope.launch {
+                                try {
+                                    val file = exportReadingReport(context, snapshot)
+                                    shareExportFile(context, file, "分享阅读报告", "image/png")
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    messages.emit("无法分享阅读报告，请重试")
+                                } finally {
+                                    exporting = false
+                                }
                             }
+                        },
+                    ) {
+                        if (exporting) {
+                            AppLoadingIndicator(size = Dimens.buttonSpinner)
+                        } else {
+                            Icon(AppIcons.Share, contentDescription = "分享阅读报告")
                         }
-                    })
+                    }
                 }
             }
         },
@@ -213,8 +226,13 @@ private fun StatsContent(
 
 @Composable
 private fun ReadingRangeSelect(today: LocalDate, range: ReadingDateRange?, onSelect: (ReadingDateRange?) -> Unit) {
-    val context = LocalContext.current
     var expanded by remember { mutableStateOf(false) }
+    var pickingStart by remember { mutableStateOf(false) }
+    var pickingEndFrom by remember { mutableStateOf<LocalDate?>(null) }
+    val presetDays = listOf(7, 30, 90)
+    val matchedPreset = presetDays.firstOrNull { days ->
+        range == ReadingDateRange(today.minusDays(days - 1L), today)
+    }
     Box {
         AppTextButton(
             text = range?.let { "${it.start} 至 ${it.end}" } ?: "选择日期",
@@ -223,41 +241,133 @@ private fun ReadingRangeSelect(today: LocalDate, range: ReadingDateRange?, onSel
         AppDropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            items = listOf(7, 30, 90).map { days ->
-                AppMenuItem("近 $days 天", onClick = { onSelect(ReadingDateRange(today.minusDays(days - 1L), today)) })
+            items = presetDays.map { days ->
+                AppMenuItem(
+                    text = "近 $days 天",
+                    selected = matchedPreset == days,
+                    onClick = { onSelect(ReadingDateRange(today.minusDays(days - 1L), today)) },
+                )
             } + listOf(
-                AppMenuItem("自定义日期", onClick = {
-                    pickReadingDate(context, "起始日期", range?.start ?: today.minusDays(6), maximum = today) { start ->
-                        val end = (range?.end ?: today).coerceAtLeast(start)
-                        pickReadingDate(context, "结束日期", end, minimum = start, maximum = today) {
-                            onSelect(ReadingDateRange(start, it))
-                        }
-                    }
-                }),
-                AppMenuItem("恢复默认", onClick = { onSelect(null) }),
+                AppMenuItem(
+                    text = "自定义日期",
+                    selected = range != null && matchedPreset == null,
+                    onClick = { pickingStart = true },
+                ),
+                AppMenuItem(
+                    text = "恢复默认",
+                    selected = range == null,
+                    onClick = { onSelect(null) },
+                ),
             ),
+        )
+    }
+    if (pickingStart) {
+        ReadingDatePickerDialog(
+            title = "起始日期 · 1/2",
+            initial = range?.start ?: today.minusDays(6),
+            minimum = today.minusYears(10),
+            maximum = today,
+            confirmText = "下一步",
+            onDismiss = { pickingStart = false },
+            onConfirm = { start ->
+                pickingStart = false
+                pickingEndFrom = start
+            },
+        )
+    }
+    pickingEndFrom?.let { start ->
+        val initialEnd = (range?.end ?: today).coerceIn(start, today)
+        ReadingDatePickerDialog(
+            title = "结束日期 · 从 $start 起",
+            initial = initialEnd,
+            minimum = start,
+            maximum = today,
+            confirmText = "确定",
+            onDismiss = { pickingEndFrom = null },
+            onConfirm = { end ->
+                pickingEndFrom = null
+                onSelect(ReadingDateRange(start, end))
+            },
         )
     }
 }
 
-private fun pickReadingDate(
-    context: Context,
+@Composable
+private fun ReadingDatePickerDialog(
     title: String,
     initial: LocalDate,
-    minimum: LocalDate? = null,
+    minimum: LocalDate,
     maximum: LocalDate,
-    onSelected: (LocalDate) -> Unit,
+    confirmText: String,
+    onDismiss: () -> Unit,
+    onConfirm: (LocalDate) -> Unit,
 ) {
-    val zone = ZoneId.systemDefault()
-    DatePickerDialog(
-        context,
-        { _, year, month, day -> onSelected(LocalDate.of(year, month + 1, day)) },
-        initial.year, initial.monthValue - 1, initial.dayOfMonth,
-    ).apply {
-        setTitle(title)
-        minimum?.let { datePicker.minDate = it.atStartOfDay(zone).toInstant().toEpochMilli() }
-        datePicker.maxDate = maximum.atStartOfDay(zone).toInstant().toEpochMilli()
-    }.show()
+    val clampedInitial = initial.coerceIn(minimum, maximum)
+    var picked by remember(title, clampedInitial) { mutableStateOf(clampedInitial) }
+    val yearRange = minimum.year..maximum.year
+    val minMonth = if (picked.year == minimum.year) minimum.monthValue else 1
+    val maxMonth = if (picked.year == maximum.year) maximum.monthValue else 12
+    val monthRange = minMonth..maxMonth
+    val maxDayOfMonth = YearMonth.of(picked.year, picked.monthValue).lengthOfMonth()
+    val minDay = if (picked.year == minimum.year && picked.monthValue == minimum.monthValue) minimum.dayOfMonth else 1
+    val maxDay = if (picked.year == maximum.year && picked.monthValue == maximum.monthValue) {
+        maximum.dayOfMonth.coerceAtMost(maxDayOfMonth)
+    } else {
+        maxDayOfMonth
+    }
+    val dayRange = minDay..maxDay
+
+    fun updateDate(year: Int = picked.year, month: Int = picked.monthValue, day: Int = picked.dayOfMonth) {
+        val y = year.coerceIn(minimum.year, maximum.year)
+        val mMin = if (y == minimum.year) minimum.monthValue else 1
+        val mMax = if (y == maximum.year) maximum.monthValue else 12
+        val m = month.coerceIn(mMin, mMax)
+        val monthLen = YearMonth.of(y, m).lengthOfMonth()
+        val dMin = if (y == minimum.year && m == minimum.monthValue) minimum.dayOfMonth else 1
+        val dMax = if (y == maximum.year && m == maximum.monthValue) maximum.dayOfMonth.coerceAtMost(monthLen) else monthLen
+        val d = day.coerceIn(dMin, dMax)
+        picked = LocalDate.of(y, m, d)
+    }
+
+    AppAlertDialog(
+        onDismissRequest = onDismiss,
+        title = title,
+        confirmText = confirmText,
+        closeOnConfirm = true,
+        scrollable = false,
+        onConfirm = { onConfirm(picked) },
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Dimens.gapXS),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            NumberPicker(
+                value = picked.year,
+                onValueChange = { updateDate(year = it) },
+                range = yearRange,
+                label = { "${it}年" },
+                visibleItemCount = 3,
+                modifier = Modifier.weight(1.2f),
+            )
+            NumberPicker(
+                value = picked.monthValue,
+                onValueChange = { updateDate(month = it) },
+                range = monthRange,
+                label = { "${it}月" },
+                visibleItemCount = 3,
+                modifier = Modifier.weight(1f),
+            )
+            NumberPicker(
+                value = picked.dayOfMonth,
+                onValueChange = { updateDate(day = it) },
+                range = dayRange,
+                label = { "${it}日" },
+                visibleItemCount = 3,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
 }
 
 /**

@@ -32,7 +32,6 @@ import com.radium.inkwell.ui.components.AppSnackbarHost
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.MessageBus
 import com.radium.inkwell.ui.components.NO_BROWSER_MESSAGE
-import com.radium.inkwell.ui.components.rememberDeferredBarBlur
 import com.radium.inkwell.ui.components.rememberExternalLinkOpener
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.SettingGroup
@@ -50,6 +49,7 @@ import androidx.compose.ui.semantics.Role
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import com.radium.inkwell.ui.components.AppScaffold
+import com.radium.inkwell.ui.components.rememberBarBlurDeferral
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -72,6 +72,7 @@ import com.radium.inkwell.ui.components.AppToolbar
 import com.radium.inkwell.ui.components.BackButton
 import com.radium.inkwell.ui.components.FlowBackground
 import com.radium.inkwell.ui.components.ToolbarTitle
+import com.radium.inkwell.ui.components.headerBarColor
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.util.AppIconManager
 import top.yukonga.miuix.kmp.basic.Text
@@ -95,8 +96,7 @@ private const val DEV_TAP_WINDOW_MS = 1500L
  * 关于页。头部展示流动的彩色底、当前桌面图标、应用名和版本。
  *
  * 顶栏因此用窄栏 [AppToolbar] 而不是大标题栏：头部本身就是这一页的「标题」，再压一行 32sp 的「关于」是重复。
- * 停在顶部时栏是透明的，彩色底从栏下面透上来；头部往上滚到栏底下的过程中，
- * 栏渐渐叠上页面底色、标题淡出来 —— Miuix 示例关于页的做法。
+ * 玻璃顶栏随头部滚动逐渐叠上页面底色。没有取样层时保持不透明，两种情况下标题都随滚动淡入。
  */
 @Composable
 fun AboutSettingsScreen(
@@ -163,12 +163,12 @@ fun AboutSettingsScreen(
     }
     AppScaffold(
         containerColor = pageColor,
-        blurBars = rememberDeferredBarBlur(),
+        deferBarBlur = rememberBarBlurDeferral(scroll),
         topBar = {
             AppToolbar(
                 modifier = Modifier.onSizeChanged { barHeight = it.height },
                 navigationIcon = { BackButton(onClick = onBack) },
-                containerColor = pageColor.copy(alpha = collapse),
+                containerColor = headerBarColor(pageColor, pageColor.copy(alpha = collapse)) { scroll.value == 0 },
             ) {
                 // 标题等头部快滚完了才出来：头部里的应用名还看得见时，栏上再写一个「关于」是两个标题
                 ToolbarTitle("关于", Modifier.graphicsLayer { alpha = ((collapse - 0.6f) / 0.4f).coerceIn(0f, 1f) })
@@ -239,7 +239,7 @@ fun AboutSettingsScreen(
                 SettingGroup {
                     // 行尾带 ›，点开就是这一版改了什么（从前点了只在数「再点 N 次进入开发者模式」）
                     SettingRow(
-                        title = "版本",
+                        title = "本版更新内容",
                         value = "v$currentVersion",
                         onClick = { showNotes = true },
                         position = SettingGroupPosition.First,
@@ -275,6 +275,7 @@ fun AboutSettingsScreen(
             title = null,
             confirmText = "知道了",
             dismissText = null,
+            closeOnConfirm = true,
             onConfirm = { showNotes = false },
             scrollable = false,
             content = {

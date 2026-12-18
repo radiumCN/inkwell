@@ -5,6 +5,8 @@ import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.data.repo.bookKey
+import com.radium.inkwell.ui.search.normalizeSearchAuthor
+import com.radium.inkwell.ui.search.normalizeSearchMatch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 
@@ -41,15 +43,16 @@ internal fun searchableShelf(
     books: List<BookEntity>,
     hiddenLocked: Boolean,
 ): ShelfIndex {
-    val visible = books.filter { !(hiddenLocked && it.hidden) }
-    return ShelfIndex(
-        keys = visible.mapTo(HashSet()) { bookKey(it.title, it.author) },
-        urls = visible.mapNotNullTo(HashSet()) { b ->
-            val sourceId = b.sourceId ?: return@mapNotNullTo null
-            val bookUrl = b.bookUrl ?: return@mapNotNullTo null
-            sourceId to bookUrl
-        },
-    )
+    val keys = HashSet<Pair<String, String>>()
+    val urls = HashSet<Pair<String, String>>()
+    for (book in books) {
+        if (hiddenLocked && book.hidden) continue
+        keys.add(bookKey(book.title, book.author))
+        val sourceId = book.sourceId ?: continue
+        val bookUrl = book.bookUrl ?: continue
+        urls.add(sourceId to bookUrl)
+    }
+    return ShelfIndex(keys, urls)
 }
 
 /** [searchableShelf] 的实时版：书架变动、或隐藏区锁的开关一拨，标记都跟着变 */
@@ -60,6 +63,31 @@ internal fun searchableShelf(
     combine(bookRepo.books, appPrefs.hiddenRequireAuth) { books, locked ->
         searchableShelf(books, locked)
     }
+
+/** 与书架搜索使用相同的归一化，避免「道德经」能搜到《道·德经》却留在上锁后的历史里。 */
+private fun hiddenSearchTerms(books: List<BookEntity>) = sequence {
+    for (book in books) {
+        if (!book.hidden) continue
+        yield(normalizeSearchMatch(book.title))
+        book.customTitle?.let { yield(normalizeSearchMatch(it)) }
+        if (book.author.isNotBlank()) {
+            yield(normalizeSearchAuthor(book.author))
+            if (book.author.trimStart().startsWith("作者")) yield(normalizeSearchMatch(book.author))
+        }
+    }
+}.filter { it.isNotEmpty() }
+
+private fun String.overlaps(keyword: String) = contains(keyword) || keyword.contains(this)
+
+/** 一次归一化所有隐藏书，避免每条历史都遍历整个书架。 */
+internal fun visibleSearchHistory(history: List<String>, books: List<BookEntity>): List<String> {
+    val hidden = hiddenSearchTerms(books).toList()
+    if (hidden.isEmpty()) return history
+    return history.filterNot { keyword ->
+        val k = normalizeSearchMatch(keyword)
+        k.isNotEmpty() && hidden.any { it.overlaps(k) }
+    }
+}
 
 /**
  * 这个搜索词会不会把上锁隐藏区里的书露出来 —— 会的就不进搜索历史，已在历史里的也不显示。
@@ -77,12 +105,6 @@ internal fun revealsHiddenBook(
     hiddenLocked: Boolean,
 ): Boolean {
     if (!hiddenLocked) return false
-    val k = keyword.trim().lowercase()
-    if (k.isEmpty()) return false
-    fun overlaps(field: String): Boolean {
-        val f = field.trim().lowercase()
-        // 空字段一定得先排除：任何字符串都 contains("")，一本没填作者的隐藏书会把所有词都拦下
-        return f.isNotEmpty() && (f.contains(k) || k.contains(f))
-    }
-    return books.any { it.hidden && (overlaps(it.title) || overlaps(it.displayTitle) || overlaps(it.author)) }
+    val k = normalizeSearchMatch(keyword)
+    return k.isNotEmpty() && hiddenSearchTerms(books).any { it.overlaps(k) }
 }

@@ -1,9 +1,13 @@
 package com.radium.inkwell.ui.detail
 
+import android.content.Context
+import android.util.LruCache
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -15,13 +19,16 @@ import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
+import com.radium.inkwell.ui.components.LocalPageSettled
+import com.radium.inkwell.ui.theme.AppTheme
 import com.radium.inkwell.ui.theme.AppThemes
 import com.radium.inkwell.ui.theme.hsvToColor
 import com.radium.inkwell.ui.theme.toHsv
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import com.radium.inkwell.ui.theme.AppTheme
+import top.yukonga.miuix.kmp.theme.Colors
+import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -81,15 +88,16 @@ internal fun seedForTheme(seed: Color, dark: Boolean): Color {
     }
 }
 
-/** 封面的强调色；还没取到 / 没有封面 / 封面是灰的都是 null */
-@Composable
-internal fun rememberCoverSeed(coverModel: Any?): Color? {
-    val context = LocalPlatformContext.current
-    var seed by remember(coverModel) { mutableStateOf<Color?>(null) }
-    LaunchedEffect(coverModel) {
-        if (coverModel == null) return@LaunchedEffect
-        // 取色只要几十个像素：按小尺寸解码，别为了一个颜色把整张封面解进内存。
-        // 软件位图才能 getPixels（硬件位图读像素会抛）
+/** 缓存封面取色结果（含「灰图/无主色」的 null 命中），避免每次进详情都二次软解并触发 24 帧取色动画风暴。 */
+private data class CachedCoverSeed(val color: Color?)
+
+private val coverSeedCache = LruCache<Any, CachedCoverSeed>(64)
+
+/** 后台预热封面取色（如长按书封弹菜单时），点「书籍详情」后首帧即可命中缓存。 */
+internal suspend fun prefetchCoverSeed(context: Context, coverModel: Any?): Color? {
+    if (coverModel == null) return null
+    coverSeedCache.get(coverModel)?.let { return it.color }
+    return withContext(Dispatchers.IO) {
         val request = ImageRequest.Builder(context)
             .data(coverModel)
             .size(SAMPLE_PX)
@@ -101,36 +109,61 @@ internal fun rememberCoverSeed(coverModel: Any?): Color? {
             throw e
         } catch (_: Exception) {
             null
-        } ?: return@LaunchedEffect
-        seed = withContext(Dispatchers.Default) {
+        } ?: return@withContext null
+        val picked = withContext(Dispatchers.Default) {
             val pixels = IntArray(bitmap.width * bitmap.height)
             bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
             pickCoverSeed(pixels)?.let(::Color)
         }
+        coverSeedCache.put(coverModel, CachedCoverSeed(picked))
+        picked
+    }
+}
+
+/** 封面的强调色；还没取到 / 没有封面 / 封面是灰的都是 null */
+@Composable
+internal fun rememberCoverSeed(coverModel: Any?): Color? {
+    val context = LocalPlatformContext.current
+    val cached = remember(coverModel) { coverModel?.let(coverSeedCache::get) }
+    var seed by remember(coverModel) { mutableStateOf(cached?.color) }
+    LaunchedEffect(coverModel) {
+        if (coverModel == null || cached != null) return@LaunchedEffect
+        seed = prefetchCoverSeed(context, coverModel)
     }
     return seed
 }
 
 /**
  * 用封面色给这一页换强调色：primary 一族（按钮、选中章节、文字按钮）跟着封面走，
- * 底色、卡片、文字这些 surface 一族**原样沿用** App 主题 —— 换掉的话，从书架点进来整页底色一变，
- * 像进了另一个 App。
+ * 底色、卡片、文字这些 surface 一族**原样沿用** App 主题。
  *
- * 局部换的是 [MiuixTheme]（colors 版）。动效方案不在 MiuixTheme 里，外层的照常透传，「移除动画」不受影响。
- *
- * 不论有没有封面色都包这一层：取色是异步的，若「没取到时不包、取到了再包」，取到的那一帧整页换一层
- * 组合 —— 目录滚动位置之类的状态全丢。颜色到了用 effects 令牌渐变过去，不是一帧之内跳色。
- *
- * remember 的 key 是外层的**槽位值**而不是 Colors 对象本身：MiuixTheme 只持有一个 Colors 实例、换主题时原地改值，
- * 拿对象当 key 永远不失效 —— 切了日夜，这一页的强调色还停在上一套主题推出来的那个。
+ * 120Hz 滑入保护：若首帧已命中取色缓存则直接生效（零动画帧）；若异步取色在转场途中返回，
+ * 等 [LocalPageSettled] 落定后再开启颜色过渡，避免 6 路 `animateColorAsState` 在滑入期逐帧触发
+ * `AppScaffold` 的 `LayerBackdrop` 全页重绘。
  */
 @Composable
-internal fun CoverTintedTheme(seed: Color?, content: @Composable () -> Unit) {
+internal fun CoverTintedTheme(bookId: String?, seed: Color?, content: @Composable () -> Unit) {
     val base = MiuixTheme.colorScheme
+    // 书行未到时不初始化动画。首次收到这本书就能用预热色作为初值，同一本书换封面仍可过渡。
+    // 只重置配色，保留内容的组合位置和滚动状态。
+    val colors = if (bookId == null) base else key(bookId) { rememberCoverColors(base, seed) }
+    MiuixTheme(colors = colors, textStyles = MiuixTheme.textStyles) {
+        CompositionLocalProvider(LocalContentColor provides base.onSurface, content = content)
+    }
+}
+
+@Composable
+private fun rememberCoverColors(base: Colors, seed: Color?): Colors {
     val card = base.surfaceContainer
     val dark = base.surface.luminance() < 0.5f
-    val target = remember(seed, card, dark) {
-        seed?.let { AppThemes.schemeFrom(seedForTheme(it, dark), card, dark) }
+    val settled = LocalPageSettled.current
+    val initialSeed = remember { seed }
+    var allowDynamicSeed by remember { mutableStateOf(settled || initialSeed != null) }
+    if (settled && !allowDynamicSeed) allowDynamicSeed = true
+    val activeSeed = if (allowDynamicSeed) seed else initialSeed
+
+    val target = remember(activeSeed, card, dark) {
+        activeSeed?.let { AppThemes.schemeFrom(seedForTheme(it, dark), card, dark) }
     }
     val spec = AppTheme.motionScheme.defaultEffectsSpec<Color>()
     val primary by animateColorAsState(target?.primary ?: base.primary, spec, label = "coverPrimary")
@@ -139,8 +172,14 @@ internal fun CoverTintedTheme(seed: Color?, content: @Composable () -> Unit) {
     val onContainer by animateColorAsState(target?.onPrimaryContainer ?: base.onPrimaryContainer, spec, label = "coverOnContainer")
     val tertiary by animateColorAsState(target?.tertiaryContainer ?: base.tertiaryContainer, spec, label = "coverTertiary")
     val onTertiary by animateColorAsState(target?.onTertiaryContainer ?: base.onTertiaryContainer, spec, label = "coverOnTertiary")
-    MiuixTheme(
-        colors = base.copy(
+
+    return remember(
+        base.primary, base.onPrimary, base.surface, card,
+        primary, onPrimary, container, onContainer, tertiary, onTertiary,
+        target?.disabledPrimary, target?.disabledOnPrimary,
+        target?.disabledPrimaryButton, target?.disabledOnPrimaryButton, target?.disabledPrimarySlider,
+    ) {
+        base.copy(
             primary = primary,
             onPrimary = onPrimary,
             primaryVariant = primary,
@@ -156,10 +195,8 @@ internal fun CoverTintedTheme(seed: Color?, content: @Composable () -> Unit) {
             disabledPrimarySlider = target?.disabledPrimarySlider ?: base.disabledPrimarySlider,
             sliderKeyPoint = primary.copy(alpha = 0.3f),
             sliderKeyPointForeground = primary,
-        ),
-        textStyles = MiuixTheme.textStyles,
-        content = content,
-    )
+        )
+    }
 }
 
 private const val HUE_BUCKETS = 12

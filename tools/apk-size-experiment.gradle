@@ -1,0 +1,10 @@
+// 用 --init-script 显式加载。仅用于本地 APK 体积对照，不改变项目默认值。
+beforeProject { p ->
+    p.pluginManager.withPlugin("com.android.application") {
+        def variants = p.extensions.getByName("androidComponents")
+        variants.onVariants(variants.selector().withBuildType("release")) { v ->
+            if (p.path == ":app") v.packaging.dex.useLegacyPackaging.set(true)
+            if (p.path == ":translation-engine") v.packaging.jniLibs.useLegacyPackaging.set(true)
+        }
+    }
+}

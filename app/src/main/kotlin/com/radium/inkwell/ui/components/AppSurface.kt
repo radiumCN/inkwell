@@ -76,18 +76,33 @@ fun Modifier.squircleSurface(color: Color, corners: SquircleCorners): Modifier =
  * （0.5.1-beta.1 真这样过，在书架「继续阅读」卡上被指出来）。这里报给高光的是同一个半径：圆角矩形和这条 squircle
  * 在角上最多差半径的百分之一出头（16dp 的角不到 0.2dp），高光贴着玻璃的边走，被外面 squircleClip 裁掉的也就一个像素上下。
  */
-fun squircleShape(radius: Dp): Shape = SquircleShape(CornerSize(radius))
+fun squircleShape(radius: Dp): Shape = squircleShape(radius, radius, radius, radius)
 
-private class SquircleShape(corner: CornerSize) : CornerBasedShape(corner, corner, corner, corner) {
-    // 四个角只认 topStart：我们只造四角同半径的（squircleShape 一个参数），没人会按角 copy
+fun squircleShape(
+    topStart: Dp,
+    topEnd: Dp,
+    bottomEnd: Dp,
+    bottomStart: Dp,
+): Shape = SquircleShape(
+    topStart = CornerSize(topStart),
+    topEnd = CornerSize(topEnd),
+    bottomEnd = CornerSize(bottomEnd),
+    bottomStart = CornerSize(bottomStart),
+)
+
+private class SquircleShape(
+    topStart: CornerSize,
+    topEnd: CornerSize,
+    bottomEnd: CornerSize,
+    bottomStart: CornerSize,
+) : CornerBasedShape(topStart, topEnd, bottomEnd, bottomStart) {
     override fun copy(
         topStart: CornerSize,
         topEnd: CornerSize,
         bottomEnd: CornerSize,
         bottomStart: CornerSize,
-    ): CornerBasedShape = SquircleShape(topStart)
+    ): CornerBasedShape = SquircleShape(topStart, topEnd, bottomEnd, bottomStart)
 
-    // 半径已经由 CornerBasedShape 换成像素、并按尺寸收过（胶囊高度不够两倍半径时缩成半高）
     override fun createOutline(
         size: Size,
         topStart: Float,
@@ -95,11 +110,32 @@ private class SquircleShape(corner: CornerSize) : CornerBasedShape(corner, corne
         bottomEnd: Float,
         bottomStart: Float,
         layoutDirection: LayoutDirection,
-    ): Outline = Outline.Generic(Path().apply { addSquircleRect(size.width, size.height, topStart) })
+    ): Outline = Outline.Generic(
+        Path().apply {
+            addSquircleRect(
+                width = size.width,
+                height = size.height,
+                topLeft = if (layoutDirection == LayoutDirection.Ltr) topStart else topEnd,
+                topRight = if (layoutDirection == LayoutDirection.Ltr) topEnd else topStart,
+                bottomRight = if (layoutDirection == LayoutDirection.Ltr) bottomEnd else bottomStart,
+                bottomLeft = if (layoutDirection == LayoutDirection.Ltr) bottomStart else bottomEnd,
+            )
+        },
+    )
 
-    override fun equals(other: Any?): Boolean = other is SquircleShape && other.topStart == topStart
+    override fun equals(other: Any?): Boolean = other is SquircleShape &&
+        other.topStart == topStart &&
+        other.topEnd == topEnd &&
+        other.bottomEnd == bottomEnd &&
+        other.bottomStart == bottomStart
 
-    override fun hashCode(): Int = topStart.hashCode()
+    override fun hashCode(): Int {
+        var result = topStart.hashCode()
+        result = 31 * result + topEnd.hashCode()
+        result = 31 * result + bottomEnd.hashCode()
+        result = 31 * result + bottomStart.hashCode()
+        return result
+    }
 }
 
 /**

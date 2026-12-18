@@ -13,6 +13,7 @@ internal fun SourceGroupDialog(onDismiss: () -> Unit, onAssign: (String) -> Unit
         onDismissRequest = onDismiss,
         title = "设置分组",
         confirmText = "确定",
+        closeOnConfirm = true,
         onConfirm = {
             onDismiss()
             onAssign(groupName)
@@ -22,6 +23,7 @@ internal fun SourceGroupDialog(onDismiss: () -> Unit, onAssign: (String) -> Unit
                 value = groupName,
                 onValueChange = { groupName = it },
                 placeholder = "分组名，留空则移出",
+                onDone = LocalDialogConfirm.current,
             )
         },
     )

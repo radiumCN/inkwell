@@ -53,7 +53,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 长列表右边缘的快速滚动条（目录这种上千行的列表）：滚动时右边冒出一根滑块，按住上下拖整个列表一拖就到，
  * 旁边气泡写着拖到的那一行（[label]，章名）和 [detail]（全书位置）；不滚了一会儿自己隐去。
  *
- * 从前两千多章的书想跳到中间只能一路甩。Miuix 没有滚动条，这是自己画的：
+ * 普通位置提示使用 Miuix 的 verticalScrollBar。目录另需章节气泡、进度振动和跳章定位。
  * - **只有行数够多才出现**（[minItems]）：几十行的列表甩两下就到，多一根滑块只是碍事。
  * - 滑块平时是一根细的说明色短条，按住变粗、换强调色；可按区域是 48dp 见方（触控下限），只在滑块露出来时才有 ——
  *   藏着的时候右边那一条照样点得到列表行。
@@ -93,14 +93,15 @@ fun FastScroller(
             }
         }
     }
+    val motion = AppTheme.motionScheme
     val fade = animateFloatAsState(
         if (shown) 1f else 0f,
-        AppTheme.motionScheme.defaultEffectsSpec(),
+        if (shown) motion.defaultEffectsSpec() else motion.fastEffectsSpec(),
         label = "fastScrollAlpha",
     )
     val thumbWidth = animateDpAsState(
         if (dragging) Dimens.gapS else Dimens.gapXS,
-        AppTheme.motionScheme.defaultSpatialSpec(),
+        if (dragging) motion.defaultSpatialSpec() else motion.fastSpatialSpec(),
         label = "fastScrollThumb",
     )
     val thumbVisible by remember(fade) { derivedStateOf(structuralEqualityPolicy()) { fade.value > 0f } }

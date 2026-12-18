@@ -316,18 +316,18 @@ object AppThemes {
     }
 
     /**
-     * [color] 放在 [on] 上不够 4.5:1 时，往远离底色的一端（黑白里对比更高的那头）一点点推。
+     * [color] 放在 [on] 上不够 [minRatio] 时，往远离底色的一端（黑白里对比更高的那头）一点点推。
      * 淡强调底上的强调色字（下拉菜单选中项）、提示胶囊上的操作键（AppSnackbar）都要读得清。
      *
      * 往哪头推按「黑、白谁在这块底上对比更高」定，不按亮度过不过 0.5：两者打平的地方在相对亮度 0.18 左右，
      * 0.18~0.5 之间的中灰底（深色主题的浅色玻璃胶囊透出底下的黑）按 0.5 判会往白推，推到纯白也够不上 4.5:1。
      */
-    fun readableOn(color: Color, on: Color): Color {
+    fun readableOn(color: Color, on: Color, minRatio: Float = 4.5f): Color {
         val target = if (contrast(Color.Black, on) >= contrast(Color.White, on)) Color.Black else Color.White
         var t = 0f
         var c = color
-        while (contrast(c, on) < 4.5f && t < 1f) {
-            t += 0.05f
+        while (contrast(c, on) < minRatio && t < 1f) {
+            t = (t + 0.05f).coerceAtMost(1f)
             c = mixSrgb(color, target, t)
         }
         return c

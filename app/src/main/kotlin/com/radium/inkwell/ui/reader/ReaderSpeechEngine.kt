@@ -106,10 +106,11 @@ internal class ReaderSpeechEngine(private val context: Context) {
         configured.isNullOrBlank() || isChineseSpeechLanguage(configured)
     }
 
-    suspend fun speak(text: String, rate: Float, id: String): Boolean = withContext(dispatcher) {
+    suspend fun speak(text: String, rate: Float, id: String, flush: Boolean = true): Boolean = withContext(dispatcher) {
         val tts = engine?.takeIf { connected && !closed } ?: return@withContext false
         tts.setSpeechRate(rate)
-        val accepted = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.SUCCESS
+        val mode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+        val accepted = tts.speak(text, mode, null, id) == TextToSpeech.SUCCESS
         if (!accepted) connected = false
         accepted
     }

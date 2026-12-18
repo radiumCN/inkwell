@@ -5,23 +5,31 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import com.radium.inkwell.core.webdav.BackupSettings
 import com.radium.inkwell.reader.api.BatteryDisplayStyle
+import com.radium.inkwell.reader.api.DialogueHighlightStyle
+import com.radium.inkwell.reader.api.PageInfoItem
 import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.reader.api.ReaderSettings
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class BackupPreferencesTest {
-    @Test fun `preset paper colors and resets round trip through backup`() = runTest {
+    private fun TestScope.readerPrefs(initial: Preferences = mutablePreferencesOf()): ReaderPrefs {
         val store = object : DataStore<Preferences> {
-            override val data = MutableStateFlow<Preferences>(mutablePreferencesOf())
+            override val data = MutableStateFlow(initial)
             override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
                 transform(data.value).also { data.value = it }
         }
-        val prefs = ReaderPrefs(store, initiallyDark = false, fontAvailable = { true }, scope = backgroundScope)
+        return ReaderPrefs(store, initiallyDark = false, fontAvailable = { true }, scope = backgroundScope)
+    }
+
+    @Test fun `preset paper colors and resets round trip through backup`() = runTest {
+        val prefs = readerPrefs()
         val warm = ReaderTheme.PAPER.withPaperColors(0xFFE8E8D0, 0xFF112233)
         val night = ReaderTheme.NIGHT.withPaperBackground(0xFF192135)
         prefs.savePaperColor(warm)
@@ -40,12 +48,7 @@ class BackupPreferencesTest {
     }
 
     @Test fun `directory display rule is saved by book and excluded from backup`() = runTest {
-        val store = object : DataStore<Preferences> {
-            override val data = MutableStateFlow<Preferences>(mutablePreferencesOf())
-            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
-                transform(data.value).also { data.value = it }
-        }
-        val prefs = ReaderPrefs(store, initiallyDark = false, fontAvailable = { true }, scope = backgroundScope)
+        val prefs = readerPrefs()
         val before = prefs.backupSnapshot()
         prefs.setBookTocRule("first", BookTocRule.GROUP_VOLUMES)
         assertEquals(BookTocRule.ORIGINAL, prefs.bookTocRule("second"))
@@ -58,12 +61,7 @@ class BackupPreferencesTest {
     }
 
     @Test fun bookOnlyEditDoesNotWinOverNewerSharedSettings() = runTest {
-        val store = object : DataStore<Preferences> {
-            override val data = MutableStateFlow<Preferences>(mutablePreferencesOf(ReaderPrefs.Keys.UPDATED_AT to 100L))
-            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
-                transform(data.value).also { data.value = it }
-        }
-        val prefs = ReaderPrefs(store, initiallyDark = false, fontAvailable = { true }, scope = backgroundScope)
+        val prefs = readerPrefs(mutablePreferencesOf(ReaderPrefs.Keys.UPDATED_AT to 100L))
         prefs.setBookLayoutEnabled("local", true)
         val layout = ReaderSettings(paragraphSpacingEm = 1.2f, showImages = true)
         prefs.update(layout, localBook = true, bookId = "local")
@@ -195,6 +193,89 @@ class BackupPreferencesTest {
         assertEquals(BatteryDisplayStyle.PERCENT_ONLY.name, p[keys.BATTERY_DISPLAY_STYLE])
     }
 
+    @Test fun `dialogue style survives switching off and syncs even with a book layout`() = runTest {
+        val prefs = readerPrefs()
+        prefs.setBookLayoutEnabled("book", true)
+        val initial = prefs.backupSnapshot()
+        assertEquals("false", initial.values["dialogue_highlight"])
+        assertEquals("COLOR", initial.values["dialogue_highlight_style"])
+
+        val enabled = ReaderSettings(dialogueHighlight = true)
+        prefs.update(enabled, bookId = "book")
+        val active = prefs.backupSnapshot()
+        assertTrue(active.updatedAt > initial.updatedAt)
+        assertEquals("true", active.values["dialogue_highlight"])
+
+        val both = enabled.copy(dialogueHighlightStyle = DialogueHighlightStyle.BOTH)
+        prefs.update(both, bookId = "book")
+        val styled = prefs.backupSnapshot()
+        assertTrue(styled.updatedAt > active.updatedAt)
+        assertEquals("BOTH", styled.values["dialogue_highlight_style"])
+
+        prefs.update(both.copy(dialogueHighlight = false), bookId = "book")
+        val disabled = prefs.backupSnapshot()
+        assertTrue(disabled.updatedAt > styled.updatedAt)
+        assertEquals(initial.bookLayouts, disabled.bookLayouts)
+        val restored = mutablePreferencesOf()
+        assertTrue(ReaderBackupImport.apply(restored, disabled) { true })
+        assertEquals(false, restored[ReaderPrefs.Keys.DIALOGUE_HIGHLIGHT])
+        assertEquals("BOTH", restored[ReaderPrefs.Keys.DIALOGUE_HIGHLIGHT_STYLE])
+    }
+
+    @Test fun `dialogue color is global and resetting it syncs even while highlighting is off`() = runTest {
+        val prefs = readerPrefs()
+        prefs.setBookLayoutEnabled("book", true)
+        val enabled = ReaderSettings(dialogueHighlight = true)
+        prefs.update(enabled, bookId = "book")
+        val initial = prefs.backupSnapshot()
+        assertEquals("", initial.values["dialogue_highlight_color"])
+
+        val color = 0xFF952747L
+        val custom = enabled.copy(dialogueHighlightColor = color.toInt())
+        prefs.update(custom, bookId = "book")
+        val edited = prefs.backupSnapshot()
+        assertTrue(edited.updatedAt > initial.updatedAt)
+        assertEquals(color.toString(), edited.values["dialogue_highlight_color"])
+        assertEquals(initial.bookLayouts, edited.bookLayouts)
+
+        val disabled = custom.copy(dialogueHighlight = false)
+        prefs.update(disabled, bookId = "book")
+        val restored = readerPrefs()
+        assertTrue(restored.restoreBackup(prefs.backupSnapshot()))
+        restored.setDarkActive(true)
+        testScheduler.runCurrent()
+        assertEquals(ReaderTheme.NIGHT, restored.settings.value.theme)
+        assertFalse(restored.settings.value.dialogueHighlight)
+        assertEquals(color.toInt(), restored.settings.value.dialogueHighlightColor)
+
+        prefs.update(disabled.copy(dialogueHighlightColor = null), bookId = "book")
+        val reset = prefs.backupSnapshot()
+        assertEquals("", reset.values["dialogue_highlight_color"])
+        assertTrue(restored.restoreBackup(reset))
+        testScheduler.runCurrent()
+        assertNull(restored.settings.value.dialogueHighlightColor)
+    }
+
+    @Test fun `older and malformed backups preserve valid dialogue preferences`() {
+        val keys = ReaderPrefs.Keys
+        val p = mutablePreferencesOf(
+            keys.DIALOGUE_HIGHLIGHT to true, keys.DIALOGUE_HIGHLIGHT_STYLE to "WAVE",
+            keys.DIALOGUE_HIGHLIGHT_COLOR to 0xFF1958A4L,
+        )
+        assertTrue(ReaderBackupImport.apply(p, BackupSettings(100, emptyMap())) { true })
+        assertTrue(ReaderBackupImport.apply(p, BackupSettings(200, mapOf(
+            "dialogue_highlight" to "invalid", "dialogue_highlight_style" to "UNKNOWN",
+            "dialogue_highlight_color" to "invalid",
+        ))) { true })
+        for ((i, color) in listOf(0L, 0x80FFFFFFL, 0x1FF000000L).withIndex()) {
+            val invalid = BackupSettings(300L + i, mapOf("dialogue_highlight_color" to color.toString()))
+            assertTrue(ReaderBackupImport.apply(p, invalid) { true })
+        }
+        assertEquals(true, p[keys.DIALOGUE_HIGHLIGHT])
+        assertEquals("WAVE", p[keys.DIALOGUE_HIGHLIGHT_STYLE])
+        assertEquals(0xFF1958A4L, p[keys.DIALOGUE_HIGHLIGHT_COLOR])
+    }
+
     @Test fun `reader status bar imports both values and keeps the local setting for older backups`() {
         val keys = ReaderPrefs.Keys
         val p = mutablePreferencesOf()
@@ -204,6 +285,36 @@ class BackupPreferencesTest {
         assertEquals(true, p[keys.SHOW_STATUS_BAR])
         assertTrue(ReaderBackupImport.apply(p, BackupSettings(300, mapOf("show_status_bar" to "false"))) { true })
         assertEquals(false, p[keys.SHOW_STATUS_BAR])
+    }
+
+    @Test fun `header and footer custom slots round-trip and migrate legacy show_battery`() = runTest {
+        val prefs = readerPrefs()
+        val restored = readerPrefs()
+        val custom = ReaderSettings(
+            headerLeft = PageInfoItem.BOOK_TITLE,
+            headerRight = PageInfoItem.TIME_AND_BATTERY,
+            footerLeft = PageInfoItem.CHAPTER_TITLE,
+            footerRight = PageInfoItem.PAGE_AND_PROGRESS,
+        )
+        prefs.update(custom, bookId = "book")
+        val snapshot = prefs.backupSnapshot()
+        assertEquals("BOOK_TITLE", snapshot.values["header_left"])
+        assertEquals("TIME_AND_BATTERY", snapshot.values["header_right"])
+        assertEquals("CHAPTER_TITLE", snapshot.values["footer_left"])
+        assertEquals("PAGE_AND_PROGRESS", snapshot.values["footer_right"])
+        assertEquals("true", snapshot.values["show_battery"])
+
+        assertTrue(restored.restoreBackup(snapshot))
+        testScheduler.runCurrent()
+        assertEquals(PageInfoItem.BOOK_TITLE, restored.settings.value.headerLeft)
+        assertEquals(PageInfoItem.TIME_AND_BATTERY, restored.settings.value.headerRight)
+        assertEquals(PageInfoItem.CHAPTER_TITLE, restored.settings.value.footerLeft)
+        assertEquals(PageInfoItem.PAGE_AND_PROGRESS, restored.settings.value.footerRight)
+
+        val legacy = readerPrefs()
+        assertTrue(legacy.restoreBackup(BackupSettings(100, mapOf("show_battery" to "false"))))
+        testScheduler.runCurrent()
+        assertEquals(PageInfoItem.PROGRESS_AND_TIME, legacy.settings.value.footerRight)
     }
 
     @Test fun `reader backup distinguishes saved zero spacing, defaults, and omitted values`() {
@@ -224,5 +335,18 @@ class BackupPreferencesTest {
         assertFalse(p.contains(keys.TITLE_TOP_SPACING))
         assertFalse(p.contains(keys.HEADER_TOP_SPACING))
         assertFalse(p.contains(keys.HEADER_TOP_OFFSET))
+    }
+
+    @Test fun `app backup restores popup style and ignores unknown values`() {
+        val keys = AppPrefs.Keys
+        val p = mutablePreferencesOf()
+        assertTrue(AppPrefs.BackupImport.applyBackup(p, BackupSettings(100, mapOf("popup_style" to "SOLID"))))
+        assertEquals("SOLID", p[keys.POPUP_STYLE])
+        assertTrue(AppPrefs.BackupImport.applyBackup(p, BackupSettings(200, mapOf("popup_style" to "UNKNOWN"))))
+        assertEquals("SOLID", p[keys.POPUP_STYLE])
+        assertTrue(AppPrefs.BackupImport.applyBackup(p, BackupSettings(300, mapOf("popup_style" to "GLASS"))))
+        assertEquals("GLASS", p[keys.POPUP_STYLE])
+        assertTrue(AppPrefs.BackupImport.applyBackup(p, BackupSettings(400, mapOf("popup_style" to "SOFT_GLASS"))))
+        assertEquals("SOFT_GLASS", p[keys.POPUP_STYLE])
     }
 }

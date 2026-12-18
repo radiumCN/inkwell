@@ -45,6 +45,7 @@ import com.radium.inkwell.ui.components.SegmentedChoice
 import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.pageScroll
+import com.radium.inkwell.ui.components.settingsCardColor
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -70,6 +71,23 @@ data class ReaderTextSearchState(
     val limited: Boolean = false,
     val invalidated: Boolean = false,
 )
+
+internal fun ReaderTextSearchState.summary(wholeBook: Boolean, isNetBook: Boolean): String = when {
+    invalidated -> "正文或目录已变化，请重新查找"
+    total == 0 -> when {
+        !wholeBook -> "查找当前章节"
+        isNetBook -> "仅查找已缓存的章节"
+        else -> "查找整本书"
+    }
+    else -> buildString {
+        if (active) append("查找中 · ")
+        if (limited) append("显示前 $MAX_READER_TEXT_MATCHES 处")
+        else append("${matches.size} 处命中")
+        append(" · 已查 ${scanned - missing - failed} / $total 章")
+        if (missing > 0) append(if (wholeBook) " · $missing 章未缓存" else " · 本章未缓存")
+        if (failed > 0) append(" · $failed 章读取失败")
+    }
+}
 
 internal data class ReaderTextSearchDestination(
     val match: ReaderTextMatch,
@@ -168,7 +186,7 @@ internal fun ReaderTextSearchSheet(
                         viewModel.clearTextSearch()
                     },
                     placeholder = "输入要查找的文字",
-                    containerColor = readerCardColor(),
+                    containerColor = settingsCardColor(),
                     onSearch = submit,
                     modifier = Modifier.weight(1f),
                 )
@@ -185,24 +203,8 @@ internal fun ReaderTextSearchSheet(
                     }
                 },
             )
-            val summary = when {
-                result.invalidated -> "正文或目录已变化，请重新查找"
-                result.total == 0 -> when {
-                    !wholeBook -> "查找当前章节"
-                    isNetBook -> "查找已缓存的章节"
-                    else -> "查找整本书"
-                }
-                else -> buildString {
-                    if (result.active) append("查找中 · ")
-                    append("已查 ${result.scanned - result.missing - result.failed} / ${result.total} 章")
-                    if (result.limited) append(" · 显示前 $MAX_READER_TEXT_MATCHES 处")
-                    else append(" · ${result.matches.size} 处命中")
-                    if (result.failed > 0) append(" · ${result.failed} 章读取失败")
-                    if (!wholeBook && result.missing > 0) append(" · 本章未缓存")
-                }
-            }
             Text(
-                summary,
+                result.summary(wholeBook, isNetBook),
                 style = MiuixTheme.textStyles.footnote1,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 modifier = sidePadding.semantics { if (!result.active) liveRegion = LiveRegionMode.Polite },
@@ -233,8 +235,8 @@ internal fun ReaderTextSearchSheet(
                             onClick = { onOpenMatch(match) },
                         ) {
                             Column {
-                                Text(match.chapterTitle, style = MiuixTheme.textStyles.footnote1, color = scheme.onSurfaceVariantSummary)
-                                Text(excerpt, style = MiuixTheme.textStyles.body2)
+                                Text(match.chapterTitle, style = MiuixTheme.textStyles.footnote1, color = scheme.onSurfaceContainerVariant)
+                                Text(excerpt, style = MiuixTheme.textStyles.body2, color = scheme.onSurfaceContainer)
                             }
                         }
                     }

@@ -244,4 +244,39 @@ class ReaderSpeechTest {
         assertEquals(3, reader.targetChapter)
         assertEquals(31, reader.targetOffset)
     }
+
+    @Test
+    fun `speech splits long paragraphs by sentence punctuation and absorbs closing quotes`() {
+        val text = "临近傍晚，潮水退去。他喊道：“快走！”然后转身离开。版本号 v0.6.7 已发布。"
+        val chunks = buildList {
+            var pos = 0
+            while (pos < text.length) {
+                val end = speechSentenceEnd(text, pos, maxChars = 60)
+                add(text.substring(pos, end))
+                pos = end
+            }
+        }
+        assertEquals(
+            listOf(
+                "临近傍晚，潮水退去。",
+                "他喊道：“快走！”",
+                "然后转身离开。",
+                "版本号 v0.6.7 已发布。",
+            ),
+            chunks,
+        )
+    }
+
+    @Test
+    fun `speech falls back to clause punctuation or surrogate-safe cap when no period exists`() {
+        val noPeriod = "第一句没有句号，第二句也没有句号，第三句还是没有句号，第四句继续往后写"
+        val firstEnd = speechSentenceEnd(noPeriod, 0, maxChars = 20)
+        assertEquals("第一句没有句号，第二句也没有句号，", noPeriod.substring(0, firstEnd))
+
+        val emojiRun = "测".repeat(9) + "😀" + "试".repeat(5)
+        val cappedEnd = speechSentenceEnd(emojiRun, 0, maxChars = 10)
+        assertEquals(9, cappedEnd)
+        assertFalse(hasSpeakableContent("……——***  "))
+        assertTrue(hasSpeakableContent("嗯。"))
+    }
 }

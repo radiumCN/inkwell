@@ -44,7 +44,7 @@ import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 内容列表行的统一层：书架 / 搜索 / 书源 / RSS / 设置 / 目录 / 选择面板……凡是「一列可点行」都走这里，
+ * 内容列表行的统一层：书架 / 搜索 / 书源 / 设置 / 目录 / 选择面板……凡是「一列可点行」都走这里，
  * 避免各页手搓 `Row + clickable` 导致形状、选中色、密度对不齐。
  *
  * **为什么不直接用 Miuix `BasicComponent`**：它没有长按（书架、书源管理的多选靠长按进入），
@@ -120,25 +120,6 @@ object ContentListDefaults {
         )
     }
 
-    /**
-     * 关着的条目（关掉的订阅源）：字淡到和禁用一样，但行**照样能点、能长按**。
-     * 别拿 `enabled = false` 冒充 —— 那会连点击、长按一起关掉：关着的源点不开，也长按不进多选，
-     * 筛出「已禁用」想一口气删掉时一行都选不上。
-     */
-    @Composable
-    @ReadOnlyComposable
-    fun dimmedColors(): ContentListColors {
-        val base = colors()
-        return ContentListColors(
-            containerColor = base.containerColor,
-            selectedContainerColor = base.selectedContainerColor,
-            contentColor = base.contentColor.let { it.copy(alpha = it.alpha * DISABLED_ALPHA) },
-            selectedContentColor = base.selectedContentColor,
-            supportingColor = base.supportingColor.let { it.copy(alpha = it.alpha * DISABLED_ALPHA) },
-            selectedSupportingColor = base.selectedSupportingColor,
-        )
-    }
-
     /** 标题字号：照 Miuix `BasicComponent` 的标题（headline1 = 17sp，Medium） */
     val titleStyle: TextStyle
         @Composable @ReadOnlyComposable
@@ -158,7 +139,7 @@ object ContentListDefaults {
      * 默认内边距：四周 16dp，就是 Miuix `BasicComponent` 的 `InsideMargin` —— 和同一张卡里的 Miuix 原生行
      * （设置行、开关行）一样宽松。单行的行由 [Dimens.listItemMinHeight] 撑到 56dp，两三行字的行上下各留 16dp。
      *
-     * 从前默认是上下 4dp（M3 时代 `ListItem` 的密度）：单行看不出来，两三行的行（书源、净化规则、订阅文章）
+     * 从前默认是上下 4dp（M3 时代 `ListItem` 的密度）：单行看不出来，两三行的行（书源、净化规则）
      * 字贴着行的上下沿，一张卡里的行挤成一片，和旁边设置页的卡一比就是两套东西。
      */
     val DefaultPadding: PaddingValues = PaddingValues(
@@ -196,7 +177,7 @@ class ContentListColors(
     val selectedSupportingColor: Color,
 )
 
-/** 普通可点行（搜索结果、RSS、换源候选……） */
+/** 普通可点行（搜索结果、换源候选……） */
 @Composable
 fun ContentListItem(
     onClick: () -> Unit,

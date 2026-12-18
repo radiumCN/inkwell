@@ -14,6 +14,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.radium.inkwell.ui.bookshelf.BookshelfLayout
 import com.radium.inkwell.ui.bookshelf.ShelfColumns
 import com.radium.inkwell.ui.bookshelf.ShelfGridCells
+import com.radium.inkwell.ui.components.PopupStyle
 import com.radium.inkwell.ui.theme.AppThemes
 import com.radium.inkwell.ui.theme.ThemeConfig
 import com.radium.inkwell.ui.theme.ThemeMode
@@ -68,7 +69,6 @@ class AppPrefs(private val context: Context) {
         val TEXT_SELECTION = booleanPreferencesKey("text_selection_enabled")
         val AUTO_CHANGE_SOURCE = booleanPreferencesKey("auto_change_source")
         val EXPLORE_ENABLED = booleanPreferencesKey("explore_enabled")
-        val RSS_ENTRY_ENABLED = booleanPreferencesKey("rss_entry_enabled")
         /** 根页面返回桌面前的确认，只属于本机。 */
         val CONFIRM_EXIT = booleanPreferencesKey("confirm_exit")
         /** 首次启动的欢迎页走过了没有。只属于这台设备：不进备份，也不盖 UPDATED_AT（不算一次设置改动） */
@@ -78,6 +78,8 @@ class AppPrefs(private val context: Context) {
         val BOOKSHELF_LAYOUT = stringPreferencesKey("bookshelf_layout")
         /** 书架网格每行几本（见 [ShelfColumns]）。进备份，同「书架显示」 */
         val BOOKSHELF_COLUMNS = intPreferencesKey("bookshelf_columns")
+        /** 弹层风格（柔光玻璃 / 磨砂玻璃 / 实色卡片）。进备份，同外观设置 */
+        val POPUP_STYLE = stringPreferencesKey("popup_style")
         val HIDDEN_REQUIRE_AUTH = booleanPreferencesKey("hidden_require_auth")
         val SEARCH_HISTORY_ENABLED = booleanPreferencesKey("search_history_enabled")
         /** 搜索历史，新的在前，换行分隔（关键词入库前已把换行压成空格，见 [pushSearchHistory]） */
@@ -139,12 +141,12 @@ class AppPrefs(private val context: Context) {
                 "text_selection_enabled" to (p[Keys.TEXT_SELECTION] ?: true).toString(),
                 "auto_change_source" to (p[Keys.AUTO_CHANGE_SOURCE] ?: true).toString(),
                 "explore_enabled" to (p[Keys.EXPLORE_ENABLED] ?: true).toString(),
-                "rss_entry_enabled" to (p[Keys.RSS_ENTRY_ENABLED] ?: true).toString(),
                 "duplicate_hint_enabled" to (p[Keys.DUPLICATE_HINT] ?: true).toString(),
                 "auto_check_update" to (p[Keys.AUTO_CHECK_UPDATE] ?: true).toString(),
                 "search_history_enabled" to (p[Keys.SEARCH_HISTORY_ENABLED] ?: true).toString(),
                 "bookshelf_layout" to (p[Keys.BOOKSHELF_LAYOUT] ?: BookshelfLayout.GRID.name),
                 "bookshelf_columns" to ShelfColumns.sanitize(p[Keys.BOOKSHELF_COLUMNS]).toString(),
+                "popup_style" to (p[Keys.POPUP_STYLE] ?: PopupStyle.GLASS.name),
                 "cache_auto_prune_days" to (p[Keys.CACHE_AUTO_PRUNE_DAYS] ?: DEFAULT_CACHE_AUTO_PRUNE_DAYS).toString(),
                 "theme_mode" to theme.mode.name,
                 "theme_light" to theme.lightPreset,
@@ -183,8 +185,6 @@ class AppPrefs(private val context: Context) {
                 ?.let { p[Keys.AUTO_CHANGE_SOURCE] = it }
             v["explore_enabled"]?.toBooleanStrictOrNull()
                 ?.let { p[Keys.EXPLORE_ENABLED] = it }
-            v["rss_entry_enabled"]?.toBooleanStrictOrNull()
-                ?.let { p[Keys.RSS_ENTRY_ENABLED] = it }
             v["duplicate_hint_enabled"]?.toBooleanStrictOrNull()
                 ?.let { p[Keys.DUPLICATE_HINT] = it }
             v["auto_check_update"]?.toBooleanStrictOrNull()
@@ -200,6 +200,9 @@ class AppPrefs(private val context: Context) {
             v["bookshelf_columns"]?.toIntOrNull()
                 ?.takeIf { it in ShelfColumns.OPTIONS }
                 ?.let { p[Keys.BOOKSHELF_COLUMNS] = it }
+            v["popup_style"]
+                ?.takeIf { name -> PopupStyle.entries.any { it.name == name } }
+                ?.let { p[Keys.POPUP_STYLE] = it }
             v["cache_auto_prune_days"]?.toIntOrNull()
                 ?.takeIf { it in CACHE_AUTO_PRUNE_DAYS_OPTIONS }
                 ?.let { p[Keys.CACHE_AUTO_PRUNE_DAYS] = it }
@@ -300,18 +303,6 @@ class AppPrefs(private val context: Context) {
 
     suspend fun setExploreEnabled(on: Boolean) {
         editTouched { it[Keys.EXPLORE_ENABLED] = on }
-    }
-
-    /**
-     * 书架顶栏是否显示「订阅」入口。默认开；开着也只在有开着的订阅源时出现（见 RssRepository.hasEnabledSourceState），
-     * 不用订阅的人顶栏不多一格。关了照样能从「设置 → 订阅源」进。
-     */
-    val rssEntryEnabled: Flow<Boolean> = context.appDataStore.data.map { p ->
-        p[Keys.RSS_ENTRY_ENABLED] ?: true
-    }
-
-    suspend fun setRssEntryEnabled(on: Boolean) {
-        editTouched { it[Keys.RSS_ENTRY_ENABLED] = on }
     }
 
     /**
@@ -496,6 +487,17 @@ class AppPrefs(private val context: Context) {
         editTouched { it[Keys.BOOKSHELF_COLUMNS] = ShelfColumns.sanitize(columns) }
     }
 
+    /** 外观材质支持柔光玻璃、磨砂玻璃和实色卡片。默认磨砂玻璃。 */
+    val popupStyle: Flow<PopupStyle> = context.appDataStore.data.map { p ->
+        p[Keys.POPUP_STYLE]
+            ?.let { runCatching { PopupStyle.valueOf(it) }.getOrNull() }
+            ?: PopupStyle.GLASS
+    }.distinctUntilChanged()
+
+    suspend fun setPopupStyle(style: PopupStyle) {
+        editTouched { it[Keys.POPUP_STYLE] = style.name }
+    }
+
     /**
      * 已读章节正文缓存自动清理保留天数。
      *
@@ -656,12 +658,12 @@ class AppPrefs(private val context: Context) {
     val changeSourceCheckAuthorState: StateFlow<Boolean?> = changeSourceCheckAuthor.warm()
     val autoChangeSourceState: StateFlow<Boolean?> = autoChangeSource.warm()
     val exploreEnabledState: StateFlow<Boolean?> = exploreEnabled.warm()
-    val rssEntryEnabledState: StateFlow<Boolean?> = rssEntryEnabled.warm()
     val duplicateHintEnabledState: StateFlow<Boolean?> = duplicateHintEnabled.warm()
     val autoCheckUpdateState: StateFlow<Boolean?> = autoCheckUpdate.warm()
     val searchHistoryEnabledState: StateFlow<Boolean?> = searchHistoryEnabled.warm()
     val bookshelfLayoutState: StateFlow<BookshelfLayout?> = bookshelfLayout.warm()
     val bookshelfColumnsState: StateFlow<Int?> = bookshelfColumns.warm()
+    val popupStyleState: StateFlow<PopupStyle?> = popupStyle.warm()
     val cacheAutoPruneDaysState: StateFlow<Int?> = cacheAutoPruneDays.warm()
     val developerModeState: StateFlow<Boolean?> = developerMode.warm()
     val updateChannelState: StateFlow<UpdateChannel?> = updateChannel.warm()

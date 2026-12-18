@@ -22,8 +22,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -37,16 +35,11 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.util.lerp
 import com.radium.inkwell.reader.render.SelectionEnd
 import com.radium.inkwell.reader.render.SelectionHandlePosition
-import com.radium.inkwell.ui.components.AppSurface
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.Dimens
-import com.radium.inkwell.ui.components.blockTouchesBelow
 import com.radium.inkwell.ui.components.pageScroll
-import com.radium.inkwell.ui.components.smallGlassStroke
-import com.radium.inkwell.ui.components.squircleShape
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
-import com.radium.inkwell.ui.theme.AppThemes
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
@@ -73,22 +66,16 @@ internal fun ReaderSelectionTranslationCard(
     val result = session.result(source)
     val translated = (result as? TranslationResult.Ready)?.text
     val message = if (session.model == null) session.modelStatus() else result.message()
-    val scheme = MiuixTheme.colorScheme
-    val overlayColor = readerOverlayColor()
-    val glass = pageBackdrop != null
-    val floor = if (glass) readerGlassFloor(overlayColor, scheme.onSurface) else overlayColor
-    val textColor = remember(scheme.onBackground, floor) { AppThemes.readableOn(scheme.onBackground, floor) }
-    val actionColor = remember(scheme.primary, floor) { AppThemes.readableOn(scheme.primary, floor) }
-    val shape = remember { squircleShape(AppShapes.radiusLarge) }
     val bodyStyle = MiuixTheme.textStyles.body1
     val measure = rememberTextMeasurer()
     val previewHeight = remember(measure, bodyStyle) { measure.measure("译\n文", style = bodyStyle).size.height }
     val cutout = WindowInsets.displayCutout
     var canExpand by remember(translated) { mutableStateOf(false) }
     var compactHeight by remember(source) { mutableIntStateOf(0) }
+    val motion = AppTheme.motionScheme
     val progress = animateFloatAsState(
         targetValue = if (expanded) 1f else 0f,
-        animationSpec = AppTheme.motionScheme.linearSpatialSpec(),
+        animationSpec = if (expanded) motion.defaultSpatialSpec() else motion.fastSpatialSpec(),
         label = "selectionTranslationExpansion",
     )
     val hasExpansion by remember(progress) { derivedStateOf { progress.value > 0f } }
@@ -131,16 +118,13 @@ internal fun ReaderSelectionTranslationCard(
         val needsScroll = useExpandedContent && bodyHeight > expandedHeight - controlsHeight
 
         Layout(modifier = Modifier.matchParentSize(), content = {
-            AppSurface(
+            ReaderFloatingSurface(
+                pageBackdrop = pageBackdrop,
                 cornerRadius = AppShapes.radiusLarge,
-                color = if (glass) Color.Transparent else overlayColor,
-                contentColor = textColor,
-                borderColor = scheme.dividerLine.takeUnless { glass },
-                modifier = Modifier
-                    .readerGlass(pageBackdrop, shape, overlayColor, smallGlassStroke(dark = overlayColor.luminance() < 0.5f))
-                    .blockTouchesBelow()
-                    .onSizeChanged { if (!useExpandedContent) compactHeight = it.height },
-            ) {
+                modifier = Modifier.onSizeChanged { if (!useExpandedContent) compactHeight = it.height },
+                solidBorder = true,
+            ) { colors ->
+                val actionColor = colors.action
                 Column(Modifier.padding(horizontal = Dimens.gapS, vertical = Dimens.gapXS)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         if (useExpandedContent) {

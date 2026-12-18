@@ -21,8 +21,6 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 /**
  * 错误态。与 [EmptyState] 对称。
  *
- * 抽出来是因为每个页面各搓各的，而且**搓漏了**：RSS 文章列表加载失败时只甩一行字，
- * 连重试按钮都没有 —— 用户唯一能做的是退出去再进来。
  * 错误态的第一要务是给出口，不是把错误信息念一遍。
  */
 @Composable

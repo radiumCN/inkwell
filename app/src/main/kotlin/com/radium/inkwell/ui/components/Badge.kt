@@ -1,7 +1,6 @@
 package com.radium.inkwell.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -9,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import top.yukonga.miuix.kmp.basic.Badge
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -20,18 +20,11 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  */
 @Composable
 fun BadgeDot(modifier: Modifier = Modifier, ring: Color? = null) {
-    val dot = MiuixTheme.colorScheme.error
-    if (ring == null) {
-        Box(modifier.size(Dimens.badgeDot).background(dot, CircleShape))
-    } else {
-        Box(
-            modifier
-                .size(Dimens.badgeDot + BADGE_RING * 2)
-                .background(ring, CircleShape)
-                .padding(BADGE_RING)
-                .background(dot, CircleShape),
-        )
-    }
+    val outline = if (ring == null) Modifier else Modifier.background(ring, CircleShape).padding(BADGE_RING)
+    Badge(
+        modifier = modifier.then(outline).size(Dimens.badgeDot),
+        containerColor = MiuixTheme.colorScheme.error,
+    )
 }
 
 /** 描边的粗细：是一道线不是一块面，不落 4dp 栅格 */

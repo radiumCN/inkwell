@@ -1,7 +1,14 @@
 package com.radium.inkwell.core.source
 
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.BookParagraphStyle
+import com.radium.inkwell.core.model.RubyAnnotation
 import com.radium.inkwell.core.model.ChapterContent
+import com.radium.inkwell.core.model.FootnoteRef
+import com.radium.inkwell.core.model.InlineImage
+import com.radium.inkwell.core.model.LinkTarget
+import com.radium.inkwell.core.model.TextColorSpan
+import com.radium.inkwell.core.model.TextLink
 import com.radium.inkwell.core.model.textOrNull
 import com.radium.inkwell.core.parser.html.HtmlToElements
 import org.jsoup.Jsoup
@@ -27,6 +34,145 @@ import kotlin.test.assertTrue
  * 输入每加 4 个字符耗时约 ×8（n=22→282ms，n=26→2278ms）。
  */
 class PurifierTest {
+    @Test
+    fun `rich text ranges and anchors follow prefix removal in headings and paragraphs`() {
+        val link = TextLink(3, 5, LinkTarget.Internal(1, "a"))
+        val color = TextColorSpan(3, 4, 0xffaa0000.toInt())
+        val note = FootnoteRef(5, 6, "other#n", fallbackTarget = LinkTarget.Internal(2, "n"))
+        val paragraph = ContentElement.Paragraph(
+            "广告 文字①", colorSpans = listOf(color), links = listOf(link), footnotes = listOf(note),
+        )
+        val heading = ContentElement.Heading(2, "广告 文字", colorSpans = listOf(color), links = listOf(link))
+        val input = ChapterContent(
+            listOf(heading, paragraph), anchors = mapOf("a" to 1, "h" to 0), anchorOffsets = mapOf("a" to 4, "h" to 4),
+        )
+        val shiftedColors = listOf(color.copy(start = 0, endExclusive = 1))
+        val shiftedLinks = listOf(link.copy(start = 0, endExclusive = 2))
+        for (rule in listOf(PurifyRule("广告", "", isRegex = false), PurifyRule("(?s)广告", ""))) {
+            val cleaned = Purifier.strict(listOf(rule)).apply(input)
+            assertEquals(heading.copy(text = "文字", colorSpans = shiftedColors, links = shiftedLinks), cleaned.elements[0])
+            assertEquals(
+                paragraph.copy(
+                    text = "文字①", colorSpans = shiftedColors, links = shiftedLinks,
+                    footnotes = listOf(note.copy(start = 2, endExclusive = 3)),
+                ),
+                cleaned.elements[1],
+            )
+            assertEquals(mapOf("a" to 1, "h" to 1), cleaned.anchorOffsets)
+        }
+        assertEquals(input, Purifier.strict(listOf(PurifyRule("(?s)无匹配", ""))).apply(input))
+    }
+
+    @Test
+    fun `nested colored links annotations and anchors follow captures across new lines`() {
+        val target = LinkTarget.External("https://example.com")
+        val paragraph = ContentElement.Paragraph(
+            "甲乙丙①", ruby = listOf(RubyAnnotation(1, 2, "yǐ")),
+            links = listOf(TextLink(0, 3, target)), colorSpans = listOf(TextColorSpan(1, 2, 123)),
+            footnotes = listOf(FootnoteRef(3, 4, "fn")),
+        )
+        val rule = PurifyRule("(?s)(甲)(乙丙①)", "\$1\n新\$2")
+        for (elements in listOf(listOf(paragraph), listOf(paragraph, ContentElement.Code("code")))) {
+            val input = ChapterContent(elements, anchors = mapOf("a" to 0), anchorOffsets = mapOf("a" to 2))
+            val result = Purifier.strict(listOf(rule)).apply(input)
+            assertEquals(ContentElement.Paragraph("甲", links = listOf(TextLink(0, 1, target))), result.elements[0])
+            assertEquals(paragraph.copy(text = "新乙丙①", links = listOf(TextLink(1, 3, target))), result.elements[1])
+            assertEquals(1, result.anchors["a"])
+            assertEquals(2, result.anchorOffsets["a"])
+        }
+    }
+
+    @Test
+    fun `partial edits keep a clickable link intact when paragraphs merge`() {
+        val target = LinkTarget.Internal(0, "a")
+        val input = ChapterContent(
+            listOf(
+                ContentElement.Paragraph("前段"),
+                ContentElement.Paragraph("甲广告乙", links = listOf(TextLink(0, 4, target))),
+            ),
+            anchors = mapOf("a" to 1),
+        )
+        val cleaned = Purifier.strict(listOf(PurifyRule("\n", ""), PurifyRule("广告", ""), PurifyRule("甲乙", "正文"))).apply(input)
+        assertEquals(ContentElement.Paragraph("前段正文", links = listOf(TextLink(2, 4, target))), cleaned.elements.single())
+        assertEquals(0, cleaned.anchors["a"])
+        assertEquals(2, cleaned.anchorOffsets["a"])
+    }
+
+    @Test
+    fun `anchor on deleted text stays with the following passage`() {
+        val input = ChapterContent(
+            listOf(ContentElement.Paragraph("前文广告下文", links = listOf(TextLink(2, 4, LinkTarget.Internal(1))))),
+            anchors = mapOf("a" to 0),
+            anchorOffsets = mapOf("a" to 2),
+        )
+        val cleaned = Purifier.strict(listOf(PurifyRule("广告", ""), PurifyRule("前文", "前面的文字"))).apply(input)
+        assertEquals(ContentElement.Paragraph("前面的文字下文"), cleaned.elements.single())
+        assertEquals(5, cleaned.anchorOffsets["a"])
+    }
+
+    @Test
+    fun `icon note follows image after removal of another note`() {
+        val image = InlineImage(3, ContentElement.Image("icon.png"))
+        val icon = FootnoteRef(3, 3, "icon", inlineImageIndex = 0)
+        val paragraph = ContentElement.Paragraph(
+            "①正文", inlineImages = listOf(image), footnotes = listOf(FootnoteRef(0, 1, "fn"), icon),
+        )
+        val result = Purifier.strict(listOf(PurifyRule("①", ""))).apply(listOf(paragraph)).single()
+        assertEquals(
+            ContentElement.Paragraph(
+                "正文", inlineImages = listOf(image.copy(offset = 2)),
+                footnotes = listOf(icon.copy(start = 2, endExclusive = 2)),
+            ),
+            result,
+        )
+    }
+
+    @Test
+    fun `captured bases move with readings and new text never inherits unrelated pinyin`() {
+        val p = ContentElement.Paragraph(
+            "春风",
+            ruby = listOf(RubyAnnotation(0, 1, "chūn"), RubyAnnotation(1, 2, "fēng")),
+            bookStyle = BookParagraphStyle(fontScale = 1.45f),
+        )
+        val rules = listOf(PurifyRule("(?s)(春)(风)", "\$2来了，\$1"), PurifyRule("春", "夏", isRegex = false))
+        val purifier = Purifier.strict(rules)
+        for (input in listOf(listOf(p), listOf(p, ContentElement.Code("val a = 1")))) {
+            val result = purifier.apply(input).first() as ContentElement.Paragraph
+            assertEquals("风来了，夏", result.text)
+            assertEquals(listOf(RubyAnnotation(0, 1, "fēng")), result.ruby)
+            assertEquals(p.bookStyle, result.bookStyle)
+        }
+    }
+
+    @Test
+    fun `legacy ruby and removed code line numbers retain their own ranges through multiline edits`() {
+        val before = listOf(
+            ContentElement.Paragraph("前春chūn", legacyRubyRanges = listOf(2..5)),
+            ContentElement.Paragraph("1print", legacyLineNumbers = listOf(0..0)),
+        )
+        val after = Purifier.strict(listOf(PurifyRule("(?s)前", "序言"))).apply(before)
+        assertEquals(before[0].copy(text = "序言春chūn", legacyRubyRanges = listOf(3..6)), after[0])
+        assertEquals(before[1], after[1])
+    }
+
+
+    @Test
+    fun multilineRulesCleanEpubHeadingsIndividuallyAndKeepAnchorTargets() {
+        val book = parseBook(
+            """<p id="a">起</p><h1 id="b">删掉的标题</h1><p id="c">止</p><h2 id="d">标题【广告】</h2><p id="e">正文</p>""",
+        )
+        val cleaned = Purifier.strict(listOf(
+            PurifyRule("(?s)起.*?止", ""),
+            PurifyRule("^删掉的标题$", ""),
+            PurifyRule("【广告】", "", isRegex = false),
+        )).apply(book)
+
+        assertEquals(
+            listOf(ContentElement.Paragraph("起"), ContentElement.Paragraph("止"), ContentElement.Heading(2, "标题"), ContentElement.Paragraph("正文")),
+            cleaned.elements,
+        )
+        assertEquals(mapOf("a" to 0, "b" to 1, "c" to 1, "d" to 2, "e" to 3), cleaned.anchors)
+    }
 
     @Test
     fun multilineRulesCrossFromBodyIntoTableAndKeepAnchors() {

@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.luminance
 import com.radium.inkwell.ui.theme.AppThemes
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -29,6 +30,42 @@ class SheetCardTest {
         green = fg.green * fg.alpha + bg.green * (1 - fg.alpha),
         blue = fg.blue * fg.alpha + bg.blue * (1 - fg.alpha),
     )
+
+    @Test
+    fun `选中项和复制回执使用玻璃内卡的可读强调色且不改变实心控件填色`() {
+        for (preset in AppThemes.lightPresets + AppThemes.darkPresets) {
+            val scheme = preset.scheme.copy(primary = preset.scheme.background)
+            val dark = isDarkTheme(scheme)
+            for (soft in listOf(true, false)) {
+                for (alpha in listOf(sheetGlassTopAlpha(dark, soft), dialogGlassTopAlpha(dark, soft))) {
+                    val palette = assertNotNull(popupGlassPalette(scheme, scheme.background, alpha, dark, soft))
+                    val card = palette.style.innerCardColor
+                    val ink = cardAccentColor(palette.colors.primary, card, palette.style)
+                    assertEquals(scheme.primary, palette.colors.primary)
+                    assertEquals(palette.style.readablePrimary, ink)
+                    val veil = scheme.background.copy(alpha = alpha)
+                    val bright = over(veil, Color.White)
+                    val glow = if (soft) over(Color.White.copy(alpha = softGlowAlpha(dark)), bright) else bright
+                    for (panel in listOf(over(veil, Color.Black), glow)) {
+                        assertTrue(contrast(ink, over(card, panel)) >= 4.5f, "${preset.id} soft=$soft alpha=$alpha")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `玻璃弹窗内的不透明卡和实色降级均按卡片实际底色计算强调色`() {
+        val s = AppThemes.lightPresets.first().scheme
+        val glass = assertNotNull(popupGlassPalette(s, s.background, dialogGlassTopAlpha(false), dark = false)).style
+        for (style in listOf(glass, null)) {
+            for (card in listOf(Color.Black, Color.White)) {
+                assertTrue(contrast(cardAccentColor(card, card, style), card) >= 4.5f)
+                val contrasting = if (card == Color.Black) Color.White else Color.Black
+                assertEquals(contrasting, cardAccentColor(contrasting, card, style))
+            }
+        }
+    }
 
     @Test
     fun `面板里的卡与面板底分得开、卡上的字读得清`() {

@@ -7,14 +7,6 @@ import java.util.Base64
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-/** ListDetailSceneStrategy.sceneKey：书架、设置、订阅各用一组，避免宽屏下互相抢 pane。 */
-internal object NavPaneGroup {
-    const val BOOKSHELF = "bookshelf"
-    const val SETTINGS = "settings"
-    /** 订阅页 | 文章 | 文章的原网页：宽屏下左边文章列表、右边正文 */
-    const val RSS = "rss"
-}
-
 @Serializable
 data object BookshelfRoute : NavKey
 
@@ -65,49 +57,6 @@ data object ReaderTranslationModelsRoute : NavKey
 
 @Serializable
 data class SearchRoute(val initialQuery: String? = null, val initiallyExplore: Boolean = false) : NavKey
-
-/** 旧版独立发现页的返回栈键，恢复时迁移到搜索页。 */
-@Serializable
-internal data object ExploreRoute : NavKey
-
-/** 订阅源管理（添加、开关、删除）。订阅页右上角、「设置 → 订阅源」进来 */
-@Serializable
-data object RssSourceRoute : NavKey
-
-/**
- * 订阅页：所有开着的订阅源的文章排成一条（书架顶栏的「订阅」）。[sourceId] 非空 = 进来就只看这个源
- * （订阅源页点一个源）；空串 = 全部。不是设置树里的页：书架、订阅源页都能进，进来就是它自己一组（[NavPaneGroup.RSS]）。
- */
-@Serializable
-data class RssTimelineRoute(val sourceId: String = "") : NavKey
-
-/** 单网页源的网页页（阅读的 singleUrl：点开就是一个网页，没有文章列表）。在订阅源页里点开 */
-@Serializable
-data class RssWebRoute(val sourceId: String) : NavKey
-
-/**
- * 文章的原网页（应用内打开）：feed 只给了摘要、原网页又整理不出正文时在应用里看原文。
- * 和单网页源同一个网页页，地址换成文章链接。叠在文章页上面，返回回到文章。
- */
-@Serializable
-data class RssArticleWebRoute(val sourceId: String, val url: String, val title: String) : NavKey
-
-/**
- * 文章阅读。标题、链接、日期随导航带过去，全文（description）由文章页从订阅缓存里取 ——
- * 为了看一篇文章把整个列表再抓一遍毫无道理，而且不少源的摘要本来就是全文。全文为什么不进参数见 RssArticleArgs。
- * 内容含 `/ ? &`，作为 path 参数会被切断，故 Base64 传递。
- * 旧版本存下的参数里带着 description 字段：ROUTE_JSON 忽略未知键，照样解得开。
- */
-@Serializable
-data class RssArticleRoute(val argsArg: String) : NavKey {
-    val args: com.radium.inkwell.ui.rss.RssArticleArgs
-        get() = ROUTE_JSON.decodeFromString(decodeArg(argsArg))
-
-    companion object {
-        fun of(args: com.radium.inkwell.ui.rss.RssArticleArgs): RssArticleRoute =
-            RssArticleRoute(encodeArg(ROUTE_JSON.encodeToString(args)))
-    }
-}
 
 @Serializable
 data object ReplaceRuleRoute : NavKey
@@ -169,12 +118,6 @@ internal fun NavKey?.diagnosticName(): String = when (this) {
     is BookPreviewRoute -> "book_preview"
     is ReaderRoute -> "reader"
     is SearchRoute -> "search"
-    is ExploreRoute -> "explore"
-    is RssSourceRoute -> "rss_sources"
-    is RssTimelineRoute -> "rss_timeline"
-    is RssWebRoute -> "rss_web"
-    is RssArticleWebRoute -> "rss_article_web"
-    is RssArticleRoute -> "rss_article"
     is ReplaceRuleRoute -> "replace_rules"
     is SourceManageRoute -> "sources"
     is SourceDetailRoute -> "source_detail"
@@ -213,7 +156,6 @@ internal fun NavKey?.diagnosticName(): String = when (this) {
  * │            │               └ 新建书源 (4)
  * │            └ 替换规则 (3)
  * ├─ 翻译模型 (2)
- * ├─ 订阅源 (2) ── 单网页源的网页 (3)
  * ├─ WebDAV (2)
  * └─ 关于 (2) ─┬ 意见反馈 (3)
  *              ├ 免责声明 (3)
@@ -233,7 +175,6 @@ internal fun NavKey.settingsDetailDepth(): Int? = when (this) {
     is TranslationModelsRoute,
     is AboutSettingsRoute,
     is WebDavSettingsRoute,
-    is RssSourceRoute,
     -> 2
 
     is ThemeSettingsRoute,
@@ -242,13 +183,11 @@ internal fun NavKey.settingsDetailDepth(): Int? = when (this) {
     is DeveloperSettingsRoute,
     is ReplaceRuleRoute,
     is SourceManageRoute,
-    is RssWebRoute,
     -> 3
 
     is SourceDetailRoute,
     is SourceWizardRoute,
     -> 4
 
-    // 订阅页、文章、文章的原网页不在设置树里：它们是订阅自己的一组（NavPaneGroup.RSS），书架顶栏直接进
     else -> null
 }

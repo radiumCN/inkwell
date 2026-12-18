@@ -1,5 +1,7 @@
 package com.radium.inkwell.core.webdav
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
@@ -21,6 +23,7 @@ data class BackupPayload(
     val books: List<BackupBook> = emptyList(),
     val sources: List<BackupSource> = emptyList(),
     val replaceRules: List<BackupReplaceRule> = emptyList(),
+    /** 仅透传旧版的远端订阅。改写共享文件或合并多台旧设备的快照时，保留它们的规则和删除记录。 */
     val rssSources: List<BackupRssSource> = emptyList(),
     /** 阅读排版设置；整块 LWW */
     val readerSettings: BackupSettings? = null,
@@ -88,7 +91,7 @@ data class BackupRssSource(
 )
 
 /** 同一修订的默认值可能由旧客户端导入时补上，优先保留另一端已有的元数据。 */
-fun mergeBackupRssSource(local: BackupRssSource, remote: BackupRssSource): BackupRssSource {
+private fun mergeBackupRssSource(local: BackupRssSource, remote: BackupRssSource): BackupRssSource {
     val (newer, older) = if (remote.updatedAt > local.updatedAt) remote to local else local to remote
     val sameRevision = newer.updatedAt == older.updatedAt &&
         newer.name == older.name && newer.enabled == older.enabled &&
@@ -129,6 +132,7 @@ data class BackupReplaceRule(
 )
 
 @Serializable
+@OptIn(ExperimentalSerializationApi::class)
 data class BackupBook(
     val id: String,
     val type: Int,
@@ -165,14 +169,21 @@ data class BackupBook(
      * 没有它的话，删除在多设备间根本留不住：合并是「并集」，本地删掉的东西远端还在，
      * 下次同步就被当成「别的设备新加的」原样补回来。
      *
-     * **合并逻辑不用为它开特例** —— 删除就是一次普通的 updatedAt 更新，
-     * 现有的 LWW 自然能裁决：本地 deleted@T2 vs 远端 alive@T1，T2 大就保持删除。
+     * 是否删除按 updatedAt 裁决。墓碑不携带阅读位置，也不能把旧位置带给重新加入的书。
      *
      * 老备份没有这个键 → 默认 false，读起来还是活的，不影响。
      */
     val deleted: Boolean = false,
     /** 主动移出书架；保留阅读记录，不触发远端文件删除。 */
     val removedFromShelf: Boolean = false,
+    /** 迁入后尚未首刷目录。空串也需要补详情变量，旧备份缺字段按 null 处理。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val pendingChapterTitle: String? = null,
+)
+
+/** 兼容仍在墓碑中保留位置的旧备份。 */
+fun BackupBook.clearDeletedProgress(): BackupBook = if (!deleted) this else copy(
+    readChapterIndex = 0, readCharOffset = 0, readAt = 0, pendingChapterTitle = null,
 )
 
 @Serializable
@@ -235,7 +246,6 @@ object BackupMerger {
         val changedBooks: List<BackupBook>,
         val changedSources: List<BackupSource>,
         val changedReplaceRules: List<BackupReplaceRule>,
-        val changedRssSources: List<BackupRssSource>,
         /** 远端更新（需要写回本地）；null = 本地的更新或一样新 */
         val readerSettings: BackupSettings?,
         val appSettings: BackupSettings?,
@@ -257,7 +267,7 @@ object BackupMerger {
                 l == null -> r!!
                 r == null -> l
                 else -> mergeBook(l, r)
-            }
+            }.clearDeletedProgress()
         }
         val changedBooks = mergedBooks.filter { it != localBooks[it.id] }
 
@@ -298,7 +308,6 @@ object BackupMerger {
                 else -> mergeBackupRssSource(l, r)
             }
         }
-        val changedRss = mergedRss.filter { it != localRss[it.id] }
 
         val localStats = local.readingStats.associateBy { it.key }
         val mergedStats = mergeReadingStats(local.readingStats, remote.readingStats)
@@ -315,7 +324,6 @@ object BackupMerger {
             changedBooks = changedBooks,
             changedSources = changedSources,
             changedReplaceRules = changedRules,
-            changedRssSources = changedRss,
             // 只有远端确实更新时才回写本地；否则别拿一份等价的设置去覆盖用户当前的
             readerSettings = readerWinner?.takeIf { it != local.readerSettings },
             appSettings = remote.appSettings
@@ -375,6 +383,7 @@ object BackupMerger {
      */
     private fun mergeBook(l: BackupBook, r: BackupBook): BackupBook {
         val meta = if (r.updatedAt > l.updatedAt) r else l
+        if (l.deleted || r.deleted) return meta
         // 封面不走 LWW，走「谁有算谁的」：它不是用户改得动的状态，null 只意味着
         // 「这台机器还没拿到」。按 LWW 裁的话，接收端只要读过一次书（updatedAt 一更新），
         // 本地那条空封面就会一直赢下去，封面永远补不回来。
@@ -386,6 +395,7 @@ object BackupMerger {
                 readChapterIndex = progress.readChapterIndex,
                 readCharOffset = progress.readCharOffset,
                 readAt = progress.readAt,
+                pendingChapterTitle = progress.pendingChapterTitle,
                 coverUrl = coverUrl,
                 localFileHash = localFileHash,
             )
@@ -405,6 +415,7 @@ object BackupMerger {
             readChapterIndex = position.readChapterIndex,
             readCharOffset = position.readCharOffset,
             readAt = position.readAt,
+            pendingChapterTitle = position.pendingChapterTitle,
             coverUrl = coverUrl,
             localFileHash = localFileHash,
         )

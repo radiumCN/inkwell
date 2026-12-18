@@ -38,8 +38,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  *
  * 常规样式用槽和实色选中块。阅读与外观设置用紧凑样式，只给选中的文字加淡强调底。
  *
- * Miuix 的 `TabRowWithContour` 长得像，但它按内容定宽、放不下就横滚，档位不会均分整行；这里每段 weight(1f)。
- * 选项多、会变（字体列表、方案列表、自动翻页的七档间隔）仍用 [ChipRow]：它能横滚，这里不能。
+ * 切换页面用 [AppPageTabs]，Miuix 的 `TabRowWithContour` 会均分可用宽度，放不下时横滚。
+ * 这里保留设置项的单选语义、紧凑样式和无选中项状态。字体列表、方案列表等动态选项用 [ChipRow]。
  *
  * 紧凑样式收小选中块，整段仍保留 [Dimens.touchTarget] 的触控高度。
  * 每一段都是单选按钮语义（[Role.RadioButton]）+ 整排 selectableGroup：读屏念「行距，标准，已选中，2/3」。

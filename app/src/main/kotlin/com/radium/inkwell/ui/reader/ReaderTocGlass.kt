@@ -23,7 +23,8 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.dp
+import com.radium.inkwell.ui.components.PopupStyle
+import com.radium.inkwell.ui.components.glassMaterial
 import kotlin.math.ceil
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -33,9 +34,12 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun ReaderTocBackdrop(
     pageBackdrop: LayerBackdrop?,
     menuBackdrop: LayerBackdrop?,
+    style: PopupStyle,
     opacity: () -> Float,
 ) {
-    if (pageBackdrop == null) return
+    if (pageBackdrop == null || !style.usesGlass) return
+    val material = glassMaterial(style.isSoftGlass)
+    val downscale = material.tocDownscale
     val sample = rememberGraphicsLayer()
     val paper = MiuixTheme.colorScheme.surface
     val currentOpacity by rememberUpdatedState(opacity)
@@ -56,10 +60,10 @@ internal fun ReaderTocBackdrop(
                 ) return@drawWithCache onDrawBehind {}
 
                 val sampleSize = IntSize(
-                    ceil(size.width / TOC_GLASS_DOWNSCALE).toInt(),
-                    ceil(size.height / TOC_GLASS_DOWNSCALE).toInt(),
+                    ceil(size.width / downscale).toInt(),
+                    ceil(size.height / downscale).toInt(),
                 )
-                val sampleRadius = TocGlassRadius.toPx() / TOC_GLASS_DOWNSCALE
+                val sampleRadius = material.tocBlur.toPx() / downscale
                 val menu = menuBackdrop?.takeIf { it.backdropCoordinates?.isAttached == true }
                 var recorded = false
                 onDrawBehind {
@@ -70,17 +74,17 @@ internal fun ReaderTocBackdrop(
                             sample.record(density = this, layoutDirection = layoutDirection, size = sampleSize) {
                                 drawRect(paper)
                                 with(pageBackdrop) {
-                                    drawBackdrop(this@record, anchor, downscaleFactor = TOC_GLASS_DOWNSCALE)
+                                    drawBackdrop(this@record, anchor, downscaleFactor = downscale)
                                 }
                                 menu?.let {
                                     with(it) {
-                                        drawBackdrop(this@record, anchor, downscaleFactor = TOC_GLASS_DOWNSCALE)
+                                        drawBackdrop(this@record, anchor, downscaleFactor = downscale)
                                     }
                                 }
                             }
                             recorded = true
                         }
-                        scale(TOC_GLASS_DOWNSCALE, TOC_GLASS_DOWNSCALE, pivot = Offset.Zero) {
+                        scale(downscale, downscale, pivot = Offset.Zero) {
                             drawLayer(sample)
                         }
                     }
@@ -88,6 +92,3 @@ internal fun ReaderTocBackdrop(
             },
     )
 }
-
-private val TocGlassRadius = 24.dp
-private const val TOC_GLASS_DOWNSCALE = 4f

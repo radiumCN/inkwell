@@ -187,7 +187,7 @@ fun ToolbarTitle(text: String, modifier: Modifier = Modifier) {
     Text(
         text,
         modifier = modifier,
-        fontSize = MiuixTheme.textStyles.title3.fontSize,
+        style = MiuixTheme.textStyles.title3,
         fontWeight = FontWeight.Medium,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,

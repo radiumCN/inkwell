@@ -37,7 +37,15 @@ data class LayoutSpec(
         viewportHeightPx - marginTopPx - marginBottomPx - headerHeightPx - footerHeightPx
 }
 
-data class RaisedReaderHeader(val topPx: Float, val leftInsetPx: Float, val rightInsetPx: Float)
+data class RaisedHeaderSpan(val leftInsetPx: Float, val rightInsetPx: Float)
+
+data class RaisedReaderHeader(
+    val topPx: Float,
+    val leftInsetPx: Float,
+    val rightInsetPx: Float,
+    /** 顶部存在居中挖孔且右侧槽位有内容时，独立给右侧槽位分配的避孔区间。 */
+    val trailingSpan: RaisedHeaderSpan? = null,
+)
 
 /** 轻量分页结果：纯数据，可缓存 */
 data class PageSpec(
@@ -55,7 +63,30 @@ data class PageSpec(
      * 读着像两段并成了一段。章末一页恒为 0：章与章之间有下一章标题的上间距隔着，不再叠一层段距。
      */
     val trailingGapPx: Float = 0f,
-)
+) {
+    // 分页封口后 items 不变。滚动首次用到本页时量一次，水合图片、换页交接和惯性每一帧共用。
+    // 不参与 data class 的相等性与 copy，新排版的同一页会重新测量。普通翻页不为滚动遍历各项。
+    @Volatile private var cachedScrollHeight = Float.NaN
+
+    internal val scrollHeightPx: Float
+        get() {
+            val cached = cachedScrollHeight
+            if (!cached.isNaN()) return cached
+            if (items.isEmpty()) return 0f
+            var bottom = 0f
+            for (item in items) {
+                val edge = when (item) {
+                    is PageItem.TextSlice -> {
+                        val height = item.tableCell?.let { it.height - it.padding } ?: item.height
+                        item.yTopInPage + height
+                    }
+                    is PageItem.ImageBox -> item.top + item.height
+                }
+                bottom = maxOf(bottom, edge)
+            }
+            return (bottom + trailingGapPx).also { cachedScrollHeight = it }
+        }
+}
 
 sealed interface PageItem {
     /** 一个段落的行片段（可能是整段，也可能是跨页段的一半） */
@@ -112,6 +143,11 @@ data class PaginatedChapter(
         val elementIndex = anchorElements[anchor]?.plus(1) ?: return null
         val offset = anchorOffsets[anchor] ?: return null
         val start = pageIndexFor(offset)
+        // 长段在多页都有切片。字符定位已命中该段时，保留段内锚点所在的那一页。
+        if (pages.getOrNull(start)?.items?.any {
+                it is PageItem.TextSlice && it.elementIndex == elementIndex
+            } == true
+        ) return start
         // 插图不占字符偏移，按字符查出的页面可能已经越过插图。
         val matching = pages.indexOfFirst { page ->
             page.items.any { item ->

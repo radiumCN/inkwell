@@ -6,7 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * 订阅文章的代码块、列表、引用（keepBlocks）。从前这三样都压成普通段落：代码块的换行、缩进全没了，
+ * HTML 中的代码块、列表、引用（keepBlocks）。从前这三样都压成普通段落：代码块的换行、缩进全没了，
  * 挤成一行（「她和她的猫」那篇被反馈过）。书（默认）不开，照旧当段落 —— 最后两条钉着。
  */
 class HtmlBlocksTest {

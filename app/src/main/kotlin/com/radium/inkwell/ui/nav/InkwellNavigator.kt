@@ -36,12 +36,7 @@ class InkwellNavigator(private val backStack: NavBackStack<NavKey>) {
         if (dualPane) backStack.ensureSettingsList()
     }
 
-    /** 下面紧挨着的就是 [key] 时退回去，否则前进（见 [popIfBelow]） */
-    fun goOrPop(key: NavKey) {
-        if (!backStack.popIfBelow(key)) go(key) else UsageLog.event("navigation.pop_to", "to" to key.diagnosticName())
-    }
-
-    /** 外部链接等待当前设置编辑页自行返回，保留草稿及原有的返回确认。 */
+    /** 外部来源链接和文件等待当前设置编辑页自行返回，保留草稿及原有的返回确认。 */
     internal fun openSharedSourceWhenReady(): Boolean {
         val top = backStack.lastOrNull()
         if (top == SourceManageRoute) return true
@@ -79,33 +74,14 @@ internal fun MutableList<NavKey>.closeBookDetail(bookIds: Set<String>) {
     if (top is BookDetailRoute && top.bookId in bookIds) removeLastOrNull()
 }
 
-/** 旧任务栈里的发现页（可能还压着书籍预览）统一回到搜索页的发现页签。 */
-internal fun MutableList<NavKey>.migrateExploreRoute() {
-    for (index in indices) {
-        if (this[index] == ExploreRoute) this[index] = SearchRoute(initiallyExplore = true)
-    }
-}
-
-/**
- * 栈顶下面紧挨着的就是 [key]：弹掉栈顶、回到它，返回 true；不是就什么都不动，返回 false。
- *
- * 订阅页和订阅源页能互相进：订阅源页点一个源进订阅页，订阅页右上角再点「订阅源」。照常前进的话两页轮流叠，
- * 来回几次返回键要按一串；下面就是订阅源页时，这一下就是回去。
- */
-internal fun MutableList<NavKey>.popIfBelow(key: NavKey): Boolean {
-    if (size < 2 || this[size - 2] != key) return false
-    removeLastOrNull()
-    return true
-}
-
 /**
  * 宽屏专用：栈里有设置树的页、却没有设置列表时，在第一张设置页前面垫一层 [SettingsRoute]。
  *
  * 宽屏 list-detail 要求同组里有个 list pane，否则右栏没有左栏可依附 —— 从别处直接跳进设置树
- * （探索 → 书源管理、书架顶栏 → 订阅、欢迎页 → WebDAV / 用户协议）就是这种情况。
+ * （探索 → 书源管理、欢迎页 → WebDAV / 用户协议）就是这种情况。
  *
- * **窄屏不垫**：那一层在手机上是一整页真页面，垫上的话从书架点「订阅」再按返回，先落到设置页、
- * 再按一次才回书架 —— 人是从书架来的。窄屏攒下的栈展开成宽屏（折叠屏打开、平板转屏）时再补，
+ * **窄屏不垫**：手机从发现页进来源管理，按返回应直接回到发现页。
+ * 窄屏攒下的栈展开成宽屏（折叠屏打开、平板转屏）时再补，
  * 见 [InkwellNavigator.dualPane]。
  */
 internal fun MutableList<NavKey>.ensureSettingsList() {
@@ -134,8 +110,7 @@ internal fun MutableList<NavKey>.navigateTo(key: NavKey) {
             // 只弹**同级或更深**的：兄弟页互相替换（宽屏 detail 只一格），下钻则叠上去。
             //
             // 从前这里不分层级、一律把栈顶所有设置详情弹到底 —— 于是 关于 → 意见反馈
-            // 会把「关于」一起弹掉，从意见反馈返回直接落回设置一级页；书源管理 → 书源详情、
-            // RSS 文章列表 → 文章同样中间断一层。层级定义见 [settingsDetailDepth]。
+            // 会把「关于」一起弹掉，从意见反馈返回直接落回设置一级页。层级定义见 [settingsDetailDepth]。
             while (true) {
                 val topDepth = lastOrNull()?.settingsDetailDepth() ?: break
                 if (topDepth < settingsDepth) break

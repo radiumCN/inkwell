@@ -297,7 +297,7 @@ class SourceBridge(
     @JvmField val searchUrl: String? = facts.searchUrl
     @JvmField val exploreUrl: String? = facts.exploreUrl
 
-    // 订阅源在阅读里是 RssSource，字段名不带 book：`source.sourceUrl` 拼 Referer（翻译类订阅源的 header 脚本、登录界面都这么写）
+    // 兼容不带 book 前缀的脚本字段，如用 source.sourceUrl 拼 Referer。
     @JvmField val sourceUrl: String = key
     @JvmField val sourceName: String = facts.name
     @JvmField val sourceComment: String = facts.comment
@@ -404,7 +404,7 @@ class SourceBridge(
 
 /**
  * 来源对象上脚本会直接读的字段（阅读交给脚本的 `source` 就是来源对象本身），每个来源算一次
- * （BookSourceRule.scriptFacts），每次求值新建的 [SourceBridge] 共用它。订阅源只给名字。
+ * （BookSourceRule.scriptFacts），每次求值新建的 [SourceBridge] 共用它。
  */
 class SourceFacts(
     val name: String = "",
@@ -572,15 +572,14 @@ class JavaBridge(
     fun ajax(url: String): String = fetchWithOptions(url, "GET", null, emptyMap()).body()
 
     /**
-     * 一组地址一起抓，结果按传入的顺序（阅读的 `java.ajaxAll`）：漫画、图集的正文要把十几页挨个取回来拼图，
-     * 翻译类订阅源把整篇文章的段落分几批发给翻译接口。地址同样可以带 `,{…}` 选项；抓不回来的那一格是空响应，
-     * 不是 null —— 脚本直接 `res[i].body()`。
+     * 一组地址一起抓，结果按传入的顺序（阅读的 `java.ajaxAll`），用于漫画、图集的多页拼图。
+     * 地址同样可以带 `,{…}` 选项；抓不回来的那一格是空响应，脚本可直接取 `res[i].body()`。
      * [skipRateLimit] 是阅读的「这批不按来源的并发率排队」，我们这里本来就不排，忽略。
      */
     @JvmOverloads
     fun ajaxAll(urlList: Array<String>, skipRateLimit: Boolean = false): Array<StrResponse> {
         val client = http ?: return Array(urlList.size) { StrResponse.empty() }
-        // 选项照 ajax 那样整块带上：翻译类订阅源的每一格都是 `…,{"method":"post","body":…}`，丢了就是一排 405
+        // 选项照 ajax 那样整块带上，保留每个请求自己的 method 和 body。
         val requests = urlList.map { raw ->
             val split = splitUrlOptions(raw)
             val opt = split?.second

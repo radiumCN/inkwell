@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -42,12 +43,15 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.radium.inkwell.reader.api.BatteryDisplayStyle
+import com.radium.inkwell.reader.api.PageInfoItem
 import com.radium.inkwell.reader.paginate.LayoutSpec
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.theme.AppThemes
@@ -59,9 +63,9 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 页眉章节名 + 页脚信息层。
- * 左下：章内页码。右下：全书进度百分比、时间和电量。
- * 页眉的位置跟随已经应用到正文的分页结果，系统栏临时出现时收起上移的页眉。
+ * 页眉 + 页脚信息层：支持四槽位（页眉左/右、页脚左/右）自由配置。
+ * 页眉位置跟随已经应用到正文的分页结果，系统栏临时出现时收起上移的页眉；
+ * 顶部居中挖孔且页眉左右均有内容时，左右两槽分别落在挖孔两侧，不遮挡摄像头。
  */
 @Composable
 fun PageInfoBar(
@@ -73,24 +77,28 @@ fun PageInfoBar(
 ) {
     val density = LocalDensity.current
     val context = LocalContext.current
-    val footerColor = remember(session.settings.theme.footerColor) {
-        Color(session.settings.theme.footerColor)
+    val settings = session.settings
+    val footerColor = remember(settings.theme.footerColor) {
+        Color(settings.theme.footerColor)
+    }
+    val backgroundColor = remember(settings.theme.background) {
+        Color(settings.theme.background)
     }
     val footerStyle = pageInfoTextStyle()
     val footerNumStyle = remember(footerStyle) { footerStyle.copy(fontFeatureSettings = "tnum") }
     val raisedHeader = spec.raisedHeader
     val showHeader = if (raisedHeader == null) spec.headerHeightPx > 0f else showRaisedHeader
-    val showFooter = session.settings.showFooter
-    val batteryStyle = session.settings.batteryDisplayStyle
-    // 页脚关了，电量也就不看了：连 BATTERY_CHANGED 都不注册
-    val showBattery = showFooter && session.settings.showBattery
+    val showFooter = settings.hasVisibleFooter
+    val batteryStyle = settings.batteryDisplayStyle
+    val needsTime = settings.showsTimeInChrome
+    val needsBattery = settings.showsBatteryInChrome
 
     var time by remember { mutableStateOf(currentTime()) }
-    var battery by remember(context, showBattery) { mutableStateOf<Int?>(null) }
+    var battery by remember(context, needsBattery) { mutableStateOf<Int?>(null) }
 
-    // 整点/每分钟系统会发 TIME_TICK，不必自己 30s 轮询。页脚关了就不听（时间只画在页脚上）
-    DisposableEffect(context, showFooter) {
-        if (!showFooter) return@DisposableEffect onDispose {}
+    // 整点/每分钟系统会发 TIME_TICK，不必自己 30s 轮询；无槽位用到时间时不注册。
+    DisposableEffect(context, needsTime) {
+        if (!needsTime) return@DisposableEffect onDispose {}
         time = currentTime()
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
@@ -105,8 +113,8 @@ fun PageInfoBar(
         )
         onDispose { context.unregisterReceiver(receiver) }
     }
-    DisposableEffect(context, showBattery) {
-        if (!showBattery) return@DisposableEffect onDispose {}
+    DisposableEffect(context, needsBattery) {
+        if (!needsBattery) return@DisposableEffect onDispose {}
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
                 battery = batteryPercent(intent) ?: battery
@@ -125,70 +133,282 @@ fun PageInfoBar(
     val bookPercent = remember(pageUi.chapterIndex, pageUi.pageInChapter, pageUi.pageCount, session.chapterCount) {
         bookProgressPercent(pageUi, session.chapterCount)
     }
+    val slotData = PageInfoSlotData(
+        bookTitle = session.bookTitle,
+        chapterTitle = pageUi.chapterTitle,
+        pageLabel = "${pageUi.pageInChapter + 1} / ${pageUi.pageCount}",
+        progressLabel = "${"%.1f".format(bookPercent)}%",
+        time = time,
+        battery = battery,
+        batteryStyle = batteryStyle,
+        color = footerColor,
+        background = backgroundColor,
+        textStyle = footerStyle,
+        numStyle = footerNumStyle,
+    )
 
-    val marginH = with(density) { spec.marginLeftPx.toDp() }
+    val marginLeft = with(density) { spec.marginLeftPx.toDp() }
+    val marginRight = with(density) { spec.marginRightPx.toDp() }
     val footerBottom = with(density) { spec.marginBottomPx.toDp() }
 
     Box(Modifier.fillMaxSize()) {
         if (showHeader) {
-            val left = with(density) { (raisedHeader?.leftInsetPx ?: spec.marginLeftPx).toDp() }
-            val right = with(density) { (raisedHeader?.rightInsetPx ?: spec.marginRightPx).toDp() }
             val top = with(density) { (raisedHeader?.topPx ?: spec.marginTopPx).toDp() }
             val chapterFade = if (raisedHeader == null) Modifier else Modifier.graphicsLayer {
                 // 页眉先淡出，章名再在菜单栏里淡入。
                 alpha = (1f - 2f * menuProgress.value).coerceIn(0f, 1f)
             }
+            val trailingSpan = raisedHeader?.trailingSpan
+            if (raisedHeader != null && trailingSpan != null) {
+                val startLeft = with(density) { raisedHeader.leftInsetPx.toDp() }
+                val startRight = with(density) { raisedHeader.rightInsetPx.toDp() }
+                val endLeft = with(density) { trailingSpan.leftInsetPx.toDp() }
+                val endRight = with(density) { trailingSpan.rightInsetPx.toDp() }
+                if (settings.headerLeft != PageInfoItem.NONE) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopStart)
+                            .fillMaxWidth()
+                            .absolutePadding(left = startLeft, right = startRight, top = top)
+                            .then(chapterFade),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        PageInfoSlotContent(settings.headerLeft, slotData, alignEnd = false)
+                    }
+                }
+                if (settings.headerRight != PageInfoItem.NONE) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .fillMaxWidth()
+                            .absolutePadding(left = endLeft, right = endRight, top = top)
+                            .then(chapterFade),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        PageInfoSlotContent(settings.headerRight, slotData, alignEnd = true)
+                    }
+                }
+            } else {
+                val left = with(density) { (raisedHeader?.leftInsetPx ?: spec.marginLeftPx).toDp() }
+                val right = with(density) { (raisedHeader?.rightInsetPx ?: spec.marginRightPx).toDp() }
+                PageInfoSlotBar(
+                    leftItem = settings.headerLeft,
+                    rightItem = settings.headerRight,
+                    data = slotData,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxWidth()
+                        .absolutePadding(left = left, right = right, top = top)
+                        .then(chapterFade),
+                )
+            }
+        }
+
+        if (showFooter) {
+            PageInfoSlotBar(
+                leftItem = settings.footerLeft,
+                rightItem = settings.footerRight,
+                data = slotData,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .absolutePadding(left = marginLeft, right = marginRight, bottom = footerBottom),
+            )
+        }
+    }
+}
+
+private data class PageInfoSlotData(
+    val bookTitle: String,
+    val chapterTitle: String,
+    val pageLabel: String,
+    val progressLabel: String,
+    val time: String,
+    val battery: Int?,
+    val batteryStyle: BatteryDisplayStyle,
+    val color: Color,
+    val background: Color,
+    val textStyle: TextStyle,
+    val numStyle: TextStyle,
+)
+
+@Composable
+private fun PageInfoSlotBar(
+    leftItem: PageInfoItem,
+    rightItem: PageInfoItem,
+    data: PageInfoSlotData,
+    modifier: Modifier = Modifier,
+) {
+    val hasLeft = leftItem != PageInfoItem.NONE
+    val hasRight = rightItem != PageInfoItem.NONE
+    if (!hasLeft && !hasRight) return
+    when {
+        hasLeft && !hasRight -> Box(modifier, contentAlignment = Alignment.CenterStart) {
+            PageInfoSlotContent(leftItem, data, alignEnd = false)
+        }
+        !hasLeft && hasRight -> Box(modifier, contentAlignment = Alignment.CenterEnd) {
+            PageInfoSlotContent(rightItem, data, alignEnd = true)
+        }
+        leftItem.flexible && rightItem.flexible -> {
+            // 双长文本（如书名 + 章节名）：未溢出时各按自然宽度贴两侧，溢出时按余量优先让给更长的一侧并各自省略。
+            val gapPx = with(LocalDensity.current) { Dimens.gapS.roundToPx() }
+            Layout(
+                modifier = modifier,
+                content = {
+                    PageInfoSlotContent(leftItem, data, alignEnd = false)
+                    PageInfoSlotContent(rightItem, data, alignEnd = true)
+                },
+            ) { measurables, constraints ->
+                val maxW = constraints.maxWidth
+                val avail = (maxW - gapPx).coerceAtLeast(0)
+                val loose = constraints.copy(minWidth = 0, maxWidth = avail)
+                val leftNatural = measurables[0].maxIntrinsicWidth(constraints.maxHeight).coerceAtMost(avail)
+                val rightNatural = measurables[1].maxIntrinsicWidth(constraints.maxHeight).coerceAtMost(avail)
+                val (leftBudget, rightBudget) = allocateTwoFlexibleWidths(leftNatural, rightNatural, avail)
+                val leftPlaceable = measurables[0].measure(loose.copy(maxWidth = leftBudget))
+                val rightPlaceable = measurables[1].measure(loose.copy(maxWidth = rightBudget))
+                val height = maxOf(leftPlaceable.height, rightPlaceable.height)
+                layout(maxW, height) {
+                    leftPlaceable.placeRelative(0, (height - leftPlaceable.height) / 2)
+                    rightPlaceable.placeRelative(maxW - rightPlaceable.width, (height - rightPlaceable.height) / 2)
+                }
+            }
+        }
+        !leftItem.flexible && rightItem.flexible -> Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+            PageInfoSlotContent(leftItem, data, alignEnd = false)
+            Spacer(Modifier.width(Dimens.gapS))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                PageInfoSlotContent(rightItem, data, alignEnd = true)
+            }
+        }
+        else -> Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                PageInfoSlotContent(leftItem, data, alignEnd = false)
+            }
+            Spacer(Modifier.width(Dimens.gapS))
+            PageInfoSlotContent(rightItem, data, alignEnd = true)
+        }
+    }
+}
+
+internal fun allocateTwoFlexibleWidths(leftNatural: Int, rightNatural: Int, available: Int): Pair<Int, Int> {
+    if (available <= 0) return 0 to 0
+    if (leftNatural + rightNatural <= available) return leftNatural to rightNatural
+    val half = available / 2
+    return when {
+        leftNatural <= half -> leftNatural to (available - leftNatural)
+        rightNatural <= half -> (available - rightNatural) to rightNatural
+        else -> half to (available - half)
+    }
+}
+
+@Composable
+private fun PageInfoSlotContent(
+    item: PageInfoItem,
+    data: PageInfoSlotData,
+    alignEnd: Boolean,
+) {
+    val textAlign = if (alignEnd) TextAlign.End else TextAlign.Start
+    when (item) {
+        PageInfoItem.NONE -> Unit
+        PageInfoItem.BOOK_TITLE -> Text(
+            data.bookTitle,
+            color = data.color,
+            style = data.textStyle,
+            textAlign = textAlign,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        PageInfoItem.CHAPTER_TITLE -> Text(
+            data.chapterTitle,
+            color = data.color,
+            style = data.textStyle,
+            textAlign = textAlign,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        PageInfoItem.PAGE -> Text(
+            data.pageLabel,
+            color = data.color,
+            style = data.numStyle,
+            textAlign = textAlign,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        PageInfoItem.PROGRESS -> Text(
+            data.progressLabel,
+            color = data.color,
+            style = data.numStyle,
+            textAlign = textAlign,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        PageInfoItem.PAGE_AND_PROGRESS -> Text(
+            "${data.pageLabel}  ·  ${data.progressLabel}",
+            color = data.color,
+            style = data.numStyle,
+            textAlign = textAlign,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        PageInfoItem.TIME -> Text(
+            data.time,
+            color = data.color,
+            style = data.numStyle,
+            textAlign = textAlign,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        PageInfoItem.BATTERY -> data.battery?.let { level ->
+            BatteryIndicator(
+                level = level,
+                style = data.batteryStyle,
+                color = data.color,
+                background = data.background,
+            )
+        }
+        PageInfoItem.TIME_AND_BATTERY -> Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                pageUi.chapterTitle,
-                Modifier
-                    .align(Alignment.TopStart)
-                    .absolutePadding(left = left, right = right, top = top)
-                    .then(chapterFade),
-                color = footerColor,
-                style = footerStyle,
+                data.time,
+                color = data.color,
+                style = data.numStyle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            data.battery?.let { level ->
+                Spacer(Modifier.width(Dimens.gapS))
+                BatteryIndicator(
+                    level = level,
+                    style = data.batteryStyle,
+                    color = data.color,
+                    background = data.background,
+                )
+            }
         }
-
-        // 页脚：左页码、右「进度 · 时间 · 电量」，同一条基线
-        if (showFooter) {
-            Row(
-                Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(start = marginH, end = marginH, bottom = footerBottom),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "${pageUi.pageInChapter + 1} / ${pageUi.pageCount}",
-                    Modifier.weight(1f).padding(end = Dimens.gapXS),
-                    color = footerColor,
-                    style = footerNumStyle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+        PageInfoItem.PROGRESS_AND_TIME -> Text(
+            "${data.progressLabel}  ·  ${data.time}",
+            color = data.color,
+            style = data.numStyle,
+            textAlign = textAlign,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        PageInfoItem.PROGRESS_TIME_BATTERY -> Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "${data.progressLabel}  ·  ${data.time}",
+                color = data.color,
+                style = data.numStyle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            data.battery?.let { level ->
+                Spacer(Modifier.width(Dimens.gapS))
+                BatteryIndicator(
+                    level = level,
+                    style = data.batteryStyle,
+                    color = data.color,
+                    background = data.background,
                 )
-                Text(
-                    "${"%.1f".format(bookPercent)}%",
-                    color = footerColor,
-                    style = footerNumStyle,
-                    maxLines = 1,
-                )
-                Text(
-                    "  ·  $time",
-                    color = footerColor,
-                    style = footerNumStyle,
-                    maxLines = 1,
-                )
-                battery?.takeIf { showBattery }?.let { level ->
-                    Spacer(Modifier.width(Dimens.gapS))
-                    BatteryIndicator(
-                        level = level,
-                        style = batteryStyle,
-                        color = footerColor,
-                        background = Color(session.settings.theme.background),
-                    )
-                }
             }
         }
     }
@@ -234,8 +454,9 @@ internal fun BatteryIndicator(level: Int, style: BatteryDisplayStyle, color: Col
 
 @Composable
 private fun BatteryIcon(level: Int, showNumber: Boolean, color: Color, background: Color, textStyle: TextStyle) {
-    val numberStyle = remember(textStyle) {
-        textStyle.copy(fontSize = 10.sp, lineHeight = TextUnit.Unspecified, fontWeight = FontWeight.SemiBold)
+    val badgeSize = MiuixTheme.textStyles.footnote2.fontSize
+    val numberStyle = remember(textStyle, badgeSize) {
+        textStyle.copy(fontSize = badgeSize, lineHeight = TextUnit.Unspecified, fontWeight = FontWeight.SemiBold)
     }
     val measurer = rememberTextMeasurer()
     // 三种样式都按满电数字预留空间，电量变化时图标宽度不跳，放大系统字号时也一起撑开。

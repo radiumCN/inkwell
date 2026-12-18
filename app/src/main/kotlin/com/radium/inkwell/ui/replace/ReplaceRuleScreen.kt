@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,6 +34,8 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -64,6 +67,7 @@ import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.EmptyState
 import com.radium.inkwell.ui.components.InlineTag
 import com.radium.inkwell.ui.components.ListSearchHeader
+import com.radium.inkwell.ui.components.LocalDialogConfirm
 import com.radium.inkwell.ui.components.SectionHeader
 import com.radium.inkwell.ui.components.SettingGroup
 import com.radium.inkwell.ui.components.SettingGroupPosition
@@ -339,6 +343,7 @@ fun ReplaceRuleScreen(
                     text = "这条规则的改动还没保存，关掉就没了。",
                     confirmText = "放弃",
                     dismissText = "继续编辑",
+                    closeOnConfirm = true,
                     onConfirm = {
                         askDiscard = false
                         discarding = true
@@ -372,6 +377,7 @@ fun ReplaceRuleScreen(
             text = "支持 Inkwell 与阅读（Legado）格式的净化规则链接，阅读分享出来的链接也行",
             confirmText = "导入",
             confirmEnabled = importUrl.isNotBlank(),
+            closeOnConfirm = true,
             onConfirm = {
                 viewModel.importFromUrl(importUrl)
                 dismissUrlImport()
@@ -381,6 +387,8 @@ fun ReplaceRuleScreen(
                     value = importUrl,
                     onValueChange = { importUrl = it },
                     placeholder = "https://…/replaceRule.json",
+                    onDone = LocalDialogConfirm.current,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
                 )
             },
         )
@@ -393,6 +401,7 @@ fun ReplaceRuleScreen(
             title = "删除规则",
             text = "删除选中的 $count 条规则？网络书已缓存章节中的通用净化结果会保留，可在阅读菜单重新获取本章。",
             confirmText = "删除",
+            closeOnConfirm = true,
             onConfirm = {
                 confirmBatchDelete = false
                 viewModel.deleteSelected()
@@ -431,7 +440,7 @@ private fun RuleRow(
                 modifier = Modifier.weight(1f, fill = false),
             )
             // 阅读页长按建的规则只对那一本书生效，列表里得看得出来，否则用户会纳闷「这条规则怎么在别的书里不管用」。
-            // 从前写在说明行最后，规则内容一长就被省略号吃掉了；挪到名字后面当标签（同订阅源的「网页」）
+            // 从前写在说明行最后，规则内容一长就被省略号吃掉了；挪到名字后面当标签
             if (rule.bookId.isNotEmpty()) InlineTag("本书专属", neutral = true)
         }
     }
@@ -482,15 +491,18 @@ private fun RuleRow(
  * 搜「正则」不该把开头那个类型标亮，它不是搜到这条的原因。
  */
 private fun ruleSummary(rule: ReplaceRuleEntity, query: String, accent: Color): AnnotatedString = buildAnnotatedString {
+    if (rule.scope.isNotBlank()) {
+        append("仅 ")
+        append(highlightMatches(rule.scope, query, accent))
+        append("  ·  ")
+    }
     append(if (rule.isRegex) "正则  " else "文本  ")
     append(highlightMatches(rule.pattern, query, accent))
     if (rule.replacement.isNotEmpty()) {
         append("  →  ")
         append(highlightMatches(rule.replacement, query, accent))
-    }
-    if (rule.scope.isNotBlank()) {
-        append("  ·  仅 ")
-        append(highlightMatches(rule.scope, query, accent))
+    } else {
+        append("  →  删除")
     }
 }
 
@@ -514,7 +526,8 @@ private fun Editor(
         Modifier
             .fillMaxWidth()
             .heightIn(max = Dimens.sheetEditorMaxHeight)
-            .verticalScroll(rememberScrollState())
+            .pageScroll()
+            .verticalScroll(rememberScrollState(), overscrollEffect = null)
             // Miuix 面板铺到屏幕底、不替内容让导航栏：导航栏高度垫在滚动内容末尾（见 sheetBottomInset）
             .padding(bottom = Dimens.gapXXL + sheetBottomInset()),
         verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
@@ -561,11 +574,11 @@ private fun Editor(
             onValueChange = { onChange(draft.copy(scope = it)) },
             label = "作用范围",
             modifier = field,
-            placeholder = "留空 = 所有来源；否则填来源名或域名，逗号分隔",
+            placeholder = if (draft.bookId.isEmpty()) "书名、来源名或域名，多个用逗号分隔" else "仅本书",
             supportingText = buildString {
                 if (draft.matchSimplified) append("按简体显示文本匹配，替换对应的原文。")
                 if (draft.bookId.isEmpty()) {
-                    append("网络书已缓存的章节需重新获取后才会应用通用规则的改动。")
+                    append("留空适用于所有书。EPUB 等本地书可填完整书名。网络书已缓存的章节需重新获取。")
                 } else {
                     append("本书专属规则会在阅读时应用，也对已缓存章节生效。")
                 }

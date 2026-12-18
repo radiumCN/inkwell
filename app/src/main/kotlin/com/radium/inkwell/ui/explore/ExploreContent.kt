@@ -13,11 +13,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -26,6 +28,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.radium.inkwell.core.source.SearchResult
 import com.radium.inkwell.ui.bookshelf.ShelfIndex
 import com.radium.inkwell.ui.components.AppIcons
@@ -166,7 +169,11 @@ internal fun ExploreSourceCapsule(
     onHeightChange: (Dp) -> Unit,
 ) {
     val scheme = MiuixTheme.colorScheme
-    FloatingGlassBar(visible = visible, onHeightChange = onHeightChange) {
+    FloatingGlassBar(visible = visible, onHeightChange = onHeightChange) { contrast ->
+        // 滑出和淡出不改变测量高度。等 AnimatedVisibility 真正移除胶囊再清零，反向切回时继续取样。
+        val reportHeight by rememberUpdatedState(onHeightChange)
+        DisposableEffect(Unit) { onDispose { reportHeight(0.dp) } }
+        val text = contrast.readable(scheme.onSurface)
         Row(
             Modifier
                 // 整条一个动作（开选择器）：一个可点区，读屏一个焦点
@@ -178,14 +185,14 @@ internal fun ExploreSourceCapsule(
             Icon(
                 AppIcons.Replace,
                 contentDescription = null,
-                tint = scheme.onSurface,
+                tint = text,
                 modifier = Modifier.size(Dimens.iconSm),
             )
             Text(
                 sourceName.ifBlank { "选择来源" },
                 style = MiuixTheme.textStyles.body2,
                 fontWeight = FontWeight.Medium,
-                color = scheme.onSurface,
+                color = text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
@@ -200,14 +207,14 @@ internal fun ExploreSourceCapsule(
             Text(
                 "切换来源",
                 style = MiuixTheme.textStyles.body2,
-                color = scheme.onSurface,
+                color = text,
                 maxLines = 1,
                 modifier = Modifier.padding(end = Dimens.gapXS),
             )
             Icon(
                 AppIcons.ArrowUpDown,
                 contentDescription = null,
-                tint = scheme.onSurface,
+                tint = text,
                 modifier = Modifier.size(Dimens.iconSm),
             )
         }

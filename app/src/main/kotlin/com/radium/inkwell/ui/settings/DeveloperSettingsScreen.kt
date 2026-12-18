@@ -107,12 +107,15 @@ fun DeveloperSettingsScreen(
                     trailing = if (exporting) {
                         { AppLoadingIndicator(size = Dimens.buttonSpinner) }
                     } else null,
-                    position = SettingGroupPosition.Middle,
+                    position = SettingGroupPosition.Last,
                 )
+            }
+            SettingGroup {
                 SettingRow(
                     title = "清除日志",
-                    onClick = { confirmClear = true },
-                    position = SettingGroupPosition.Last,
+                    onClick = if (exporting) null else ({ confirmClear = true }),
+                    destructive = true,
+                    position = SettingGroupPosition.Alone,
                 )
             }
             SectionHeader("开发者模式")
@@ -134,6 +137,8 @@ fun DeveloperSettingsScreen(
             title = "清除日志",
             text = "删除已保存的运行日志。正在录制的这一份会保留。",
             confirmText = "清除",
+            confirmEnabled = !exporting,
+            closeOnConfirm = true,
             onConfirm = {
                 confirmClear = false
                 viewModel.clear()

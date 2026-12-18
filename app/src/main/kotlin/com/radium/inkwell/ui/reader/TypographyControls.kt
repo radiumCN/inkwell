@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -18,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -33,9 +36,11 @@ import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.ChipRow
 import com.radium.inkwell.ui.components.CompactTextField
 import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.components.LocalDialogConfirm
 import com.radium.inkwell.ui.settings.formatSize
 import org.koin.compose.koinInject
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.VerticalDivider
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -126,8 +131,8 @@ internal fun LayoutSchemeSection(
                     onSelect = { actions.onApplyScheme(schemes[it]) },
                     // 左右内缩放在滚动内容里：chip 条随内容滚到卡的边缘，而不是在内缩线上被截断
                     contentPadding = PaddingValues(horizontal = Dimens.listHorizontal),
-                    // 选中态与阅读设置面板里的分段按钮一致（实心强调色），见 ChipRow
-                    solidSelection = true,
+                    compact = true,
+                    bringSelectedIntoView = true,
                 )
             } else {
                 Text(
@@ -150,6 +155,7 @@ internal fun LayoutSchemeSection(
             text = if (overwrites) "已有同名方案，保存会用当前排版覆盖它" else null,
             confirmText = if (overwrites) "覆盖" else "保存",
             confirmEnabled = trimmed.isNotEmpty(),
+            closeOnConfirm = true,
             onConfirm = {
                 actions.onSaveScheme(trimmed)
                 naming = false
@@ -159,6 +165,7 @@ internal fun LayoutSchemeSection(
                 value = name,
                 onValueChange = { name = it.take(LayoutScheme.MAX_NAME_LENGTH) },
                 placeholder = "方案名，如「白天紧凑」",
+                onDone = LocalDialogConfirm.current,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -170,6 +177,7 @@ internal fun LayoutSchemeSection(
             title = "删除排版方案「${scheme.name}」？",
             text = "只删除这套方案，当前排版保持不变",
             confirmText = "删除",
+            closeOnConfirm = true,
             onConfirm = {
                 actions.onDeleteScheme(scheme.name)
                 deleting = null
@@ -183,7 +191,7 @@ internal fun LayoutSchemeSection(
  *
  * - **字体名用那款字本身写**（[TypographyActions.fontRegistry]，和正文同一个解析器）：换之前就看得到长相，
  *   不用一款款点过去再看正文。
- * - 导入字体放在列表上方的标题行，横滑字体列表时仍可使用。
+ * - 字体列表独立横滚，导入操作固定在行尾，和字体名之间留一条短分隔线。
  * - **导入的字体长按删除**（删除收进长按，同书源、净化规则）：从前选中导入字体时条末尾多一颗「删除字体」，
  *   一会儿有一会儿没有，条的长度跟着跳。
  * - 不弹列表、不进二级：弹出来的列表会挡住正文，正好挡掉要看的效果。
@@ -209,41 +217,46 @@ internal fun FontSection(
     // 解析一次就够：导入字体的解析要碰一下文件（见 FileFontRegistry），别每次重组都去
     val families = remember(ids, actions.fontRegistry) { ids.map { actions.fontRegistry.resolve(it) } }
 
-    ReaderCardSectionHeader("字体") {
-        if (actions.fontImportStage == null) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(end = Dimens.listHorizontal - Dimens.gapM),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChipRow(
+            options = labels,
+            selectedIndex = selected,
+            onSelect = { onSelect(ids[it]) },
+            modifier = Modifier.weight(1f).padding(end = Dimens.gapS).semantics { contentDescription = "字体" },
+            contentPadding = PaddingValues(start = Dimens.gapM, end = Dimens.gapS),
+            compact = true,
+            bringSelectedIntoView = true,
+            fontFamilies = families,
+            longClickActions = ReaderSettings.FONT_PRESETS.map { null } +
+                actions.fonts.map { font -> { deleting = font } },
+            longClickLabel = "删除字体",
+        )
+        VerticalDivider(Modifier.height(Dimens.iconSm))
+        val stage = actions.fontImportStage
+        if (stage == null) {
             AppTextButton(
                 "导入字体",
                 onClick = { picker.launch(arrayOf("*/*")) },
             )
-        }
-    }
-    ChipRow(
-        options = labels,
-        selectedIndex = selected,
-        onSelect = { onSelect(ids[it]) },
-        contentPadding = PaddingValues(horizontal = Dimens.listHorizontal),
-        solidSelection = true,
-        fontFamilies = families,
-        longClickActions = ReaderSettings.FONT_PRESETS.map { null } +
-            actions.fonts.map { font -> { deleting = font } },
-        longClickLabel = "删除字体",
-    )
-
-    actions.fontImportStage?.let { stage ->
-        Row(
-            modifier = Modifier.padding(horizontal = Dimens.listHorizontal, vertical = Dimens.gapS),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
-        ) {
-            AppLoadingIndicator(size = Dimens.iconSm)
-            Text(
-                when (stage) {
-                    FontImportStage.READING -> "正在读取字体文件…"
-                    FontImportStage.VALIDATING -> "正在校验字体…"
-                },
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                style = MiuixTheme.textStyles.footnote1,
-            )
+        } else {
+            Row(
+                modifier = Modifier.heightIn(min = Dimens.touchTarget).padding(horizontal = Dimens.gapM),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Dimens.gapXS),
+            ) {
+                AppLoadingIndicator(size = Dimens.iconSm)
+                Text(
+                    when (stage) {
+                        FontImportStage.READING -> "读取中"
+                        FontImportStage.VALIDATING -> "校验中"
+                    },
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MiuixTheme.textStyles.footnote1,
+                )
+            }
         }
     }
     actions.fontImportError?.let { error ->
@@ -269,6 +282,7 @@ internal fun FontSection(
             // 长按删的不一定是正在用的那款：只有删的是它，正文才会换回默认字体
             text = if (font.id == settings.fontId) "$deleteMessage 正文将换回默认字体。" else deleteMessage,
             confirmText = "删除",
+            closeOnConfirm = true,
             onConfirm = {
                 actions.onDeleteFont(font)
                 deleting = null

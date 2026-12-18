@@ -118,7 +118,21 @@ class BaselineProfileGenerator {
         back()
         awaitBookshelf()
 
-        // 夹具书：等导入落书架（onCreate 里异步），再点进去覆盖分页/翻页/阅读菜单。
+        // 夹具书：先长按书封进「书籍详情」再返回，把详情页、封面取色、静态头图和章节列表收进 profile，
+        // 消除首次进书籍详情在 120Hz 下的冷 JIT 与着色器编译掉帧。
+        val seedCard = checkNotNull(device.wait(Until.findObject(By.text(SEED_TITLE)), UI_TIMEOUT_MS)) {
+            "书架上找不到夹具书「$SEED_TITLE」。${describeScreen()}"
+        }
+        seedCard.longClick()
+        tap(By.text("书籍详情"), "书架长按菜单 → 书籍详情")
+        check(device.wait(Until.hasObject(By.textContains("目录")), UI_TIMEOUT_MS)) {
+            "点了「书籍详情」却没进详情页。${describeScreen()}"
+        }
+        device.waitForIdle()
+        back()
+        awaitBookshelf()
+
+        // 夹具书：再点进去覆盖分页/翻页/阅读菜单。
         //
         // 进没进书分两段确认，各报各的错：从前只等正文里的「第1章」，等不到时分不清是「点了
         // 没离开书架」还是「进了阅读器但字没读到 / 排版太慢」。阅读器正文画在画布上，

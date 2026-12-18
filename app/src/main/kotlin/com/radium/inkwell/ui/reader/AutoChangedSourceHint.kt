@@ -10,22 +10,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import com.radium.inkwell.ui.components.AppIcons
-import com.radium.inkwell.ui.components.AppSurface
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.Dimens
-import com.radium.inkwell.ui.components.blockTouchesBelow
-import com.radium.inkwell.ui.components.smallGlassStroke
-import com.radium.inkwell.ui.components.squircleShape
 import com.radium.inkwell.ui.theme.AppShapes
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -82,24 +75,7 @@ private fun ReaderActionHint(
 ) = BoxWithConstraints(modifier) {
     // 窄屏或大字号下让长操作名自行换行，同时给消息留出显示宽度。
     val actionWidth = maxWidth / 2
-    val scheme = MiuixTheme.colorScheme
-    val overlayColor = readerOverlayColor()
-    val ink = scheme.onSurface
-    val glass = pageBackdrop != null
-    // 操作文字按玻璃最坏的底推（底下透上来的是正文）。
-    val action = remember(scheme.primary, overlayColor, ink, glass) {
-        if (glass) readerGlassAction(scheme.primary, overlayColor, ink) else scheme.primary
-    }
-    val shape = remember { squircleShape(AppShapes.radiusExtraLarge) }
-    AppSurface(
-        // 56dp 高的胶囊，28dp 的半径就是两头全圆
-        cornerRadius = AppShapes.radiusExtraLarge,
-        modifier = Modifier
-            .readerGlass(pageBackdrop, shape, overlayColor, smallGlassStroke(dark = overlayColor.luminance() < 0.5f))
-            // 点在字上别漏给纸面（翻页、唤出菜单）
-            .blockTouchesBelow(),
-        color = if (glass) Color.Transparent else overlayColor,
-    ) {
+    ReaderFloatingSurface(pageBackdrop, AppShapes.radiusExtraLarge) { colors ->
         Row(
             Modifier.padding(
                 start = Dimens.gapL,
@@ -112,7 +88,7 @@ private fun ReaderActionHint(
             Icon(
                 AppIcons.Replace,
                 contentDescription = null,
-                tint = ink,
+                tint = colors.content,
                 modifier = Modifier.size(Dimens.iconSm),
             )
             Spacer(Modifier.width(Dimens.gapS))
@@ -131,7 +107,7 @@ private fun ReaderActionHint(
             )
             AppTextButton(
                 actionLabel, onClick = onAction,
-                modifier = Modifier.widthIn(max = actionWidth), contentColor = action,
+                modifier = Modifier.widthIn(max = actionWidth), contentColor = colors.action,
             )
         }
     }

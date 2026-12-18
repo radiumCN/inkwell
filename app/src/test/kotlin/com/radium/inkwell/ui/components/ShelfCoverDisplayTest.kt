@@ -5,6 +5,19 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class ShelfCoverDisplayTest {
+    @Test fun coverLabelsCountSupplementaryCharactersAsOne() {
+        assertEquals("书𠮷", coverTitleExcerpt("书𠮷录", 2))
+        assertEquals("📚", coverTitleExcerpt("📚随笔", 1))
+        assertEquals("𠮷📚", coverTitleExcerpt("𠮷📚", 2))
+    }
+
+    @Test fun titleExcerptFitsEachCoverSizeAndDropsTrailingSpaceAtTheCut() {
+        assertEquals("", coverTitleExcerpt("小院记", 0))
+        assertEquals("庭院", coverTitleExcerpt("庭院随笔 第32辑", 2))
+        assertEquals("Ink", coverTitleExcerpt("Ink and Paper", 4))
+        assertEquals("小院记 · 注音版", coverTitleExcerpt("小院记 · 注音版", 14))
+    }
+
     @Test fun cachedShelfThumbnailSkipsColoredPlaceholderAndFade() {
         assertEquals(CoverDisplay.NEUTRAL, coverDisplay(true, hasModel = true, source = null))
         for (source in listOf(DataSource.DISK, DataSource.MEMORY_CACHE, DataSource.MEMORY)) {

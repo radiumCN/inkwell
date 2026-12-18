@@ -8,6 +8,87 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 
 class TocDisplayTest {
+    @Test fun `fast scroll uses book chapters even for sparse and multi anchor EPUB catalogs`() {
+        val sparse = List(100) { TocItem(it * 3, "原文 $it", key = it) }
+        val rows = displayToc(sparse, emptyList(), BookTocRule.ORIGINAL, reversed = true)
+        assertEquals(99, tocChapterPercent(rows.first().item.index, 300))
+        val sections = List(200) { TocItem(it / 2, "分节 $it", key = it) }
+        assertEquals(100, tocChapterPercent(sections.last().index, 100))
+        assertEquals(100, tocChapterPercent(100, 100))
+        assertEquals(0, tocChapterPercent(-1, 100))
+        assertEquals(0, tocChapterPercent(0, 0))
+    }
+
+    @Test fun `current chapter fits even when fewer than four rows are available`() {
+        assertEquals(-144, tocScrollOffset(420, 48))
+        assertEquals(-24, tocScrollOffset(96, 48))
+        assertEquals(0, tocScrollOffset(48, 48))
+        assertEquals(0, tocScrollOffset(-8, 48))
+    }
+
+    @Test fun `original long catalog reads only the requested rows and keeps reverse title mapping`() {
+        var reads = 0
+        val entries = object : AbstractList<TocItem>() {
+            override val size = 10_000
+            override fun get(index: Int): TocItem {
+                reads++
+                return TocItem(index, "章$index", key = index + 1)
+            }
+        }
+        val titles = List(entries.size) { "第${it}章" }
+        val rows = displayToc(entries, emptyList(), BookTocRule.ORIGINAL, reversed = true, titles = titles)
+        assertEquals(entries.size, rows.size)
+        assertEquals(0, reads)
+        val first = rows.first()
+        assertEquals("第9999章", first.title)
+        assertEquals(10_000, first.item.key)
+        assertEquals(0, rows.last().item.index)
+        assertEquals(2, reads)
+    }
+
+    @Test fun `long online catalog indexes duplicate names only once across searches`() {
+        val chapters = onlineTocOf(List(10_000) { "章名 $it" })
+        var reads = 0
+        val entries = object : AbstractList<TocItem>() {
+            override val size = chapters.size
+            override fun get(index: Int): TocItem {
+                reads++
+                return chapters[index]
+            }
+        }
+        val repeats = repeatedTocTitles(entries)
+        fun search(query: String) = displayToc(
+            entries, emptyList(), BookTocRule.ORIGINAL, query = query, repeatedTitles = repeats,
+        )
+
+        assertEquals(0, search("无匹配").size)
+        assertEquals(entries.size, reads)
+        assertSame(chapters[9999], search("9999").single().item)
+        assertEquals(3 * entries.size, reads)
+        assertSame(chapters[8888], search("8888").single().item)
+        assertEquals(4 * entries.size, reads)
+    }
+
+    @Test fun `selection keeps the first tied anchor and the raw index when the list is reversed`() {
+        val entries = listOf(
+            TocItem(4, "章首", key = 30),
+            TocItem(4, "甲", anchor = "a", key = 40),
+            TocItem(4, "重复甲", anchor = "a", key = 50),
+            TocItem(4, "乙", anchor = "b", key = 60),
+            TocItem(5, "下一章", anchor = "a", key = 70),
+        )
+        val position = TocReadingPosition(5, mapOf("a" to 3, "b" to 3), jumpedAnchor = null)
+        val index = currentTocIndex(entries, 4, position)
+        assertEquals(1, index)
+        assertEquals(index, currentTocIndex(entries, 4, position.copy(jumpedAnchor = "a")))
+        assertEquals(3, currentTocIndex(entries, 4, position.copy(jumpedAnchor = "b")))
+        assertEquals(0, currentTocIndex(entries, 4, position.copy(elementIndex = 0)))
+        assertEquals(-1, currentTocIndex(entries, 6, position))
+        val reversed = displayToc(entries, emptyList(), BookTocRule.ORIGINAL, reversed = true)
+        assertSame(entries[index], reversed[entries.lastIndex - index].item)
+        assertSame(entries[index], previewToc(entries, emptyList(), BookTocRule.ORIGINAL, index).first().item)
+    }
+
     @Test fun `grouped views keep chapter identity and reverse both levels`() {
         val toc = listOf(
             TocItem(0, "第一卷 七玄门风云 第一章 山边小村", cached = true),
@@ -163,9 +244,9 @@ class TocDisplayTest {
         val toc = tocOf("第一卷第一章 茶馆", "章名二", "章名三", "第四章 街巷", "第二卷 第五章 渡口")
         val volumes = tocVolumes(toc.map(TocItem::title))
 
-        assertEquals("第五章 渡口", previewToc(toc, volumes, BookTocRule.GROUP_VOLUMES, currentKey = 3).first().title)
-        assertEquals("第一章 茶馆", previewToc(toc, volumes, BookTocRule.HIDE_VOLUME, currentKey = 2).first().title)
-        assertEquals(toc[2].title, previewToc(toc, volumes, BookTocRule.ORIGINAL, currentKey = 2).first().title)
+        assertEquals("第五章 渡口", previewToc(toc, volumes, BookTocRule.GROUP_VOLUMES, currentIndex = 3).first().title)
+        assertEquals("第一章 茶馆", previewToc(toc, volumes, BookTocRule.HIDE_VOLUME, currentIndex = 2).first().title)
+        assertEquals(toc[2].title, previewToc(toc, volumes, BookTocRule.ORIGINAL, currentIndex = 2).first().title)
     }
 
     private fun tocOf(vararg titles: String) = titles.mapIndexed { index, title -> TocItem(index, title) }
@@ -189,7 +270,7 @@ class TocDisplayTest {
         val grouped = displayToc(toc, volumes, BookTocRule.GROUP_VOLUMES, query = "风云", titles = titles)
         assertEquals("第一卷 风云", grouped.single().volumeHeading)
         assertEquals("第三章 灯台", grouped.single().title)
-        assertEquals(grouped, previewToc(toc, volumes, BookTocRule.GROUP_VOLUMES, chapter.key, titles))
+        assertEquals(grouped, previewToc(toc, volumes, BookTocRule.GROUP_VOLUMES, currentIndex = 0, titles = titles))
     }
 
     @Test fun `search matches the literal and simplified query against visible chapter titles`() {
