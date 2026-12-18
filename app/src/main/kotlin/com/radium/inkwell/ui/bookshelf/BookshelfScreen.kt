@@ -90,6 +90,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
@@ -100,6 +101,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImagePainter
 import com.radium.inkwell.ui.nav.BookLaunchSource
 import com.radium.inkwell.ui.nav.CoverAnchor
+import com.radium.inkwell.ui.nav.SharedViewReaderBridge
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import com.radium.inkwell.util.BiometricAuth
@@ -166,8 +168,10 @@ fun BookshelfScreen(
      */
     onHiddenCollapsed: (hiddenIds: Set<String>) -> Unit,
     viewModel: BookshelfViewModel,
-    /** 返回栈里还有没有阅读页。从这里开的书，读完退回来、退出动画播完，书架才放开冻住的顺序 */
+    /** 返回栈里还有没有单 Activity 阅读页。从这里开的书，读完退回来、退出动画播完，书架才放开冻住的顺序 */
     readerOpen: Boolean = false,
+    /** 是否正有 SharedView Kit 独立阅读窗口打开或播放返回动画；其返回回调已精准对齐动画结束。 */
+    sharedViewReaderOpen: Boolean = false,
     /** 这次书架是侧滑返回时新建的预览页。 */
     openedForPreview: Boolean = false,
 ) {
@@ -198,16 +202,24 @@ fun BookshelfScreen(
         )
     }
     // 阅读页退干净了再放开顺序（见 BookshelfViewModel.frozenOrder）：退出动画是缩回这本书原来的位置，
-    // 放早了它已经跑到第一格。返回栈在转场**开始**时就去掉了阅读页，这里得等过整段转场：
-    // 普通返回是 READER_EXIT_MS 的 tween；侧滑返回跟手 seek，松手后剩下的那段按 PREDICTIVE_BACK_MS 的
-    // 线性 tween 走完 —— 两段加起来，哪种退法都覆盖得到。晚一点放开只是书滑上去的时机晚一点，不会错。
-    // 书架一直在组合里、或回来时才重新组合，都走这里
-    LaunchedEffect(readerOpen) {
-        if (!readerOpen) {
-            delay((Motion.READER_EXIT_MS + Motion.PREDICTIVE_BACK_MS).toLong())
+    // 放早了它已经跑到第一格。
+    // - 单 Activity 路径：返回栈在转场开始时就去掉了阅读页，需等过 READER_EXIT_MS + PREDICTIVE_BACK_MS；
+    // - SharedView Kit 路径：sharedViewReaderOpen 本身已等到 onAnimationEnd(ANIM_MODE_BACK) 才变 false，
+    //   仅留极短缓冲让原封面显影，不再白等半秒后突兀重排。
+    val anyReaderOpen = readerOpen || sharedViewReaderOpen
+    var lastOpenedViaSharedView by remember { mutableStateOf(false) }
+    LaunchedEffect(readerOpen, sharedViewReaderOpen) {
+        if (sharedViewReaderOpen) lastOpenedViaSharedView = true
+        else if (readerOpen) lastOpenedViaSharedView = false
+    }
+    LaunchedEffect(anyReaderOpen) {
+        if (!anyReaderOpen) {
+            val waitMs = if (lastOpenedViaSharedView) 60L else (Motion.READER_EXIT_MS + Motion.PREDICTIVE_BACK_MS).toLong()
+            delay(waitMs)
             viewModel.releaseShelfOrder()
         }
     }
+    val hiddenAnchor by SharedViewReaderBridge.hiddenAnchor.collectAsStateWithLifecycle()
     // 换算进书展开原点与 SharedView Kit 圆角（px）用
     val windowSize = LocalWindowInfo.current.containerSize
     val density = LocalDensity.current
@@ -667,6 +679,7 @@ fun BookshelfScreen(
                             book = speechBook,
                             speech = speech,
                             visible = showSpeechPlayer,
+                            hiddenAnchor = hiddenAnchor,
                             onOpen = { anchor ->
                                 viewModel.freezeShelfOrder(books)
                                 onOpenBook(
@@ -790,6 +803,8 @@ fun BookshelfScreen(
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     if (selectionMode) viewModel.toggleSelect(book.id) else actionTarget = book
                 }
+                val topCoverPx = with(density) { topInset.toPx() }
+                val bottomCoverPx = with(density) { bottomInset.toPx() }
                 fun click(book: BookEntity, anchor: CoverAnchor, placeholderChars: Int = 14) {
                     if (selectionMode) viewModel.toggleSelect(book.id)
                     else {
@@ -804,6 +819,8 @@ fun BookshelfScreen(
                                 cornerRadiusPx = coverCornerPx,
                                 placeholderChars = placeholderChars,
                                 isRtl = isRtl,
+                                topCoverPx = topCoverPx,
+                                bottomCoverPx = bottomCoverPx,
                             ),
                         )
                     }
@@ -860,6 +877,7 @@ fun BookshelfScreen(
                                         loadChapterTitle = viewModel::chapterTitle,
                                         onClick = { anchor -> click(hero, anchor, placeholderChars = 14) },
                                         onLongClick = { longPress(hero) },
+                                        hiddenAnchor = hiddenAnchor,
                                     )
                                     bookMenu(hero)
                                 }
@@ -896,6 +914,7 @@ fun BookshelfScreen(
                                     titleLines = titleLines,
                                     onClick = { anchor -> click(book, anchor, placeholderChars = 14) },
                                     onLongClick = { longPress(book) },
+                                    hiddenAnchor = hiddenAnchor,
                                 )
                                 bookMenu(book)
                             }
@@ -932,6 +951,7 @@ fun BookshelfScreen(
                                         loadChapterTitle = viewModel::chapterTitle,
                                         onClick = { anchor -> click(hero, anchor, placeholderChars = 14) },
                                         onLongClick = { longPress(hero) },
+                                        hiddenAnchor = hiddenAnchor,
                                     )
                                     bookMenu(hero)
                                 }
@@ -969,6 +989,7 @@ fun BookshelfScreen(
                                     position = groupPosition(index, shelfItems.size),
                                     onClick = { anchor -> click(book, anchor, placeholderChars = 2) },
                                     onLongClick = { longPress(book) },
+                                    hiddenAnchor = hiddenAnchor,
                                 )
                                 bookMenu(book)
                             }
@@ -1067,6 +1088,7 @@ private fun BookShelfListRow(
     onClick: (CoverAnchor) -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
+    hiddenAnchor: CoverAnchor? = null,
 ) {
     val cover = remember(book.id, book.displayCoverPath) { CoverAnchor() }
     val leadingContent: @Composable () -> Unit = {
@@ -1074,6 +1096,7 @@ private fun BookShelfListRow(
             book = book,
             selectionMode = selectionMode,
             anchor = cover,
+            hidden = hiddenAnchor === cover,
         )
     }
     val trailingContent: (@Composable () -> Unit)? = if (selectionMode) {
@@ -1144,12 +1167,14 @@ private fun BookShelfListLeading(
     book: BookEntity,
     selectionMode: Boolean,
     anchor: CoverAnchor,
+    hidden: Boolean = false,
 ) {
     val coverShape = AppShapes.small
     Box(
         Modifier
             .width(Dimens.coverThumbWidth)
-            .height(Dimens.coverThumbHeight),
+            .height(Dimens.coverThumbHeight)
+            .graphicsLayer { alpha = if (hidden) 0f else 1f },
     ) {
         BookCover(
             title = book.displayTitle,
@@ -1210,6 +1235,7 @@ private fun BookCard(
     onClick: (CoverAnchor) -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
+    hiddenAnchor: CoverAnchor? = null,
 ) {
     // 用封面（而不是整张卡片）的位置：展开动画应该从书封长出来，标题那一行不算
     val cover = remember(book.id, book.displayCoverPath) { CoverAnchor() }
@@ -1244,7 +1270,8 @@ private fun BookCard(
         Box(
             Modifier
                 .fillMaxWidth()
-                .aspectRatio(3f / 4f),
+                .aspectRatio(3f / 4f)
+                .graphicsLayer { alpha = if (hiddenAnchor === cover) 0f else 1f },
         ) {
             BookCover(
                 title = book.displayTitle,

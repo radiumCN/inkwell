@@ -131,6 +131,9 @@ data class BookLaunchSource(
     val cornerRadiusPx: Float = 0f,
     val placeholderChars: Int = 14,
     val isRtl: Boolean = false,
+    /** 发起页顶部/底部悬浮栏（如毛玻璃顶栏、底部导航或悬浮条）的遮挡像素，换算为 EXTRA_COVER_RATIO。 */
+    val topCoverPx: Float = 0f,
+    val bottomCoverPx: Float = 0f,
 ) {
     companion object {
         val Center = BookLaunchSource()
@@ -142,6 +145,8 @@ data class BookLaunchSource(
             cornerRadiusPx: Float,
             placeholderChars: Int = 14,
             isRtl: Boolean = false,
+            topCoverPx: Float = 0f,
+            bottomCoverPx: Float = 0f,
         ): BookLaunchSource = BookLaunchSource(
             origin = transformOriginOf(anchor.boundsInWindow(), windowSize),
             anchor = anchor,
@@ -149,6 +154,8 @@ data class BookLaunchSource(
             cornerRadiusPx = cornerRadiusPx.coerceAtLeast(0f),
             placeholderChars = placeholderChars,
             isRtl = isRtl,
+            topCoverPx = topCoverPx.coerceAtLeast(0f),
+            bottomCoverPx = bottomCoverPx.coerceAtLeast(0f),
         )
     }
 }
@@ -176,9 +183,19 @@ internal object SharedViewReaderBridge {
     private val sessionSeq = AtomicLong(0L)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val mutableReaderOpen = MutableStateFlow(false)
+    private val mutableHiddenAnchor = MutableStateFlow<CoverAnchor?>(null)
 
     /** 是否有 SharedView Kit 承载的 [ReaderActivity] 正处于打开或返回动画中；供书架维持顺序冻结。 */
     val readerOpen: StateFlow<Boolean> = mutableReaderOpen.asStateFlow()
+
+    /**
+     * 当前正在由 SharedView Kit 接管动画的源封面锚点。
+     *
+     * Bitmap 模式下 ROM 拿不到 Compose 节点 View（日志表现为 `mViewVisible=true`），无法自动把原卡片设成
+     * INVISIBLE，导致进退场时原封面与飞行封面叠成双影。由 Compose 侧监听此状态把原封面临时置透明，
+     * 动画落定（或走兜底退场）后立即恢复，视觉上与原生 View 模式一致。
+     */
+    val hiddenAnchor: StateFlow<CoverAnchor?> = mutableHiddenAnchor.asStateFlow()
 
     @Volatile
     private var activeSession: ActiveSession? = null
@@ -192,8 +209,9 @@ internal object SharedViewReaderBridge {
         val hostViewRef: WeakReference<View>,
         val launchWindowWidth: Int,
         val launchWindowHeight: Int,
-        val surfaceArgb: Int,
         val cornerRadiusPx: Float,
+        val topCoverPx: Float,
+        val bottomCoverPx: Float,
         val space: SharedViewCoordinateSpace,
         val releaseTask: Runnable,
     )
@@ -214,7 +232,6 @@ internal object SharedViewReaderBridge {
         hostView: View,
         bookId: String,
         source: BookLaunchSource,
-        surfaceArgb: Int,
         animate: Boolean,
     ): Boolean {
         if (!animate || !isSupported()) return false
@@ -238,11 +255,13 @@ internal object SharedViewReaderBridge {
             isRtl = source.isRtl,
         ) ?: return false
 
+        // 不显式 setColor(surfaceArgb)：HyperOS 等 ROM 在缩回动画的宽高比收敛阶段会把 Bitmap 下方区域涂成
+        // mViewColor，导致书封下方拖出不透明灰白方块压住书名和下一排封面；保持默认 0 与官方 Demo 一致。
         val configBundle = ViewAnimationConfig()
-            .setColor(surfaceArgb)
             .setRadius(radiusPx)
             .toBundle()
-        applySupportedStartExtras(configBundle, extras, captured)
+        val coverRatio = computeCoverRatio(hostView.height, source.topCoverPx, source.bottomCoverPx)
+        applySupportedStartExtras(configBundle, extras, captured, coverRatio)
 
         val sessionId = sessionSeq.incrementAndGet()
         val listener = object : ViewAnimationListener {
@@ -284,13 +303,15 @@ internal object SharedViewReaderBridge {
             hostViewRef = WeakReference(hostView),
             launchWindowWidth = hostView.width,
             launchWindowHeight = hostView.height,
-            surfaceArgb = surfaceArgb,
             cornerRadiusPx = radiusPx,
+            topCoverPx = source.topCoverPx,
+            bottomCoverPx = source.bottomCoverPx,
             space = space,
             releaseTask = releaseTask,
         )
         lastLaunchUptimeMs = now
         mutableReaderOpen.value = true
+        mutableHiddenAnchor.value = anchor
 
         val intent = ReaderActivity.createIntent(activity, bookId, sessionId)
         val started = runCatching {
@@ -302,7 +323,12 @@ internal object SharedViewReaderBridge {
         }.getOrDefault(false)
 
         if (started) {
-            UsageLog.event("sharedview.open", "space" to space.name, "clipped" to captured.isPartiallyClipped)
+            UsageLog.event(
+                "sharedview.open",
+                "space" to space.name,
+                "clipped" to captured.isPartiallyClipped,
+                "extras_count" to (extras?.size ?: 0),
+            )
         }
         return started
     }
@@ -310,8 +336,9 @@ internal object SharedViewReaderBridge {
     /**
      * 在 [ReaderActivity.finish] 之前刷新返回落点与退场兜底策略。
      *
-     * 目标封面仍在原窗口且尺寸未变时回传最新 bounds；若窗口尺寸变化（旋屏 / 折叠屏切换）
-     * 或源封面已滚出视口，则按设备声明的支持集合回退到 `EXPLODE_OUT` / `FADE_OUT` / `FOLLOW_SYSTEM`。
+     * 目标封面仍在原窗口且尺寸未变时回传最新 bounds 与顶/底遮挡占比；若窗口尺寸变化（旋屏 / 折叠屏切换）、
+     * 源封面已滚出视口，或在设备不支持 `EXTRA_COVER_RATIO` 时封面被顶/底栏遮挡，则显出原封面并按设备声明的
+     * 支持集合回退到 `EXPLODE_OUT` / `FADE_OUT` / `FOLLOW_SYSTEM`。
      */
     fun prepareReturn(readerActivity: Activity, sessionId: Long) {
         val session = activeSession?.takeIf { it.id == sessionId } ?: return
@@ -330,20 +357,42 @@ internal object SharedViewReaderBridge {
                 null
             }
 
-            val config = ViewAnimationConfig().setColor(session.surfaceArgb)
+            val supportsCoverRatio = extras?.containsKey(ViewAnimationExtras.EXTRA_COVER_RATIO) == true
+            val coverRatio = if (hostView != null) {
+                computeCoverRatio(hostView.height, session.topCoverPx, session.bottomCoverPx)
+            } else {
+                null
+            }
+            val occludedByBars = if (updated != null && hostView != null && anchor != null) {
+                isOccludedByOverlayBars(
+                    boundsInWindow = anchor.boundsInWindow(),
+                    windowHeight = hostView.height,
+                    topCoverPx = session.topCoverPx,
+                    bottomCoverPx = session.bottomCoverPx,
+                )
+            } else {
+                false
+            }
+            val config = ViewAnimationConfig()
             val bundle: Bundle
-            if (updated != null) {
+            if (updated != null && (!occludedByBars || supportsCoverRatio)) {
                 config.setRadius(session.cornerRadiusPx).setBounds(updated.full)
                 bundle = config.toBundle()
+                if (supportsCoverRatio && coverRatio != null) {
+                    bundle.putFloatArray(ViewAnimationExtras.EXTRA_COVER_RATIO, coverRatio)
+                }
                 if (updated.isPartiallyClipped && extras?.containsKey(ViewAnimationExtras.EXTRA_VISIBLE_RECT) == true) {
                     bundle.putParcelable(ViewAnimationExtras.EXTRA_VISIBLE_RECT, updated.visible)
                 }
             } else {
+                // 不再落回封面时立即恢复原封面可见，避免书架上留出一格空白。
+                mutableHiddenAnchor.value = null
                 chooseFallbackBackAnimType(extras)?.let(config::setBackAnimType)
                 bundle = config.toBundle()
             }
             ViewAnimationManager.overrideViewAnimationTransition(readerActivity, bundle)
         }.onFailure {
+            mutableHiddenAnchor.value = null
             UsageLog.event("sharedview.return.error", "error" to it.javaClass.simpleName)
         }
     }
@@ -372,6 +421,7 @@ internal object SharedViewReaderBridge {
         if (current.id != sessionId) return
         mainHandler.removeCallbacks(current.releaseTask)
         activeSession = null
+        mutableHiddenAnchor.value = null
         mutableReaderOpen.value = false
     }
 
@@ -379,15 +429,28 @@ internal object SharedViewReaderBridge {
         bundle: Bundle,
         extras: Map<String, String>?,
         captured: CapturedBounds,
+        coverRatio: FloatArray?,
     ) {
         if (extras.isNullOrEmpty()) return
         chooseExceptionFallbackAnimType(extras)?.let { fallback ->
             bundle.putInt(ViewAnimationExtras.EXTRA_FALLBACK_ANIM_TYPE, fallback)
         }
+        if (extras.containsKey(ViewAnimationExtras.EXTRA_EDGE_FILL_MODE)) {
+            // 1 = 边缘像素填充：长屏阅读页缩回 3:4 书封时平滑衔接下边缘，避免露出纯色带。
+            bundle.putInt(ViewAnimationExtras.EXTRA_EDGE_FILL_MODE, EDGE_FILL_PIXEL)
+        }
+        if (extras.containsKey(ViewAnimationExtras.EXTRA_BLUR)) {
+            bundle.putBoolean(ViewAnimationExtras.EXTRA_BLUR, true)
+        }
+        if (coverRatio != null && extras.containsKey(ViewAnimationExtras.EXTRA_COVER_RATIO)) {
+            bundle.putFloatArray(ViewAnimationExtras.EXTRA_COVER_RATIO, coverRatio)
+        }
         if (captured.isPartiallyClipped && extras.containsKey(ViewAnimationExtras.EXTRA_VISIBLE_RECT)) {
             bundle.putParcelable(ViewAnimationExtras.EXTRA_VISIBLE_RECT, captured.visible)
         }
     }
+
+    private const val EDGE_FILL_PIXEL = 1
 
     /**
      * 同步生成传给 SharedView Kit 的软件 `ARGB_8888` 缩略图。
@@ -568,6 +631,35 @@ internal fun computeThumbnailSize(targetWidth: Int, targetHeight: Int, maxEdgePx
     val h = (targetHeight * scale).roundToInt().coerceAtLeast(1)
     return w to h
 }
+
+/**
+ * 按窗口高度换算顶部/底部遮挡占比，供 `EXTRA_COVER_RATIO`（`float[2]`）裁切半遮封面动画。
+ */
+internal fun computeCoverRatio(windowHeight: Int, topCoverPx: Float, bottomCoverPx: Float): FloatArray? {
+    if (windowHeight <= 0) return null
+    val top = (topCoverPx / windowHeight).coerceIn(0f, 0.5f)
+    val bottom = (bottomCoverPx / windowHeight).coerceIn(0f, 0.5f)
+    if (top <= 0f && bottom <= 0f) return null
+    return floatArrayOf(top, bottom)
+}
+
+/**
+ * 封面是否被顶部毛玻璃栏或底部栏/手势条遮挡（且超出可见区）。
+ * 当设备未声明支持 `EXTRA_COVER_RATIO` 时，避免返回动画直接压在顶栏上方穿帮。
+ */
+internal fun isOccludedByOverlayBars(
+    boundsInWindow: ComposeRect?,
+    windowHeight: Int,
+    topCoverPx: Float,
+    bottomCoverPx: Float,
+): Boolean {
+    if (boundsInWindow == null || windowHeight <= 0) return false
+    val clippedTop = topCoverPx > 0f && boundsInWindow.top < topCoverPx - BAR_OCCLUSION_TOLERANCE_PX
+    val clippedBottom = bottomCoverPx > 0f && boundsInWindow.bottom > windowHeight - bottomCoverPx + BAR_OCCLUSION_TOLERANCE_PX
+    return clippedTop || clippedBottom
+}
+
+private const val BAR_OCCLUSION_TOLERANCE_PX = 4f
 
 private val ANIM_TYPE_TOKENS = mapOf(
     "VIEW_ANIM_DEFAULT" to ViewAnimationType.VIEW_ANIM_DEFAULT,

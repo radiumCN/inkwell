@@ -80,6 +80,7 @@ internal fun ContinueReadingCard(
     onClick: (CoverAnchor) -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
+    hiddenAnchor: CoverAnchor? = null,
 ) {
     val cover = remember(book.id, book.displayCoverPath) { CoverAnchor() }
     val progress = book.readingProgress()
@@ -137,7 +138,11 @@ internal fun ContinueReadingCard(
                 .padding(Dimens.gapL),
             horizontalArrangement = Arrangement.spacedBy(Dimens.gapL),
         ) {
-            Box(Modifier.size(Dimens.coverDetailWidth, Dimens.coverDetailHeight)) {
+            Box(
+                Modifier
+                    .size(Dimens.coverDetailWidth, Dimens.coverDetailHeight)
+                    .graphicsLayer { alpha = if (hiddenAnchor === cover) 0f else 1f },
+            ) {
                 BookCover(
                     title = book.displayTitle,
                     coverModel = book.displayCoverPath,

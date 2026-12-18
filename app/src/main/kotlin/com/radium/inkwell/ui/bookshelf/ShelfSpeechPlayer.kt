@@ -16,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -50,6 +51,7 @@ internal fun ShelfSpeechPlayer(
     speech: ReaderSpeech,
     visible: Boolean,
     onOpen: (CoverAnchor) -> Unit,
+    hiddenAnchor: CoverAnchor? = null,
 ) {
     val state by speech.state.collectAsStateWithLifecycle()
     val progress by speech.chapterProgress.collectAsStateWithLifecycle()
@@ -80,7 +82,10 @@ internal fun ShelfSpeechPlayer(
                 BookCover(
                     title = book.displayTitle,
                     coverModel = book.displayCoverPath,
-                    modifier = Modifier.size(Dimens.barButton).clip(CircleShape)
+                    modifier = Modifier
+                        .size(Dimens.barButton)
+                        .graphicsLayer { alpha = if (hiddenAnchor === cover) 0f else 1f }
+                        .clip(CircleShape)
                         .onGloballyPositioned { cover.coordinates = it },
                     placeholderChars = 1,
                     contentDescription = null,

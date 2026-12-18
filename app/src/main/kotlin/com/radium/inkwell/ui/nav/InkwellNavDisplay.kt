@@ -41,7 +41,6 @@ import com.radium.inkwell.util.UsageLog
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
@@ -192,7 +191,6 @@ fun InkwellNavDisplay(
     // 页面 / 阅读器 tween 由 MotionDurationScale 乘倍率；这里只区分「关动画 → 瞬间」。
     val animate = animationsEnabled()
     val hostView = LocalView.current
-    val surfaceArgb = MiuixTheme.colorScheme.surface.toArgb()
     val sharedViewReaderOpen by SharedViewReaderBridge.readerOpen.collectAsStateWithLifecycle()
     val openBookWithTransition: (String, BookLaunchSource) -> Unit = { bookId, source ->
         val launched = activity != null && SharedViewReaderBridge.tryLaunchReader(
@@ -200,7 +198,6 @@ fun InkwellNavDisplay(
             hostView = hostView,
             bookId = bookId,
             source = source,
-            surfaceArgb = surfaceArgb,
             animate = animate,
         )
         if (!launched) nav.openBook(bookId, source.origin)
@@ -309,7 +306,8 @@ fun InkwellNavDisplay(
                     // 窄屏的详情是整页盖在书架上的，和从隐藏区点开的阅读页一样，读完自己回来
                     onHiddenCollapsed = { ids -> if (dualPane) nav.closeBookDetail(ids) },
                     viewModel = vm,
-                    readerOpen = backStack.any { it is ReaderRoute } || sharedViewReaderOpen,
+                    readerOpen = backStack.any { it is ReaderRoute },
+                    sharedViewReaderOpen = sharedViewReaderOpen,
                     openedForPreview = openedForPreview,
                 )
                 // 由导航层决定何时拦截返回，确认框须在书架的 ScreenOverlayHost 内取样。

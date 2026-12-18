@@ -72,4 +72,31 @@ class SharedViewTransitionTest {
         assertEquals(TransformOrigin.Center, transformOriginOf(Rect(0f, 0f, 100f, 100f), IntSize(0, 2000)))
         assertEquals(TransformOrigin(0.25f, 0.5f), transformOriginOf(Rect(200f, 900f, 300f, 1100f), IntSize(1000, 2000)))
     }
+
+    @Test
+    fun `顶底遮挡占比按窗口高度换算并限制在合法区间`() {
+        assertNull(computeCoverRatio(0, 100f, 50f))
+        assertNull(computeCoverRatio(2000, 0f, 0f))
+        val ratio = checkNotNull(computeCoverRatio(2000, 300f, 100f))
+        assertEquals(0.15f, ratio[0])
+        assertEquals(0.05f, ratio[1])
+        // 极端遮挡夹紧在 0.5 以内
+        val clamped = checkNotNull(computeCoverRatio(1000, 800f, 700f))
+        assertEquals(0.5f, clamped[0])
+        assertEquals(0.5f, clamped[1])
+    }
+
+    @Test
+    fun `封面越过顶栏或底栏遮挡线时识别为被半遮`() {
+        val clean = Rect(36f, 400f, 362f, 835f)
+        assertEquals(false, isOccludedByOverlayBars(clean, 2400, topCoverPx = 290f, bottomCoverPx = 120f))
+
+        val underTopBar = Rect(36f, 120f, 362f, 555f)
+        assertEquals(true, isOccludedByOverlayBars(underTopBar, 2400, topCoverPx = 290f, bottomCoverPx = 120f))
+
+        val underBottomBar = Rect(36f, 1950f, 362f, 2385f)
+        assertEquals(true, isOccludedByOverlayBars(underBottomBar, 2400, topCoverPx = 290f, bottomCoverPx = 120f))
+
+        assertEquals(false, isOccludedByOverlayBars(null, 2400, topCoverPx = 290f, bottomCoverPx = 120f))
+    }
 }

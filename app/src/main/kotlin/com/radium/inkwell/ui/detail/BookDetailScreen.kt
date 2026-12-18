@@ -58,6 +58,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImagePainter
 import com.radium.inkwell.ui.nav.BookLaunchSource
 import com.radium.inkwell.ui.nav.CoverAnchor
+import com.radium.inkwell.ui.nav.SharedViewReaderBridge
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
@@ -133,9 +134,12 @@ fun BookDetailScreen(
     CollectMessages(viewModel.messages, snackbar)
     val book = state.book
     val coverAnchor = remember(book?.id, book?.displayCoverPath) { CoverAnchor() }
+    val hiddenAnchor by SharedViewReaderBridge.hiddenAnchor.collectAsStateWithLifecycle()
     val windowSize = LocalWindowInfo.current.containerSize
-    val coverCornerPx = with(LocalDensity.current) { AppShapes.radiusSmall.toPx() }
+    val density = LocalDensity.current
+    val coverCornerPx = with(density) { AppShapes.radiusSmall.toPx() }
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val barCoverPx = remember { floatArrayOf(0f, 0f) }
     val launchRead: () -> Unit = {
         val current = state.book
         val source = if (current != null) {
@@ -146,6 +150,8 @@ fun BookDetailScreen(
                 cornerRadiusPx = coverCornerPx,
                 placeholderChars = 8,
                 isRtl = isRtl,
+                topCoverPx = barCoverPx[0],
+                bottomCoverPx = barCoverPx[1],
             )
         } else {
             BookLaunchSource.Center
@@ -288,6 +294,8 @@ fun BookDetailScreen(
             // 只让开两侧：内容滚到玻璃顶栏与手势条下面（见 AppScaffold）。顶栏高度不进 contentPadding，
             // 而是垫在头部的**封面底里面**（Header 的 topInset）—— 封面一直铺到顶栏底下，顶栏糊的就是它，
             // 停在顶部时栏和头部之间不是一道页面底色的空白
+            barCoverPx[0] = with(density) { padding.calculateTopPadding().toPx() }
+            barCoverPx[1] = with(density) { padding.calculateBottomPadding().toPx() }
             LazyColumn(
                 Modifier.fillMaxSize().padding(padding.horizontalOnly()).pageScroll(),
                 state = listState,
@@ -299,6 +307,7 @@ fun BookDetailScreen(
                         book = b,
                         plainIntro = state.plainIntro,
                         coverAnchor = coverAnchor,
+                        hideCover = hiddenAnchor === coverAnchor,
                         titleModifier = reveal.title,
                         topInset = padding.calculateTopPadding(),
                         chapterCount = chapters.size.takeIf { it > 0 } ?: b.totalChapters,
@@ -476,6 +485,7 @@ private fun Header(
     book: BookEntity,
     plainIntro: String,
     coverAnchor: CoverAnchor,
+    hideCover: Boolean,
     /** 挂在书名上：它滚到栏底下以后，栏里才淡出书名（ToolbarTitleReveal） */
     titleModifier: Modifier,
     topInset: Dp,
@@ -514,6 +524,7 @@ private fun Header(
                             width = Dimens.coverDetailWidth,
                             height = Dimens.coverDetailHeight,
                         )
+                        .graphicsLayer { alpha = if (hideCover) 0f else 1f }
                         .onPlaced { coverAnchor.coordinates = it },
                     placeholderChars = 8,
                     fixedSize = DpSize(Dimens.coverDetailWidth, Dimens.coverDetailHeight),
