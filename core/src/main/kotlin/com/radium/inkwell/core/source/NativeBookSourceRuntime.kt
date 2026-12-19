@@ -85,7 +85,12 @@ internal class NativeBookSourceRuntime(
         return DetailPage(parsed, response)
     }
 
-    suspend fun tocForDetail(source: BookSourceRule, bookUrl: String, page: DetailPage): List<RemoteChapter> {
+    suspend fun tocForDetail(
+        source: BookSourceRule,
+        bookUrl: String,
+        page: DetailPage,
+        limits: SourceTocLimits? = null,
+    ): List<RemoteChapter> {
         val detail = source.definition.detail
         val toc = source.definition.toc
         val tocUrl = page.detail.tocUrl
@@ -94,12 +99,20 @@ internal class NativeBookSourceRuntime(
                 toc.response == detail.response && toc.responseCharset == detail.responseCharset &&
                 (tocUrl == nativeUrl(source.baseUrl, bookUrl) || tocUrl == nativeUrl(source.baseUrl, response.finalUrl))
         }
-        return toc(source, tocUrl, bookUrl, sharedPage)
+        return toc(source, tocUrl, bookUrl, sharedPage, limits)
     }
 
     suspend fun toc(
-        source: BookSourceRule, tocUrl: String, bookUrl: String, sharedPage: FetchedPage? = null,
+        source: BookSourceRule,
+        tocUrl: String,
+        bookUrl: String,
+        sharedPage: FetchedPage? = null,
+        limits: SourceTocLimits? = null,
     ): List<RemoteChapter> {
+        val tocLimits = limits ?: SourceTocLimits(MAX_TOC_PAGES, Int.MAX_VALUE, 4)
+        val maxPages = tocLimits.maxPages.coerceAtLeast(1)
+        val maxChapters = tocLimits.maxChapters.coerceAtLeast(1)
+        val maxConcurrency = tocLimits.maxConcurrency.coerceAtLeast(1)
         val definition = source.definition
         val rule = definition.toc
         // Older converters persisted link lists in the single-next field under a generated revision-one ID.
@@ -113,10 +126,10 @@ internal class NativeBookSourceRuntime(
         val titleRule = rule.fields.getValue("title")
         val urlRule = rule.fields.getValue("url")
         var requested = 0
-        while (pending.isNotEmpty() && requested < MAX_TOC_PAGES) {
+        while (pending.isNotEmpty() && requested < maxPages && chapters.size < maxChapters) {
             val candidates = pending.iterator()
             val wave = buildList {
-                while (candidates.hasNext() && size < MAX_TOC_PAGES - requested) {
+                while (candidates.hasNext() && size < maxPages - requested) {
                     val candidate = candidates.next()
                     candidates.remove()
                     if (candidate !in visited) add(candidate)
@@ -126,7 +139,7 @@ internal class NativeBookSourceRuntime(
             val first = requested == 0
             requested += wave.size
             coroutineScope {
-                val lanes = Semaphore(minOf(wave.size, 4))
+                val lanes = Semaphore(minOf(wave.size, maxConcurrency))
                 val pages = wave.map { current ->
                     async { lanes.withPermit {
                         try {
@@ -151,6 +164,7 @@ internal class NativeBookSourceRuntime(
                     val pageBase = checkNotNull(finalUrl.toHttpUrlOrNull())
                     val root = response.root(rule.response)
                     for (row in rule.list.rows(root)) {
+                        if (chapters.size >= maxChapters) break
                         val title = titleRule.value(row) ?: continue
                         val chapterUrl = urlRule.url(row, pageBase) ?: continue
                         chapters.putIfAbsent(chapterUrl, title)
@@ -165,14 +179,14 @@ internal class NativeBookSourceRuntime(
                 }
             }
         }
-        if (pending.any { it !in visited }) {
-            throw SourceException("目录分页超过 $MAX_TOC_PAGES 页，请检查下一页规则")
+        if (chapters.size < maxChapters && pending.any { it !in visited }) {
+            throw SourceException("目录分页超过 $maxPages 页，请检查下一页规则")
         }
         if (chapters.isEmpty()) {
-            if (sharedPage != null) return toc(source, tocUrl, bookUrl)
+            if (sharedPage != null) return toc(source, tocUrl, bookUrl, limits = tocLimits)
             throw SourceException("目录规则未匹配到章节: $tocUrl")
         }
-        val entries = chapters.entries.toList()
+        val entries = chapters.entries.take(maxChapters).toList()
         return (if (rule.order == "reverse") entries.asReversed() else entries).mapIndexed { index, (url, title) ->
             RemoteChapter(index, title, url)
         }

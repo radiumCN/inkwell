@@ -15,6 +15,8 @@ import com.radium.inkwell.util.UsageLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -23,7 +25,7 @@ import org.koin.android.ext.android.inject
 /** 只提升正在校验的进程优先级。目标列表由应用级单例持有，不经 Binder 传递。 */
 class SourceCheckService : Service() {
     private val checker: SourceChecker by inject()
-    private val scope = CoroutineScope(Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var observer: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -53,24 +55,32 @@ class SourceCheckService : Service() {
         }
         UsageLog.event("source.check.foreground", "done" to initial.done, "total" to initial.total)
         observer = scope.launch {
-            var lastDone = initial.done
-            var lastLog = SystemClock.elapsedRealtime()
-            checker.progress.collect { progress ->
-                if (progress == null) {
-                    finish(startId)
-                } else if (progress.runId == initial.runId && progress.done != lastDone) {
-                    // 大批量校验时合并通知更新。延时后重新取最新值，不把已停止的通知发回来。
-                    delay(1_000)
-                    val latest = checker.progress.value ?: return@collect
-                    if (latest.runId != initial.runId) return@collect
-                    lastDone = latest.done
-                    if (manager.areNotificationsEnabled()) manager.notify(ID, notification(latest))
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - lastLog >= 10_000) {
-                        UsageLog.event("source.check.progress", "done" to lastDone, "total" to latest.total, "failed" to latest.failed)
-                        lastLog = now
+            try {
+                var lastDone = initial.done
+                var lastLog = SystemClock.elapsedRealtime()
+                checker.progress.collect { progress ->
+                    if (progress == null) {
+                        finish(startId)
+                    } else if (progress.runId == initial.runId && progress.done != lastDone) {
+                        // 大批量校验时合并通知更新。延时后重新取最新值，不把已停止的通知发回来。
+                        delay(1_000)
+                        val latest = checker.progress.value ?: return@collect
+                        if (latest.runId != initial.runId) return@collect
+                        lastDone = latest.done
+                        if (manager.areNotificationsEnabled()) manager.notify(ID, notification(latest))
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastLog >= 10_000) {
+                            UsageLog.event("source.check.progress", "done" to lastDone, "total" to latest.total, "failed" to latest.failed)
+                            lastLog = now
+                        }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // OEM 通知服务或权限状态异常不能让校验进程一起退出。
+                UsageLog.event("source.check.service_error", "error" to e.javaClass.simpleName)
+                finish(startId)
             }
         }
         return START_NOT_STICKY
@@ -109,7 +119,11 @@ class SourceCheckService : Service() {
     }
 
     private fun finish(startId: Int) {
-        if (stopSelfResult(startId)) stopForeground(STOP_FOREGROUND_REMOVE)
+        runCatching {
+            if (stopSelfResult(startId)) stopForeground(STOP_FOREGROUND_REMOVE)
+        }.onFailure { error ->
+            UsageLog.event("source.check.service_finish_failed", "error" to error.javaClass.simpleName)
+        }
     }
 
     override fun onDestroy() {

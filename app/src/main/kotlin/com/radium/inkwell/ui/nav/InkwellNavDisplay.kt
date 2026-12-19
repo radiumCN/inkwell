@@ -155,8 +155,7 @@ fun InkwellNavDisplay(
             if (book != null && book.inShelf && !book.deleted && !book.hidden &&
                 ReaderSpeechService.playingBookId() == book.id && backStack.lastOrNull() != ReaderRoute(book.id)
             ) {
-                nav.openOrigin.value = TransformOrigin.Center
-                nav.go(ReaderRoute(book.id))
+                nav.go(BookDetailRoute(book.id, autoRead = true))
             }
             onPlayingBookOpened()
         }
@@ -178,9 +177,7 @@ fun InkwellNavDisplay(
             onSource = { sourceFile = it },
             onDismiss = { onExternalFileHandled(externalFile) },
             onOpen = { id ->
-                nav.openOrigin.value = TransformOrigin.Center
-                if (backStack.lastOrNull() is ReaderRoute) nav.go(ReaderRoute(id))
-                else nav.openBook(id, TransformOrigin.Center)
+                nav.go(BookDetailRoute(id, autoRead = true))
                 onExternalFileHandled(externalFile)
             },
         )
@@ -330,6 +327,7 @@ fun InkwellNavDisplay(
                 val vm = koinViewModel<BookDetailViewModel> { parametersOf(route.bookId) }
                 BookDetailScreen(
                     showBack = !dualPane,
+                    autoRead = route.autoRead,
                     onRead = { source -> openBookWithTransition(route.bookId, source) },
                     onBack = { nav.back() },
                     viewModel = vm,
@@ -354,7 +352,7 @@ fun InkwellNavDisplay(
             entry<SearchRoute> { route ->
                 SearchScreen(
                     onBack = { nav.back() },
-                    onOpenBook = { nav.openBook(it, TransformOrigin.Center) },
+                    onOpenBook = { bookId, source -> openBookWithTransition(bookId, source) },
                     onOpenPreview = { nav.go(BookPreviewRoute.of(it)) },
                     onOpenSourceManage = { nav.go(SourceManageRoute) },
                     viewModel = koinViewModel<SearchViewModel>(),
@@ -366,7 +364,7 @@ fun InkwellNavDisplay(
                 val vm = koinViewModel<BookPreviewViewModel> { parametersOf(route.results) }
                 BookPreviewScreen(
                     results = route.results,
-                    onRead = { nav.openBook(it, TransformOrigin.Center) },
+                    onRead = { bookId, source -> openBookWithTransition(bookId, source) },
                     onBack = { nav.back() },
                     viewModel = vm,
                 )

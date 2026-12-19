@@ -103,7 +103,10 @@ class PopupStyleDeviceTest {
         instrumentation.runOnMainSync {
             activity.setContent {
                 InkwellTheme {
-                    CompositionLocalProvider(LocalPopupStyle provides PopupStyle.SOLID) {
+                    CompositionLocalProvider(
+                        LocalPopupStyle provides PopupStyle.SOLID,
+                        LocalCrossWindowBlurEnabled provides true,
+                    ) {
                         AppScaffold { padding ->
                             Box(Modifier.padding(padding)) {
                                 PopupStyleCard(selected, onSelect = { selected = it })
@@ -116,7 +119,7 @@ class PopupStyleDeviceTest {
         click("面板")
         await("预览展示实际材质") {
             find("当前风格：实色卡片") != null &&
-                find("已选择柔光玻璃。当前无法使用系统模糊，暂时显示实色卡片。") != null
+                find("已选择柔光玻璃。当前无法使用应用内玻璃效果，暂时显示实色卡片。") != null
         }
         assertEquals(PopupStyle.SOFT_GLASS, selected)
         click("切换为磨砂玻璃")
@@ -133,7 +136,7 @@ class PopupStyleDeviceTest {
         instrumentation.runOnMainSync {
             activity.setContent {
                 InkwellTheme {
-                    val effective = resolvedPopupStyle(PopupStyle.SOFT_GLASS, true, enabled)
+                    val effective = if (enabled) PopupStyle.SOFT_GLASS else PopupStyle.SOLID
                     CompositionLocalProvider(LocalPopupStyle provides effective) {
                         AppScaffold {
                             if (visible) {

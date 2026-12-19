@@ -31,6 +31,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.radium.inkwell.ui.theme.InkwellTheme
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -48,6 +49,7 @@ class WindowBlurAndroidTest {
         var initialRadius = 0
         var density = 0f
         var mounts = 0
+        val crossWindowBlurEnabled = activity.getSystemService(WindowManager::class.java).isCrossWindowBlurEnabled
         fun marker(value: PopupStyle) = when (value) {
             PopupStyle.SOLID -> Color.Blue
             PopupStyle.SOFT_GLASS -> Color.Red
@@ -56,7 +58,10 @@ class WindowBlurAndroidTest {
         instrumentation.runOnMainSync {
             activity.setContent {
                 InkwellTheme {
-                    CompositionLocalProvider(LocalPopupStyle provides style) {
+                    CompositionLocalProvider(
+                        LocalPopupStyle provides style,
+                        LocalCrossWindowBlurEnabled provides crossWindowBlurEnabled,
+                    ) {
                         Box(Modifier.fillMaxSize().background(Color.Black)) {
                             AppBottomSheet(onDismissRequest = {}, backgroundColor = Color.White) {
                                 val view = LocalView.current
@@ -85,16 +90,24 @@ class WindowBlurAndroidTest {
         for (next in listOf(PopupStyle.SOLID, PopupStyle.SOFT_GLASS, PopupStyle.GLASS, PopupStyle.SOLID)) {
             instrumentation.runOnMainSync { style = next }
             val deadline = SystemClock.uptimeMillis() + 10_000
+            var lastWindowState = "window=null"
+            var lastPixels = "pixels=unread"
             while (true) {
-                check(SystemClock.uptimeMillis() < deadline) { "等待独立窗口材质超时 $next" }
+                check(SystemClock.uptimeMillis() < deadline) {
+                    "等待独立窗口材质超时 $next, $lastWindowState, $lastPixels, crossWindowBlurEnabled=$crossWindowBlurEnabled"
+                }
                 SystemClock.sleep(60)
                 var left = Offset.Unspecified
                 var right = Offset.Unspecified
                 instrumentation.runOnMainSync {
                     val attributes = window?.attributes ?: return@runOnMainSync
                     val enabled = attributes.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND != 0
-                    val radius = next.glassMaterialOrNull()?.let { (it.windowBlur.value * density).roundToInt() } ?: initialRadius
-                    if (enabled != next.usesGlass || attributes.blurBehindRadius != radius) return@runOnMainSync
+                    val shouldBlur = next.usesGlass && crossWindowBlurEnabled
+                    val radius = if (shouldBlur) {
+                        next.glassMaterialOrNull()?.let { (it.windowBlur.value * density).roundToInt() } ?: initialRadius
+                    } else initialRadius
+                    lastWindowState = "enabled=$enabled radius=${attributes.blurBehindRadius} expectedEnabled=$shouldBlur expectedRadius=$radius initial=$initialRadius"
+                    if (enabled != shouldBlur || attributes.blurBehindRadius != radius) return@runOnMainSync
                     val area = probe?.takeIf { it.isAttached } ?: return@runOnMainSync
                     left = area.localToScreen(Offset(area.size.width * 0.25f, area.size.height / 2f))
                     right = area.localToScreen(Offset(area.size.width * 0.75f, area.size.height / 2f))
@@ -110,8 +123,11 @@ class WindowBlurAndroidTest {
                         val y = point.y.roundToInt()
                         return if (x in 0 until image.width && y in 0 until image.height) image.getPixel(x, y) else null
                     }
-                    if (pixel(left) != marker(next).toArgb()) continue
-                    assertEquals("独立窗口透出黑底 $next", Color.White.toArgb(), pixel(right))
+                    val leftPixel = pixel(left)
+                    val rightPixel = pixel(right)
+                    lastPixels = "left=$leftPixel expectedLeft=${marker(next).toArgb()} right=$rightPixel expectedRight=${Color.White.toArgb()}"
+                    if (!leftPixel.matchesColor(marker(next).toArgb())) continue
+                    assertEquals("独立窗口透出黑底 $next", Color.White.toArgb(), rightPixel)
                     break
                 } finally {
                     image.recycle()
@@ -120,4 +136,11 @@ class WindowBlurAndroidTest {
         }
         instrumentation.runOnMainSync { assertEquals(1, mounts) }
     }
+}
+
+private fun Int?.matchesColor(expected: Int, tolerance: Int = 8): Boolean {
+    if (this == null) return false
+    return abs((this shr 16 and 0xff) - (expected shr 16 and 0xff)) <= tolerance &&
+        abs((this shr 8 and 0xff) - (expected shr 8 and 0xff)) <= tolerance &&
+        abs((this and 0xff) - (expected and 0xff)) <= tolerance
 }

@@ -387,10 +387,11 @@ class BookSourceEngine(
         source: BookSourceRule,
         bookUrl: String,
         onDetailFetched: () -> Unit = {},
+        tocLimits: SourceTocLimits? = null,
     ): Pair<RemoteBookDetail, List<RemoteChapter>> {
         val detail = engineIo(source) { publicNative.detail(source, bookUrl) }
         onDetailFetched()
-        return detail.detail to engineIo(source) { publicNative.tocForDetail(source, bookUrl, detail) }
+        return detail.detail to engineIo(source) { publicNative.tocForDetail(source, bookUrl, detail, tocLimits) }
     }
 
     private suspend fun parseDetail(
@@ -481,14 +482,16 @@ class BookSourceEngine(
         bookTitle: String = "",
         bookAuthor: String = "",
         variables: Map<String, String> = emptyMap(),
+        tocLimits: SourceTocLimits? = null,
     ): List<RemoteChapter> =
         engineIo(source) {
-            if (source.publicNative != null) return@engineIo publicNative.toc(source, tocUrl, bookUrl)
+            if (source.publicNative != null) return@engineIo publicNative.toc(source, tocUrl, bookUrl, limits = tocLimits)
+            val limits = tocLimits ?: SourceTocLimits(MAX_TOC_PAGES, Int.MAX_VALUE, TOC_CONCURRENCY)
             val rule = source.ruleToc ?: throw SourceException("来源「${source.name}」未配置目录规则")
             // 有书名、全都没地址的目录（见 collectToc）静态、渲染两回都是这样才用：链接是脚本填进去的站，渲染后才有地址
             var unlinked: List<RemoteChapter>? = null
             withRenderFallback(source, "toc") { render ->
-                collectToc(source, rule, tocUrl, render, bookUrl, bookTitle, bookAuthor, variables) { unlinked = unlinked ?: it }
+                collectToc(source, rule, tocUrl, render, bookUrl, bookTitle, bookAuthor, variables, limits) { unlinked = unlinked ?: it }
             } ?: unlinked ?: throw SourceException("目录规则未匹配到章节: $tocUrl")
         }
 
@@ -501,6 +504,7 @@ class BookSourceEngine(
         bookTitle: String,
         bookAuthor: String,
         variables: Map<String, String>,
+        limits: SourceTocLimits,
         onUnlinked: (List<RemoteChapter>) -> Unit,
     ): List<RemoteChapter>? {
         // Legado：chapterList 前导 `-` 表示整体倒序；`+` 是写明「正序」，同样去掉（Legado 先认 `-` 再认 `+`）。
@@ -528,9 +532,12 @@ class BookSourceEngine(
         // 照旧串行；全部页码一次给出的，第二波就是剩下的全部页。解析仍是串行的：目录级变量表
         // （java.put / @put）要按页序写，结果也要按页序拼。限速仍由 http 层按书源的令牌桶管。
         // 要走 WebView 渲染的不并发：WebView 只能在主线程跑，同时开几个只会一起慢。
-        while (pending.isNotEmpty() && pages < MAX_TOC_PAGES) {
+        val maxPages = limits.maxPages.coerceAtLeast(1)
+        val maxChapters = limits.maxChapters.coerceAtLeast(1)
+        val maxConcurrency = limits.maxConcurrency.coerceAtLeast(1)
+        while (pending.isNotEmpty() && pages < maxPages && collected.size < maxChapters) {
             val wave = ArrayList<String>()
-            while (pending.isNotEmpty() && pages + wave.size < MAX_TOC_PAGES) {
+            while (pending.isNotEmpty() && pages + wave.size < maxPages) {
                 val url = pending.removeFirst()
                 if (visited.add(pageKey(url))) wave += url
             }
@@ -538,7 +545,7 @@ class BookSourceEngine(
             val followUp = pages > 0
             pages += wave.size
             coroutineScope {
-                val lanes = Semaphore(if (render || wave.size == 1) 1 else TOC_CONCURRENCY)
+                val lanes = Semaphore(if (render || wave.size == 1) 1 else maxConcurrency)
                 val fetches = wave.map { url ->
                     async { lanes.withPermit { fetchTocPage(source, url, render, followUp) } }
                 }
@@ -546,7 +553,7 @@ class BookSourceEngine(
                     val fetched = page.await() ?: continue
                     collectTocPage(
                         source, rule, fetched, url, listRule, tocUrl, bookUrl, bookTitle, bookAuthor,
-                        tocVars, variables, collected, urlless, seenChap,
+                        tocVars, variables, collected, urlless, seenChap, maxChapters,
                     ) { resolved -> if (pageKey(resolved) !in visited) pending.add(resolved) }
                 }
             }
@@ -558,7 +565,7 @@ class BookSourceEngine(
             if (urlless.isNotEmpty()) onUnlinked(numbered(urlless.distinctBy { it.second }))
             return null
         }
-        return numbered(collected)
+        return numbered(collected.take(maxChapters))
     }
 
     /**
@@ -597,6 +604,7 @@ class BookSourceEngine(
         collected: MutableList<Triple<String, String, String>>,
         urlless: MutableList<Triple<String, String, String>>,
         seenChap: MutableSet<String>,
+        maxChapters: Int,
         onNext: (String) -> Unit,
     ) {
         val ctx = pageContext(
@@ -614,6 +622,7 @@ class BookSourceEngine(
         // 只读项可直接沿用列表节点的上下文，变量差异在同一页只算一次。
         val sharedVariables = if (ctx.nativeRules?.isReadOnly == true) encodeChapterVariables(tocVars) else null
         for (item in items) {
+            if (collected.size >= maxChapters) break
             val itemCtx = if (sharedVariables != null) item else {
                 // 每章从目录变量表独立起步，@put / java.put 的结果只随当前章节保存。
                 item.copy(js = item.js.copy(scriptVars = java.util.concurrent.ConcurrentHashMap(tocVars)))
@@ -625,7 +634,8 @@ class BookSourceEngine(
                 ?.let { resolveUrl(it) { pageBase } }
             if (chapUrl != null && !seenChap.add(chapUrl)) continue
             val own = sharedVariables ?: encodeChapterVariables(itemCtx.js.scriptVars)
-            if (chapUrl != null) collected += Triple(title, chapUrl, own) else urlless += Triple(title, pageUrl, own)
+            if (chapUrl != null) collected += Triple(title, chapUrl, own)
+            else if (urlless.size < maxChapters) urlless += Triple(title, pageUrl, own)
         }
         val nexts = rule.nextTocUrl
             ?.let { evalUrlFields("toc", "nextPage", it, ctx) }

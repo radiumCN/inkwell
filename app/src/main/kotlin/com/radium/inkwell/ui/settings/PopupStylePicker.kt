@@ -54,6 +54,7 @@ import com.radium.inkwell.ui.components.AppSurface
 import com.radium.inkwell.ui.components.COVER_PALETTE
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.LocalPopupGlass
+import com.radium.inkwell.ui.components.LocalCrossWindowBlurEnabled
 import com.radium.inkwell.ui.components.PopupStyle
 import com.radium.inkwell.ui.components.SettingGroup
 import com.radium.inkwell.ui.components.SettingGroupPosition
@@ -87,8 +88,13 @@ internal fun PopupStyleCard(
     val scheme = MiuixTheme.colorScheme
     val supportsBlur = supportsGlassEffects()
     val effective = LocalPopupStyle.current
+    val crossWindowBlurEnabled = LocalCrossWindowBlurEnabled.current
     val fallback = selected.usesGlass && !effective.usesGlass
-    val fallbackMessage = "已选择${selected.label}。当前无法使用系统模糊，暂时显示实色卡片。"
+    val fallbackMessage = when {
+        !supportsBlur -> "已选择${selected.label}。当前系统版本不支持应用内玻璃效果，暂时显示实色卡片。"
+        !crossWindowBlurEnabled -> "已选择${selected.label}。独立窗口弹层暂显示实色，同窗口玻璃仍可用。"
+        else -> "已选择${selected.label}。当前无法使用应用内玻璃效果，暂时显示实色卡片。"
+    }
     var previewSheet by remember { mutableStateOf(false) }
     var previewDialog by remember { mutableStateOf(false) }
     var previewMenu by remember { mutableStateOf(false) }
@@ -113,7 +119,8 @@ internal fun PopupStyleCard(
             }
             val hint = when {
                 !supportsBlur -> "当前系统版本不支持实时玻璃效果，将自动使用实色卡片"
-                fallback -> "系统已关闭窗口模糊，当前暂以实色卡片显示"
+                fallback -> "当前无法使用应用内玻璃效果，暂以实色卡片显示"
+                !crossWindowBlurEnabled -> "系统已关闭窗口级模糊，独立窗口弹层显示实色，同窗口玻璃仍可用"
                 else -> "应用于顶栏、封面卡片、弹层、提示与阅读控件。阅读「轻量显示」使用实色"
             }
             Text(

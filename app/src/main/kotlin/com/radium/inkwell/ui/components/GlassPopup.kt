@@ -83,7 +83,7 @@ import top.yukonga.miuix.kmp.window.WindowListPopup
  * - **同窗口局部磨砂（首选，Android 13+ 且位于 [AppScaffold] 内）**：经 [MiuixPopupUtils.PopupLayout]
  *   渲染到 `Scaffold` 顶部的同窗口宿主，沿用 [ListPopupDefaults.DropdownPositionProvider] 锚点定位，
  *   卡片本身用 [popupGlassSurface] 根据材质对页面图层降采样并局部模糊，底层页面保持清晰不糊、仅叠极轻遮罩与顶缘高光。
- * - **跨窗口与实色降级**：不在 `AppScaffold` 内、Android 12 及以下、WebView 页、系统关闭模糊或
+ * - **跨窗口与实色降级**：不在 `AppScaffold` 内、Android 12 及以下、WebView 页、系统关闭跨窗口模糊或
  *   `enableWindowBackdrop = false`（阅读设置内菜单）时，沿用 [WindowListPopup]；支持跨窗口模糊时叠 [DialogWindowBlur]，
  *   关闭模糊时退回实色卡片。
  *

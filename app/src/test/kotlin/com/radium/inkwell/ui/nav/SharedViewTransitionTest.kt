@@ -6,10 +6,18 @@ import androidx.compose.ui.unit.IntSize
 import com.itgsa.animation.sharedview.ViewAnimationExtras
 import com.itgsa.animation.sharedview.ViewAnimationType
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import org.junit.Test
 
 class SharedViewTransitionTest {
+
+    @Test
+    fun `SharedView 模糊只在 ROM 声明能力时请求`() {
+        assertFalse(supportsSharedViewBlur(emptyMap()))
+        assertTrue(supportsSharedViewBlur(mapOf(ViewAnimationExtras.EXTRA_BLUR to "boolean")))
+    }
 
     @Test
     fun `bounds 坐标系按协议第二段 token 优先解析并保留老格式兜底`() {

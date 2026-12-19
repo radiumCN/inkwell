@@ -52,9 +52,11 @@ import top.yukonga.miuix.kmp.theme.Colors
 
 /**
  * 弹层视觉风格：全站底部面板、对话框、弹出选择菜单与阅读设置面板统一跟随此设置。
- * - [SOFT_GLASS]：Miuix 柔光通透玻璃（轻透模糊 + 漫反射柔光 + AGSL 光学折射边光，系统不支持或关闭模糊时自动降级为实色）；
- * - [GLASS]：同窗口 1/6 降采样烘焙磨砂玻璃（系统不支持或关闭模糊时自动降级为实色）；
+ * - [SOFT_GLASS]：Miuix 柔光通透玻璃（轻透模糊 + 漫反射柔光 + AGSL 光学折射边光，同窗口能力可用时保持玻璃）；
+ * - [GLASS]：同窗口 1/6 降采样烘焙磨砂玻璃（同窗口能力可用时保持玻璃）；
  * - [SOLID]：纯实色卡片风格，不启用实时模糊。
+ *
+ * 系统关闭跨窗口模糊时，独立窗口弹层自动使用实色窗口，同窗口弹层仍可使用上面两档材质。
  */
 enum class PopupStyle(val label: String) {
     SOFT_GLASS("柔光玻璃"),
@@ -76,7 +78,7 @@ internal val LocalPopupStyle = compositionLocalOf { PopupStyle.SOLID }
  * 弹层若声明在 `AppScaffold` 外部（页面尾部的兄弟节点），经 [ScreenOverlayHost] 的 [OverlayBackdropRegistry]
  * 拿到同一页的图层并渲染到该页顶部的 [MiuixPopupUtils.MiuixPopupHost]。
  * 弹层进门后会把两处都清成 null，嵌套在面板里的第二层弹窗 / 下拉菜单退回独立窗口（`Window*`）叠在上面。
- * null 时（Android 12 及以下、WebView 页、阅读页未注册或系统关闭模糊）直接走原有 `Window*` 路径。
+ * null 时（Android 12 及以下、WebView 页或阅读页未注册）直接走原有 `Window*` 路径。
  */
 internal val LocalOverlayBackdrop = compositionLocalOf<LayerBackdrop?> { null }
 

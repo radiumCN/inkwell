@@ -37,9 +37,24 @@ class SourceCheckServiceTest {
             it.service.className == SourceCheckService::class.java.name && it.foreground
         }
 
-        val activity = instrumentation.startActivitySync(
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        val launcher = checkNotNull(
+            context.packageManager.getLaunchIntentForPackage(context.packageName)?.component,
         )
+        val monitor = instrumentation.addMonitor(MainActivity::class.java.name, null, false)
+        val activity = try {
+            // MainActivity 首帧会等待主题与弹层偏好，startActivitySync 还会额外等待主线程完全 idle，
+            // 在带持续重组的 Compose 首页上可能误报 45 秒启动超时。shell 启动只等待 Activity 实例出现。
+            val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            val command = "am start -a ${Intent.ACTION_MAIN} -c ${Intent.CATEGORY_LAUNCHER} " +
+                "-f $flags -n ${launcher.flattenToShortString()}"
+            instrumentation.uiAutomation.executeShellCommand(command).use {
+                checkNotNull(monitor.waitForActivityWithTimeout(10_000) as? MainActivity) {
+                    "未能启动 MainActivity"
+                }
+            }
+        } finally {
+            instrumentation.removeMonitor(monitor)
+        }
         // 两批本地空结果，避免依赖外网、真实站点和通知授权状态。
         val prefix = UUID.randomUUID()
         val sources = List(12) { index ->
@@ -54,7 +69,9 @@ class SourceCheckServiceTest {
         val targets = sources.map { it.id }
         try {
             db.bookSourceDao().upsertAll(sources)
-            withTimeout(20_000) {
+            // 低内存设备把校验并发降为 1，这批 12 条规则每条会故意等待 1.5 秒。
+            // 留出队列串行执行以及前台服务切后台的启动时间，避免把并发降级误判成超时。
+            withTimeout(45_000) {
                 withContext(Dispatchers.Main) {
                     assertTrue(checker.start(targets))
                     assertFalse(checker.start(targets))

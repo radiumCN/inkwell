@@ -44,7 +44,7 @@ internal fun requestDialogDismissal(
 }
 
 /**
- * 确认 / 表单弹窗的统一出口：在 [AppScaffold] 内且开启玻璃效果（Android 13+ 与系统模糊开启）时使用同窗口
+ * 确认 / 表单弹窗的统一出口：在 [AppScaffold] 内且应用内玻璃能力可用（Android 13+）时使用同窗口
  * [OverlayDialog] 局部磨砂玻璃浮卡（背景清晰不糊、提亮次按钮与内块）；其余场景退回独立窗口 [WindowDialog]
  * （HyperOS 的居中标题弹窗，窄屏贴底、宽屏居中），标题 → 正文/内容 → 等宽「次要 | 主要」两块实心按钮。
  *

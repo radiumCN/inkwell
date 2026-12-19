@@ -114,6 +114,8 @@ fun BookDetailScreen(
     onBack: () -> Unit,
     /** 宽屏 list-detail 并排时隐藏返回；窄屏仍显示 */
     showBack: Boolean = true,
+    /** 外部文件导入或继续播放时，封面布局完成后自动进入阅读器。 */
+    autoRead: Boolean = false,
     viewModel: BookDetailViewModel,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -140,7 +142,9 @@ fun BookDetailScreen(
     val coverCornerPx = with(density) { AppShapes.radiusSmall.toPx() }
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val barCoverPx = remember { floatArrayOf(0f, 0f) }
+    var autoReadConsumed by rememberSaveable(autoRead, book?.id) { mutableStateOf(false) }
     val launchRead: () -> Unit = {
+        if (autoRead) autoReadConsumed = true
         val current = state.book
         val source = if (current != null) {
             BookLaunchSource.fromAnchor(
@@ -162,6 +166,24 @@ fun BookDetailScreen(
     // 点目录：进度写完才进阅读器（见 BookDetailViewModel.openChapter）
     LaunchedEffect(Unit) {
         viewModel.openReader.collect { latestLaunchRead() }
+    }
+    // 外部文件和继续播放没有现成的书架封面锚点。先让详情页完成一次真实布局，
+    // 再从详情封面启动 SharedView，避免用屏幕中心的假起点破坏一镜到底。
+    LaunchedEffect(autoRead, book?.id) {
+        if (!autoRead || autoReadConsumed || book == null) return@LaunchedEffect
+        repeat(12) {
+            if (coverAnchor.boundsInWindow() != null && !autoReadConsumed) {
+                autoReadConsumed = true
+                latestLaunchRead()
+                return@LaunchedEffect
+            }
+            withFrameNanos { }
+        }
+        // ROM 不支持或封面迟迟没有布局时仍走现有降级路径，保证导入 / 继续播放可用。
+        if (!autoReadConsumed) {
+            autoReadConsumed = true
+            latestLaunchRead()
+        }
     }
     var renaming by rememberSaveable(book?.id) { mutableStateOf(false) }
     if (book?.type == BookType.LOCAL_SERIES) {

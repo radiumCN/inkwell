@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.json.Json
 import okhttp3.Call
 import okhttp3.Cookie
@@ -330,7 +331,9 @@ class SourceHttpClient(
                     throw HttpStatusException(resp.code, url, resp.header("Retry-After"))
                 }
                 val bytes = try {
-                    withContext(Dispatchers.IO) { readBounded(resp, url) }
+                    val budget = coroutineContext[SourceFetchBudgetContext]?.budget?.maxBodyBytes
+                        ?: MAX_BODY_BYTES
+                    withContext(Dispatchers.IO) { readBounded(resp, url, budget) }
                 } catch (e: IOException) {
                     logger.log(true, "$method $url → HTTP ${resp.code}，读响应体失败: ${e.describe()}", e)
                     throw e

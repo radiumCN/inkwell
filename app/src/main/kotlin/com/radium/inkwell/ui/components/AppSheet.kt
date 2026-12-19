@@ -41,7 +41,7 @@ interface AppSheetScope {
 }
 
 /**
- * 底部面板的统一出口：在 [AppScaffold] 内且开启玻璃效果（Android 13+ 与系统模糊开启）时使用同窗口
+ * 底部面板的统一出口：在 [AppScaffold] 内且应用内玻璃能力可用（Android 13+）时使用同窗口
  * [OverlayBottomSheet] 局部磨砂玻璃（上方页面保持清晰、面板内卡提亮）；其余场景退回独立窗口
  * [WindowBottomSheet]（HyperOS 的圆角上沿 + 拖动条 + 居中标题）。
  *

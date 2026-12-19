@@ -1,10 +1,13 @@
 package com.radium.inkwell.ui.sourcemanage
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.source.BookSourceEngine
+import com.radium.inkwell.core.source.SourceFetchBudgets
+import com.radium.inkwell.core.source.withSourceFetchBudget
 import com.radium.inkwell.data.repo.BookSourceRepository
 import com.radium.inkwell.data.repo.NetBookRepository
 import com.radium.inkwell.util.UsageLog
@@ -15,8 +18,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,9 +25,39 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
+import java.util.ArrayDeque
+import java.util.concurrent.atomic.AtomicInteger
+
+/** 校验比搜索更重，固定 worker 数量以限制响应体、DOM 和目录列表的内存峰值。 */
+internal const val SOURCE_CHECK_WORKER_LIMIT = 3
+internal const val SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT = 1
+
+internal fun sourceCheckWorkerCount(
+    targetCount: Int,
+    memoryClassMb: Int = 512,
+    lowRamDevice: Boolean = false,
+): Int {
+    val limit = if (lowRamDevice || memoryClassMb <= 256) {
+        SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT
+    } else {
+        SOURCE_CHECK_WORKER_LIMIT
+    }
+    return targetCount.coerceAtMost(limit).coerceAtLeast(1)
+}
+
+internal fun uniqueSourceCheckTargets(targets: List<String>): List<String> = targets.distinct()
+
+internal suspend fun <T> isolateSourceCheck(
+    block: suspend () -> T,
+    fallback: (Exception) -> T,
+): T = try {
+    block()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    fallback(e)
+}
 
 /**
  * 书源校验，挂在**应用级**作用域上（DI 单例），不随书源管理页的 ViewModel 走。
@@ -46,6 +77,9 @@ class SourceChecker(
     private val engine: BookSourceEngine,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val activityManager = context.getSystemService(ActivityManager::class.java)
+    private val memoryClassMb: Int = activityManager?.memoryClass ?: 512
+    private val lowRamDevice: Boolean = activityManager?.isLowRamDevice == true
 
     private val _progress = MutableStateFlow<CheckProgress?>(null)
     /** 校验进度；null = 没在校验 */
@@ -94,11 +128,12 @@ class SourceChecker(
     @Synchronized
     fun start(targets: List<String>): Boolean {
         if (job?.isActive == true) return false
-        if (targets.isEmpty()) return true
+        val uniqueTargets = uniqueSourceCheckTargets(targets)
+        if (uniqueTargets.isEmpty()) return true
         val opts = _options.value
         val runId = SystemClock.elapsedRealtimeNanos()
-        _progress.value = CheckProgress(runId, 0, targets.size, pending = targets.toSet())
-        UsageLog.event("source.check.start", "total" to targets.size)
+        _progress.value = CheckProgress(runId, 0, uniqueTargets.size, pending = uniqueTargets.toSet())
+        UsageLog.event("source.check.start", "total" to uniqueTargets.size)
         // LAZY：先把 job 记好再开跑，协程里拿它跟自己比才有意义
         val run = scope.launch(start = CoroutineStart.LAZY) {
             val self = coroutineContext[Job]
@@ -106,45 +141,93 @@ class SourceChecker(
             // 分开的几个原子量拼不出一致的一帧（页面上会出现「done 涨了、那一行还在转圈」）
             val lock = this@SourceChecker
             val running = HashSet<String>()
-            val pending = HashSet(targets)
+            val pending = HashSet(uniqueTargets)
+            val queue = ArrayDeque(uniqueTargets)
             var done = 0
             var bad = 0
+            val saveFailed = AtomicInteger()
             fun publishLocked() {
                 if (job === self) {
-                    _progress.value = CheckProgress(runId, done, targets.size, bad, running.toSet(), pending.toSet())
+                    _progress.value = CheckProgress(runId, done, uniqueTargets.size, bad, running.toSet(), pending.toSet())
                 }
             }
-            val limiter = Semaphore(CHECK_CONCURRENCY)
             try {
                 coroutineScope {
-                    targets.map { id ->
-                        async {
-                            limiter.withPermit {
-                                synchronized(lock) {
-                                    running += id
-                                    publishLocked()
-                                }
-                                val check = checkOne(id, opts)
-                                sourceRepo.saveCheck(id, check.ok, check.message, check.respondMs)
-                                synchronized(lock) {
-                                    running -= id
-                                    pending -= id
-                                    done++
-                                    if (!check.ok) bad++
-                                    publishLocked()
+                    repeat(sourceCheckWorkerCount(uniqueTargets.size, memoryClassMb, lowRamDevice)) {
+                        launch {
+                            while (true) {
+                                val id = synchronized(queue) { queue.pollFirst() } ?: break
+                                var check: SourceCheck? = null
+                                try {
+                                    synchronized(lock) {
+                                        running += id
+                                        publishLocked()
+                                    }
+                                    val result = safeCheckOne(id, opts)
+                                    check = result
+                                    try {
+                                        sourceRepo.saveCheck(id, result.ok, result.message, result.respondMs)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        saveFailed.incrementAndGet()
+                                        UsageLog.event(
+                                            "source.check.save_failed",
+                                            "error" to e.javaClass.simpleName,
+                                        )
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    // 单源异常只能判该源失败，不能取消整轮校验。
+                                    check = SourceCheck(false, "来源检验出错", respondMs = -1)
+                                    UsageLog.event(
+                                        "source.check.item_failed",
+                                        "error" to e.javaClass.simpleName,
+                                    )
+                                } finally {
+                                    synchronized(lock) {
+                                        running -= id
+                                        check?.let { result ->
+                                            pending -= id
+                                            done++
+                                            if (!result.ok) bad++
+                                        }
+                                        publishLocked()
+                                    }
                                 }
                             }
                         }
-                    }.awaitAll()
+                    }
                 }
                 // 按这一轮的实际结果计数：从前数的是列表流里的 checkStatus，最后几条 saveCheck
                 // 还没回流到 sources 时就少算了失效数
                 synchronized(lock) {
                     if (job === self) {
-                        UsageLog.event("source.check.end", "total" to done, "failed" to bad)
-                        _finished.tryEmit("校验完成：可用 ${targets.size - bad}，失效 $bad")
+                        UsageLog.event(
+                            "source.check.end",
+                            "total" to done,
+                            "failed" to bad,
+                            "saveFailed" to saveFailed.get(),
+                        )
+                        val savedSuffix = if (saveFailed.get() == 0) "" else "，${saveFailed.get()} 个结果未保存"
+                        _finished.tryEmit("校验完成：可用 ${uniqueTargets.size - bad}，失效 $bad$savedSuffix")
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                // 内存已经不足时不能把它当成普通单源失败继续调度，否则下一源很可能再次分配失败。
+                // 让这一轮安全结束并保留已经落库的结果，避免 Error 逃出根协程导致进程崩溃。
+                UsageLog.event("source.check.oom", "done" to done)
+                if (job === self) _finished.tryEmit("校验因内存不足中断，已保存 $done 个来源的结果")
+            } catch (e: StackOverflowError) {
+                UsageLog.event("source.check.stack_overflow", "done" to done)
+                if (job === self) _finished.tryEmit("校验规则递归过深，已保存 $done 个来源的结果")
+            } catch (e: Exception) {
+                // 调度层异常也不能成为未处理的根协程异常，已完成结果仍然保留。
+                UsageLog.event("source.check.error", "error" to e.javaClass.simpleName, "done" to done)
+                if (job === self) _finished.tryEmit("校验中断，已保存 $done 个来源的结果")
             } finally {
                 synchronized(lock) {
                     if (job === self) _progress.value = null
@@ -160,6 +243,14 @@ class SourceChecker(
         run.start()
         return true
     }
+
+    private suspend fun safeCheckOne(id: String, opts: CheckOptions): SourceCheck = isolateSourceCheck(
+        block = { withSourceFetchBudget(SourceFetchBudgets.validation) { checkOne(id, opts) } },
+        fallback = { e ->
+            UsageLog.event("source.check.item_failed", "error" to e.javaClass.simpleName)
+            SourceCheck(false, "来源规则出错", respondMs = -1)
+        },
+    )
 
     /**
      * 校验一个书源。两处刻意放宽，从前它们会把好书源判死：
@@ -192,7 +283,9 @@ class SourceChecker(
                 }
 
                 step = CheckStep.DETAIL
-                val (detail, toc) = netBookRepo.fetchDetailAndToc(rule, hit.bookUrl, hit.variables, trackReadHealth = false) {
+                val (detail, toc) = netBookRepo.fetchDetailAndToc(
+                    rule, hit.bookUrl, hit.variables, trackReadHealth = false, validation = true,
+                ) {
                     step = CheckStep.TOC
                 }
                 if (!opts.checkToc && !opts.checkContent) return@withTimeout ok(chars = -1, startedAt)
@@ -200,11 +293,15 @@ class SourceChecker(
                 if (!opts.checkContent) return@withTimeout ok(chars = -1, startedAt)
 
                 step = CheckStep.CONTENT
-                val urls = toc.mapTo(HashSet()) { it.url }
                 val probes = listOfNotNull(
                     toc.first(),
                     toc.getOrNull(toc.size / 2).takeIf { toc.size > 1 },
                 )
+                // 正文探测只需要识别附近的章节地址，没必要把超大目录的所有 URL 再复制进 HashSet。
+                val urls = HashSet<String>(MAX_VALIDATION_CHAPTER_URLS + probes.size).apply {
+                    toc.asSequence().take(MAX_VALIDATION_CHAPTER_URLS).forEach { add(it.url) }
+                    probes.forEach { add(it.url) }
+                }
                 var best = 0
                 var lastError: Throwable? = null
                 for (chapter in probes) {
@@ -257,8 +354,8 @@ class SourceChecker(
     private class CheckFailed(message: String) : Exception(message)
 
     private companion object {
-        /** 并发上限。几百个源同时打网站只会集体被限流，反而校验出一堆假的"失效" */
-        const val CHECK_CONCURRENCY = 6
+        /** 正文探测的地址集合上限，避免异常大目录再复制一份完整 URL 集合。 */
+        const val MAX_VALIDATION_CHAPTER_URLS = 512
         /** 低于此字数只提示"正文偏短"，不判失败 —— 序章、过渡章本来就短 */
         const val SHORT_CONTENT_CHARS = 100
     }

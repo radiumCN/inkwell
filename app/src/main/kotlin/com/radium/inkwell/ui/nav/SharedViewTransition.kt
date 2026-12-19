@@ -64,6 +64,10 @@ import kotlin.math.roundToInt
  */
 internal enum class SharedViewCoordinateSpace { SCREEN, WINDOW }
 
+/** SharedView 模糊是 ROM 可选能力，只在协议元数据明确声明时请求。 */
+internal fun supportsSharedViewBlur(extras: Map<String, String>?): Boolean =
+    extras?.containsKey(ViewAnimationExtras.EXTRA_BLUR) == true
+
 /**
  * 书架 / 继续阅读 / 听书胶囊 / 书籍详情共用的封面锚点。
  *
@@ -341,7 +345,9 @@ internal object SharedViewReaderBridge {
             val viewBundle = Bundle(configBundle).apply {
                 // 通知 ROM 在动画期间隐藏源代理 View 并在收尾前同步恢复可见（如 HyperOS 的 onFinish/animated），
                 // 避免落定撤层与 Compose 重绘脱节产生黑洞闪屏。
-                putBoolean(ViewAnimationExtras.EXTRA_VIEW_VISIBLE, false)
+                if (extras?.containsKey(ViewAnimationExtras.EXTRA_VIEW_VISIBLE) == true) {
+                    putBoolean(ViewAnimationExtras.EXTRA_VIEW_VISIBLE, false)
+                }
             }
             val proxyView = proxyHandle.viewRef.get()
             if (proxyView != null) {
@@ -492,6 +498,9 @@ internal object SharedViewReaderBridge {
                 chooseFallbackBackAnimType(extras)?.let(config::setBackAnimType)
                 bundle = config.toBundle()
             }
+            // SharedView blur is a transition-level capability. Keep it independent from the
+            // app's WindowBlur setting and request it only when this ROM advertises the key.
+            applySupportedBlur(bundle, extras)
             ViewAnimationManager.overrideViewAnimationTransition(readerActivity, bundle)
         }.onFailure {
             session.proxy?.detach()
@@ -703,6 +712,7 @@ internal object SharedViewReaderBridge {
         coverRatio: FloatArray?,
     ) {
         if (extras.isNullOrEmpty()) return
+        applySupportedBlur(bundle, extras)
         chooseExceptionFallbackAnimType(extras)?.let { fallback ->
             bundle.putInt(ViewAnimationExtras.EXTRA_FALLBACK_ANIM_TYPE, fallback)
         }
@@ -719,6 +729,13 @@ internal object SharedViewReaderBridge {
     }
 
     private const val EDGE_FILL_PIXEL = 1
+
+    /** Request protocol-level backdrop blur only on ROMs that expose the boolean capability. */
+    internal fun applySupportedBlur(bundle: Bundle, extras: Map<String, String>?): Boolean {
+        if (!supportsSharedViewBlur(extras)) return false
+        bundle.putBoolean(ViewAnimationExtras.EXTRA_BLUR, true)
+        return true
+    }
 
     /**
      * 同步生成软件 `ARGB_8888` 封面位图。

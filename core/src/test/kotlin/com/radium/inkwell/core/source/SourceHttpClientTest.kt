@@ -114,6 +114,17 @@ class SourceHttpClientTest {
     }
 
     @Test
+    fun `operation budget bounds response body independently of default limit`() = runBlocking {
+        server.enqueue(MockResponse().setBody("123456"))
+        val error = assertFailsWith<IOException> {
+            withSourceFetchBudget(SourceFetchBudget(maxBodyBytes = 5)) {
+                client().fetch(server.url("/").toString())
+            }
+        }
+        assertTrue(error.message.orEmpty().contains("响应过大"))
+    }
+
+    @Test
     fun `retries on 429 then succeeds`() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(429))
         server.enqueue(MockResponse().setResponseCode(429))

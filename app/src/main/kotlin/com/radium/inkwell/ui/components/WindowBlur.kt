@@ -25,8 +25,13 @@ import com.radium.inkwell.ui.theme.AppTheme
  */
 @Composable
 internal fun DialogWindowBlur(visible: Boolean) {
-    val material = LocalPopupStyle.current.glassMaterialOrNull() ?: return
-    if (!supportsGlassEffects()) return
+    val style = LocalPopupStyle.current
+    val effectsSupported = supportsGlassEffects()
+    if (!crossWindowBlurAllowed(style, effectsSupported, LocalCrossWindowBlurEnabled.current)) return
+    val material = style.glassMaterialOrNull() ?: return
+    // HyperOS and Android can disable cross-window blur while same-window
+    // RenderEffect remains available. Keep the window opaque in that case and
+    // leave the in-window glass path untouched.
     val view = LocalView.current
     val window = (view.parent as? DialogWindowProvider)?.window ?: return
     val entering = visible
