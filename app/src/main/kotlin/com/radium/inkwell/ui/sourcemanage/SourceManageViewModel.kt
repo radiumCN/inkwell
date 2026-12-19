@@ -36,7 +36,13 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /** 一个书源的校验结果。[respondMs] 响应耗时 —— 书源好坏很大程度上就是"快不快" */
-data class SourceCheck(val ok: Boolean, val message: String, val respondMs: Long = 0)
+data class SourceCheck(
+    val ok: Boolean,
+    val message: String,
+    val respondMs: Long = 0,
+    /** 网络瞬态失败允许在当前校验会话内重试一次，不写入数据库。 */
+    val retryable: Boolean = false,
+)
 
 /** 校验进度；null = 没在校验 */
 data class CheckProgress(

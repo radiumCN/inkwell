@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import java.util.ArrayDeque
@@ -92,18 +93,23 @@ class SourceChecker(
     private val memoryClassMb: Int = activityManager?.memoryClass ?: 512
     private val lowRamDevice: Boolean = activityManager?.isLowRamDevice == true
     private val totalMemoryMb: Long?
-    private val lowMemory: Boolean
 
     init {
         val info = ActivityManager.MemoryInfo()
         if (activityManager != null) {
             activityManager.getMemoryInfo(info)
             totalMemoryMb = (info.totalMem / (1024L * 1024L)).takeIf { it > 0 }
-            lowMemory = info.lowMemory
         } else {
             totalMemoryMb = null
-            lowMemory = false
         }
+    }
+
+    /** lowMemory 是系统当前状态，每轮开始前重新读取，避免上轮缓存的状态决定本轮并发。 */
+    private fun isSystemLowMemory(): Boolean {
+        val manager = activityManager ?: return false
+        val info = ActivityManager.MemoryInfo()
+        manager.getMemoryInfo(info)
+        return info.lowMemory
     }
 
     private val _progress = MutableStateFlow<CheckProgress?>(null)
@@ -184,7 +190,7 @@ class SourceChecker(
                             memoryClassMb = memoryClassMb,
                             lowRamDevice = lowRamDevice,
                             totalMemoryMb = totalMemoryMb,
-                            lowMemory = lowMemory,
+                            lowMemory = isSystemLowMemory(),
                         ),
                     ) {
                         launch {
@@ -278,7 +284,19 @@ class SourceChecker(
     }
 
     private suspend fun safeCheckOne(id: String, opts: CheckOptions): SourceCheck = isolateSourceCheck(
-        block = { withSourceFetchBudget(SourceFetchBudgets.validation) { checkOne(id, opts) } },
+        block = {
+            withSourceFetchBudget(SourceFetchBudgets.validation) {
+                var attempt = 0
+                var result = checkOne(id, opts)
+                while (!result.ok && result.retryable && attempt < MAX_TRANSIENT_RETRIES) {
+                    attempt++
+                    UsageLog.event("source.check.retry", "attempt" to attempt)
+                    delay(TRANSIENT_RETRY_DELAY_MS)
+                    result = checkOne(id, opts)
+                }
+                result.copy(retryable = false)
+            }
+        },
         fallback = { e ->
             UsageLog.event("source.check.item_failed", "error" to e.javaClass.simpleName)
             SourceCheck(false, "来源规则出错", respondMs = -1)
@@ -370,7 +388,16 @@ class SourceChecker(
             // 从前存的是异常原文截 60 字（「Timed out waiting for 60000 ms」「HTTP 403: https://…」），
             // 现在归类说人话、带上哪一步，见 CheckMessages
             val message = if (it is CheckFailed) it.message.orEmpty() else CheckMessages.failure(step, it)
-            SourceCheck(false, message, System.currentTimeMillis() - startedAt)
+            SourceCheck(
+                false,
+                message,
+                System.currentTimeMillis() - startedAt,
+                retryable = when {
+                    it is TimeoutCancellationException -> false
+                    it is CheckFailed -> CheckMessages.isRetryableValidationMiss(it.message.orEmpty())
+                    else -> CheckMessages.isTransient(it)
+                },
+            )
         }
     }
 
@@ -389,6 +416,8 @@ class SourceChecker(
     private companion object {
         /** 正文探测的地址集合上限，避免异常大目录再复制一份完整 URL 集合。 */
         const val MAX_VALIDATION_CHAPTER_URLS = 512
+        const val MAX_TRANSIENT_RETRIES = 1
+        const val TRANSIENT_RETRY_DELAY_MS = 350L
         /** 低于此字数只提示"正文偏短"，不判失败 —— 序章、过渡章本来就短 */
         const val SHORT_CONTENT_CHARS = 100
     }

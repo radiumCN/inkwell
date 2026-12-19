@@ -57,6 +57,9 @@ android {
 
     buildTypes {
         debug {
+            // Debug builds use the dedicated debug signature and package ID so they can be
+            // installed beside a signed beta without touching the user's production data.
+            applicationIdSuffix = ".debug"
             manifestPlaceholders["translationEnginePackage"] = "com.radium.inkwell.translationengine.debug"
         }
         release {

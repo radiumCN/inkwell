@@ -48,6 +48,26 @@ internal object CheckMessages {
         return if (msg.isEmpty()) "${step.label}失败" else "${step.label}出错：$msg"
     }
 
+    /** 网络抖动、限流或站点 5xx 属于瞬态失败，适合在批量校验中短暂退避后重试一次。 */
+    fun isTransient(error: Throwable): Boolean {
+        return when (val reason = reasonOf("${error::class.java.name}: ${error.message.orEmpty()}")) {
+            is Http -> reason.code == 429 || reason.code in 500..599
+            Unreachable, Dropped -> true
+            is Timeout -> error !is kotlinx.coroutines.TimeoutCancellationException
+            else -> false
+        }
+    }
+
+    /**
+     * 站点在批量请求时可能返回一页空结果，单独重试又能正常解析。
+     * 这些结果只允许短暂重试一次，规则损坏等确定性错误仍然直接失败。
+     */
+    fun isRetryableValidationMiss(message: String): Boolean = message in setOf(
+        "搜索无结果",
+        "目录为空",
+        "正文为空",
+    )
+
     /**
      * 存着的失败原因 → 显示的。新文案原样返回（[reasonOf] 只认英文原文与几句引擎报错，认不到自己写出去的中文）；
      * 旧的异常原文认得出的归类 —— 旧文案不知道停在哪步，就不写步骤；认不出的去掉网址与书源名。
