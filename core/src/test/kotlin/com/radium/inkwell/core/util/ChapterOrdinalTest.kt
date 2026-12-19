@@ -16,6 +16,7 @@ class ChapterOrdinalTest {
         assertEquals(1200, ChapterOrdinal.of("第一千二百章 灯市"))
         assertEquals(105, ChapterOrdinal.of("第一百零五回"))
         assertEquals(12, ChapterOrdinal.of("第１２话"))
+        assertEquals(100_000, ChapterOrdinal.of("第十万章"))
     }
 
     @Test

@@ -128,6 +128,7 @@ class NetBookRepository(
      * 所以按标题在那本书自己的目录里找回对应章；对不上就不动原进度。
      */
     suspend fun setReadPosition(bookId: String, chapterIndex: Int, chapterTitle: String) {
+        val readAt = ProgressWriteOrder.next(bookId)
         val chapters = chapterDao.getByBook(bookId)
         val index = chapters.firstOrNull { it.index == chapterIndex && it.title == chapterTitle }?.index
             ?: TitleMatch.alignChapter(
@@ -136,7 +137,12 @@ class NetBookRepository(
                 indexOf = { it.index },
             )?.index
             ?: return
-        bookDao.updateProgress(bookId, index, 0, System.currentTimeMillis())
+        if (!ProgressWriteOrder.isLatest(bookId, readAt)) return
+        val persisted = bookDao.getById(bookId) ?: return
+        if (!ProgressWriteOrder.isLatest(bookId, readAt)) return
+        val effectiveReadAt = ProgressWriteOrder.after(bookId, readAt, persisted.readAt, System.currentTimeMillis())
+        if (effectiveReadAt == Long.MIN_VALUE) return
+        bookDao.updateProgress(bookId, index, 0, effectiveReadAt)
     }
 
     private suspend fun persist(

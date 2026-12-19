@@ -18,6 +18,8 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
+import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
@@ -35,6 +37,13 @@ import java.util.concurrent.TimeUnit
  */
 @RunWith(AndroidJUnit4::class)
 class WebViewPageRendererTest {
+
+    @Test
+    fun sessionRenderingFailsClosedWithoutProfileSupport() = runBlocking {
+        assumeFalse(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
+        val renderer = WebViewPageRenderer(context())
+        assertNull(renderer.renderForSource("source-session", "https://login.example.test/", emptyMap(), null, emptyMap()))
+    }
 
     private val server = MockWebServer()
     private val host = "chapter-fixture.invalid"

@@ -27,6 +27,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.radium.inkwell.core.source.SourceHttpClient
 import com.radium.inkwell.core.source.SourceLoginForm
 import com.radium.inkwell.data.source.GuardedWebViewClient
@@ -200,7 +201,9 @@ internal fun SourceLoginBrowser(
                     modifier = Modifier.fillMaxSize(),
                     factory = { context ->
                         WebView(context).apply {
-                            WebViewCompat.setProfile(this, page.profile)
+                            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                                WebViewCompat.setProfile(this, page.profile)
+                            }
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.allowFileAccess = false

@@ -1,6 +1,8 @@
 package com.radium.inkwell.core.webdav
 
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.zip.GZIPOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -277,6 +279,87 @@ class BackupSyncTest {
         assertTrue(e.message!!.contains("稍后重试"))
         assertEquals(6, server.requestCount)
     }
+
+    @Test fun `legacy decoder accepts exactly the decompressed limit`() {
+        val compressed = gzip(jsonWithPadding(64 * 1024 * 1024))
+        assertEquals("x", BackupCodec.decode(compressed).deviceId)
+    }
+
+    @Test fun `legacy decoder rejects oversized compressed and decompressed backups`() {
+        assertFailsWith<IllegalArgumentException> {
+            BackupCodec.decode(ByteArray(LEGACY_BACKUP_MAX_BYTES + 1))
+        }
+        val compressed = gzip(jsonWithPadding(64 * 1024 * 1024 + 1))
+        assertFailsWith<IllegalArgumentException> { BackupCodec.decode(compressed) }
+    }
+
+    @Test fun `official sync rejects an oversized remote before reading local or writing`() = runBlocking {
+        server.enqueue(MockResponse().setBody("small")
+            .setHeader("Content-Length", (LEGACY_BACKUP_MAX_BYTES + 1).toString()))
+        var readLocal = false
+        var applied = false
+        val error = assertFailsWith<IOException> {
+            BackupSync(client()).run(path, {
+                readLocal = true
+                payload("local")
+            }) { applied = true }
+        }
+        assertTrue(error.message.orEmpty().contains("远端文件超过允许的大小"))
+        assertTrue(!readLocal && !applied)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun `official sync rejects an oversized local before applying or writing`() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(404))
+        val hugeSource = BackupSource(
+            id = "source", name = "source", json = "x".repeat(64 * 1024 * 1024),
+        )
+        var applied = false
+        val error = assertFailsWith<IllegalArgumentException> {
+            BackupSync(client()).run(path, { payload("local").copy(sources = listOf(hugeSource)) }) {
+                applied = true
+            }
+        }
+        assertTrue(error.message.orEmpty().contains("解压后超过 64 MiB"))
+        assertTrue(!applied)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun `device sync rejects an oversized local before applying or publishing`() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setResponseCode(201)) // DeviceBackups.prepare() / MKCOL
+        server.enqueue(MockResponse().setResponseCode(207).setBody("<d:multistatus xmlns:d=\"DAV:\"/>")) // empty PROPFIND
+        val hugeSource = BackupSource(
+            id = "source", name = "source", json = "x".repeat(64 * 1024 * 1024),
+        )
+        var applied = false
+        val error = assertFailsWith<IllegalArgumentException> {
+            BackupSync(client()).runDevices(path, "device", {
+                payload("local").copy(sources = listOf(hugeSource))
+            }) { applied = true }
+        }
+        assertTrue(error.message.orEmpty().contains("解压后超过 64 MiB"))
+        assertTrue(!applied)
+        val requests = List(3) { server.takeRequest() }
+        assertEquals(listOf("GET", "MKCOL", "PROPFIND"), requests.map { it.method })
+        assertEquals("/dav/$path", requests.first().path)
+        assertTrue(requests.none { it.method == "PUT" })
+    }
+
+    private fun jsonWithPadding(size: Int): ByteArray {
+        val prefix = "{\"deviceId\":\"x\",\"exportedAt\":0,\"padding\":\"".toByteArray()
+        val suffix = "\"}".toByteArray()
+        require(size >= prefix.size + suffix.size)
+        return ByteArray(size).also { bytes ->
+            prefix.copyInto(bytes)
+            bytes.fill('x'.code.toByte(), prefix.size, size - suffix.size)
+            suffix.copyInto(bytes, size - suffix.size)
+        }
+    }
+
+    private fun gzip(raw: ByteArray): ByteArray = ByteArrayOutputStream().also { output ->
+        GZIPOutputStream(output).use { it.write(raw) }
+    }.toByteArray()
 
     @Test fun `authentication error is not retried as a conflict`() = runBlocking {
         server.enqueue(response(payload("b")))

@@ -612,15 +612,18 @@ class InstalledAppAuthenticity(private val context: Context) : ApkAuthenticity {
     @Suppress("DEPRECATION") // Int flags 保持 Android 12 上读取同一份签名与轮换历史。
     override fun verify(apk: File) {
         val pm = context.packageManager
-        val flags = PackageManager.GET_SIGNING_CERTIFICATES
-        val archive = pm.getPackageArchiveInfo(apk.path, flags)
+        // Android 13's archive parser may leave signingInfo null when only
+        // GET_SIGNING_CERTIFICATES is supplied. GET_SIGNATURES is deprecated
+        // for installed packages, but is still required here for archives.
+        val archiveFlags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+        val archive = pm.getPackageArchiveInfo(apk.path, archiveFlags)
             ?: throw SecurityException("安装包无法解析，已删除")
         if (archive.packageName != context.packageName) {
             throw SecurityException("安装包不是 Inkwell（${archive.packageName}），已删除、未安装")
         }
         val apkSigning = archive.signingInfo
             ?: throw SecurityException("安装包没有签名，已删除、未安装")
-        val installed = pm.getPackageInfo(context.packageName, flags).signingInfo
+        val installed = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo
             ?: throw SecurityException("读不到当前应用的签名，已删除、未安装")
         val trusted = isTrustedUpdateSigner(
             apkSigners = apkSigning.apkContentsSigners.orEmpty().toCharsSet(),

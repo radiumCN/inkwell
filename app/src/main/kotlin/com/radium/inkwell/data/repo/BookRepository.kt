@@ -752,8 +752,26 @@ class BookRepository(
         bookDao.setHidden(id, hidden, System.currentTimeMillis())
     }
 
-    suspend fun saveProgress(id: String, chapterIndex: Int, charOffset: Int) {
-        bookDao.updateProgress(id, chapterIndex, charOffset, System.currentTimeMillis())
+    /**
+     * [readAt] is captured when the user action is made, before a detached
+     * lifecycle coroutine can be delayed. It remains a wall-clock value so
+     * WebDAV's existing readAt last-writer-wins contract stays compatible.
+     */
+    suspend fun saveProgress(
+        id: String,
+        chapterIndex: Int,
+        charOffset: Int,
+        readAt: Long = ProgressWriteOrder.next(id),
+    ) {
+        if (!ProgressWriteOrder.isLatest(id, readAt)) return
+        val persisted = bookDao.getById(id) ?: return
+        // A newer action may have been captured while getById was suspended.
+        // Recheck before lifting a future persisted timestamp, or an old call
+        // could turn its stale token into the newest one.
+        if (!ProgressWriteOrder.isLatest(id, readAt)) return
+        val effectiveReadAt = ProgressWriteOrder.after(id, readAt, persisted.readAt, System.currentTimeMillis())
+        if (effectiveReadAt == Long.MIN_VALUE) return
+        bookDao.updateProgress(id, chapterIndex, charOffset, effectiveReadAt)
     }
 
     internal suspend fun readSpeechToc(book: BookEntity): List<ChapterEntity>? = db.withReadTransaction {
@@ -764,11 +782,17 @@ class BookRepository(
 
     /** 朗读时书架也可以换源或追更；后台写入用加载正文时的目录项对齐当前目录。 */
     internal suspend fun saveSpeechProgress(
-        book: BookEntity, chapterIndex: Int, charOffset: Int, sourceChapter: ChapterEntity?,
+        book: BookEntity,
+        chapterIndex: Int,
+        charOffset: Int,
+        sourceChapter: ChapterEntity?,
+        readAt: Long = ProgressWriteOrder.next(book.id),
     ) {
+        if (!ProgressWriteOrder.isLatest(book.id, readAt)) return
         db.withWriteTransaction {
             val latest = bookDao.getById(book.id) ?: return@withWriteTransaction
             if (latest.deleted || !book.hasSameReadingSource(latest)) return@withWriteTransaction
+            if (!ProgressWriteOrder.isLatest(book.id, readAt)) return@withWriteTransaction
             val currentIndex = if (book.type == BookType.NET) {
                 val url = sourceChapter?.url ?: return@withWriteTransaction
                 val current = chapterDao.get(book.id, chapterIndex)
@@ -779,7 +803,9 @@ class BookRepository(
                         ?: return@withWriteTransaction
                 }
             } else chapterIndex
-            bookDao.updateProgress(book.id, currentIndex, charOffset, System.currentTimeMillis())
+            val effectiveReadAt = ProgressWriteOrder.after(book.id, readAt, latest.readAt, System.currentTimeMillis())
+            if (effectiveReadAt == Long.MIN_VALUE) return@withWriteTransaction
+            bookDao.updateProgress(book.id, currentIndex, charOffset, effectiveReadAt)
         }
     }
 

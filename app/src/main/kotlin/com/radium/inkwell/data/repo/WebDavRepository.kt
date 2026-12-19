@@ -673,6 +673,11 @@ internal data class SyncedBook(
  * 抽成纯函数是为了能脱离 Room 单测。
  */
 internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
+    // readAt is an epoch-millisecond LWW value. Long.MAX_VALUE has no
+    // representable successor, so accepting it would make every later local
+    // progress save fail. Reject malformed/imported input before the caller's
+    // write transaction can persist a poisoned row.
+    require(b.readAt in 0 until Long.MAX_VALUE) { "invalid reading progress timestamp" }
     // 本机这一行只是试读（预览直读落的库，不进备份），远端却是一本真正在架上的书：别的设备把它加上了书架，
     // 这台只是之后点开看了一眼。试读行的 updatedAt 是点开那一刻盖的，按 LWW 它永远比远端新 ——
     // 这本书在这台设备上就一直看不见，每次同步还都报「合并了 1 项远端更新」。

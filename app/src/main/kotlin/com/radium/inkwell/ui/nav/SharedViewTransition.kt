@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.nav
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -11,7 +12,6 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -670,6 +670,11 @@ internal object SharedViewReaderBridge {
         proxy.layout(relLeft, relTopInContainer, relLeft + w, relTopInContainer + h)
     }
 
+    // This is a programmatic animation proxy, never an XML/AppCompat widget.
+    // Its only image operations are setImageBitmap/setImageDrawable and
+    // CENTER_CROP, plus the custom canvas clip below. It has no tint or theme
+    // resolution, so AppCompat's replacement behavior is not needed here.
+    @SuppressLint("AppCompatCustomView")
     private class RoundedCoverProxyView(
         context: Context,
         private val radiusPx: Float,
@@ -769,7 +774,7 @@ internal object SharedViewReaderBridge {
     }
 
     private fun renderCenterCropSoftwareBitmap(source: Bitmap, outW: Int, outH: Int): Bitmap? {
-        val swSource = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && source.config == Bitmap.Config.HARDWARE) {
+        val swSource = if (source.config == Bitmap.Config.HARDWARE) {
             source.copy(Bitmap.Config.ARGB_8888, false) ?: return null
         } else {
             source

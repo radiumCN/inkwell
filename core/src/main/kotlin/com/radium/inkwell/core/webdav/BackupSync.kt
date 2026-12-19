@@ -63,11 +63,13 @@ class BackupSync(
         prepareRemote: suspend (BackupPayload, BackupPayload?) -> BackupPayload? = { _, remote -> remote },
     ): Result {
         repeat(3) {
-            val snapshot = client.getSnapshot(path)
+            val snapshot = client.getSnapshot(path, LEGACY_BACKUP_MAX_BYTES)
             val remote = snapshot?.let { decode(it.bytes) }
             val current = local()
             val merged = prepareRemote(current, remote)?.let { BackupMerger.merge(current, it) }
             val payload = if (merged == null) current else current.withMerge(merged)
+            // 编码先于本地 apply：超大/损坏载荷必须在任何本地写入前失败，避免「同步失败但本机已半合并」。
+            val encoded = BackupCodec.encode(payload)
             if (merged != null) apply(merged)
             if (remote != null && sameContent(payload, remote)) {
                 return Result(snapshot.etag?.let { "etag:$it" })
@@ -76,7 +78,6 @@ class BackupSync(
             if (snapshot != null && snapshot.etag == null) {
                 throw IOException("服务器未提供可靠的备份版本标识，已读取远端更新，但未覆盖上传；请检查 WebDAV 服务的 ETag 支持")
             }
-            val encoded = BackupCodec.encode(payload)
             try {
                 val written = client.putConditional(path, encoded, snapshot?.etag)
                 return Result(written?.let { "etag:$it" })
@@ -86,7 +87,7 @@ class BackupSync(
             } catch (e: IOException) {
                 // 响应可以在服务器提交后丢失。只读回确认，下一次同步再决定是否需要写入。
                 val confirmed = try {
-                    client.getSnapshot(path)?.takeIf { it.bytes.contentEquals(encoded) }
+                    client.getSnapshot(path, LEGACY_BACKUP_MAX_BYTES)?.takeIf { it.bytes.contentEquals(encoded) }
                 } catch (_: IOException) {
                     null
                 }
@@ -117,9 +118,12 @@ class BackupSync(
         val current = local()
         val merged = remote?.let { BackupMerger.merge(current, it) }
         val payload = if (merged == null) current else current.withMerge(merged)
+        val needsPublish = own.none { sameContent(payload, it.second) }
+        // 设备快照同样先编码再 apply，超限时不能把只在本机合并的结果留下来却没发布出去。
+        val encoded = if (needsPublish) BackupCodec.encode(payload) else null
         if (merged != null) apply(merged)
-        if (own.none { sameContent(payload, it.second) }) {
-            val published = devices.publish(BackupCodec.encode(payload))
+        if (needsPublish) {
+            val published = devices.publish(checkNotNull(encoded))
             devices.prune(own.map { it.first }, published)
         }
         return Result(null)

@@ -11,6 +11,7 @@ import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.db.entity.DetailChapter
 import com.radium.inkwell.data.repo.BookRepository
+import com.radium.inkwell.data.repo.ProgressWriteOrder
 import com.radium.inkwell.data.repo.BookSourceRepository
 import com.radium.inkwell.data.repo.AutoSourceSwitcher
 import com.radium.inkwell.data.repo.CoverCandidate
@@ -426,8 +427,9 @@ class BookDetailViewModel(
      */
     fun openChapter(chapterIndex: Int) {
         if (state.value.missingLocalFile) return
+        val readAt = ProgressWriteOrder.next(bookId)
         viewModelScope.launch(NonCancellable) {
-            bookRepo.saveProgress(bookId, chapterIndex, 0)
+            bookRepo.saveProgress(bookId, chapterIndex, 0, readAt)
             _openReader.emit(Unit)
         }
     }

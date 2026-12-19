@@ -200,6 +200,10 @@ data class BackupSource(
     val deleted: Boolean = false,
 )
 
+/** 旧版 WebDAV 主备份和自备盘 legacy 快照共用的 gzip 压缩上限。 */
+const val LEGACY_BACKUP_MAX_BYTES = 32 * 1024 * 1024
+private const val LEGACY_BACKUP_DECODED_LIMIT = 64 * 1024 * 1024
+
 object BackupCodec {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -208,13 +212,29 @@ object BackupCodec {
 
     fun encode(payload: BackupPayload): ByteArray {
         val raw = json.encodeToString(BackupPayload.serializer(), payload).toByteArray()
+        require(raw.size <= LEGACY_BACKUP_DECODED_LIMIT) { "旧备份解压后超过 64 MiB" }
         val out = ByteArrayOutputStream()
         GZIPOutputStream(out).use { it.write(raw) }
-        return out.toByteArray()
+        return out.toByteArray().also {
+            require(it.size <= LEGACY_BACKUP_MAX_BYTES) { "旧备份超过 32 MiB" }
+        }
     }
 
     fun decode(bytes: ByteArray): BackupPayload {
-        val raw = GZIPInputStream(bytes.inputStream()).use { it.readBytes() }
+        require(bytes.size <= LEGACY_BACKUP_MAX_BYTES) { "旧备份超过 32 MiB" }
+        val raw = GZIPInputStream(bytes.inputStream()).use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                require(count <= LEGACY_BACKUP_DECODED_LIMIT - output.size()) {
+                    "旧备份解压后超过 64 MiB"
+                }
+                output.write(buffer, 0, count)
+            }
+            output.toByteArray()
+        }
         return json.decodeFromString(BackupPayload.serializer(), String(raw, Charsets.UTF_8)).also {
             require(it.version in 1..2) { "远端备份版本不受支持，请升级应用后再同步" }
         }

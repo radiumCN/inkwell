@@ -33,6 +33,7 @@ import com.radium.inkwell.data.repo.ReadingClock
 import com.radium.inkwell.data.repo.ReadingStatsRepository
 import com.radium.inkwell.data.repo.UserFont
 import com.radium.inkwell.data.repo.BookRepository
+import com.radium.inkwell.data.repo.ProgressWriteOrder
 import com.radium.inkwell.data.repo.BookSourceRepository
 import com.radium.inkwell.data.repo.ChapterContentCache
 import com.radium.inkwell.data.repo.TEXT_ONLY_UPGRADE_INTERVAL_MS
@@ -2953,7 +2954,8 @@ class ReaderViewModel(
     /** 试读结束：正式上架。调用方等它完成再退页，避免和丢弃竞态。 */
     suspend fun commitToShelf() = withContext(NonCancellable) {
         val p = speechPosition ?: position
-        bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset)
+        val readAt = ProgressWriteOrder.next(bookId)
+        bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset, readAt)
         bookRepo.commitToShelf(bookId)
         book = book?.copy(inShelf = true, deleted = false, removedFromShelf = false)
         _state.value = _state.value.copy(inShelf = true)
@@ -2968,28 +2970,32 @@ class ReaderViewModel(
 
     private fun saveProgress() {
         if (skipProgressFlush || progressHeld || speechPosition != null) return
+        // Capture the action order before the debounce coroutine is launched.
+        // A cancelled old job may already be inside NonCancellable IO.
+        val readAt = ProgressWriteOrder.next(bookId)
         saveProgressJob?.cancel()
         saveProgressJob = viewModelScope.launch {
             delay(PROGRESS_DEBOUNCE_MS)
-            persistProgress()
+            persistProgress(readAt)
         }
     }
 
-    private suspend fun persistProgress() {
+    private suspend fun persistProgress(readAt: Long) {
         if (skipProgressFlush || progressHeld || speechPosition != null) return
         val p = position
         withContext(Dispatchers.IO + NonCancellable) {
-            bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset)
+            bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset, readAt)
         }
     }
 
     /** 离开阅读页 / 进后台时立刻刷盘，避免防抖窗口里进程被杀丢进度 */
     fun flushProgress() {
         if (skipProgressFlush || progressHeld || speechPosition != null) return
+        val readAt = ProgressWriteOrder.next(bookId)
         saveProgressJob?.cancel()
         val p = position
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO + NonCancellable).launch {
-            bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset)
+            bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset, readAt)
         }
     }
 
