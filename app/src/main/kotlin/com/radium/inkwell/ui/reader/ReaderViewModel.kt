@@ -1361,6 +1361,9 @@ class ReaderViewModel(
                 readerPrefs.adjustTypography {
                     if (fontId == font.id) copy(fontId = ReaderSettings.FONT_SYSTEM) else this
                 }
+                if (readerPrefs.uiFontId.value == font.id) {
+                    readerPrefs.setUiFont(ReaderSettings.FONT_SYSTEM)
+                }
             } catch (_: java.io.IOException) {
                 messageBus.emit("字体「${font.label}」已删除，排版设置保存失败")
                 return@launch

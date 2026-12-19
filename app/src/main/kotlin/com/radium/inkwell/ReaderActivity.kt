@@ -25,6 +25,8 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import com.radium.inkwell.data.prefs.AppPrefs
+import com.radium.inkwell.data.prefs.ReaderPrefs
+import com.radium.inkwell.data.repo.ReaderFontStore
 import com.radium.inkwell.ui.components.PopupStyle
 import com.radium.inkwell.ui.components.ProvidePopupStyle
 import com.radium.inkwell.ui.components.ScreenOverlayHost
@@ -61,6 +63,8 @@ class ReaderActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnes
 
     override val readerBrightness by lazy { ReaderWindowBrightness(this) }
     private val appPrefs: AppPrefs by inject()
+    private val readerPrefs: ReaderPrefs by inject()
+    private val fontStore: ReaderFontStore by inject()
     private val keyEventBus: KeyEventBus by inject()
 
     private var sessionId: Long = NO_SESSION
@@ -79,6 +83,9 @@ class ReaderActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnes
         setContent {
             val loadedTheme by appPrefs.themeState.collectAsStateWithLifecycle()
             val popupStyle by appPrefs.popupStyleState.collectAsStateWithLifecycle()
+            val uiFontId by readerPrefs.uiFontId.collectAsStateWithLifecycle()
+            val availableFonts by fontStore.fonts.collectAsStateWithLifecycle()
+            val uiFontFamily = remember(uiFontId, availableFonts) { fontStore.registry.resolve(uiFontId) }
             val themeConfig = loadedTheme ?: ThemeConfig()
             val systemDark = isSystemInDarkTheme()
             val (scheme, dark) = rememberResolvedScheme(themeConfig, systemDark)
@@ -90,7 +97,7 @@ class ReaderActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnes
                     isAppearanceLightNavigationBars = !dark
                 }
             }
-            InkwellTheme(config = themeConfig) {
+            InkwellTheme(config = themeConfig, uiFontFamily = uiFontFamily) {
                 ProvidePopupStyle(popupStyle ?: PopupStyle.SOLID) {
                     val backStack = rememberNavBackStack(ReaderRoute(bookId))
                     val readerOrientation = rememberReaderOrientation(reading = backStack.lastOrNull() is ReaderRoute)

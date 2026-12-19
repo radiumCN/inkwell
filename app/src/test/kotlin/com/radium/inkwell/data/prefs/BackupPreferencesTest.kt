@@ -77,6 +77,18 @@ class BackupPreferencesTest {
         assertTrue(prefs.backupSnapshot().updatedAt > 200L)
     }
 
+    @Test fun bookScopedFontDoesNotReplaceTheGlobalUiFont() = runTest {
+        val prefs = readerPrefs()
+        prefs.update(ReaderSettings(fontId = "serif"))
+        prefs.setBookLayoutEnabled("book", true)
+
+        prefs.update(ReaderSettings(fontId = "file:book.ttf"), bookId = "book")
+
+        val snapshot = prefs.backupSnapshot()
+        assertEquals("serif", snapshot.values.getValue("ui_font_id"))
+        assertTrue(snapshot.bookLayouts.getValue("book").value.contains("file:book.ttf"))
+    }
+
     @Test fun `local reader edit after snapshot wins without changing any field or stamp`() {
         val keys = ReaderPrefs.Keys
         val p = mutablePreferencesOf(keys.UPDATED_AT to 300L, keys.FONT_SIZE to 24f, keys.SHOW_IMAGES to true)

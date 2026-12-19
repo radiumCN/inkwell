@@ -11,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,6 +21,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.os.BundleCompat
 import androidx.core.view.WindowCompat
 import com.radium.inkwell.data.prefs.AppPrefs
+import com.radium.inkwell.data.prefs.ReaderPrefs
+import com.radium.inkwell.data.repo.ReaderFontStore
 import com.radium.inkwell.ui.components.ProvidePopupStyle
 import com.radium.inkwell.ui.components.PopupStyle
 import com.radium.inkwell.ui.nav.InkwellNavDisplay
@@ -46,6 +49,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnessH
     override val readerBrightness by lazy { ReaderWindowBrightness(this) }
     private val keyEventBus: KeyEventBus by inject()
     private val appPrefs: AppPrefs by inject()
+    private val readerPrefs: ReaderPrefs by inject()
+    private val fontStore: ReaderFontStore by inject()
     private val updateNotifier: UpdateNotifier by inject()
     private var externalFiles by mutableStateOf<List<Intent>>(emptyList())
     private val externalSources = PendingSourceLinks()
@@ -79,6 +84,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnessH
         setContent {
             val loadedTheme by appPrefs.themeState.collectAsStateWithLifecycle()
             val popupStyle by appPrefs.popupStyleState.collectAsStateWithLifecycle()
+            val uiFontId by readerPrefs.uiFontId.collectAsStateWithLifecycle()
+            val availableFonts by fontStore.fonts.collectAsStateWithLifecycle()
+            val uiFontFamily = remember(uiFontId, availableFonts) { fontStore.registry.resolve(uiFontId) }
             val themeConfig = loadedTheme ?: ThemeConfig()
             // 主题和弹层风格独立预热。等两项都参与本次组合再放首帧，避免先显示默认实色。
             val appearanceReady = loadedTheme != null && popupStyle != null
@@ -98,7 +106,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnessH
                     isAppearanceLightNavigationBars = !dark
                 }
             }
-            InkwellTheme(config = themeConfig) {
+            InkwellTheme(config = themeConfig, uiFontFamily = uiFontFamily) {
                 ProvidePopupStyle(popupStyle ?: PopupStyle.SOLID) {
                     InkwellNavDisplay(
                         externalFile = externalFiles.firstOrNull(),
