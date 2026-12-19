@@ -34,6 +34,8 @@ import java.util.concurrent.atomic.AtomicInteger
 internal const val SOURCE_CHECK_WORKER_LIMIT = 3
 internal const val SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT = 1
 private const val HIGH_MEMORY_DEVICE_MB = 8 * 1024
+private const val HIGH_PERFORMANCE_MEMORY_CLASS_MB = 512
+private const val HIGH_PERFORMANCE_CPU_COUNT = 8
 
 internal fun sourceCheckWorkerCount(
     targetCount: Int,
@@ -45,15 +47,17 @@ internal fun sourceCheckWorkerCount(
 ): Int {
     val cpuLimit = when {
         availableProcessors <= 2 -> 1
-        availableProcessors <= 4 -> 2
+        availableProcessors < HIGH_PERFORMANCE_CPU_COUNT -> 2
         else -> SOURCE_CHECK_WORKER_LIMIT
     }
+    val highPerformance = memoryClassMb >= HIGH_PERFORMANCE_MEMORY_CLASS_MB &&
+        (totalMemoryMb ?: 0L) >= HIGH_MEMORY_DEVICE_MB &&
+        availableProcessors >= HIGH_PERFORMANCE_CPU_COUNT
     val memoryLimit = when {
         lowRamDevice || lowMemory -> SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT
         memoryClassMb <= 256 && (totalMemoryMb ?: 0L) < HIGH_MEMORY_DEVICE_MB -> SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT
-        memoryClassMb <= 256 -> 2
-        memoryClassMb <= 384 -> 2
-        else -> SOURCE_CHECK_WORKER_LIMIT
+        highPerformance -> SOURCE_CHECK_WORKER_LIMIT
+        else -> 2
     }
     return minOf(targetCount, memoryLimit, cpuLimit, SOURCE_CHECK_WORKER_LIMIT).coerceAtLeast(1)
 }
@@ -163,8 +167,26 @@ class SourceChecker(
         if (uniqueTargets.isEmpty()) return true
         val opts = _options.value
         val runId = SystemClock.elapsedRealtimeNanos()
+        val lowMemory = isSystemLowMemory()
+        val processorCount = Runtime.getRuntime().availableProcessors()
+        val workerCount = sourceCheckWorkerCount(
+            targetCount = uniqueTargets.size,
+            memoryClassMb = memoryClassMb,
+            lowRamDevice = lowRamDevice,
+            totalMemoryMb = totalMemoryMb,
+            availableProcessors = processorCount,
+            lowMemory = lowMemory,
+        )
         _progress.value = CheckProgress(runId, 0, uniqueTargets.size, pending = uniqueTargets.toSet())
-        UsageLog.event("source.check.start", "total" to uniqueTargets.size)
+        UsageLog.event(
+            "source.check.start",
+            "total" to uniqueTargets.size,
+            "workers" to workerCount,
+            "memory_class_mb" to memoryClassMb,
+            "physical_memory_mb" to (totalMemoryMb ?: 0L),
+            "processors" to processorCount,
+            "low_memory" to lowMemory,
+        )
         // LAZY：先把 job 记好再开跑，协程里拿它跟自己比才有意义
         val run = scope.launch(start = CoroutineStart.LAZY) {
             val self = coroutineContext[Job]
@@ -184,15 +206,7 @@ class SourceChecker(
             }
             try {
                 coroutineScope {
-                    repeat(
-                        sourceCheckWorkerCount(
-                            targetCount = uniqueTargets.size,
-                            memoryClassMb = memoryClassMb,
-                            lowRamDevice = lowRamDevice,
-                            totalMemoryMb = totalMemoryMb,
-                            lowMemory = isSystemLowMemory(),
-                        ),
-                    ) {
+                    repeat(workerCount) {
                         launch {
                             while (true) {
                                 val id = synchronized(queue) { queue.pollFirst() } ?: break
