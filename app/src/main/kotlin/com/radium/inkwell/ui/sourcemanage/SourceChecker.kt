@@ -29,21 +29,32 @@ import kotlinx.coroutines.withTimeout
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicInteger
 
-/** 校验比搜索更重，固定 worker 数量以限制响应体、DOM 和目录列表的内存峰值。 */
+/** 校验比搜索更重，按应用堆上限、物理内存和 CPU 并发上限控制响应体、DOM 和目录列表的内存峰值。 */
 internal const val SOURCE_CHECK_WORKER_LIMIT = 3
 internal const val SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT = 1
+private const val HIGH_MEMORY_DEVICE_MB = 8 * 1024
 
 internal fun sourceCheckWorkerCount(
     targetCount: Int,
     memoryClassMb: Int = 512,
     lowRamDevice: Boolean = false,
+    totalMemoryMb: Long? = null,
+    availableProcessors: Int = Runtime.getRuntime().availableProcessors(),
+    lowMemory: Boolean = false,
 ): Int {
-    val limit = if (lowRamDevice || memoryClassMb <= 256) {
-        SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT
-    } else {
-        SOURCE_CHECK_WORKER_LIMIT
+    val cpuLimit = when {
+        availableProcessors <= 2 -> 1
+        availableProcessors <= 4 -> 2
+        else -> SOURCE_CHECK_WORKER_LIMIT
     }
-    return targetCount.coerceAtMost(limit).coerceAtLeast(1)
+    val memoryLimit = when {
+        lowRamDevice || lowMemory -> SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT
+        memoryClassMb <= 256 && (totalMemoryMb ?: 0L) < HIGH_MEMORY_DEVICE_MB -> SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT
+        memoryClassMb <= 256 -> 2
+        memoryClassMb <= 384 -> 2
+        else -> SOURCE_CHECK_WORKER_LIMIT
+    }
+    return minOf(targetCount, memoryLimit, cpuLimit, SOURCE_CHECK_WORKER_LIMIT).coerceAtLeast(1)
 }
 
 internal fun uniqueSourceCheckTargets(targets: List<String>): List<String> = targets.distinct()
@@ -80,6 +91,20 @@ class SourceChecker(
     private val activityManager = context.getSystemService(ActivityManager::class.java)
     private val memoryClassMb: Int = activityManager?.memoryClass ?: 512
     private val lowRamDevice: Boolean = activityManager?.isLowRamDevice == true
+    private val totalMemoryMb: Long?
+    private val lowMemory: Boolean
+
+    init {
+        val info = ActivityManager.MemoryInfo()
+        if (activityManager != null) {
+            activityManager.getMemoryInfo(info)
+            totalMemoryMb = (info.totalMem / (1024L * 1024L)).takeIf { it > 0 }
+            lowMemory = info.lowMemory
+        } else {
+            totalMemoryMb = null
+            lowMemory = false
+        }
+    }
 
     private val _progress = MutableStateFlow<CheckProgress?>(null)
     /** 校验进度；null = 没在校验 */
@@ -153,7 +178,15 @@ class SourceChecker(
             }
             try {
                 coroutineScope {
-                    repeat(sourceCheckWorkerCount(uniqueTargets.size, memoryClassMb, lowRamDevice)) {
+                    repeat(
+                        sourceCheckWorkerCount(
+                            targetCount = uniqueTargets.size,
+                            memoryClassMb = memoryClassMb,
+                            lowRamDevice = lowRamDevice,
+                            totalMemoryMb = totalMemoryMb,
+                            lowMemory = lowMemory,
+                        ),
+                    ) {
                         launch {
                             while (true) {
                                 val id = synchronized(queue) { queue.pollFirst() } ?: break

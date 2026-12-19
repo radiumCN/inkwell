@@ -13,7 +13,12 @@ class SourceCheckerSchedulingTest {
         assertEquals(1, sourceCheckWorkerCount(1))
         assertEquals(SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT, sourceCheckWorkerCount(1000, memoryClassMb = 256))
         assertEquals(SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT, sourceCheckWorkerCount(1000, memoryClassMb = 512, lowRamDevice = true))
-        assertEquals(SOURCE_CHECK_WORKER_LIMIT, sourceCheckWorkerCount(1000, memoryClassMb = 512))
+        assertEquals(SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT, sourceCheckWorkerCount(1000, memoryClassMb = 256, totalMemoryMb = 4096, availableProcessors = 8))
+        assertEquals(2, sourceCheckWorkerCount(1000, memoryClassMb = 256, totalMemoryMb = 12288, availableProcessors = 8))
+        assertEquals(1, sourceCheckWorkerCount(1000, memoryClassMb = 512, availableProcessors = 2))
+        assertEquals(2, sourceCheckWorkerCount(1000, memoryClassMb = 512, availableProcessors = 4))
+        assertEquals(SOURCE_CHECK_WORKER_LIMIT, sourceCheckWorkerCount(1000, memoryClassMb = 512, availableProcessors = 8))
+        assertEquals(1, sourceCheckWorkerCount(1000, memoryClassMb = 512, availableProcessors = 8, lowMemory = true))
     }
 
     @Test

@@ -57,6 +57,19 @@ jobs:
           cp "$RUNNER_TEMP/notes.txt" app/src/main/assets/release/notes.txt
           git tag -l --format='%(taggerdate:short)' "${{ github.ref_name }}" > app/src/main/assets/release/date.txt
 
+      - name: Validate release note format
+        run: |
+          NOTES="$RUNNER_TEMP/notes.txt"
+          test "$(sed -n '1p' "$NOTES")" = "更新内容"
+          test "$(sed -n '2p' "$NOTES")" = ""
+          test "$(awk 'NR >= 3 && NF { count++ } END { print count + 0 }' "$NOTES")" -gt 0
+          if awk 'NR >= 3 && NF && $0 !~ /^(feat|fix|优化|文档)：.+$/ { bad = 1 } END { exit bad }' "$NOTES"; then
+            true
+          else
+            echo "发行说明必须使用 feat：/fix：/优化：/文档：前缀，每行一条，禁止 Markdown 项目符号和分组标题"
+            exit 1
+          fi
+
       - name: Set up JDK 21
         uses: actions/setup-java@v6
         with:
