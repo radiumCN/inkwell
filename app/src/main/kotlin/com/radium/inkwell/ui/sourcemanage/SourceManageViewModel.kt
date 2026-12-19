@@ -16,6 +16,7 @@ import com.radium.inkwell.ui.components.MessageBus
 import com.radium.inkwell.ui.components.splitGroups
 import com.radium.inkwell.ui.components.writeExportFile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -416,7 +417,9 @@ class SourceManageViewModel(
             messages.emit("上一次导入还没完成")
             return
         }
-        importJob = viewModelScope.launch {
+        // 立刻进入导入协程，先让仓库建立导入屏障。
+        // 默认启动方式会把任务排到 Main 队列，用户紧接着进入搜索页时可能先读到旧来源快照。
+        importJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             _importing.value = true
             try {
                 block()
