@@ -69,7 +69,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 
-/** 程序化翻页入口（点击区域 / 音量键 / 自动翻页共用动画路径） */
+/** 程序化翻页入口（点击区域 / 音量键 / 菜单滑动共用动画路径） */
 class FlipController {
     internal val requests = MutableSharedFlow<FlipDirection>(extraBufferCapacity = 2)
     fun requestFlip(direction: FlipDirection) {
@@ -338,7 +338,7 @@ fun PageFlipContainer(
 
     // startProgrammaticFlip 是每次重组都重新捕获 effectiveAnim / onCommit / canFlip 的局部函数；
     // LaunchedEffect 只随 controller 重启，直接在里面调它就永远是**首帧**那一份 —— 用户在
-    // 阅读中把仿真换成滑动、或系统关掉动画后，音量键与自动翻页仍按旧类型跑。
+    // 阅读中把仿真换成滑动、或系统关掉动画后，音量键与菜单滑动翻页仍按旧类型跑。
     // 经 rememberUpdatedState 取最新，与下面 pointerInput 里读到的保持同一帧。
     val programmaticFlip by rememberUpdatedState<(FlipDirection, String) -> Unit> { dir, reason ->
         startProgrammaticFlip(dir, reason)
@@ -351,7 +351,7 @@ fun PageFlipContainer(
     val layoutLatest = rememberUpdatedState(layout)
     LaunchedEffect(controller) {
         controller.requests.collect { dir ->
-            // 选字中不接程序化翻页（音量键、自动翻页、菜单上的滑动翻页）。拖拽/点按手势早就因为选区停了，
+            // 选字中不接程序化翻页（音量键、菜单上的滑动翻页）。拖拽/点按手势早就因为选区停了，
             // 这条路从前却不看：选区和工具条还亮着，底下那页先翻走了，「复制」「净化」拿到的是上一页的字。
             // 这里**不**看 gesturesEnabled —— 菜单上滑动翻页是先关菜单再发请求，请求到的那一刻
             // gesturesEnabled 还没跟上，按它拦就把这一下吞了。
