@@ -63,10 +63,10 @@ jobs:
           test "$(sed -n '1p' "$NOTES")" = "更新内容"
           test "$(sed -n '2p' "$NOTES")" = ""
           test "$(awk 'NR >= 3 && NF { count++ } END { print count + 0 }' "$NOTES")" -gt 0
-          if awk 'NR >= 3 && NF && $0 !~ /^(feat|fix|优化|文档)：.+$/ { bad = 1 } END { exit bad }' "$NOTES"; then
+          if awk 'NR >= 3 && NF && $0 !~ /^(新增|修复|优化|文档)：.+$/ { bad = 1 } END { exit bad }' "$NOTES"; then
             true
           else
-            echo "发行说明必须使用 feat：/fix：/优化：/文档：前缀，每行一条，禁止 Markdown 项目符号和分组标题"
+            echo "发行说明必须使用 新增：/修复：/优化：/文档：前缀，每行一条，禁止 Markdown 项目符号和分组标题"
             exit 1
           fi
 
