@@ -37,6 +37,19 @@ class ReleaseNotesTest {
     }
 
     @Test
+    fun `中文新增和修复前缀也会去掉并分组`() {
+        val notes = "新增：新的能力\n修复：窗口模糊降级\n优化：校验并发"
+        assertEquals(
+            listOf(
+                NoteSection("新功能", listOf("新的能力")),
+                NoteSection("修复", listOf("窗口模糊降级")),
+                NoteSection("优化", listOf("校验并发")),
+            ),
+            parseReleaseNotes(notes),
+        )
+    }
+
+    @Test
     fun `老格式也认：Markdown 列表、半角冒号、英文前缀`() {
         val notes = "- Feat: 新的\n* perf：快了\n• docs:文档\n· FIX ： 修了"
         assertEquals(
