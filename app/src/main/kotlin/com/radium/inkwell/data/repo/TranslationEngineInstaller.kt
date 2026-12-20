@@ -18,7 +18,7 @@ import okhttp3.Request
 
 internal class TranslationEngineInstaller(private val app: Context, private val http: OkHttpClient) {
     private val engine = TranslationEnginePackage(app)
-    private val installer = UpdateInstaller(http, engine::verify)
+    private val installer = UpdateInstaller(http, authenticity = engine::verify)
     private val cache = File(app.cacheDir, "translation-engine")
     private val cachedApk = File(cache, "updates/inkwell-translation-engine.apk")
     private val downloadLock = Mutex()

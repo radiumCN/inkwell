@@ -139,7 +139,7 @@ val appModule = module {
     single {
         com.radium.inkwell.update.UpdateInstaller(
             get(),
-            com.radium.inkwell.update.InstalledAppAuthenticity(androidContext()),
+            authenticity = com.radium.inkwell.update.InstalledAppAuthenticity(androidContext()),
         )
     }
     single {

@@ -7,6 +7,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -42,6 +43,67 @@ class UpdateInstallerTest {
 
     @AfterTest
     fun tearDown() = server.shutdown()
+
+    @Test
+    fun `update download client forces h1 protocol`() {
+        val shared = OkHttpClient.Builder()
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .build()
+        val download = shared.forUpdateDownload()
+        try {
+            assertEquals(listOf(Protocol.HTTP_1_1), download.protocols)
+            assertEquals(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1), shared.protocols)
+            assertTrue(download.dispatcher !== shared.dispatcher)
+            assertTrue(download.connectionPool !== shared.connectionPool)
+        } finally {
+            download.connectionPool.evictAll()
+            download.dispatcher.executorService.shutdown()
+            shared.connectionPool.evictAll()
+            shared.dispatcher.executorService.shutdown()
+        }
+    }
+
+    @Test
+    fun `slow main stream switches range workers to h1 client`() = runBlocking {
+        val payload = largePayload()
+        val install = installFor(payload)
+        val mainHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                chain.proceed(chain.request().newBuilder().header("X-Transport", "main").build())
+            }
+            .build()
+        val rangeHttp = mainHttp.forUpdateDownload().newBuilder()
+            .addInterceptor { chain ->
+                chain.proceed(chain.request().newBuilder().header("X-Transport", "range-h1").build())
+            }
+            .build()
+        val adaptive = UpdateInstaller(mainHttp, rangeHttp = rangeHttp, authenticity = {})
+        val otherParts = CountDownLatch(2)
+        replyWith { request ->
+            if (request.getHeader("Range") == null) {
+                rangedFullResponse(payload, install.sha256, delayMs = 750)
+            } else {
+                otherParts.countDown()
+                if (!otherParts.await(5, TimeUnit.SECONDS)) MockResponse().setResponseCode(408)
+                else rangeResponse(request, payload, install.sha256)
+            }
+        }
+        val dir = Files.createTempDirectory("upd-adaptive").toFile()
+        try {
+            val out = adaptive.downloadAndVerify(install, dir, parallel = true) {}
+            assertContentEquals(payload, out.readBytes())
+            val requests = List(3) { assertNotNull(server.takeRequest(1, TimeUnit.SECONDS)) }
+            assertEquals("main", requests.first().getHeader("X-Transport"))
+            assertTrue(requests.drop(1).all { it.getHeader("X-Transport") == "range-h1" })
+            assertTrue(requests.drop(1).all { it.getHeader("Range") != null })
+        } finally {
+            dir.deleteRecursively()
+            rangeHttp.connectionPool.evictAll()
+            rangeHttp.dispatcher.executorService.shutdown()
+            mainHttp.connectionPool.evictAll()
+            mainHttp.dispatcher.executorService.shutdown()
+        }
+    }
 
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).toHex()

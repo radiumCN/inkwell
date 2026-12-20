@@ -26,7 +26,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import java.io.File
@@ -51,6 +50,7 @@ import kotlin.time.TimeSource
  */
 class UpdateInstaller(
     private val http: OkHttpClient,
+    private val rangeHttp: OkHttpClient = http.forUpdateDownload(),
     private val authenticity: ApkAuthenticity,
 ) {
     private val downloadLock = Mutex()
@@ -392,7 +392,7 @@ class UpdateInstaller(
             coroutineScope {
                 ranges.mapIndexed { index, range ->
                     async {
-                        withResponse(http.newCall(rangeRequest(range))) {
+                        withResponse(rangeHttp.newCall(rangeRequest(range))) {
                             checkRange(it, range)
                             writeRange(it, range, parts[index])
                         }
@@ -420,10 +420,10 @@ class UpdateInstaller(
                     "bytes".equals(response.header("Accept-Ranges"), ignoreCase = true) &&
                     response.header("Content-Encoding")?.equals("identity", ignoreCase = true) != false
                 supportsRange = rangeCapable
-                // HTTP/2 多路复用共用单条 TCP 连接：在慢连接上额外起两路 Range 不仅拿不到多条 TCP 带宽，
-                // 还会和主 200 全量流在同一条连接上互相争抢窗口，导致传输量膨胀到 1.67× 且首轮奇慢。
-                // 因此仅在 HTTP/1.1 上并发分段，HTTP/2 直接保持干净单流并走断点续传兜底。
-                val canParallel = rangeCapable && response.protocol == Protocol.HTTP_1_1
+                // 先在共享客户端的主流上测速。快响应保持 HTTP/2 单流，慢响应才把后两段交给
+                // 独立的 HTTP/1.1 客户端。主流加上两条 Range 流组成三段，避免 HTTP/2 多路复用
+                // 在单连接限速时把所有请求绑在同一个 TCP 窗口里。
+                val canParallel = rangeCapable
                 if (!canParallel) {
                     val digest = MessageDigest.getInstance("SHA-256")
                     out.outputStream().use { output ->
@@ -560,6 +560,7 @@ class UpdateInstaller(
         val PARTIAL_NAME = Regex("update-(?:[0-9]{1,20}[.]apk|[0-9a-f]{64}[.]part)")
         const val STALE_PARTIAL_MS = 24L * 60 * 60 * 1_000
         const val MIN_PARALLEL_SIZE = 8L * 1024 * 1024
+        // 512 KiB / 600 ms 约为 0.83 MiB/s，低于这个速度才启动分段请求。
         const val SAMPLE_BYTES = 512L * 1024
         const val SLOW_SAMPLE_MS = 600
         const val DOWNLOAD_PARTS = 3
