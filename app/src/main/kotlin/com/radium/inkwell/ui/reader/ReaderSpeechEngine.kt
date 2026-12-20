@@ -64,17 +64,26 @@ internal class ReaderSpeechEngine(private val context: Context) {
             return@withContext Connection(systemEngine, emptyList(), false, null, null, connected = false)
         }
 
+        // getVoice() describes this client instance and can be null before it has selected a voice.
+        // getDefaultVoice() is the system TTS choice and must be considered separately.
         val current = tts.voice
-        initialVoice = current?.takeIf { it.isAvailableChinese() }
-        configuredChinese = current == null && isChineseSpeechLanguage(tts.configuredLanguage())
-        voices = (tts.voices.orEmpty() + listOfNotNull(current))
+        val systemDefault = tts.defaultVoice
+        val currentChinese = current?.takeIf { it.isAvailableChinese() }
+        val defaultChinese = systemDefault?.takeIf { it.isAvailableChinese() }
+        val initialChoice = chooseInitialSpeechVoice(
+            currentChinese?.toSpeechVoice(), defaultChinese?.toSpeechVoice(),
+        )
+        initialVoice = listOfNotNull(currentChinese, defaultChinese)
+            .firstOrNull { it.name == initialChoice?.name }
+        configuredChinese = initialVoice == null && isChineseSpeechLanguage(tts.defaultSpeechLanguage())
+        voices = (tts.voices.orEmpty() + listOfNotNull(current, systemDefault))
             .filter { it.isAvailableChinese() }
             .sortedWith(compareBy<Voice> { it.isNetworkConnectionRequired }
                 .thenByDescending { it.locale.country == "CN" || it.locale.country == "CHN" }
                 .thenBy { it.name }.thenBy { it.locale.toLanguageTag() }.thenByDescending { it.quality })
             .distinctBy { it.name }
             .associateBy { it.name }
-        val options = voices.values.map { SpeechVoice(it.name, it.isNetworkConnectionRequired, it.locale.toLanguageTag()) }
+        val options = voices.values.map { it.toSpeechVoice() }
         val offlineKey = offlineSpeechPreferenceKey(options, initialVoice?.name)
         if (initialVoice == null && (!configuredChinese || voices.isNotEmpty())) {
             defaultLocale = chineseLocales.firstOrNull { tts.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE }
@@ -145,8 +154,14 @@ internal class ReaderSpeechEngine(private val context: Context) {
     private fun Voice.isAvailableChinese(): Boolean = isChineseSpeechLanguage(locale.language) &&
         TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in features.orEmpty()
 
+    private fun Voice.toSpeechVoice(): SpeechVoice =
+        SpeechVoice(name, isNetworkConnectionRequired, locale.toLanguageTag())
+
     @Suppress("DEPRECATION") // The configured language is available even when the engine has no Voice entry.
     private fun TextToSpeech.configuredLanguage(): String? = language?.language
+
+    @Suppress("DEPRECATION")
+    private fun TextToSpeech.defaultSpeechLanguage(): String? = defaultLanguage?.language ?: language?.language
 
     private companion object {
         val chineseLocales = listOf(Locale.SIMPLIFIED_CHINESE, Locale.CHINESE)
