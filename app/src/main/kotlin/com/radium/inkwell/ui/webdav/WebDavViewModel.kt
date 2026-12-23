@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.webdav
 
+import android.content.Context
 import com.radium.inkwell.util.UsageLog
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -19,6 +20,7 @@ import com.radium.inkwell.core.webdav.NativeResolution
 import com.radium.inkwell.core.webdav.NATIVE_BACKUP_MAX_BYTES
 import com.radium.inkwell.data.repo.OfficialWebDavRepository
 import com.radium.inkwell.data.repo.WebDavRepository
+import com.radium.inkwell.data.repo.WebDavSyncScheduler
 import com.radium.inkwell.data.repo.describeSyncError
 import com.radium.inkwell.ui.components.MessageBus
 import com.radium.inkwell.util.LocalNetworkAccess
@@ -94,6 +96,7 @@ data class BookFilesUiState(
 )
 
 class WebDavViewModel(
+    private val context: Context,
     private val prefs: WebDavPrefs,
     private val repo: WebDavRepository,
     private val official: OfficialWebDavRepository,
@@ -205,7 +208,10 @@ class WebDavViewModel(
 
     fun setAutoSync(on: Boolean) {
         _state.update { it.copy(autoSync = on) }
-        viewModelScope.launch { prefs.setAutoSync(on) }
+        viewModelScope.launch {
+            prefs.setAutoSync(on)
+            WebDavSyncScheduler.refresh(context, prefs.config.first())
+        }
     }
 
     fun sendCode() {

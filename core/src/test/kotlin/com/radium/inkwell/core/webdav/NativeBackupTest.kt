@@ -2,6 +2,7 @@ package com.radium.inkwell.core.webdav
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.builtins.ListSerializer
@@ -24,6 +25,15 @@ class NativeBackupTest {
     private val fixture = ByteArrayOutputStream().also { output ->
         GZIPOutputStream(output).use { it.write(File("../docs/book-source-v1/fixtures/native-sync.json").readBytes()) }
     }.toByteArray()
+
+    @Test
+    fun `解码内存不足会转成可恢复的 IO 异常`() {
+        val error = assertFailsWith<IOException> {
+            withNativeBackupDecodeMemoryGuard { throw OutOfMemoryError("test") }
+        }
+        assertEquals("原生备份太大，本机内存不足以解析，本次同步已跳过", error.message)
+        assertTrue(error.cause is OutOfMemoryError)
+    }
 
     @Test fun firstResolvedMigrationAnchorWinsOverHigherUnresolvedIndexAtSameTime() {
         val old = NativeBackupBook(BackupBook(

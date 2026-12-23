@@ -14,6 +14,13 @@ internal object WebDavSyncScheduler {
 
     internal fun shouldSchedule(config: WebDavConfig): Boolean = config.isConfigured && config.autoSync
 
+    internal fun shouldCancel(config: WebDavConfig): Boolean = !shouldSchedule(config)
+
+    /** 根据最新配置刷新系统任务，关闭或移除配置时清掉之前留下的任务。 */
+    fun refresh(context: Context, config: WebDavConfig) {
+        if (shouldSchedule(config)) enqueue(context, config) else cancel(context)
+    }
+
     fun enqueue(context: Context, config: WebDavConfig) {
         if (!shouldSchedule(config)) return
 
@@ -39,6 +46,16 @@ internal object WebDavSyncScheduler {
             // Builder.build() 和部分厂商的 schedule() 也可能抛运行时异常，
             // 后台同步是可选能力，不能因为调度失败杀掉应用进程。
             UsageLog.event("webdav.sync.schedule_failed", "error" to e.javaClass.simpleName)
+        }
+    }
+
+    fun cancel(context: Context) {
+        try {
+            context.getSystemService(JobScheduler::class.java)?.cancel(JOB_ID)
+        } catch (e: SecurityException) {
+            UsageLog.event("webdav.sync.cancel_denied", "error" to e.javaClass.simpleName)
+        } catch (e: RuntimeException) {
+            UsageLog.event("webdav.sync.cancel_failed", "error" to e.javaClass.simpleName)
         }
     }
 }

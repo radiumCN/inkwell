@@ -223,7 +223,7 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
     private suspend fun scheduleWebDavSync(koin: org.koin.core.Koin) {
         maintain {
             val config = koin.get<WebDavPrefs>().config.first()
-            WebDavSyncScheduler.enqueue(this@InkwellApp, config)
+            WebDavSyncScheduler.refresh(this@InkwellApp, config)
         }
     }
 

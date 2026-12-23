@@ -77,7 +77,7 @@ object NativeBackupCodec {
         return output.toByteArray()
     }
 
-    fun decode(bytes: ByteArray): NativeBackup {
+    fun decode(bytes: ByteArray): NativeBackup = withNativeBackupDecodeMemoryGuard {
         require(bytes.size <= NATIVE_BACKUP_MAX_BYTES) { "原生备份超过 16 MiB" }
         val raw = GZIPInputStream(bytes.inputStream()).use { stream ->
             val output = ByteArrayOutputStream()
@@ -92,7 +92,7 @@ object NativeBackupCodec {
         }
         val root = json.decodeFromString(serializer, raw.decodeToString(throwOnInvalidSequence = true))
         require(root.size == 1) { "原生备份封装无效" }
-        return root.single().also(::validate).sorted()
+        root.single().also(::validate).sorted()
     }
 
     private fun validate(payload: NativeBackup) {
@@ -128,6 +128,16 @@ object NativeBackupCodec {
     }
 
     private val NATIVE_RULE_DIGEST = Regex("[a-f0-9]{64}")
+}
+
+/**
+ * Android 设备可能在解压和解析大型原生备份时先抛 [OutOfMemoryError]，而不是普通异常。
+ * 自动同步属于可恢复的后台操作，必须把它降级成同步失败，不能让错误穿透到应用的未捕获异常处理器。
+ */
+internal inline fun <T> withNativeBackupDecodeMemoryGuard(block: () -> T): T = try {
+    block()
+} catch (e: OutOfMemoryError) {
+    throw IOException("原生备份太大，本机内存不足以解析，本次同步已跳过", e)
 }
 
 private fun NativeBackup.sorted() = copy(sources = sources.sortedBy { it.id }, books = books.sortedBy { it.book.id })
