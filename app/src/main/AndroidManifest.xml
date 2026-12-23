@@ -62,6 +62,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- 后台 WebDAV 同步由 JobScheduler 按网络可用条件唤醒，不依赖退后台后的普通协程。 -->
+        <service
+            android:name=".data.repo.WebDavSyncJobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <service
             android:name=".ui.reader.ReaderSpeechService"
             android:exported="false"

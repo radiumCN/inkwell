@@ -13,7 +13,9 @@ import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.prefs.ReaderPrefs
 import com.radium.inkwell.data.prefs.WebDavPrefs
 import com.radium.inkwell.data.repo.BookSourceRepository
-import com.radium.inkwell.data.repo.WebDavRepository
+import com.radium.inkwell.data.repo.WebDavSyncScheduler
+import com.radium.inkwell.data.repo.AUTO_SYNC_MIN_INTERVAL_MS
+import com.radium.inkwell.data.repo.runAutoWebDavSync
 import com.radium.inkwell.di.appModule
 import com.radium.inkwell.util.RunLogRecorder
 import com.radium.inkwell.util.UsageLog
@@ -105,6 +107,7 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
             }
             // 不推迟：换台设备接着读，靠的就是开 App 当场把对面的进度拉下来 —— 晚几秒，
             // 用户先点开书，读到的是旧进度，随后存下的「更新」的进度反而把对面盖掉。
+            WebDavSyncScheduler.enqueue(this@InkwellApp)
             // 两边都没动时这一趟只是一次 HEAD（见 WebDavRepository.syncLocked），不怎么和首帧抢
             autoSync(koin)
         }
@@ -151,6 +154,9 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
                     warmup.cancel()
                     ImageMemory.background()
                     appScope.launch(Dispatchers.IO) { maintain { ReaderFileCaches.trim(cacheDir) } }
+                    // 先把任务交给系统。普通协程继续尝试一次，系统任务负责进程被回收、Doze
+                    // 或网络切换后的补偿执行。
+                    WebDavSyncScheduler.enqueue(this@InkwellApp)
                     appScope.launch { autoSync(koin) }
                 }
             }
@@ -204,21 +210,14 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
      * 静默同步。失败不打扰用户 —— 自动同步是背景行为，网络不好就下次再说，
      * 弹个错误提示只会让人莫名其妙。
      *
-     * 两次同步至少隔 [MIN_SYNC_INTERVAL_MS]：来回切前后台会反复触发 onStop，
+     * 两次同步至少隔 [AUTO_SYNC_MIN_INTERVAL_MS]：来回切前后台会反复触发 onStop，
      * 每次都全量传一遍纯属浪费流量。
      */
     private suspend fun autoSync(koin: org.koin.core.Koin) {
-        runCatching {
-            val prefs = koin.get<WebDavPrefs>()
-            val config = prefs.config.first()
-            if (!config.isConfigured || !config.autoSync) return
-            if (System.currentTimeMillis() - config.lastSyncAt < MIN_SYNC_INTERVAL_MS) return
-            koin.get<WebDavRepository>().sync(auto = true)
-        }
+        runAutoWebDavSync(koin)
     }
 
     private companion object {
-        const val MIN_SYNC_INTERVAL_MS = 60_000L
         const val COLD_START_SWEEP_DELAY_MS = 10_000L
     }
 }

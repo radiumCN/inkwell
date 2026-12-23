@@ -60,4 +60,15 @@ class SyncErrorsTest {
         assertEquals("出了点意外（boom）", describeSyncError(IllegalArgumentException("boom")))
         assertEquals("出了点意外（IllegalStateException）", describeSyncError(IllegalStateException()))
     }
+
+    @Test
+    fun `后台同步只对暂时性错误重试`() {
+        assertTrue(shouldRetryAutoWebDavSync(SocketException("network changed")))
+        assertTrue(shouldRetryAutoWebDavSync(WebDavClient.WebDavException(503, "busy")))
+        assertTrue(shouldRetryAutoWebDavSync(WebDavClient.WebDavException(429, "busy")))
+        assertTrue(!shouldRetryAutoWebDavSync(WebDavClient.WebDavException(401, "unauthorized")))
+        assertTrue(!shouldRetryAutoWebDavSync(WebDavClient.WebDavException(507, "full")))
+        assertTrue(!shouldRetryAutoWebDavSync(IOException("备份文件损坏")))
+        assertTrue(!shouldRetryAutoWebDavSync(SSLHandshakeException("bad certificate")))
+    }
 }
