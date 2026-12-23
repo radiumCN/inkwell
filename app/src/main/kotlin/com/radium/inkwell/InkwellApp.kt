@@ -107,7 +107,7 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
             }
             // 不推迟：换台设备接着读，靠的就是开 App 当场把对面的进度拉下来 —— 晚几秒，
             // 用户先点开书，读到的是旧进度，随后存下的「更新」的进度反而把对面盖掉。
-            WebDavSyncScheduler.enqueue(this@InkwellApp)
+            scheduleWebDavSync(koin)
             // 两边都没动时这一趟只是一次 HEAD（见 WebDavRepository.syncLocked），不怎么和首帧抢
             autoSync(koin)
         }
@@ -156,8 +156,10 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
                     appScope.launch(Dispatchers.IO) { maintain { ReaderFileCaches.trim(cacheDir) } }
                     // 先把任务交给系统。普通协程继续尝试一次，系统任务负责进程被回收、Doze
                     // 或网络切换后的补偿执行。
-                    WebDavSyncScheduler.enqueue(this@InkwellApp)
-                    appScope.launch { autoSync(koin) }
+                    appScope.launch {
+                        scheduleWebDavSync(koin)
+                        autoSync(koin)
+                    }
                 }
             }
         )
@@ -215,6 +217,14 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
      */
     private suspend fun autoSync(koin: org.koin.core.Koin) {
         runAutoWebDavSync(koin)
+    }
+
+    /** 仅为已配置且开启自动同步的 WebDAV 注册系统任务，配置读取失败也不能影响前台。 */
+    private suspend fun scheduleWebDavSync(koin: org.koin.core.Koin) {
+        maintain {
+            val config = koin.get<WebDavPrefs>().config.first()
+            WebDavSyncScheduler.enqueue(this@InkwellApp, config)
+        }
     }
 
     private companion object {
