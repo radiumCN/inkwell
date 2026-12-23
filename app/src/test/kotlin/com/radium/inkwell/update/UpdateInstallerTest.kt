@@ -551,6 +551,31 @@ class UpdateInstallerTest {
         }
     }
 
+    @Test
+    fun `server switched to newer sha256 etag aborts early and clears staging`() = runBlocking {
+        val oldPayload = "old-beta-3-apk".toByteArray()
+        val newPayload = "new-beta-5-apk".toByteArray()
+        val install = installFor(oldPayload)
+        val dir = Files.createTempDirectory("upd-drift").toFile()
+        try {
+            val staging = dir.resolve("update-staging").apply { mkdirs() }
+            staging.resolve("update-${install.sha256}.part").writeBytes(oldPayload.copyOf(4))
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("ETag", "\"${sha256(newPayload)}\"")
+                    .setBody(Buffer().write(newPayload))
+            )
+            val err = assertFailsWith<IOException> {
+                installer.downloadAndVerify(install, dir, parallel = false) {}
+            }
+            assertTrue(err.message.orEmpty().contains("重新检查更新"), "unexpected error: ${err.message}")
+            assertTrue(staging.listFiles().orEmpty().isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private fun largePayload() = ByteArray(8 * 1024 * 1024 + 31) { ((it + it / 8192) % 251).toByte() }
 
     private fun installFor(payload: ByteArray) = DirectInstall(

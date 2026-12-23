@@ -99,4 +99,14 @@ class ReleaseNotesTest {
         assertNull(releaseDateLabel("", today))
         assertNull(releaseDateLabel("Wed Nov 5", today))
     }
+
+    @Test
+    fun `跨版本分块里的紧凑日期兼容纯日期和 ISO 时间戳`() {
+        val today = LocalDate.of(2026, 12, 23)
+        assertEquals("12 月 21 日", shortReleaseDateLabel("2026-12-21T02:28:11Z", today))
+        assertEquals("12 月 20 日", shortReleaseDateLabel("2026-12-20", today))
+        assertEquals("2025 年 12 月 30 日", shortReleaseDateLabel("2025-12-30T08:00:00Z", today))
+        assertNull(shortReleaseDateLabel(null, today))
+        assertNull(shortReleaseDateLabel("bad-date", today))
+    }
 }

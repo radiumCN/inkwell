@@ -59,11 +59,27 @@ private val SECTION_TITLES = mapOf(
  * 「11 月 5 日发布」；不是今年的带上年份。[date] 是 tag 日期（`yyyy-MM-dd`），认不出返回 null（不显示这个标签）。
  */
 internal fun releaseDateLabel(date: String?, today: LocalDate = LocalDate.now()): String? {
-    val d = try {
-        LocalDate.parse(date?.trim() ?: return null)
-    } catch (_: DateTimeParseException) {
-        return null
-    }
+    val d = parseReleaseDate(date) ?: return null
     val day = "${d.monthValue} 月 ${d.dayOfMonth} 日发布"
     return if (d.year == today.year) day else "${d.year} 年 $day"
+}
+
+/**
+ * 跨版本更新弹窗里的紧凑日期：「12 月 21 日」；不是今年的带上年份。
+ * 兼容纯日期（`yyyy-MM-dd`）与服务端 / GitHub 的 ISO-8601 时间戳（`2026-12-21T02:28:11Z`）。
+ */
+internal fun shortReleaseDateLabel(date: String?, today: LocalDate = LocalDate.now()): String? {
+    val d = parseReleaseDate(date) ?: return null
+    val day = "${d.monthValue} 月 ${d.dayOfMonth} 日"
+    return if (d.year == today.year) day else "${d.year} 年 $day"
+}
+
+private fun parseReleaseDate(date: String?): LocalDate? {
+    val trimmed = date?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val raw = if (trimmed.length > 10 && trimmed[10] in "T ") trimmed.substring(0, 10) else trimmed
+    return try {
+        LocalDate.parse(raw)
+    } catch (_: DateTimeParseException) {
+        null
+    }
 }

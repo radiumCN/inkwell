@@ -284,14 +284,14 @@ fun SettingsScreen(
                     SectionHeader("更新")
                     SettingGroup {
                         // 启动时在后台查到了新版：写「0.5.5 可更新」，没看过那一版的弹窗时再亮一个红点（同书架齿轮上那个）。
-                        // 点一下直接弹那一版，不再转一圈重查（见 UpdateCheckState）
+                        // 手动点击仍会重新联网确认最新版本，避免常驻进程停留在旧缓存（见 UpdateCheckState）。
                         SettingRow(
                             title = "检查更新",
                             icon = AppIcons.Update,
                             value = when {
                                 updateCheck.downloadingPercent != null -> "正在下载 ${updateCheck.downloadingPercent}%"
-                                updateCheck.readyVersion != null -> "${updateCheck.readyVersion} 待安装"
                                 updateCheck.checking -> "正在检查…"
+                                updateCheck.readyVersion != null -> "${updateCheck.readyVersion} 待安装"
                                 updateCheck.available != null -> "${updateCheck.available} 可更新"
                                 else -> null
                             },

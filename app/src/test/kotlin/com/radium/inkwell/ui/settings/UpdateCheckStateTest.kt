@@ -3,10 +3,12 @@ package com.radium.inkwell.ui.settings
 import com.radium.inkwell.data.prefs.updateCheckTarget
 import com.radium.inkwell.ui.components.requestDialogDismissal
 import com.radium.inkwell.update.DirectInstall
+import com.radium.inkwell.update.ReleaseNoteEntry
 import com.radium.inkwell.update.UpdateChannel
 import com.radium.inkwell.update.UpdateDownloadState
 import com.radium.inkwell.update.UpdateInfo
 import com.radium.inkwell.update.UpdateSource
+import com.radium.inkwell.update.sameArtifact
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlin.test.Test
@@ -57,5 +59,19 @@ class UpdateCheckStateTest {
         assertTrue(assertNotNull(updateInstallError { false }).contains("安装未知应用"))
         assertNull(updateInstallError { true })
         assertFailsWith<CancellationException> { updateInstallError { throw CancellationException() } }
+    }
+
+    @Test
+    fun `sameArtifact matches refreshed changelog for same build and rejects newer build`() {
+        val a = DirectInstall("https://mirror.example/beta", "aa".repeat(32), 100L, "beta3.apk")
+        val b = DirectInstall("https://mirror.example/beta", "bb".repeat(32), 120L, "beta5.apk")
+        val ready = UpdateInfo("0.6.9-beta.3", "old", isPrerelease = true, directInstall = a)
+        val refreshedSame = ready.copy(
+            changelog = listOf(ReleaseNoteEntry("0.6.9-beta.3", "new")),
+        )
+        val newer = UpdateInfo("0.6.9-beta.5", "b5", isPrerelease = true, directInstall = b)
+        assertTrue(ready.sameArtifact(refreshedSame))
+        assertFalse(ready.sameArtifact(newer))
+        assertFalse(ready.sameArtifact(null))
     }
 }

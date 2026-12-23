@@ -415,6 +415,7 @@ class UpdateInstaller(
                 if (!response.isSuccessful || response.code == 206) {
                     throw IOException("下载失败: HTTP ${response.code}")
                 }
+                checkServerArtifactVersion(response, install)
                 val rangeCapable = response.code == 200 && response.body.contentLength() == total &&
                     response.header("ETag") == etag &&
                     "bytes".equals(response.header("Accept-Ranges"), ignoreCase = true) &&
@@ -501,6 +502,7 @@ class UpdateInstaller(
             if (response.code in 400..499) throw NonResumableHttpException("下载失败: HTTP ${response.code}")
             throw IOException("下载失败: HTTP ${response.code}")
         }
+        checkServerArtifactVersion(response, install)
         val total = install.size.takeIf { it > 0 } ?: response.body.contentLength()
         val digest = MessageDigest.getInstance("SHA-256")
         var written = 0L
@@ -516,6 +518,18 @@ class UpdateInstaller(
             throw IOException("安装包下载不完整（已下载 $written / ${install.size} 字节）")
         }
         return digest.digest().toHex()
+    }
+
+    /**
+     * 中转服务器把安装包 SHA-256 作为强 ETag。若下载时服务端已切到更新版本，
+     * 立即中断并清理旧暂存文件，避免白下整包后再报晦涩的 sha256 不一致。
+     */
+    private fun checkServerArtifactVersion(response: Response, install: DirectInstall) {
+        if (!SHA256.matches(install.sha256)) return
+        val serverEtag = response.header("ETag")?.trim()?.removeSurrounding("\"") ?: return
+        if (SHA256.matches(serverEtag) && !serverEtag.equals(install.sha256, ignoreCase = true)) {
+            throw NonResumableHttpException("服务端已发布新版本，请重新检查更新")
+        }
     }
 
     private class NonResumableHttpException(message: String) : IOException(message)

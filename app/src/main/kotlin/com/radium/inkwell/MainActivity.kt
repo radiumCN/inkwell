@@ -78,9 +78,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnessH
             }
         }
         holdFirstFrameUntilThemed()
-        // 启动时在后台查一次更新，有新版只亮红点（见 UpdateNotifier）。生成 Baseline Profile 的变体不查：
-        // 那几轮冷启动是在量启动，模拟器上平白多一个联网请求只会添噪声
-        if (!ProfileSeed.enabled(this)) updateNotifier.scheduleLaunchCheck()
         setContent {
             val loadedTheme by appPrefs.themeState.collectAsStateWithLifecycle()
             val popupStyle by appPrefs.popupStyleState.collectAsStateWithLifecycle()
@@ -176,6 +173,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnessH
         const val EXTERNAL_FILES = "external_book_requests" // 沿用旧版的状态键
         const val EXTERNAL_SOURCE_URL = "external_source_url"
         const val EXTERNAL_SOURCE_URLS = "external_source_urls"
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // 启动及长时间保活回到前台时检查一次更新（内置 6 小时节流），有新版只亮红点（见 UpdateNotifier）。
+        // 生成 Baseline Profile 的变体不查：那几轮冷启动是在量启动，模拟器上平白多一个联网请求只会添噪声。
+        if (!ProfileSeed.enabled(this)) updateNotifier.scheduleLaunchCheck()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
