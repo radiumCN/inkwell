@@ -1,12 +1,14 @@
 package com.radium.inkwell.core.webdav
 
+import com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import java.io.ByteArrayOutputStream
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
+import java.io.InputStream
 import java.util.zip.GZIPInputStream
-import java.util.zip.GZIPOutputStream
 
 /**
  * WebDAV 备份载荷：书架元数据 + 阅读进度 + 书源 + 净化规则 + 应用/阅读设置。
@@ -186,6 +188,10 @@ fun BackupBook.clearDeletedProgress(): BackupBook = if (!deleted) this else copy
     readChapterIndex = 0, readCharOffset = 0, readAt = 0, pendingChapterTitle = null,
 )
 
+/** 旧版书源软删除墓碑无需携带完整规则正文；保留合法空对象兼容老版本小说源校验。 */
+fun BackupSource.clearDeletedJson(): BackupSource =
+    if (!deleted || json == "{}" || id.startsWith(NATIVE_SOURCE_ID_PREFIX)) this else copy(json = "{}")
+
 @Serializable
 data class BackupSource(
     val id: String,
@@ -210,35 +216,52 @@ object BackupCodec {
         encodeDefaults = true
     }
 
-    fun encode(payload: BackupPayload): ByteArray {
-        val raw = json.encodeToString(BackupPayload.serializer(), payload).toByteArray()
-        require(raw.size <= LEGACY_BACKUP_DECODED_LIMIT) { "旧备份解压后超过 64 MiB" }
-        val out = ByteArrayOutputStream()
-        GZIPOutputStream(out).use { it.write(raw) }
-        return out.toByteArray().also {
-            require(it.size <= LEGACY_BACKUP_MAX_BYTES) { "旧备份超过 32 MiB" }
-        }
+    @OptIn(ExperimentalSerializationApi::class)
+    fun encode(payload: BackupPayload): ByteArray = withBackupEncodeMemoryGuard {
+        encodeBackupGzip(
+            rawLimit = LEGACY_BACKUP_DECODED_LIMIT,
+            rawLimitMessage = "旧备份解压后超过 64 MiB",
+            compressedLimit = LEGACY_BACKUP_MAX_BYTES,
+            compressedLimitMessage = "旧备份超过 32 MiB",
+        ) { output -> json.encodeToStream(BackupPayload.serializer(), payload, output) }
     }
 
     fun decode(bytes: ByteArray): BackupPayload {
-        require(bytes.size <= LEGACY_BACKUP_MAX_BYTES) { "旧备份超过 32 MiB" }
-        val raw = GZIPInputStream(bytes.inputStream()).use { input ->
-            val output = ByteArrayOutputStream()
-            val buffer = ByteArray(8192)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                require(count <= LEGACY_BACKUP_DECODED_LIMIT - output.size()) {
-                    "旧备份解压后超过 64 MiB"
-                }
-                output.write(buffer, 0, count)
+        if (bytes.size > LEGACY_BACKUP_MAX_BYTES) throw BackupLimitExceededException("旧备份超过 32 MiB")
+        return decode(bytes.inputStream())
+    }
+
+    /** Decodes a bounded compressed response without materializing its compressed bytes. */
+    @OptIn(ExperimentalSerializationApi::class)
+    internal fun decode(input: InputStream): BackupPayload = withBackupDecodeMemoryGuard {
+        GZIPInputStream(input).use { gzip ->
+            val raw = LimitedBackupInputStream(
+                gzip, LEGACY_BACKUP_DECODED_LIMIT,
+                "旧备份解压后超过 64 MiB",
+                throwIllegalArgument = true,
+            )
+            json.decodeFromStream(BackupPayload.serializer(), raw).also {
+                raw.drainBackupStream()
+                require(it.version in 1..2) { "远端备份版本不受支持，请升级应用后再同步" }
             }
-            output.toByteArray()
-        }
-        return json.decodeFromString(BackupPayload.serializer(), String(raw, Charsets.UTF_8)).also {
-            require(it.version in 1..2) { "远端备份版本不受支持，请升级应用后再同步" }
         }
     }
+}
+
+/**
+ * 流式编码仍可能在对象图、GZIP 缓冲或最终压缩结果分配时触发 [OutOfMemoryError]。
+ * 自动同步需要把它降级成可记录、可退避的同步失败。
+ */
+internal inline fun <T> withBackupEncodeMemoryGuard(block: () -> T): T = try {
+    block()
+} catch (e: OutOfMemoryError) {
+    throw java.io.IOException("备份编码时内存不足，本次同步已跳过", e)
+}
+
+internal inline fun <T> withBackupDecodeMemoryGuard(block: () -> T): T = try {
+    block()
+} catch (e: OutOfMemoryError) {
+    throw java.io.IOException("备份解码时内存不足，本次同步已跳过", e)
 }
 
 /**
@@ -300,7 +323,7 @@ object BackupMerger {
                 l == null -> r!!
                 r == null -> l
                 else -> if (r.updatedAt > l.updatedAt) r else l
-            }
+            }.clearDeletedJson()
         }
         val changedSources = mergedSources.filter { it != localSources[it.id] }
 

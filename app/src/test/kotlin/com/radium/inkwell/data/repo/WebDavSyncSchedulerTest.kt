@@ -8,6 +8,47 @@ import kotlin.test.assertTrue
 class WebDavSyncSchedulerTest {
 
     @Test
+    fun `自动同步在编码内存退避期间跳过`() {
+        val now = 1_000_000L
+        val base = WebDavConfig(url = "https://dav.example.test", username = "user")
+        assertTrue(shouldRunAutoWebDavSync(base, now + AUTO_SYNC_MIN_INTERVAL_MS))
+        assertFalse(
+            shouldRunAutoWebDavSync(
+                base.copy(autoSyncBackoffUntil = now + 1), now,
+            ),
+        )
+        assertTrue(
+            shouldRunAutoWebDavSync(
+                base.copy(autoSyncBackoffUntil = now - 1), now + AUTO_SYNC_MIN_INTERVAL_MS,
+            ),
+        )
+        assertFalse(
+            shouldRunAutoWebDavSync(
+                base.copy(lastSyncAt = now), now + AUTO_SYNC_MIN_INTERVAL_MS - 1,
+            ),
+        )
+        assertFalse(
+            shouldRunAutoWebDavSync(
+                base.copy(autoSync = false), now + AUTO_SYNC_MIN_INTERVAL_MS,
+            ),
+        )
+    }
+
+    @Test
+    fun `退避期内不注册后台调度任务并取消旧任务`() {
+        val now = 1_000_000L
+        val backedOff = WebDavConfig(
+            url = "https://dav.example.test",
+            username = "user",
+            autoSyncBackoffUntil = now + 1,
+        )
+        assertFalse(WebDavSyncScheduler.shouldSchedule(backedOff, now))
+        assertTrue(WebDavSyncScheduler.shouldCancel(backedOff, now))
+        assertTrue(WebDavSyncScheduler.shouldSchedule(backedOff, now + 1))
+        assertFalse(WebDavSyncScheduler.shouldCancel(backedOff, now + 1))
+    }
+
+    @Test
     fun `未配置 WebDAV 时不注册任务`() {
         assertFalse(WebDavSyncScheduler.shouldSchedule(WebDavConfig()))
         assertTrue(WebDavSyncScheduler.shouldCancel(WebDavConfig()))

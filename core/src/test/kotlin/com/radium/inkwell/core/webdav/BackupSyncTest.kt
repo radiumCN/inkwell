@@ -361,6 +361,26 @@ class BackupSyncTest {
         GZIPOutputStream(output).use { it.write(raw) }
     }.toByteArray()
 
+    @Test fun `official sync preserves decompressed limit error on oversized remote`() = runBlocking {
+        val compressed = gzip(jsonWithPadding(64 * 1024 * 1024 + 1))
+        server.enqueue(MockResponse().setBody(Buffer().write(compressed)).setHeader("ETag", "\"big\""))
+        val error = assertFailsWith<BackupLimitExceededException> {
+            BackupSync(client()).run(path, { error("must not read local") }, { error("must not apply") })
+        }
+        assertTrue(error.message.orEmpty().contains("解压后超过 64 MiB"))
+        assertTrue(error.isBackupLimitExceeded())
+    }
+
+    @Test fun `official sync preserves memory failure message when validator throws OOM`() = runBlocking {
+        server.enqueue(response(payload("remote")))
+        val error = assertFailsWith<IOException> {
+            BackupSync(client(), validateRemote = { throw IOException("备份解码时内存不足，本次同步已跳过", OutOfMemoryError("oom")) })
+                .run(path, { error("must not read local") }, { error("must not apply") })
+        }
+        assertTrue(error.message.orEmpty().contains("内存不足"))
+        assertTrue(error.containsOutOfMemoryError())
+    }
+
     @Test fun `authentication error is not retried as a conflict`() = runBlocking {
         server.enqueue(response(payload("b")))
         server.enqueue(MockResponse().setResponseCode(401))

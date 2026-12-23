@@ -47,6 +47,8 @@ data class WebDavConfig(
      */
     val lastSyncError: String = "",
     val lastSyncErrorAt: Long = 0,
+    /** 自动同步遇到不可恢复的本机错误时，暂停到此时间。手动同步成功后清除。 */
+    val autoSyncBackoffUntil: Long = 0,
     /** 自动同步：冷启动 + 退到后台时静默同步 */
     val autoSync: Boolean = true,
     val nativeSync: Boolean = true,
@@ -72,6 +74,7 @@ class WebDavPrefs(
         val LAST_SYNC = longPreferencesKey("last_sync")
         val LAST_SYNC_ERROR = stringPreferencesKey("last_sync_error")
         val LAST_SYNC_ERROR_AT = longPreferencesKey("last_sync_error_at")
+        val AUTO_SYNC_BACKOFF_UNTIL = longPreferencesKey("auto_sync_backoff_until")
         val DEVICE_ID = stringPreferencesKey("device_id")
         val AUTO_SYNC = androidx.datastore.preferences.core.booleanPreferencesKey("auto_sync")
         val NATIVE_SYNC = androidx.datastore.preferences.core.booleanPreferencesKey("native_sync")
@@ -100,6 +103,7 @@ class WebDavPrefs(
             lastSyncAt = p[Keys.LAST_SYNC] ?: 0,
             lastSyncError = p[Keys.LAST_SYNC_ERROR] ?: "",
             lastSyncErrorAt = p[Keys.LAST_SYNC_ERROR_AT] ?: 0,
+            autoSyncBackoffUntil = p[Keys.AUTO_SYNC_BACKOFF_UNTIL] ?: 0,
             autoSync = p[Keys.AUTO_SYNC] ?: true,
             nativeSync = p[Keys.NATIVE_SYNC] ?: true,
             provider = provider,
@@ -135,11 +139,17 @@ class WebDavPrefs(
     suspend fun migrateOfficialDavUrl() {
         val stored = context.webDavDataStore.data.first()[Keys.URL] ?: return
         if (!OfficialWebDav.isLegacyDav(stored)) return
-        context.webDavDataStore.edit { it[Keys.URL] = OfficialWebDav.DAV }
+        context.webDavDataStore.edit {
+            it[Keys.URL] = OfficialWebDav.DAV
+            it.remove(Keys.AUTO_SYNC_BACKOFF_UNTIL)
+        }
     }
 
     suspend fun setAutoSync(on: Boolean) {
-        context.webDavDataStore.edit { it[Keys.AUTO_SYNC] = on }
+        context.webDavDataStore.edit {
+            it[Keys.AUTO_SYNC] = on
+            it.remove(Keys.AUTO_SYNC_BACKOFF_UNTIL)
+        }
     }
 
     suspend fun save(url: String, username: String, password: String, certificate: WebDavCertificatePin? = null) {
@@ -151,6 +161,7 @@ class WebDavPrefs(
             p[Keys.USERNAME] = username.trim()
             p[Keys.PASSWORD] = stored
             p[Keys.PROVIDER] = "custom"
+            p.remove(Keys.AUTO_SYNC_BACKOFF_UNTIL)
             if (certificate == null) {
                 p.remove(Keys.CERTIFICATE_ORIGIN)
                 p.remove(Keys.CERTIFICATE_SHA256)
@@ -183,6 +194,7 @@ class WebDavPrefs(
             p[Keys.OFFICIAL_EMAIL] = email.trim()
             p[Keys.OFFICIAL_ACCESS] = if (accessToken.isEmpty()) "" else cipher.encrypt(accessToken)
             p[Keys.OFFICIAL_REFRESH] = if (refreshToken.isEmpty()) "" else cipher.encrypt(refreshToken)
+            p.remove(Keys.AUTO_SYNC_BACKOFF_UNTIL)
         }
     }
 
@@ -204,6 +216,7 @@ class WebDavPrefs(
     suspend fun switchToCustomKeepingDav() {
         context.webDavDataStore.edit { p ->
             p[Keys.PROVIDER] = "custom"
+            p.remove(Keys.AUTO_SYNC_BACKOFF_UNTIL)
             p.remove(Keys.OFFICIAL_EMAIL)
             p.remove(Keys.OFFICIAL_ACCESS)
             p.remove(Keys.OFFICIAL_REFRESH)
@@ -217,6 +230,7 @@ class WebDavPrefs(
             p[Keys.USERNAME] = ""
             p[Keys.PASSWORD] = ""
             p[Keys.PROVIDER] = "custom"
+            p.remove(Keys.AUTO_SYNC_BACKOFF_UNTIL)
             p.remove(Keys.CERTIFICATE_ORIGIN)
             p.remove(Keys.CERTIFICATE_SHA256)
             p.remove(Keys.OFFICIAL_EMAIL)
@@ -230,6 +244,7 @@ class WebDavPrefs(
             it[Keys.LAST_SYNC] = at
             it.remove(Keys.LAST_SYNC_ERROR)
             it.remove(Keys.LAST_SYNC_ERROR_AT)
+            it.remove(Keys.AUTO_SYNC_BACKOFF_UNTIL)
         }
     }
 
@@ -244,6 +259,18 @@ class WebDavPrefs(
         }
     }
 
+    /** 失败信息和自动同步退避必须一次写入，避免手动同步恰好成功时退避又被写回。 */
+    suspend fun markAutoSyncFailed(reason: String, at: Long, backoffUntil: Long) {
+        context.webDavDataStore.edit {
+            // 自动同步释放同步锁后，手动同步可能已经成功。成功时间更新后不应再写回旧退避。
+            if ((it[Keys.LAST_SYNC] ?: 0) < at) {
+                it[Keys.LAST_SYNC_ERROR] = reason
+                it[Keys.LAST_SYNC_ERROR_AT] = at
+                it[Keys.AUTO_SYNC_BACKOFF_UNTIL] = backoffUntil
+            }
+        }
+    }
+
     /**
      * 上次完整同步之后两边各自停在哪：拍本地快照时本地的「最新修改时间」[SyncMark.localStamp]，
      * 远端备份当时的版本 [SyncMark.remote]（连同是哪个地址、哪个账号 —— 换了账号，旧标记绝不能被当成「远端没变」）。
@@ -252,7 +279,10 @@ class WebDavPrefs(
     data class SyncMark(val localStamp: Long, val remote: String?)
 
     suspend fun setNativeSync(enabled: Boolean) {
-        context.webDavDataStore.edit { it[Keys.NATIVE_SYNC] = enabled }
+        context.webDavDataStore.edit {
+            it[Keys.NATIVE_SYNC] = enabled
+            it.remove(Keys.AUTO_SYNC_BACKOFF_UNTIL)
+        }
     }
 
     internal data class NativeSyncBase(val snapshot: NativeBackup, val verified: Boolean)
@@ -267,7 +297,7 @@ class WebDavPrefs(
         return stream.use {
             val flag = it.read()
             check(flag in 0..1 && file.baseFile.length() <= NATIVE_BACKUP_MAX_BYTES + 1L) { "原生同步记录异常" }
-            NativeSyncBase(NativeBackupCodec.decode(it.readBytes()), flag == 1)
+            NativeSyncBase(NativeBackupCodec.decode(it), flag == 1)
         }
     }
 

@@ -155,12 +155,23 @@ class BackupMergerTest {
 
     @Test
     fun `书源的删除同样按 updatedAt 裁决`() {
-        val alive = BackupSource("s1", "源1", json = "{}", updatedAt = 100)
-        val tomb = BackupSource("s1", "源1", json = "{}", updatedAt = 200, deleted = true)
-        assertTrue(BackupMerger.merge(payload(sources = listOf(tomb)), payload(sources = listOf(alive)))
-            .sources.single().deleted)
-        assertTrue(BackupMerger.merge(payload(sources = listOf(alive)), payload(sources = listOf(tomb)))
-            .sources.single().deleted)
+        val alive = BackupSource("s1", "源1", json = "{\"bookSourceName\":\"源1\"}", updatedAt = 100)
+        val tomb = BackupSource("s1", "源1", json = "{\"bookSourceName\":\"旧正文\"}", updatedAt = 200, deleted = true)
+        val mergedFromLocalTomb = BackupMerger.merge(payload(sources = listOf(tomb)), payload(sources = listOf(alive)))
+            .sources.single()
+        assertTrue(mergedFromLocalTomb.deleted)
+        assertEquals("{}", mergedFromLocalTomb.json)
+
+        val mergedFromRemoteTomb = BackupMerger.merge(payload(sources = listOf(alive)), payload(sources = listOf(tomb)))
+            .sources.single()
+        assertTrue(mergedFromRemoteTomb.deleted)
+        assertEquals("{}", mergedFromRemoteTomb.json)
+
+        val resurrected = BackupSource("s1", "源1", json = "{\"bookSourceName\":\"新正文\"}", updatedAt = 300, deleted = false)
+        val mergedRevived = BackupMerger.merge(payload(sources = listOf(tomb)), payload(sources = listOf(resurrected)))
+            .sources.single()
+        assertTrue(!mergedRevived.deleted)
+        assertEquals("{\"bookSourceName\":\"新正文\"}", mergedRevived.json)
     }
 
     /** 老备份没有 deleted 键 → 默认 false，读起来还是活的 */

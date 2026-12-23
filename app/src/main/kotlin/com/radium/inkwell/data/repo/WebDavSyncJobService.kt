@@ -28,6 +28,10 @@ class WebDavSyncJobService : JobService() {
                 runAutoWebDavSync(koin)?.let(::shouldRetryAutoWebDavSync) == true
             } catch (e: CancellationException) {
                 true
+            } catch (_: OutOfMemoryError) {
+                // runAutoWebDavSync 已覆盖正常入口，这里兜住任务边界上的最后一层分配。
+                // 内存不足不应立即要求 JobScheduler 重试，避免低内存设备反复拉起进程。
+                false
             } catch (_: Exception) {
                 // Koin 初始化或系统网络栈短暂异常时也交给系统退避重试。
                 true

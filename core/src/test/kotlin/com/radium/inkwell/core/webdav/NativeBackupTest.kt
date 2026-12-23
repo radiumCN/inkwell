@@ -3,6 +3,8 @@ package com.radium.inkwell.core.webdav
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.nio.charset.CharacterCodingException
 import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.builtins.ListSerializer
@@ -33,6 +35,76 @@ class NativeBackupTest {
         }
         assertEquals("原生备份太大，本机内存不足以解析，本次同步已跳过", error.message)
         assertTrue(error.cause is OutOfMemoryError)
+    }
+
+    @Test
+    fun `编码内存不足会转成可恢复的 IO 异常`() {
+        val error = assertFailsWith<IOException> {
+            withBackupEncodeMemoryGuard { throw OutOfMemoryError("test") }
+        }
+        assertEquals("备份编码时内存不足，本次同步已跳过", error.message)
+        assertTrue(error.cause is OutOfMemoryError)
+    }
+
+    @Test
+    fun `流式编码在原始载荷超过上限时停止`() {
+        assertFailsWith<BackupLimitExceededException> {
+            encodeBackupGzip(
+                rawLimit = 3,
+                rawLimitMessage = "raw limit",
+                compressedLimit = 1024,
+                compressedLimitMessage = "compressed limit",
+            ) { it.write(byteArrayOf(1, 2, 3, 4)) }
+        }
+    }
+
+    @Test
+    fun `流式编码跨多块压缩并完整还原`() {
+        val original = NativeBackupCodec.decode(fixture)
+        val rng = java.util.Random(42)
+        val alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_"
+        val manyBooks = List(600) { index ->
+            val id = "book-%04d".format(index)
+            val noise = CharArray(256) { alphabet[rng.nextInt(alphabet.length)] }.concatToString()
+            val base = original.books.single()
+            base.copy(book = base.book.copy(id = id, title = "长书名-$id-$noise"))
+        }
+        val large = original.copy(books = manyBooks)
+        val encoded = NativeBackupCodec.encode(large)
+        assertTrue(encoded.size > 64 * 1024, "应跨越多个 64 KiB 压缩分块，实际=${encoded.size}")
+        assertEquals(large, NativeBackupCodec.decode(encoded.inputStream()))
+    }
+
+    @Test
+    fun `流式解码拒绝非法 UTF-8 序列并接受跨分片多字节字符`() {
+        fun gzipBytes(raw: ByteArray): ByteArray = ByteArrayOutputStream().also { out ->
+            GZIPOutputStream(out).use { it.write(raw) }
+        }.toByteArray()
+
+        val validUtf8 = "[{\"format\":\"inkwell.native-backup\",\"version\":1,\"sources\":[],\"books\":[]}]"
+            .toByteArray(Charsets.UTF_8)
+        val oneByteAtATime = object : InputStream() {
+            private val inner = gzipBytes(validUtf8).inputStream()
+            override fun read(): Int = inner.read()
+            override fun read(b: ByteArray, off: Int, len: Int): Int = inner.read(b, off, minOf(len, 1))
+        }
+        assertEquals(NativeBackup(), NativeBackupCodec.decode(oneByteAtATime))
+
+        val invalidSamples = listOf(
+            // 孤立 0xFF 字节
+            validUtf8.copyOf(validUtf8.size - 2) + byteArrayOf(0xFF.toByte(), '}'.code.toByte(), ']'.code.toByte()),
+            // 过长编码 0xC0 0xAF
+            byteArrayOf('['.code.toByte(), 0xC0.toByte(), 0xAF.toByte(), ']'.code.toByte()),
+            // UTF-16 代理项 U+D800 (0xED 0xA0 0x80)
+            byteArrayOf('['.code.toByte(), 0xED.toByte(), 0xA0.toByte(), 0x80.toByte(), ']'.code.toByte()),
+            // 截断的 3 字节 UTF-8 序列
+            byteArrayOf('['.code.toByte(), 0xE4.toByte(), 0xB8.toByte()),
+        )
+        for (sample in invalidSamples) {
+            val compressed = gzipBytes(sample)
+            assertFailsWith<CharacterCodingException> { NativeBackupCodec.decode(compressed.inputStream()) }
+            assertFailsWith<CharacterCodingException> { NativeBackupCodec.decode(compressed) }
+        }
     }
 
     @Test fun firstResolvedMigrationAnchorWinsOverHigherUnresolvedIndexAtSameTime() {

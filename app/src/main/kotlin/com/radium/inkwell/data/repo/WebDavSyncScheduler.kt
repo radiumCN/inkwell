@@ -12,9 +12,11 @@ internal object WebDavSyncScheduler {
     private const val JOB_ID = 10_607
     private const val BACKOFF_MS = 30_000L
 
-    internal fun shouldSchedule(config: WebDavConfig): Boolean = config.isConfigured && config.autoSync
+    internal fun shouldSchedule(config: WebDavConfig, now: Long = System.currentTimeMillis()): Boolean =
+        config.isConfigured && config.autoSync && config.autoSyncBackoffUntil <= now
 
-    internal fun shouldCancel(config: WebDavConfig): Boolean = !shouldSchedule(config)
+    internal fun shouldCancel(config: WebDavConfig, now: Long = System.currentTimeMillis()): Boolean =
+        !shouldSchedule(config, now)
 
     /** 根据最新配置刷新系统任务，关闭或移除配置时清掉之前留下的任务。 */
     fun refresh(context: Context, config: WebDavConfig) {

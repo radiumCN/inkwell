@@ -100,11 +100,29 @@ interface BookSourceDao {
     /**
      * 软删除：打标记而不是删行，并**同时更新 updatedAt** —— 合并靠它做 LWW 裁决，
      * 不更新的话远端那份旧副本会比墓碑还"新"，删除又被覆盖回来。
+     * 旧版书源墓碑不再保留完整规则正文，避免反复导入删除导致本地与 WebDAV 备份持续膨胀；
+     * 原生来源（`inkwell-v1:`）仍保留正文用于修订号与三方合并校验。
      */
-    @Query("UPDATE book_source SET deleted = 1, updatedAt = :now WHERE id = :id")
+    @Query(
+        """
+        UPDATE book_source
+           SET deleted = 1,
+               updatedAt = :now,
+               json = CASE WHEN id LIKE 'inkwell-v1:%' THEN json ELSE '{}' END
+         WHERE id = :id
+        """,
+    )
     suspend fun softDeleteById(id: String, now: Long)
 
-    @Query("UPDATE book_source SET deleted = 1, updatedAt = :now WHERE id IN (:ids)")
+    @Query(
+        """
+        UPDATE book_source
+           SET deleted = 1,
+               updatedAt = :now,
+               json = CASE WHEN id LIKE 'inkwell-v1:%' THEN json ELSE '{}' END
+         WHERE id IN (:ids)
+        """,
+    )
     suspend fun softDeleteByIds(ids: List<String>, now: Long)
 
     @Query("UPDATE book_source SET enabled = :enabled, updatedAt = :now WHERE id IN (:ids)")

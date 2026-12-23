@@ -1,5 +1,7 @@
 package com.radium.inkwell.data.repo
 
+import java.io.IOException
+
 import com.radium.inkwell.core.source.BookSourceTypes
 import com.radium.inkwell.core.webdav.BackupBook
 import com.radium.inkwell.core.webdav.BackupSync
@@ -22,6 +24,8 @@ import com.radium.inkwell.core.webdav.NativeBackupSync
 import com.radium.inkwell.core.webdav.NativeReadingAnchor
 import com.radium.inkwell.core.webdav.NativeResolution
 import com.radium.inkwell.core.webdav.clearDeletedProgress
+import com.radium.inkwell.core.webdav.containsOutOfMemoryError
+import com.radium.inkwell.core.webdav.isBackupLimitExceeded
 import com.radium.inkwell.core.webdav.nativeTextHash
 import androidx.room3.withWriteTransaction
 import com.radium.inkwell.data.db.InkwellDb
@@ -129,7 +133,7 @@ class WebDavRepository(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (config != null) throw e
+                        if (config != null || e.containsOutOfMemoryError()) throw e
                         // A broken old file must not prevent recovery of the independent native file.
                         try {
                             syncNative(target, resolution, recreateMissing)
@@ -148,11 +152,41 @@ class WebDavRepository(
             return Result.success(message)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: OutOfMemoryError) {
+            outcome = "failed"
+            errorCategory = "memory"
+            val failure = IOException("备份同步时内存不足，本次同步已跳过", e)
+            val failedAt = System.currentTimeMillis()
+            ignoreFailure {
+                if (auto) {
+                    prefs.markAutoSyncFailed(
+                        describeSyncError(failure), failedAt, failedAt + AUTO_SYNC_OOM_BACKOFF_MS,
+                    )
+                } else {
+                    prefs.markSyncFailed(describeSyncError(failure), failedAt)
+                }
+            }
+            return Result.failure(failure)
         } catch (e: Exception) {
             outcome = "failed"
-            errorCategory = syncErrorCategory(e)
+            val outOfMemory = e.containsOutOfMemoryError()
+            val limitExceeded = e.isBackupLimitExceeded()
+            errorCategory = when {
+                outOfMemory -> "memory"
+                limitExceeded -> "limit"
+                else -> syncErrorCategory(e)
+            }
             // 记录失败本身出错时，仍把原来的失败交还给设置页。
-            runCatching { prefs.markSyncFailed(describeSyncError(e), System.currentTimeMillis()) }
+            val failedAt = System.currentTimeMillis()
+            ignoreFailure {
+                if (auto && (outOfMemory || limitExceeded)) {
+                    prefs.markAutoSyncFailed(
+                        describeSyncError(e), failedAt, failedAt + AUTO_SYNC_OOM_BACKOFF_MS,
+                    )
+                } else {
+                    prefs.markSyncFailed(describeSyncError(e), failedAt)
+                }
+            }
             return Result.failure(e)
         } finally {
             val trigger = when {
@@ -160,10 +194,19 @@ class WebDavRepository(
                 config != null -> "before_book_backup"
                 else -> "manual"
             }
-            UsageLog.event(
-                "webdav.sync.result", "trigger" to trigger, "outcome" to outcome,
-                "duration_ms" to started.elapsedNow().inWholeMilliseconds, "error_category" to errorCategory,
-            )
+            ignoreFailure {
+                UsageLog.event(
+                    "webdav.sync.result", "trigger" to trigger, "outcome" to outcome,
+                    "duration_ms" to started.elapsedNow().inWholeMilliseconds, "error_category" to errorCategory,
+                )
+            }
+        }
+    }
+
+    private inline fun ignoreFailure(block: () -> Unit) {
+        try {
+            block()
+        } catch (_: Throwable) {
         }
     }
 
@@ -251,19 +294,24 @@ class WebDavRepository(
         )
     }
 
-    suspend fun exportNativeBackup(): ByteArray = withContext(Dispatchers.IO) {
-        syncMutex.withLock { NativeBackupCodec.encode(buildNativeBackup(localAnchorBase())) }
-    }
-
-    suspend fun importNativeBackup(bytes: ByteArray, resolution: NativeResolution? = null) = withContext(Dispatchers.IO) {
-        syncMutex.withLock {
-            val remote = NativeBackupCodec.decode(bytes)
-            val local = buildNativeBackup(localAnchorBase())
-            val merged = NativeBackupMerge.merge(local, remote, resolution = resolution)
-            check(applyNativeBackup(local, merged)) { "本机数据刚发生变化，请重试导入" }
-            prefs.saveNativeBase(MANUAL_NATIVE_BASE, merged, false)
+    suspend fun exportNativeBackup(): ByteArray = withWebDavMemoryGuard("原生备份导出") {
+        withContext(Dispatchers.IO) {
+            syncMutex.withLock { NativeBackupCodec.encode(buildNativeBackup(localAnchorBase())) }
         }
     }
+
+    suspend fun importNativeBackup(bytes: ByteArray, resolution: NativeResolution? = null) =
+        withWebDavMemoryGuard("原生备份导入") {
+            withContext(Dispatchers.IO) {
+                syncMutex.withLock {
+                    val remote = NativeBackupCodec.decode(bytes)
+                    val local = buildNativeBackup(localAnchorBase())
+                    val merged = NativeBackupMerge.merge(local, remote, resolution = resolution)
+                    check(applyNativeBackup(local, merged)) { "本机数据刚发生变化，请重试导入" }
+                    prefs.saveNativeBase(MANUAL_NATIVE_BASE, merged, false)
+                }
+            }
+        }
 
     internal suspend fun nativeAnchor(book: BookEntity): NativeReadingAnchor? = withContext(Dispatchers.IO) {
         if (book.pendingChapterTitle != null || book.readAt <= 0 ||
@@ -491,7 +539,8 @@ class WebDavRepository(
                 }
             }.map { s ->
                 BackupSource(
-                    id = s.id, name = s.name, enabled = s.enabled, json = s.json,
+                    id = s.id, name = s.name, enabled = s.enabled,
+                    json = if (s.deleted) "{}" else s.json,
                     updatedAt = s.updatedAt,
                     sortOrder = s.sortOrder,
                     groupName = s.groupName,

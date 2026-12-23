@@ -144,6 +144,37 @@ class WebDavClientTest {
     }
 
     @Test
+    fun `stream snapshot keeps ETag from the same bounded GET`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setHeader("ETag", "\"v1\"").setChunkedBody("hello", 2),
+        )
+        val snapshot = client.getSnapshot("inkwell/backup.json.gz", 5) { input ->
+            input.readBytes().decodeToString()
+        }
+        assertEquals("hello", snapshot?.value)
+        assertEquals("\"v1\"", snapshot?.etag)
+    }
+
+    @Test
+    fun `stream snapshot rejects chunked body beyond the limit`() = runTest {
+        server.enqueue(MockResponse().setChunkedBody("hello", 2))
+        assertFailsWith<BackupStreamLimitExceededException> {
+            client.getSnapshot("inkwell/backup.json.gz", 4) { input -> input.readBytes() }
+        }
+    }
+
+    @Test
+    fun `bounded stream stays failed after reaching limit at EOF`() {
+        val stream = LimitedBackupInputStream("hello".byteInputStream(), 4, "too large")
+        assertFailsWith<BackupStreamLimitExceededException> {
+            stream.read(ByteArray(16))
+        }
+        assertFailsWith<BackupStreamLimitExceededException> {
+            stream.drainBackupStream()
+        }
+    }
+
+    @Test
     fun `mkcol treats 405 as already exists`() = runTest {
         server.enqueue(MockResponse().setResponseCode(405))
         client.mkcol("inkwell") // 不抛异常即通过
