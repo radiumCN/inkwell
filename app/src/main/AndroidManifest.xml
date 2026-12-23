@@ -40,8 +40,10 @@
       NavDisplay 拿它 seek 阅读页「缩回书位」的 predictivePopTransitionSpec（关书跟手，
       松手才提交、半途可反悔）。App 内返回全部走 BackHandler，无旧式 onBackPressed。
     -->
+    <!-- 阅读器属于生产力应用；避免 HyperOS 将未分类的图形应用加入游戏空间。 -->
     <application
         android:name=".InkwellApp"
+        android:appCategory="productivity"
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher_mark_paper"
         android:theme="@style/Theme.Inkwell"
