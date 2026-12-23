@@ -21,7 +21,14 @@ internal object WebDavSyncScheduler {
             .setMinimumLatency(0L)
             .setBackoffCriteria(BACKOFF_MS, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
             .build()
-        val result = scheduler.schedule(job)
+        val result = try {
+            scheduler.schedule(job)
+        } catch (_: SecurityException) {
+            // 个别 ROM 可能额外限制 JobScheduler。调度失败不能阻断 App 启动，
+            // onStop 仍会保留普通协程的即时同步。
+            UsageLog.event("webdav.sync.schedule_denied")
+            return
+        }
         if (result != JobScheduler.RESULT_SUCCESS) {
             UsageLog.event("webdav.sync.schedule_failed", "result" to result)
         }
