@@ -85,6 +85,7 @@ import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.EmptyState
 import com.radium.inkwell.ui.components.LoadingState
+import com.radium.inkwell.ui.components.InteractivePill
 import com.radium.inkwell.ui.components.PrimaryButton
 import com.radium.inkwell.ui.components.SecondaryButton
 import com.radium.inkwell.ui.components.DeterminateProgressBar
@@ -661,55 +662,42 @@ private fun Header(
                 val scheme = MiuixTheme.colorScheme
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
-                    verticalArrangement = Arrangement.spacedBy(Dimens.gapXS),
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
                 ) {
                     for (tag in bookTags) {
-                        Box(
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 32.dp)
-                                .clickable(role = Role.Button, onClick = onEditTags),
-                            contentAlignment = Alignment.Center,
+                        InteractivePill(
+                            onClick = onEditTags,
+                            containerColor = scheme.tertiaryContainer,
+                            cornerRadius = AppShapes.radiusMedium,
+                            minPillHeight = 28.dp,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .squircleSurface(scheme.tertiaryContainer, 12.dp)
-                                    .padding(horizontal = Dimens.gapS, vertical = Dimens.gapXS),
-                            ) {
-                                Text(
-                                    text = tag.name,
-                                    style = MiuixTheme.textStyles.footnote1,
-                                    color = scheme.onTertiaryContainer,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 32.dp)
-                            .clickable(role = Role.Button, onClick = onEditTags),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .squircleSurface(scheme.secondaryVariant, 12.dp)
-                                .padding(horizontal = Dimens.gapS, vertical = Dimens.gapXS),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                AppIcons.Add,
-                                contentDescription = null,
-                                tint = palette.action,
-                                modifier = Modifier.size(14.dp),
-                            )
                             Text(
-                                text = if (bookTags.isEmpty()) "添加标签" else "管理标签",
+                                text = tag.name,
                                 style = MiuixTheme.textStyles.footnote1,
-                                color = palette.action,
+                                color = scheme.onTertiaryContainer,
                                 maxLines = 1,
                             )
                         }
+                    }
+                    InteractivePill(
+                        onClick = onEditTags,
+                        containerColor = scheme.secondaryVariant,
+                        cornerRadius = AppShapes.radiusMedium,
+                        minPillHeight = 28.dp,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Icon(
+                            AppIcons.Add,
+                            contentDescription = null,
+                            tint = palette.action,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = if (bookTags.isEmpty()) "添加标签" else "管理标签",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = palette.action,
+                            maxLines = 1,
+                        )
                     }
                 }
             }

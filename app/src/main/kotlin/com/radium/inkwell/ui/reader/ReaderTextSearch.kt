@@ -2,6 +2,7 @@ package com.radium.inkwell.ui.reader
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -27,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.asParagraph
@@ -46,6 +48,7 @@ import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.settingsCardColor
+import com.radium.inkwell.ui.components.sheetBottomInset
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -172,10 +175,15 @@ internal fun ReaderTextSearchSheet(
         viewModel.findText(query, wholeBook)
         scope.launch { listState.scrollToItem(0) }
     }
-    AppBottomSheet(onDismissRequest = onDismiss, title = "查找正文") {
+    AppBottomSheet(onDismissRequest = onDismiss, title = "查找正文", padNavigationBar = false) {
         val sidePadding = Modifier.padding(horizontal = cardMargin())
+        val navInset = sheetBottomInset()
+        val task = download
+        val hasFooter = isNetBook && wholeBook && (task?.running == true || (!result.active && !result.limited && result.missing > 0))
         Column(
-            Modifier.fillMaxWidth().padding(vertical = Dimens.gapS),
+            Modifier
+                .fillMaxWidth()
+                .padding(top = Dimens.gapS, bottom = if (hasFooter) Dimens.gapS + navInset else 0.dp),
             verticalArrangement = Arrangement.spacedBy(Dimens.gapS),
         ) {
             Row(Modifier.fillMaxWidth().then(sidePadding), verticalAlignment = Alignment.CenterVertically) {
@@ -214,9 +222,14 @@ internal fun ReaderTextSearchSheet(
             val highlight = SpanStyle(color = scheme.onPrimaryContainer, background = scheme.primaryContainer)
             CardViewport(
                 modifier = Modifier.weight(1f, fill = false).heightIn(max = Dimens.sheetListMaxHeight),
-                clipBottom = true,
+                clipBottom = hasFooter,
             ) {
-                LazyColumn(modifier = Modifier.pageScroll(), state = listState, overscrollEffect = null) {
+                LazyColumn(
+                    modifier = Modifier.pageScroll(),
+                    state = listState,
+                    contentPadding = PaddingValues(bottom = if (hasFooter) 0.dp else navInset + Dimens.gapS),
+                    overscrollEffect = null,
+                ) {
                     itemsIndexed(
                         matches,
                         key = { _, match -> "${match.position.chapterIndex}:${match.position.charOffset}" },
@@ -242,8 +255,7 @@ internal fun ReaderTextSearchSheet(
                     }
                 }
             }
-            if (isNetBook && wholeBook) {
-                val task = download
+            if (hasFooter) {
                 if (task?.running == true) {
                     Row(Modifier.fillMaxWidth().then(sidePadding), verticalAlignment = Alignment.CenterVertically) {
                         Text(

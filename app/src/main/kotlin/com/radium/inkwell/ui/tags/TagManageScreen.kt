@@ -59,11 +59,11 @@ import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.groupPosition
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.horizontalOnly
-import com.radium.inkwell.ui.components.onFloatingToolbarHeightChanged
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.rememberBarBlurDeferral
 import com.radium.inkwell.ui.components.settingGroupItemCorners
 import com.radium.inkwell.ui.components.settingsPageColor
+import com.radium.inkwell.ui.components.sheetBottomInset
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
@@ -191,42 +191,41 @@ fun TagManageScreen(
         },
         snackbarHost = { AppSnackbarHost(snackbar) },
         floatingToolbar = {
-            Box(Modifier.onFloatingToolbarHeightChanged { floatingToolbarHeight = it }) {
-                BatchActionBar(
-                    visible = selectionMode,
-                    actions = buildList {
+            BatchActionBar(
+                visible = selectionMode,
+                onHeightChange = { floatingToolbarHeight = it },
+                actions = buildList {
+                    add(
+                        BatchAction(AppIcons.Folder, "移至组", onClick = {
+                            moveTagIds = selected.toList()
+                            moveFromBatch = true
+                        }),
+                    )
+                    if (selected.size >= 2) {
                         add(
-                            BatchAction(AppIcons.Folder, "移至组", onClick = {
-                                moveTagIds = selected.toList()
-                                moveFromBatch = true
+                            BatchAction(AppIcons.Merge, "合并", onClick = {
+                                mergeTagIds = selected.toList()
+                                mergeFromBatch = true
                             }),
                         )
-                        if (selected.size >= 2) {
-                            add(
-                                BatchAction(AppIcons.Merge, "合并", onClick = {
-                                    mergeTagIds = selected.toList()
-                                    mergeFromBatch = true
-                                }),
-                            )
-                        }
-                        add(
-                            BatchAction(
-                                icon = AppIcons.Delete,
-                                label = "删除",
-                                destructive = true,
-                                onClick = {
-                                    deleteTagIds = selected.toList()
-                                    deleteFromBatch = true
-                                },
-                            ),
-                        )
-                    },
-                )
-            }
+                    }
+                    add(
+                        BatchAction(
+                            icon = AppIcons.Delete,
+                            label = "删除",
+                            destructive = true,
+                            onClick = {
+                                deleteTagIds = selected.toList()
+                                deleteFromBatch = true
+                            },
+                        ),
+                    )
+                },
+            )
         },
     ) { padding ->
         val topInset = padding.calculateTopPadding()
-        val bottomInset = padding.calculateBottomPadding() + floatingToolbarHeight
+        val bottomInset = padding.calculateBottomPadding() + if (selectionMode) floatingToolbarHeight else 0.dp
 
         if (snapshot.allSections.isEmpty()) {
             EmptyState(
@@ -659,6 +658,7 @@ private fun MoveTagsSheet(
     }
     AppBottomSheet(
         title = if (count > 1) "将 $count 个标签移至" else "移至标签组",
+        padNavigationBar = false,
         onDismissRequest = onDismiss,
         startAction = { AppIconButton(onClick = { dismiss() }) { Icon(AppIcons.Close, "关闭") } },
     ) {
@@ -666,9 +666,13 @@ private fun MoveTagsSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = Dimens.sheetListMaxHeight),
-            clipBottom = true,
+            clipBottom = false,
         ) {
-            LazyColumn(Modifier.pageScroll(), overscrollEffect = null) {
+            LazyColumn(
+                modifier = Modifier.pageScroll(),
+                contentPadding = PaddingValues(bottom = sheetBottomInset() + Dimens.gapM),
+                overscrollEffect = null,
+            ) {
                 itemsIndexed(choices, key = { _, pair -> pair.first }) { index, (id, label) ->
                     ContentListItem(
                         onClick = { dismiss { onSelectGroup(id) } },
@@ -680,7 +684,6 @@ private fun MoveTagsSheet(
                 }
             }
         }
-        Spacer(Modifier.height(Dimens.gapM))
     }
 }
 
@@ -693,6 +696,7 @@ private fun MergeTagsSheet(
 ) {
     AppBottomSheet(
         title = "选择要保留的目标标签",
+        padNavigationBar = false,
         onDismissRequest = onDismiss,
         startAction = { AppIconButton(onClick = { dismiss() }) { Icon(AppIcons.Close, "关闭") } },
     ) {
@@ -708,9 +712,13 @@ private fun MergeTagsSheet(
                 modifier = Modifier
                     .weight(1f, fill = false)
                     .heightIn(max = Dimens.sheetListMaxHeight),
-                clipBottom = true,
+                clipBottom = false,
             ) {
-                LazyColumn(Modifier.pageScroll(), overscrollEffect = null) {
+                LazyColumn(
+                    modifier = Modifier.pageScroll(),
+                    contentPadding = PaddingValues(bottom = sheetBottomInset() + Dimens.gapM),
+                    overscrollEffect = null,
+                ) {
                     itemsIndexed(candidates, key = { _, tag -> tag.id }) { index, tag ->
                         ContentListItem(
                             onClick = { dismiss { onSelectTarget(tag) } },
@@ -728,7 +736,6 @@ private fun MergeTagsSheet(
                     }
                 }
             }
-            Spacer(Modifier.height(Dimens.gapM))
         }
     }
 }

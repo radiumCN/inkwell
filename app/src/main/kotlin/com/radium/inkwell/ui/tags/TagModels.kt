@@ -1,23 +1,13 @@
 package com.radium.inkwell.ui.tags
 
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -34,14 +24,13 @@ import com.radium.inkwell.data.db.entity.TagEntity
 import com.radium.inkwell.data.db.entity.TagGroupEntity
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.components.InteractivePill
 import com.radium.inkwell.ui.components.LocalPopupGlass
 import com.radium.inkwell.ui.components.PopupGlassStyle
 import com.radium.inkwell.ui.components.isDarkTheme
-import com.radium.inkwell.ui.components.squircleOverlayBorder
 import com.radium.inkwell.ui.theme.AppThemes
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.Colors
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -286,7 +275,6 @@ internal fun TagFilterChip(
     val palette = remember(scheme, dark, popupGlass, state) {
         resolveTagChipPalette(scheme, dark, popupGlass, state)
     }
-    val interactionSource = remember { MutableInteractionSource() }
     val stateLabel = when (state) {
         TagFilterState.NONE -> "未选"
         TagFilterState.INCLUDE -> "已包含"
@@ -294,68 +282,49 @@ internal fun TagFilterChip(
     }
     val cornerRadius = Dimens.chipHeight / 2
 
-    Box(
-        modifier = modifier
-            .defaultMinSize(minHeight = Dimens.touchTarget)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics {
-                contentDescription = if (count != null) "$label，$count 本" else label
-                stateDescription = stateLabel
-            },
-        contentAlignment = Alignment.Center,
+    InteractivePill(
+        onClick = onClick,
+        containerColor = palette.container,
+        borderColor = palette.border,
+        cornerRadius = cornerRadius,
+        minPillHeight = Dimens.chipHeight,
+        contentPadding = PaddingValues(horizontal = Dimens.gapM, vertical = Dimens.gapXS),
+        modifier = modifier.semantics {
+            contentDescription = if (count != null) "$label，$count 本" else label
+            stateDescription = stateLabel
+        },
     ) {
-        Row(
-            modifier = Modifier
-                .heightIn(min = Dimens.chipHeight)
-                .squircleSurface(palette.container, cornerRadius)
-                .then(
-                    if (palette.border.alpha > 0f) {
-                        Modifier.squircleOverlayBorder(Dimens.strokeThin, palette.border, cornerRadius)
-                    } else {
-                        Modifier
-                    },
-                )
-                .padding(horizontal = Dimens.gapM, vertical = Dimens.gapXS),
-            horizontalArrangement = Arrangement.spacedBy(Dimens.gapXS),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            when (state) {
-                TagFilterState.INCLUDE -> Icon(
-                    AppIcons.Ok,
-                    contentDescription = null,
-                    tint = palette.content,
-                    modifier = Modifier.size(14.dp),
-                )
-                TagFilterState.EXCLUDE -> Icon(
-                    AppIcons.Close,
-                    contentDescription = null,
-                    tint = palette.content,
-                    modifier = Modifier.size(14.dp),
-                )
-                TagFilterState.NONE -> Unit
-            }
-            Text(
-                text = label,
-                style = MiuixTheme.textStyles.body2,
-                color = palette.content,
-                fontWeight = if (state != TagFilterState.NONE) FontWeight.Medium else FontWeight.Normal,
-                textDecoration = if (state == TagFilterState.EXCLUDE) TextDecoration.LineThrough else TextDecoration.None,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        when (state) {
+            TagFilterState.INCLUDE -> Icon(
+                AppIcons.Ok,
+                contentDescription = null,
+                tint = palette.content,
+                modifier = Modifier.size(14.dp),
             )
-            if (count != null) {
-                Text(
-                    text = count.toString(),
-                    style = MiuixTheme.textStyles.footnote2,
-                    color = palette.content.copy(alpha = 0.78f),
-                    maxLines = 1,
-                )
-            }
+            TagFilterState.EXCLUDE -> Icon(
+                AppIcons.Close,
+                contentDescription = null,
+                tint = palette.content,
+                modifier = Modifier.size(14.dp),
+            )
+            TagFilterState.NONE -> Unit
+        }
+        Text(
+            text = label,
+            style = MiuixTheme.textStyles.body2,
+            color = palette.content,
+            fontWeight = if (state != TagFilterState.NONE) FontWeight.Medium else FontWeight.Normal,
+            textDecoration = if (state == TagFilterState.EXCLUDE) TextDecoration.LineThrough else TextDecoration.None,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (count != null) {
+            Text(
+                text = count.toString(),
+                style = MiuixTheme.textStyles.footnote2,
+                color = palette.content.copy(alpha = 0.78f),
+                maxLines = 1,
+            )
         }
     }
 }

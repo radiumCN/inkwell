@@ -6,7 +6,6 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -14,7 +13,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.NavEntryDecorator
@@ -30,6 +28,8 @@ import com.radium.inkwell.data.repo.ReaderFontStore
 import com.radium.inkwell.ui.components.PopupStyle
 import com.radium.inkwell.ui.components.ProvidePopupStyle
 import com.radium.inkwell.ui.components.ScreenOverlayHost
+import com.radium.inkwell.ui.components.applyWindowEdgeToEdge
+import com.radium.inkwell.ui.components.enableInkwellEdgeToEdge
 import com.radium.inkwell.ui.nav.PageSlideMode
 import com.radium.inkwell.ui.nav.PageSlideState
 import com.radium.inkwell.ui.nav.PageSlideTransform
@@ -71,7 +71,7 @@ class ReaderActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnes
     private var preparedReturn = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        enableInkwellEdgeToEdge()
         super.onCreate(savedInstanceState)
         val bookId = intent.getStringExtra(EXTRA_BOOK_ID)
         if (bookId.isNullOrBlank()) {
@@ -92,10 +92,12 @@ class ReaderActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnes
             val view = LocalView.current
             SideEffect {
                 window.setBackgroundDrawable(ColorDrawable(scheme.surface.toArgb()))
-                WindowCompat.getInsetsController(window, view).apply {
-                    isAppearanceLightStatusBars = !dark
-                    isAppearanceLightNavigationBars = !dark
-                }
+                applyWindowEdgeToEdge(
+                    window = window,
+                    view = view,
+                    lightStatusBars = !dark,
+                    lightNavigationBars = !dark,
+                )
             }
             InkwellTheme(config = themeConfig, uiFontFamily = uiFontFamily) {
                 ProvidePopupStyle(popupStyle ?: PopupStyle.SOLID) {

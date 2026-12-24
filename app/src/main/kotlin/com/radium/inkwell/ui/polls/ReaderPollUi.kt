@@ -79,7 +79,7 @@ internal fun ReaderPollHost(vm: ReaderPollViewModel, visible: Boolean, snackbar:
     val poll = vm.panel ?: return
     if (!visible || !invitation.enabled) return
     var expanded by remember(poll.id) { mutableStateOf(vm.note.isNotEmpty()) }
-    AppBottomSheet(onDismissRequest = vm::dismiss, title = "读者投票") {
+    AppBottomSheet(onDismissRequest = vm::dismiss, title = "读者投票", padNavigationBar = false) {
         LaunchedEffect(vm.closeRequested) { if (vm.closeRequested) dismiss() }
         Column(Modifier.pageScroll().verticalScroll(rememberScrollState(), overscrollEffect = null)) {
             val inset = Modifier.padding(horizontal = cardMargin())
@@ -112,7 +112,10 @@ internal fun ReaderPollHost(vm: ReaderPollViewModel, visible: Boolean, snackbar:
             }
             if (vm.error.isNotEmpty()) Text(vm.error, modifier = inset, color = MiuixTheme.colorScheme.error,
                 style = MiuixTheme.textStyles.footnote1)
-            Row(inset.padding(vertical = Dimens.gapL), horizontalArrangement = Arrangement.spacedBy(Dimens.gapS)) {
+            Row(
+                inset.padding(top = Dimens.gapL, bottom = Dimens.gapL + sheetBottomInset()),
+                horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
+            ) {
                 SecondaryButton("跳过本次", vm::skip, Modifier.weight(1f), enabled = !vm.busy)
                 PrimaryButton(if (vm.pending && !vm.busy) "重试提交" else "提交投票", vm::submit,
                     Modifier.weight(1f), enabled = vm.option != null, loading = vm.busy)

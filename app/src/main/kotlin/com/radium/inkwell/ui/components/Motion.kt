@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import com.radium.inkwell.ui.theme.AppMotionScheme
 import com.radium.inkwell.ui.theme.AppTheme
@@ -205,6 +206,24 @@ fun bottomBarEnter(): EnterTransition {
 fun bottomBarExit(): ExitTransition {
     val motion = AppTheme.motionScheme
     return slideOutVertically(motion.fastSpatialSpec()) { it } + fadeOut(motion.fastEffectsSpec())
+}
+
+/**
+ * 底部悬浮胶囊（[FloatingGlassBar] / [BatchActionBar]）：展开/收起自身布局高度且不裁切，
+ * 让 Miuix `Scaffold` 里的 `snackbarHost` 跟着胶囊高度平滑升降，避免退出多选同时弹提示时突然跳位。
+ */
+@Composable
+fun floatingBottomBarEnter(): EnterTransition {
+    val motion = AppTheme.motionScheme
+    return expandVertically(motion.defaultSpatialSpec(), expandFrom = Alignment.Top, clip = false) +
+        fadeIn(motion.defaultEffectsSpec())
+}
+
+@Composable
+fun floatingBottomBarExit(): ExitTransition {
+    val motion = AppTheme.motionScheme
+    return shrinkVertically(motion.fastSpatialSpec(), shrinkTowards = Alignment.Top, clip = false) +
+        fadeOut(motion.fastEffectsSpec())
 }
 
 /** 蒙层等纯淡入淡出的东西：只动 alpha，走 effects（spatial 的回弹会让透明度过冲） */

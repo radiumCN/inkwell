@@ -41,6 +41,7 @@ import com.radium.inkwell.core.model.BookTagFilter
 import com.radium.inkwell.core.model.TagFilterState
 import com.radium.inkwell.ui.components.AppFilterChip
 import com.radium.inkwell.ui.components.AppTextButton
+import com.radium.inkwell.ui.components.InteractivePill
 import com.radium.inkwell.ui.components.FloatingGlassBar
 import com.radium.inkwell.ui.components.isDarkTheme
 import com.radium.inkwell.ui.components.squircleOverlayBorder
@@ -1293,42 +1294,27 @@ private fun ActiveConditionPill(
     strikethrough: Boolean,
     onClick: () -> Unit,
 ) {
-    val radius = 14.dp
-    Box(
-        modifier = Modifier
-            .defaultMinSize(minHeight = 36.dp)
-            .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
+    InteractivePill(
+        onClick = onClick,
+        containerColor = container,
+        borderColor = border,
+        cornerRadius = Dimens.chipHeight / 2,
+        minPillHeight = 28.dp,
     ) {
-        Row(
-            modifier = Modifier
-                .squircleSurface(container, radius)
-                .then(
-                    if (border.alpha > 0f) {
-                        Modifier.squircleOverlayBorder(Dimens.strokeThin, border, radius)
-                    } else {
-                        Modifier
-                    },
-                )
-                .padding(horizontal = Dimens.gapS, vertical = Dimens.gapXS),
-            horizontalArrangement = Arrangement.spacedBy(Dimens.gapXS),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = text,
-                style = MiuixTheme.textStyles.footnote1,
-                color = content,
-                fontWeight = FontWeight.Medium,
-                textDecoration = if (strikethrough) TextDecoration.LineThrough else TextDecoration.None,
-                maxLines = 1,
-            )
-            Icon(
-                AppIcons.Close,
-                contentDescription = "移除条件 $text",
-                tint = content.copy(alpha = 0.8f),
-                modifier = Modifier.size(12.dp),
-            )
-        }
+        Text(
+            text = text,
+            style = MiuixTheme.textStyles.footnote1,
+            color = content,
+            fontWeight = FontWeight.Medium,
+            textDecoration = if (strikethrough) TextDecoration.LineThrough else TextDecoration.None,
+            maxLines = 1,
+        )
+        Icon(
+            AppIcons.Close,
+            contentDescription = "移除条件 $text",
+            tint = content.copy(alpha = 0.8f),
+            modifier = Modifier.size(12.dp),
+        )
     }
 }
 

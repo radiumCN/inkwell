@@ -59,6 +59,7 @@ import com.radium.inkwell.ui.components.SpinnerSettingRow
 import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.groupPosition
 import com.radium.inkwell.ui.components.pageScroll
+import com.radium.inkwell.ui.components.sheetBottomInset
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -117,7 +118,7 @@ internal fun ReaderSpeechSheet(
     val back: () -> Unit = {
         page = if (page == SpeechPanel.VOICES) SpeechPanel.SETTINGS else SpeechPanel.CONTROLS
     }
-    AppBottomSheet(onDismissRequest = onDismiss) {
+    AppBottomSheet(onDismissRequest = onDismiss, padNavigationBar = false) {
         val panelHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
         SheetPages(
             page = page,
@@ -157,7 +158,12 @@ internal fun ReaderSpeechSheet(
                     .fillMaxWidth()
                     .pageScroll()
                     .verticalScroll(rememberScrollState(), overscrollEffect = null)
-                    .padding(horizontal = cardMargin(), vertical = Dimens.gapS)
+                    .padding(
+                        start = cardMargin(),
+                        end = cardMargin(),
+                        top = Dimens.gapS,
+                        bottom = Dimens.gapS + sheetBottomInset(),
+                    )
                 Column(content, verticalArrangement = Arrangement.spacedBy(Dimens.gapS)) {
                     when (current) {
                         SpeechPanel.CONTROLS -> when (state.status) {

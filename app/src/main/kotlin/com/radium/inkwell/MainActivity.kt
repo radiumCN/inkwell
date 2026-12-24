@@ -8,7 +8,6 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewTreeObserver
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
@@ -19,12 +18,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.core.os.BundleCompat
-import androidx.core.view.WindowCompat
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.prefs.ReaderPrefs
 import com.radium.inkwell.data.repo.ReaderFontStore
 import com.radium.inkwell.ui.components.ProvidePopupStyle
 import com.radium.inkwell.ui.components.PopupStyle
+import com.radium.inkwell.ui.components.applyWindowEdgeToEdge
+import com.radium.inkwell.ui.components.enableInkwellEdgeToEdge
 import com.radium.inkwell.ui.nav.InkwellNavDisplay
 import com.radium.inkwell.ui.reader.ReaderBrightnessHost
 import com.radium.inkwell.ui.reader.ReaderSpeechService
@@ -57,7 +57,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnessH
     private var openPlayingBook by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        enableInkwellEdgeToEdge()
         super.onCreate(savedInstanceState)
         openPlayingBook = savedInstanceState?.getBoolean(ReaderSpeechService.OPEN_PLAYING_BOOK)
             ?: (intent.action == ReaderSpeechService.OPEN_PLAYING_BOOK)
@@ -98,10 +98,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnessH
             SideEffect {
                 // 页面底是 surface（Miuix 的分层：background 是弹窗/面板的底），与 InkwellTheme 根上铺的同一色
                 window.setBackgroundDrawable(ColorDrawable(scheme.surface.toArgb()))
-                WindowCompat.getInsetsController(window, view).apply {
-                    isAppearanceLightStatusBars = !dark
-                    isAppearanceLightNavigationBars = !dark
-                }
+                applyWindowEdgeToEdge(
+                    window = window,
+                    view = view,
+                    lightStatusBars = !dark,
+                    lightNavigationBars = !dark,
+                )
             }
             InkwellTheme(config = themeConfig, uiFontFamily = uiFontFamily) {
                 ProvidePopupStyle(popupStyle ?: PopupStyle.SOLID) {

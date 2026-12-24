@@ -1,12 +1,10 @@
 package com.radium.inkwell.ui.bookshelf
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -22,7 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
@@ -41,6 +39,7 @@ import com.radium.inkwell.ui.components.CompactTextField
 import com.radium.inkwell.ui.components.ContentListDefaults
 import com.radium.inkwell.ui.components.ContentListItem
 import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.components.InteractivePill
 import com.radium.inkwell.ui.components.LocalPopupGlass
 import com.radium.inkwell.ui.components.PrimaryButton
 import com.radium.inkwell.ui.components.SectionHeader
@@ -48,14 +47,12 @@ import com.radium.inkwell.ui.components.SettingFootnote
 import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.pageScroll
-import com.radium.inkwell.ui.components.squircleOverlayBorder
 import com.radium.inkwell.ui.tags.UNGROUPED_TAG_GROUP_NAME
 import com.radium.inkwell.ui.tags.VisibleTagSnapshot
 import com.radium.inkwell.ui.theme.AppShapes
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -147,43 +144,29 @@ internal fun ShelfTagsSheet(
                 )
                 Box {
                     val pillColor = popupGlass?.pillButtonColor ?: scheme.secondaryVariant
-                    val pillBorder = popupGlass?.pillButtonBorder ?: androidx.compose.ui.graphics.Color.Transparent
-                    Row(
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = Dimens.touchTarget)
-                            .clickable(role = Role.Button, onClick = { showGroupPicker = true }),
-                        verticalAlignment = Alignment.CenterVertically,
+                    val pillBorder = popupGlass?.pillButtonBorder ?: Color.Transparent
+                    InteractivePill(
+                        onClick = { showGroupPicker = true },
+                        containerColor = pillColor,
+                        borderColor = pillBorder,
+                        cornerRadius = AppShapes.radiusSmall,
+                        minPillHeight = Dimens.chipHeight,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .heightIn(min = Dimens.chipHeight)
-                                .squircleSurface(pillColor, AppShapes.radiusSmall)
-                                .then(
-                                    if (pillBorder.alpha > 0f) {
-                                        Modifier.squircleOverlayBorder(Dimens.strokeThin, pillBorder, AppShapes.radiusSmall)
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .padding(horizontal = Dimens.gapS, vertical = Dimens.gapXS),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = targetGroupName,
-                                style = MiuixTheme.textStyles.footnote1,
-                                color = scheme.onSurface,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Icon(
-                                AppIcons.ArrowUpDown,
-                                contentDescription = "选择目标标签组",
-                                tint = scheme.onSurfaceVariantSummary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
+                        Text(
+                            text = targetGroupName,
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = scheme.onSurface,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(
+                            AppIcons.ArrowUpDown,
+                            contentDescription = "选择目标标签组",
+                            tint = scheme.onSurfaceVariantSummary,
+                            modifier = Modifier.size(14.dp),
+                        )
                     }
                     AppDropdownMenu(
                         expanded = showGroupPicker,

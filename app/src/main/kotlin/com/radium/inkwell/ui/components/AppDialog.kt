@@ -252,6 +252,7 @@ fun AppAlertDialog(
                     }
                 },
             ) {
+                SyncDialogWindowEdgeToEdge()
                 if (preferGlass) DialogWindowBlur(visible = show)
                 CompositionLocalProvider(LocalPopupGlass provides null) {
                     DialogBodyContent(
