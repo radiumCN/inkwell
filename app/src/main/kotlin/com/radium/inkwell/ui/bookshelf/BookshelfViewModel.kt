@@ -4,12 +4,17 @@ import android.net.Uri
 import com.radium.inkwell.util.UsageLog
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.radium.inkwell.core.model.BookTagFilter
 import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.data.db.entity.BookTagEntity
+import com.radium.inkwell.data.db.entity.TagEntity
+import com.radium.inkwell.data.db.entity.TagGroupEntity
 import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.data.repo.FolderBook
 import com.radium.inkwell.data.repo.FolderBooks
 import com.radium.inkwell.data.repo.LocalFolderScanner
 import com.radium.inkwell.data.repo.LocalImportResult
+import com.radium.inkwell.data.repo.TagRepository
 import com.radium.inkwell.ui.components.MessageBus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -57,6 +62,7 @@ class BookshelfViewModel(
     private val folderScanner: LocalFolderScanner,
     private val folderLibrary: com.radium.inkwell.data.repo.LocalFolderLibrary,
     private val shelfImporter: com.radium.inkwell.data.repo.LegadoShelfImporter,
+    private val tagRepo: TagRepository,
 ) : ViewModel() {
 
     // ---------- 追更 ----------
@@ -241,6 +247,18 @@ class BookshelfViewModel(
     private val _group = MutableStateFlow<String?>(null)
     fun setGroup(g: String?) { _group.value = g }
 
+    // ---- 多维标签筛选（与书架分组正交） ----
+
+    private val _tagFilter = MutableStateFlow(BookTagFilter.EMPTY)
+    val tagFilter: StateFlow<BookTagFilter> = _tagFilter.asStateFlow()
+
+    fun setTagFilter(filter: BookTagFilter) { _tagFilter.value = filter }
+    fun clearTagFilter() { _tagFilter.value = BookTagFilter.EMPTY }
+    fun removeIncludedTag(tagId: String) { _tagFilter.update { it.removeIncludedTag(tagId) } }
+    fun removeExcludedTag(tagId: String) { _tagFilter.update { it.removeExcludedTag(tagId) } }
+    fun removeExcludedGroup(groupId: String) { _tagFilter.update { it.removeExcludedGroup(groupId) } }
+    fun clearUntaggedOnly() { _tagFilter.update { it.copy(untaggedOnly = false) } }
+
     // ---- 隐藏 ----
 
     /**
@@ -397,9 +415,41 @@ class BookshelfViewModel(
         frozenShelf.value = null
     }
 
+    private data class TagDbState(
+        val groups: List<TagGroupEntity> = emptyList(),
+        val tags: List<TagEntity> = emptyList(),
+        val bookTags: List<BookTagEntity> = emptyList(),
+    )
+
+    private val tagDbState = combine(tagRepo.groups, tagRepo.tags, tagRepo.bookTags) { g, t, bt ->
+        TagDbState(g, t, bt)
+    }
+
+    private data class ShelfFilterInputs(
+        val group: String?,
+        val showHidden: Boolean,
+        val frozen: ShelfVisualSnapshot?,
+        val tagFilter: BookTagFilter,
+    )
+
     internal val content: StateFlow<BookshelfContent?> =
-        combine(shelf, _group, _showHidden, frozenShelf) { list, group, showHidden, frozen ->
-            list?.let { bookshelfContent(it, group, showHidden, frozen) }
+        combine(
+            shelf,
+            tagDbState,
+            combine(_group, _showHidden, frozenShelf, _tagFilter, ::ShelfFilterInputs),
+        ) { list, tagDb, inputs ->
+            list?.let {
+                bookshelfContent(
+                    allBooks = it,
+                    group = inputs.group,
+                    showHidden = inputs.showHidden,
+                    frozen = inputs.frozen,
+                    tagGroups = tagDb.groups,
+                    tags = tagDb.tags,
+                    bookTags = tagDb.bookTags,
+                    tagFilter = inputs.tagFilter,
+                )
+            }
         }
             .flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -441,6 +491,10 @@ class BookshelfViewModel(
                 val currentGroup = _group.value
                 if (currentGroup != null && currentGroup != UNGROUPED && currentGroup !in snapshot.groups) {
                     _group.compareAndSet(currentGroup, null)
+                }
+                val currentFilter = _tagFilter.value
+                if (currentFilter != snapshot.tagFilter) {
+                    _tagFilter.compareAndSet(currentFilter, snapshot.tagFilter)
                 }
                 if (_selected.value.isEmpty()) return@collect
                 val ids = snapshot.books.mapTo(HashSet()) { it.id }
@@ -485,6 +539,40 @@ class BookshelfViewModel(
             bookRepo.editGroups(ids, changes)
             if (bookId == null) clearSelection()
             messages.emit("已更新 ${ids.size} 本书的分组")
+        }
+    }
+
+    fun editTags(bookId: String?, changes: Map<String, Boolean>) {
+        val ids = if (bookId == null) _selected.value else setOf(bookId)
+        if (ids.isEmpty() || changes.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                tagRepo.editBookTags(ids, changes)
+                if (bookId == null) clearSelection()
+                messages.emit("已更新 ${ids.size} 本书的标签")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit(e.message ?: "更新标签失败")
+            }
+        }
+    }
+
+    fun quickAddTagForBooks(
+        name: String,
+        groupId: String,
+        bookIds: List<String>,
+        onCreated: (String) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            try {
+                val created = tagRepo.createTagAndAssign(name, groupId, bookIds)
+                onCreated(created.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit(e.message ?: "添加标签失败")
+            }
         }
     }
 

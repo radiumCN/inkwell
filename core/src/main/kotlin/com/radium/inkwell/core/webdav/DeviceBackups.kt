@@ -17,6 +17,7 @@ internal class DeviceBackups(
     enum class Kind(val prefix: String, val limit: Int) {
         LEGACY("backup", 32 * 1024 * 1024),
         NATIVE("native", NATIVE_BACKUP_MAX_BYTES),
+        TAGS("tags", TAG_BACKUP_MAX_BYTES),
     }
 
     data class Snapshot<T>(val name: String, val own: Boolean, val value: T)

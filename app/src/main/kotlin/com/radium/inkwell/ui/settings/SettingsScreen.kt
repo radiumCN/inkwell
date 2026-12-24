@@ -77,6 +77,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 fun SettingsScreen(
     onBack: () -> Unit,
     onOpenReadingStats: () -> Unit,
+    onOpenTagManage: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenReading: () -> Unit,
     onOpenTranslationModels: () -> Unit,
@@ -185,6 +186,12 @@ fun SettingsScreen(
                             icon = AppIcons.Notes,
                             onClick = onOpenReading,
                             position = SettingGroupPosition.First,
+                        )
+                        SettingRow(
+                            title = "标签管理",
+                            icon = AppIcons.Bookmark,
+                            onClick = onOpenTagManage,
+                            position = SettingGroupPosition.Middle,
                         )
                         SettingRow(
                             title = "外观",

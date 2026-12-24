@@ -13,7 +13,9 @@ import com.radium.inkwell.data.db.dao.ChapterDao
 import com.radium.inkwell.data.db.dao.ReplaceRuleDao
 import com.radium.inkwell.data.db.dao.ReadingStatDao
 import com.radium.inkwell.data.db.dao.SourceReadHealthDao
+import com.radium.inkwell.data.db.dao.TagDao
 import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.data.db.entity.BookTagEntity
 import com.radium.inkwell.data.db.entity.BookmarkEntity
 import com.radium.inkwell.data.db.entity.BookSourceEntity
 import com.radium.inkwell.data.db.entity.BookSourceHitEntity
@@ -23,6 +25,8 @@ import com.radium.inkwell.data.db.entity.RssArticleEntity
 import com.radium.inkwell.data.db.entity.RssSourceEntity
 import com.radium.inkwell.data.db.entity.ReadingStatEntity
 import com.radium.inkwell.data.db.entity.SourceReadHealthEntity
+import com.radium.inkwell.data.db.entity.TagEntity
+import com.radium.inkwell.data.db.entity.TagGroupEntity
 
 @Database(
     entities = [
@@ -36,8 +40,11 @@ import com.radium.inkwell.data.db.entity.SourceReadHealthEntity
         RssArticleEntity::class,
         SourceReadHealthEntity::class,
         BookmarkEntity::class,
+        TagGroupEntity::class,
+        TagEntity::class,
+        BookTagEntity::class,
     ],
-    version = 30,
+    version = 31,
     exportSchema = true,
 )
 abstract class InkwellDb : RoomDatabase() {
@@ -49,8 +56,64 @@ abstract class InkwellDb : RoomDatabase() {
     abstract fun replaceRuleDao(): ReplaceRuleDao
     abstract fun readingStatDao(): ReadingStatDao
     abstract fun sourceReadHealthDao(): SourceReadHealthDao
+    abstract fun tagDao(): TagDao
 
     companion object {
+        val MIGRATION_30_31 = object : Migration(30, 31) {
+            override suspend fun migrate(connection: SQLiteConnection) {
+                connection.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS tag_group (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        sortOrder INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        deleted INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                connection.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_tag_group_deleted_sortOrder_name " +
+                        "ON tag_group(deleted, sortOrder, name)",
+                )
+                connection.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS tag (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        groupId TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        sortOrder INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        deleted INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                connection.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_tag_deleted_groupId_sortOrder_name " +
+                        "ON tag(deleted, groupId, sortOrder, name)",
+                )
+                connection.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS book_tag (
+                        bookId TEXT NOT NULL,
+                        tagId TEXT NOT NULL,
+                        deleted INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        PRIMARY KEY(bookId, tagId)
+                    )
+                    """.trimIndent(),
+                )
+                connection.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_book_tag_tagId_deleted_bookId " +
+                        "ON book_tag(tagId, deleted, bookId)",
+                )
+                connection.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_book_tag_bookId_deleted " +
+                        "ON book_tag(bookId, deleted)",
+                )
+            }
+        }
+
         val MIGRATION_29_30 = object : Migration(29, 30) {
             override suspend fun migrate(connection: SQLiteConnection) {
                 connection.execSQL(
@@ -456,6 +519,7 @@ abstract class InkwellDb : RoomDatabase() {
             MIGRATION_27_28,
             MIGRATION_28_29,
             MIGRATION_29_30,
+            MIGRATION_30_31,
         )
     }
 }

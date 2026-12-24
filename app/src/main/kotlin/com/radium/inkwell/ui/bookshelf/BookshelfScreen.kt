@@ -26,15 +26,30 @@ import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import com.radium.inkwell.core.model.BookTagFilter
+import com.radium.inkwell.core.model.TagFilterState
+import com.radium.inkwell.ui.components.AppFilterChip
+import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.FloatingGlassBar
+import com.radium.inkwell.ui.components.isDarkTheme
+import com.radium.inkwell.ui.components.squircleOverlayBorder
+import com.radium.inkwell.ui.tags.VisibleTagItem
+import com.radium.inkwell.ui.tags.VisibleTagSnapshot
+import com.radium.inkwell.ui.tags.resolveTagChipPalette
 import top.yukonga.miuix.kmp.basic.VerticalDivider
 import top.yukonga.miuix.kmp.squircle.squircleClip
+import top.yukonga.miuix.kmp.squircle.squircleSurface
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -159,6 +174,7 @@ fun BookshelfScreen(
     onOpenDetail: (String) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenTagManage: () -> Unit,
     /** 欢迎页的「从 WebDAV 恢复」与「用户协议」 */
     onOpenWebDav: () -> Unit,
     onOpenDisclaimer: () -> Unit,
@@ -178,9 +194,12 @@ fun BookshelfScreen(
     val openedAt = remember { SystemClock.elapsedRealtime() }
     val snapshot by viewModel.content.collectAsStateWithLifecycle()
     val allBooks = snapshot?.allBooks.orEmpty()
+    val booksInGroup = snapshot?.booksInGroup.orEmpty()
     val books = snapshot?.books.orEmpty()
     val groups = snapshot?.groups.orEmpty()
     val group = snapshot?.group
+    val tagFilter = snapshot?.tagFilter ?: BookTagFilter.EMPTY
+    val tagSnapshot = snapshot?.tagSnapshot ?: VisibleTagSnapshot.EMPTY
     val onboarded by viewModel.onboarded.collectAsStateWithLifecycle()
     val savedLayout by viewModel.layout.collectAsStateWithLifecycle()
     val savedColumns by viewModel.columns.collectAsStateWithLifecycle()
@@ -261,6 +280,9 @@ fun BookshelfScreen(
     // 两种分组面板都要在收起的同一帧退出组合，连同草稿一起丢弃。
     var groupTarget by remember(showHidden) { mutableStateOf<BookEntity?>(null) }
     var showGroupAssign by remember(showHidden) { mutableStateOf(false) }
+    var tagTarget by remember(showHidden) { mutableStateOf<BookEntity?>(null) }
+    var showTagAssign by remember(showHidden) { mutableStateOf(false) }
+    var showTagFilter by remember(showHidden) { mutableStateOf(false) }
     var confirmBatchDelete by remember(showHidden, selected) { mutableStateOf(false) }
     val importing by viewModel.importing.collectAsStateWithLifecycle()
     val folderImport by viewModel.folderImport.collectAsStateWithLifecycle()
@@ -453,9 +475,14 @@ fun BookshelfScreen(
      */
     val shelfHeader: @Composable () -> Unit = {
         if (showShelf) {
+            val showTagTrigger = tagSnapshot.allTags.isNotEmpty() || tagFilter.isActive
+            val tagChipLabel = if (tagFilter.isActive) {
+                "标签 (${tagFilter.activeConditionCount})"
+            } else {
+                "标签"
+            }
             Column {
-                // 只有真的分了组才显示筛选条 —— 没分组的人不该被一排"全部"占掉一行屏幕。
-                // 收敛到共享 ChipRow（与发现页同一形态、同一首尾边距）
+                // 书架分组与多维标签筛选并存：有分组时共用同一条横滚筛选栏，无分组但有标签时显示标签筛选入口。
                 if (groups.isNotEmpty()) {
                     val chipOptions = listOf("全部") + groups + listOf("未分组")
                     val selectedChip = when (group) {
@@ -477,10 +504,47 @@ fun BookshelfScreen(
                                 }
                             )
                         },
+                        trailing = if (showTagTrigger) {
+                            {
+                                AppFilterChip(
+                                    selected = tagFilter.isActive,
+                                    onClick = { showTagFilter = true },
+                                    label = tagChipLabel,
+                                )
+                            }
+                        } else {
+                            null
+                        },
                         contentPadding = PaddingValues(
                             horizontal = Dimens.listHorizontal,
                             vertical = Dimens.gapXS,
                         ),
+                    )
+                } else if (showTagTrigger) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = Dimens.listHorizontal, vertical = Dimens.gapXS),
+                        horizontalArrangement = Arrangement.spacedBy(Dimens.chipSpacing),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AppFilterChip(
+                            selected = tagFilter.isActive,
+                            onClick = { showTagFilter = true },
+                            label = tagChipLabel,
+                        )
+                    }
+                }
+                if (tagFilter.isActive) {
+                    ActiveTagFilterStrip(
+                        filter = tagFilter,
+                        snapshot = tagSnapshot,
+                        onRemoveIncluded = viewModel::removeIncludedTag,
+                        onRemoveExcluded = viewModel::removeExcludedTag,
+                        onRemoveExcludedGroup = viewModel::removeExcludedGroup,
+                        onClearUntagged = viewModel::clearUntaggedOnly,
+                        onClearAll = viewModel::clearTagFilter,
                     )
                 }
             }
@@ -526,6 +590,15 @@ fun BookshelfScreen(
                         "设置分组",
                         summary = ShelfGroups.names(book.groupName).joinToString("、").ifBlank { "未分组" },
                         onClick = { groupTarget = book },
+                    ),
+                )
+                add(
+                    AppMenuItem(
+                        "设置标签",
+                        summary = tagSnapshot.bookVisibleTags[book.id].orEmpty()
+                            .joinToString("、") { it.name }
+                            .ifBlank { "无标签" },
+                        onClick = { tagTarget = book },
                     ),
                 )
                 // 「多选」不带说明：说明里若写「批量删除、分组或隐藏」，平时这一项就把藏书功能写在了脸上
@@ -718,6 +791,11 @@ fun BookshelfScreen(
                                     showGroupAssign = true
                                 }),
                             )
+                            add(
+                                BatchAction(AppIcons.Bookmark, "标签", onClick = {
+                                    showTagAssign = true
+                                }),
+                            )
                             // 隐藏相关只在隐藏区露面 —— 平时这里出现「隐藏」等于把功能写在脸上
                             if (showHidden) {
                                 add(BatchAction(AppIcons.Hide, "隐藏", onClick = { viewModel.setHiddenSelected(true) }))
@@ -789,7 +867,7 @@ fun BookshelfScreen(
                 val hero = snapshot?.continuingBook?.takeIf { !selectionMode && it.stillVisible() }
                 // 「发现 N 组重复的书」：同「继续阅读」，只在「全部」里出现、多选时收起 —— 提示说的是整个书架，
                 // 筛到某个分组时人在找书；多选时人在挑书，提示只是挡路
-                val dupHint = duplicateHint.takeIf { it.isNotEmpty() && !selectionMode && group == null }
+                val dupHint = duplicateHint.takeIf { it.isNotEmpty() && !selectionMode && group == null && !tagFilter.isActive }
                 val dupCard: @Composable () -> Unit = {
                     DuplicateHintCard(
                         groups = duplicateHint,
@@ -829,12 +907,23 @@ fun BookshelfScreen(
                 when {
                     // 当前分组下没有可见的书（未分组也算一个分组）。筛选条留在上面，空态只占内容区。
                     // 隐藏区未展开时被藏起来的书也不算「有」，提示文案里同样一个字不提隐藏。
-                    books.isEmpty() -> EmptyState(
-                        icon = AppIcons.Notes,
-                        title = "这个分组还没有书",
-                        hint = "长按书封「设置分组」可以把书移进来，或在上方切换分组",
-                        modifier = Modifier.padding(top = topInset, bottom = bottomInset),
-                    )
+                    books.isEmpty() -> if (tagFilter.isActive) {
+                        EmptyState(
+                            icon = AppIcons.Bookmark,
+                            title = "没有符合筛选条件的书",
+                            hint = "可点按上方条件胶囊移除条件，或重新调整标签筛选",
+                            actionLabel = "清除标签筛选",
+                            onAction = viewModel::clearTagFilter,
+                            modifier = Modifier.padding(top = topInset, bottom = bottomInset),
+                        )
+                    } else {
+                        EmptyState(
+                            icon = AppIcons.Notes,
+                            title = "这个分组还没有书",
+                            hint = "长按书封「设置分组」可以把书移进来，或在上方切换分组",
+                            modifier = Modifier.padding(top = topInset, bottom = bottomInset),
+                        )
+                    }
                     layout == BookshelfLayout.GRID -> LazyVerticalGrid(
                         // 手机上每行 columns 本，宽屏按同一档的格宽多排（见 ShelfGridCells）
                         columns = ShelfGridCells(columns),
@@ -988,6 +1077,8 @@ fun BookshelfScreen(
                                     selected = book.id in selected,
                                     selectionMode = selectionMode,
                                     position = groupPosition(index, shelfItems.size),
+                                    tags = tagSnapshot.bookVisibleTags[book.id].orEmpty(),
+                                    matchedTagIds = tagFilter.includedTagIds,
                                     onClick = { anchor -> click(book, anchor, placeholderChars = 2) },
                                     onLongClick = { longPress(book) },
                                     hiddenAnchor = hiddenAnchor,
@@ -1049,6 +1140,46 @@ fun BookshelfScreen(
         )
     }
 
+    val editingTagBook = tagTarget?.takeIf { it.stillVisible() }
+    if (editingTagBook != null || (showTagAssign && selectionMode)) {
+        val targetBooks = if (editingTagBook != null) listOf(editingTagBook) else selectedBooks
+        ShelfTagsSheet(
+            books = targetBooks,
+            snapshot = tagSnapshot,
+            onDismiss = { tagTarget = null; showTagAssign = false },
+            onSave = { changes -> viewModel.editTags(editingTagBook?.id, changes) },
+            onQuickAddTag = { name, groupId, onCreated ->
+                viewModel.quickAddTagForBooks(
+                    name = name,
+                    groupId = groupId,
+                    bookIds = targetBooks.map { it.id },
+                    onCreated = onCreated,
+                )
+            },
+            onOpenTagManage = onOpenTagManage,
+        )
+    }
+
+    if (showTagFilter) {
+        val activeGroupLabel = when (group) {
+            null -> null
+            BookshelfViewModel.UNGROUPED -> "未分组"
+            else -> group
+        }
+        ShelfTagFilterSheet(
+            currentFilter = tagFilter,
+            snapshot = tagSnapshot,
+            booksInGroup = booksInGroup,
+            activeGroupLabel = activeGroupLabel,
+            onDismiss = { showTagFilter = false },
+            onApply = { next ->
+                groupSwitchFrom = books
+                viewModel.setTagFilter(next)
+            },
+            onOpenTagManage = onOpenTagManage,
+        )
+    }
+
     deleteTarget?.takeIf { it.stillVisible() }?.let { book ->
         RemoveFromShelfDialog(
             books = listOf(book),
@@ -1081,11 +1212,134 @@ fun BookshelfScreen(
  * [position] 只决定按压反馈切哪几个角，与卡的四角对齐。
  */
 @Composable
+private fun ActiveTagFilterStrip(
+    filter: BookTagFilter,
+    snapshot: VisibleTagSnapshot,
+    onRemoveIncluded: (String) -> Unit,
+    onRemoveExcluded: (String) -> Unit,
+    onRemoveExcludedGroup: (String) -> Unit,
+    onClearUntagged: () -> Unit,
+    onClearAll: () -> Unit,
+) {
+    val scheme = MiuixTheme.colorScheme
+    val dark = isDarkTheme(scheme)
+    val includePalette = remember(scheme, dark) {
+        resolveTagChipPalette(scheme, dark, popupGlass = null, state = TagFilterState.INCLUDE)
+    }
+    val excludePalette = remember(scheme, dark) {
+        resolveTagChipPalette(scheme, dark, popupGlass = null, state = TagFilterState.EXCLUDE)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = Dimens.listHorizontal, vertical = Dimens.gapXS),
+        horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (filter.untaggedOnly) {
+            ActiveConditionPill(
+                text = "仅看无标签",
+                container = includePalette.container,
+                border = includePalette.border,
+                content = includePalette.content,
+                strikethrough = false,
+                onClick = onClearUntagged,
+            )
+        }
+        for (tagId in filter.includedTagIds) {
+            val tag = snapshot.tagById[tagId] ?: continue
+            ActiveConditionPill(
+                text = "+ ${tag.name}",
+                container = includePalette.container,
+                border = includePalette.border,
+                content = includePalette.content,
+                strikethrough = false,
+                onClick = { onRemoveIncluded(tagId) },
+            )
+        }
+        for (tagId in filter.excludedTagIds) {
+            val tag = snapshot.tagById[tagId] ?: continue
+            ActiveConditionPill(
+                text = "− ${tag.name}",
+                container = excludePalette.container,
+                border = excludePalette.border,
+                content = excludePalette.content,
+                strikethrough = true,
+                onClick = { onRemoveExcluded(tagId) },
+            )
+        }
+        for (groupId in filter.excludedGroupIds) {
+            val groupName = snapshot.groupNameById[groupId] ?: continue
+            ActiveConditionPill(
+                text = "− 组:$groupName",
+                container = excludePalette.container,
+                border = excludePalette.border,
+                content = excludePalette.content,
+                strikethrough = true,
+                onClick = { onRemoveExcludedGroup(groupId) },
+            )
+        }
+        AppTextButton("清除", onClick = onClearAll)
+    }
+}
+
+@Composable
+private fun ActiveConditionPill(
+    text: String,
+    container: androidx.compose.ui.graphics.Color,
+    border: androidx.compose.ui.graphics.Color,
+    content: androidx.compose.ui.graphics.Color,
+    strikethrough: Boolean,
+    onClick: () -> Unit,
+) {
+    val radius = 14.dp
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 36.dp)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .squircleSurface(container, radius)
+                .then(
+                    if (border.alpha > 0f) {
+                        Modifier.squircleOverlayBorder(Dimens.strokeThin, border, radius)
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = Dimens.gapS, vertical = Dimens.gapXS),
+            horizontalArrangement = Arrangement.spacedBy(Dimens.gapXS),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = text,
+                style = MiuixTheme.textStyles.footnote1,
+                color = content,
+                fontWeight = FontWeight.Medium,
+                textDecoration = if (strikethrough) TextDecoration.LineThrough else TextDecoration.None,
+                maxLines = 1,
+            )
+            Icon(
+                AppIcons.Close,
+                contentDescription = "移除条件 $text",
+                tint = content.copy(alpha = 0.8f),
+                modifier = Modifier.size(12.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun BookShelfListRow(
     book: BookEntity,
     selected: Boolean,
     selectionMode: Boolean,
     position: SettingGroupPosition,
+    tags: List<VisibleTagItem>,
+    matchedTagIds: Set<String>,
     onClick: (CoverAnchor) -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1114,14 +1368,52 @@ private fun BookShelfListRow(
         null
     }
     val latest = book.latestChapterTitle?.takeIf { book.newChapterCount > 0 && it.isNotBlank() }
-    val supportingContent: (@Composable () -> Unit)? = if (book.author.isNotBlank() || latest != null) {
+    val supportingContent: (@Composable () -> Unit)? = if (book.author.isNotBlank() || latest != null || tags.isNotEmpty()) {
         {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (book.author.isNotBlank()) {
                     Text(book.author, style = ContentListDefaults.supportingStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (latest != null) {
                     Text("最新 · $latest", style = MiuixTheme.textStyles.footnote2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (tags.isNotEmpty()) {
+                    val scheme = MiuixTheme.colorScheme
+                    val shown = tags.take(3)
+                    val overflow = tags.size - shown.size
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(Dimens.gapXS),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        for (tag in shown) {
+                            val matched = tag.id in matchedTagIds
+                            Box(
+                                modifier = Modifier
+                                    .squircleSurface(
+                                        if (matched) scheme.tertiaryContainer else scheme.secondaryVariant,
+                                        6.dp,
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = tag.name,
+                                    style = MiuixTheme.textStyles.footnote2,
+                                    color = if (matched) scheme.onTertiaryContainer else scheme.onSurfaceVariantSummary,
+                                    fontWeight = if (matched) FontWeight.Medium else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (overflow > 0) {
+                            Text(
+                                text = "+$overflow",
+                                style = MiuixTheme.textStyles.footnote2,
+                                color = scheme.onSurfaceVariantSummary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -300,6 +300,7 @@ fun InkwellNavDisplay(
                     onOpenDetail = { nav.go(BookDetailRoute(it)) },
                     onOpenSearch = { nav.go(SearchRoute()) },
                     onOpenSettings = { nav.go(SettingsRoute) },
+                    onOpenTagManage = { nav.go(TagManageRoute) },
                     onOpenWebDav = { nav.go(WebDavSettingsRoute) },
                     onOpenDisclaimer = { nav.go(DisclaimerRoute) },
                     // 只管宽屏：右栏就在收好的书架旁边，还摊着隐藏书的详情一眼就露了。
@@ -330,6 +331,7 @@ fun InkwellNavDisplay(
                     autoRead = route.autoRead,
                     onRead = { source -> openBookWithTransition(route.bookId, source) },
                     onBack = { nav.back() },
+                    onOpenTagManage = { nav.go(TagManageRoute) },
                     viewModel = vm,
                 )
             }
@@ -407,12 +409,17 @@ fun InkwellNavDisplay(
                 SettingsScreen(
                     onBack = { nav.back() },
                     onOpenReadingStats = { nav.go(ReadingStatsRoute) },
+                    onOpenTagManage = { nav.go(TagManageRoute) },
                     onOpenAppearance = { nav.go(AppearanceSettingsRoute) },
                     onOpenReading = { nav.go(ReadingSettingsRoute) },
                     onOpenTranslationModels = { nav.go(TranslationModelsRoute) },
                     onOpenWebDav = { nav.go(WebDavSettingsRoute) },
                     onOpenAbout = { nav.go(AboutSettingsRoute) },
                 )
+            }
+            entry<TagManageRoute>(metadata = NavPaneGroup.SETTINGS.detail) {
+                val vm = koinViewModel<com.radium.inkwell.ui.tags.TagManageViewModel>()
+                com.radium.inkwell.ui.tags.TagManageScreen(onBack = { nav.back() }, viewModel = vm)
             }
             entry<ReadingStatsRoute>(metadata = NavPaneGroup.SETTINGS.detail) {
                 val vm = koinViewModel<com.radium.inkwell.ui.stats.ReadingStatsViewModel>()

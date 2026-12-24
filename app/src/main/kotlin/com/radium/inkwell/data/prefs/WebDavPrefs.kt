@@ -85,6 +85,9 @@ class WebDavPrefs(
         val SYNC_LOCAL_STAMP = longPreferencesKey("sync_local_stamp")
         // 旧同步标记可能对应缺少简体匹配词的本地快照。升级后先完整回读一次，再复用 ETag。
         val REMOTE_VERSION = stringPreferencesKey("remote_version_v2")
+        val TAGS_SYNC_LOCAL_STAMP = longPreferencesKey("tags_sync_local_stamp")
+        val TAGS_REMOTE_VERSION = stringPreferencesKey("tags_remote_version_v1")
+        val TAGS_CONDITIONS_VERIFIED = stringPreferencesKey("tags_conditions_verified_account")
         val CERTIFICATE_ORIGIN = stringPreferencesKey("certificate_origin")
         val CERTIFICATE_SHA256 = stringPreferencesKey("certificate_sha256")
     }
@@ -331,6 +334,25 @@ class WebDavPrefs(
             it[Keys.SYNC_LOCAL_STAMP] = localStamp
             if (remote != null) it[Keys.REMOTE_VERSION] = remote else it.remove(Keys.REMOTE_VERSION)
         }
+    }
+
+    suspend fun tagsSyncMark(): SyncMark {
+        val p = context.webDavDataStore.data.first()
+        return SyncMark(p[Keys.TAGS_SYNC_LOCAL_STAMP] ?: -1L, p[Keys.TAGS_REMOTE_VERSION])
+    }
+
+    suspend fun saveTagsSyncMark(localStamp: Long, remote: String?) {
+        context.webDavDataStore.edit {
+            it[Keys.TAGS_SYNC_LOCAL_STAMP] = localStamp
+            if (remote != null) it[Keys.TAGS_REMOTE_VERSION] = remote else it.remove(Keys.TAGS_REMOTE_VERSION)
+        }
+    }
+
+    suspend fun isTagsConditionsVerified(account: String): Boolean =
+        context.webDavDataStore.data.first()[Keys.TAGS_CONDITIONS_VERIFIED] == account
+
+    suspend fun markTagsConditionsVerified(account: String) {
+        context.webDavDataStore.edit { it[Keys.TAGS_CONDITIONS_VERIFIED] = account }
     }
 
     /**

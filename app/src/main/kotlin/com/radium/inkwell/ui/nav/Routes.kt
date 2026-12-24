@@ -80,6 +80,9 @@ data object SourceWizardRoute : NavKey
 data object SettingsRoute : NavKey
 
 @Serializable
+data object TagManageRoute : NavKey
+
+@Serializable
 data object ReadingStatsRoute : NavKey
 
 @Serializable
@@ -127,6 +130,7 @@ internal fun NavKey?.diagnosticName(): String = when (this) {
     is SourceDetailRoute -> "source_detail"
     is SourceWizardRoute -> "source_wizard"
     is SettingsRoute -> "settings"
+    is TagManageRoute -> "tag_manage"
     is ReadingStatsRoute -> "reading_stats"
     is AppearanceSettingsRoute -> "appearance_settings"
     is ReadingSettingsRoute -> "reading_settings"
@@ -174,6 +178,7 @@ internal fun NavKey?.diagnosticName(): String = when (this) {
  */
 internal fun NavKey.settingsDetailDepth(): Int? = when (this) {
     is ReadingStatsRoute,
+    is TagManageRoute,
     is AppearanceSettingsRoute,
     is ReadingSettingsRoute,
     is TranslationModelsRoute,

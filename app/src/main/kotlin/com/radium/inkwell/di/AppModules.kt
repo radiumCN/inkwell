@@ -48,6 +48,8 @@ val appModule = module {
     single { get<InkwellDb>().bookSourceHitDao() }
     single { get<InkwellDb>().replaceRuleDao() }
     single { get<InkwellDb>().readingStatDao() }
+    single { get<InkwellDb>().tagDao() }
+    single { com.radium.inkwell.data.repo.TagRepository(get(), get()) }
     single { com.radium.inkwell.data.repo.ReadingStatsRepository(get(), get(), get()) }
 
     // EPUB/MOBI 的 sniff 靠魔数，txt 兜底放最后
@@ -165,7 +167,7 @@ val appModule = module {
     single { com.radium.inkwell.data.net.OfficialWebDavClient(get()) }
     single { com.radium.inkwell.data.repo.OfficialWebDavRepository(get(), get()) }
 
-    viewModel { BookshelfViewModel(get(), get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { BookshelfViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     viewModel { (bookId: String) ->
         ReaderViewModel(
             bookId, get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
@@ -177,7 +179,8 @@ val appModule = module {
         com.radium.inkwell.ui.preview.BookPreviewViewModel(results, get(), get(), get())
     }
     viewModel { com.radium.inkwell.ui.explore.ExploreViewModel(get(), get(), get(), get()) }
-    viewModel { (bookId: String) -> com.radium.inkwell.ui.detail.BookDetailViewModel(bookId, get(), get(), get(), get(), get(), get()) }
+    viewModel { (bookId: String) -> com.radium.inkwell.ui.detail.BookDetailViewModel(bookId, get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { com.radium.inkwell.ui.tags.TagManageViewModel(get(), get()) }
     // 校验挂在应用级单例上，离开书源管理页也照跑（见 SourceChecker）
     single { com.radium.inkwell.ui.sourcemanage.SourceChecker(androidContext(), get(), get(), get()) }
     // 整本缓存同理：离开详情页照常跑

@@ -1,14 +1,24 @@
 package com.radium.inkwell.ui.bookshelf
 
+import com.radium.inkwell.core.model.BookTagFilter
 import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.data.db.entity.BookTagEntity
 import com.radium.inkwell.data.db.entity.ShelfGroups
+import com.radium.inkwell.data.db.entity.TagEntity
+import com.radium.inkwell.data.db.entity.TagGroupEntity
+import com.radium.inkwell.ui.tags.VisibleTagSnapshot
+import com.radium.inkwell.ui.tags.buildVisibleTagSnapshot
 
 /** 首屏用同一份书架数据决定筛选栏、书籍位置和继续阅读卡。 */
 internal data class BookshelfContent(
     val allBooks: List<BookEntity>,
+    /** 当前书架分组内、尚未应用标签筛选时的可见书籍（供标签筛选面板实时统计匹配本数）。 */
+    val booksInGroup: List<BookEntity>,
     val books: List<BookEntity>,
     val groups: List<String>,
     val group: String?,
+    val tagFilter: BookTagFilter = BookTagFilter.EMPTY,
+    val tagSnapshot: VisibleTagSnapshot = VisibleTagSnapshot.EMPTY,
     val allHidden: Boolean,
     val continuingBook: BookEntity?,
 ) {
@@ -35,6 +45,10 @@ internal fun bookshelfContent(
     group: String?,
     showHidden: Boolean,
     frozen: ShelfVisualSnapshot?,
+    tagGroups: List<TagGroupEntity> = emptyList(),
+    tags: List<TagEntity> = emptyList(),
+    bookTags: List<BookTagEntity> = emptyList(),
+    tagFilter: BookTagFilter = BookTagFilter.EMPTY,
 ): BookshelfContent {
     val accessible = if (showHidden) allBooks else allBooks.filterNot { it.hidden }
     val groups = accessible.asSequence()
@@ -44,7 +58,24 @@ internal fun bookshelfContent(
         .toList()
     // 分组删除或收起隐藏区后也在同一帧回到「全部」，避免中间露出一个空分组。
     val activeGroup = group?.takeIf { it == BookshelfViewModel.UNGROUPED || it in groups }
-    val currentVisible = if (activeGroup == null) accessible else accessible.filter { it.inBookshelfGroup(activeGroup) }
+    val inGroup = if (activeGroup == null) accessible else accessible.filter { it.inBookshelfGroup(activeGroup) }
+
+    val tagSnapshot = buildVisibleTagSnapshot(
+        allBooks = allBooks,
+        groups = tagGroups,
+        tags = tags,
+        bookTags = bookTags,
+        showHidden = showHidden,
+    )
+    // 标签删除或隐藏区收起后同一帧裁剪筛选条件，不让私密标签残留哪怕一帧。
+    val activeTagFilter = tagSnapshot.pruneFilter(tagFilter)
+    val currentVisible = if (!activeTagFilter.isActive) {
+        inGroup
+    } else {
+        val matcher = activeTagFilter.compile(tagSnapshot.tagToGroup)
+        inGroup.filter { book -> matcher.matches(tagSnapshot.bookTagIds[book.id].orEmpty()) }
+    }
+
     // 返回动画期间只保留快照中仍然属于当前筛选范围的书。正常的数据更新留到动画结束后一次性提交。
     val visible = if (frozen == null) {
         currentVisible
@@ -55,12 +86,15 @@ internal fun bookshelfContent(
     val ordered = visible
     return BookshelfContent(
         allBooks = allBooks,
+        booksInGroup = inGroup,
         books = ordered,
         groups = groups,
         group = activeGroup,
+        tagFilter = activeTagFilter,
+        tagSnapshot = tagSnapshot,
         allHidden = allBooks.isNotEmpty() && accessible.isEmpty(),
         // 冻结期间沿用快照中的卡片身份，避免顶部卡片和网格同时换位。
-        continuingBook = if (activeGroup == null) {
+        continuingBook = if (activeGroup == null && !activeTagFilter.isActive) {
             if (frozen == null) ordered.firstOrNull { it.lastActiveAt() > 0L }
             else frozen.continuingBookId?.let { id -> ordered.firstOrNull { it.id == id } }
         } else null,

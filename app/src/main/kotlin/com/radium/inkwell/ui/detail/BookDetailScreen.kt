@@ -90,11 +90,20 @@ import com.radium.inkwell.ui.components.SecondaryButton
 import com.radium.inkwell.ui.components.DeterminateProgressBar
 import com.radium.inkwell.data.repo.OfflineDownload
 import com.radium.inkwell.data.repo.OfflineRange
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.bookshelf.SeriesEditorDialog
 import com.radium.inkwell.ui.bookshelf.SeriesEditorVolume
+import com.radium.inkwell.ui.bookshelf.ShelfTagsSheet
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppFormField
 import com.radium.inkwell.ui.components.LocalDialogConfirm
+import com.radium.inkwell.ui.tags.VisibleTagItem
+import top.yukonga.miuix.kmp.squircle.squircleSurface
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
@@ -112,6 +121,7 @@ internal fun bookDetailBarColor(listState: LazyListState): Color =
 fun BookDetailScreen(
     onRead: (BookLaunchSource) -> Unit,
     onBack: () -> Unit,
+    onOpenTagManage: () -> Unit = {},
     /** 宽屏 list-detail 并排时隐藏返回；窄屏仍显示 */
     showBack: Boolean = true,
     /** 外部文件导入或继续播放时，封面布局完成后自动进入阅读器。 */
@@ -119,6 +129,7 @@ fun BookDetailScreen(
     viewModel: BookDetailViewModel,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val tagSnapshot by viewModel.tagSnapshot.collectAsStateWithLifecycle()
     val download by viewModel.download.collectAsStateWithLifecycle()
     val recovering by viewModel.recovering.collectAsStateWithLifecycle()
     val seriesVolumes by viewModel.seriesVolumes.collectAsStateWithLifecycle()
@@ -126,6 +137,7 @@ fun BookDetailScreen(
     val coverEditor by viewModel.coverEditor.collectAsStateWithLifecycle()
     var showSeriesMenu by remember { mutableStateOf(false) }
     var confirmSplit by remember { mutableStateOf(false) }
+    var showTagEditor by remember { mutableStateOf(false) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::recoverLocalFile)
     }
@@ -328,6 +340,7 @@ fun BookDetailScreen(
                     Header(
                         book = b,
                         plainIntro = state.plainIntro,
+                        bookTags = tagSnapshot.bookVisibleTags[b.id].orEmpty(),
                         coverAnchor = coverAnchor,
                         hideCover = hiddenAnchor === coverAnchor,
                         titleModifier = reveal.title,
@@ -344,6 +357,7 @@ fun BookDetailScreen(
                         onCancelDownload = viewModel::cancelDownload,
                         onEditCover = viewModel::openCoverEditor,
                         onRename = { renaming = true },
+                        onEditTags = { showTagEditor = true },
                     )
                 }
                 item {
@@ -448,6 +462,18 @@ fun BookDetailScreen(
                 }
                 item { Spacer(Modifier.height(Dimens.gapXL)) }
             }
+            if (showTagEditor) {
+                ShelfTagsSheet(
+                    books = listOf(b),
+                    snapshot = tagSnapshot,
+                    onDismiss = { showTagEditor = false },
+                    onSave = viewModel::editTags,
+                    onQuickAddTag = { name, groupId, onCreated ->
+                        viewModel.quickAddTag(name, groupId, onCreated)
+                    },
+                    onOpenTagManage = onOpenTagManage,
+                )
+            }
         }
     }
 }
@@ -502,10 +528,12 @@ private fun offlineRangeHint(range: OfflineRange): String = when (range) {
  *
  * [topInset]（顶栏高度）垫在封面底**里面**：封面一直铺到玻璃顶栏底下，顶栏糊的就是它。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Header(
     book: BookEntity,
     plainIntro: String,
+    bookTags: List<VisibleTagItem>,
     coverAnchor: CoverAnchor,
     hideCover: Boolean,
     /** 挂在书名上：它滚到栏底下以后，栏里才淡出书名（ToolbarTitleReveal） */
@@ -523,6 +551,7 @@ private fun Header(
     onCancelDownload: () -> Unit,
     onEditCover: () -> Unit,
     onRename: () -> Unit,
+    onEditTags: () -> Unit,
 ) {
     var artwork by remember(book.id, book.displayCoverPath) { mutableStateOf<Painter?>(null) }
     val palette = rememberCoverHeaderPalette()
@@ -627,6 +656,62 @@ private fun Header(
                 OfflineStatus(download, cachedCount, chapterCount, onCancelDownload, onResumeDownload, palette.action, palette.summary)
             } else {
                 PrimaryButton(text = readLabel, onClick = onRead, enabled = !recovering, modifier = Modifier.fillMaxWidth())
+            }
+            if (book.inShelf && !book.deleted) {
+                val scheme = MiuixTheme.colorScheme
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
+                    verticalArrangement = Arrangement.spacedBy(Dimens.gapXS),
+                ) {
+                    for (tag in bookTags) {
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 32.dp)
+                                .clickable(role = Role.Button, onClick = onEditTags),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .squircleSurface(scheme.tertiaryContainer, 12.dp)
+                                    .padding(horizontal = Dimens.gapS, vertical = Dimens.gapXS),
+                            ) {
+                                Text(
+                                    text = tag.name,
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = scheme.onTertiaryContainer,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 32.dp)
+                            .clickable(role = Role.Button, onClick = onEditTags),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .squircleSurface(scheme.secondaryVariant, 12.dp)
+                                .padding(horizontal = Dimens.gapS, vertical = Dimens.gapXS),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                AppIcons.Add,
+                                contentDescription = null,
+                                tint = palette.action,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = if (bookTags.isEmpty()) "添加标签" else "管理标签",
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = palette.action,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
             }
             if (plainIntro.isNotBlank()) {
                 BookIntro(plainIntro, actionColor = palette.action, titleColor = palette.title, bodyColor = palette.body)

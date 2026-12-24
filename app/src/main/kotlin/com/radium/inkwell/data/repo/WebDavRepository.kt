@@ -14,6 +14,9 @@ import com.radium.inkwell.core.webdav.WebDavClient
 import com.radium.inkwell.core.webdav.WebDavCertificatePin
 import com.radium.inkwell.core.webdav.inspectWebDavCertificate
 import com.radium.inkwell.core.webdav.WebDavQuota
+import com.radium.inkwell.core.webdav.BackupBookTag
+import com.radium.inkwell.core.webdav.BackupTag
+import com.radium.inkwell.core.webdav.BackupTagGroup
 import com.radium.inkwell.core.webdav.NativeBackup
 import com.radium.inkwell.core.webdav.NativeBackupBook
 import com.radium.inkwell.core.webdav.NativeBackupCodec
@@ -23,6 +26,9 @@ import com.radium.inkwell.core.webdav.NativeBackupMissing
 import com.radium.inkwell.core.webdav.NativeBackupSync
 import com.radium.inkwell.core.webdav.NativeReadingAnchor
 import com.radium.inkwell.core.webdav.NativeResolution
+import com.radium.inkwell.core.webdav.TAG_BACKUP_PATH
+import com.radium.inkwell.core.webdav.TagBackup
+import com.radium.inkwell.core.webdav.TagBackupSync
 import com.radium.inkwell.core.webdav.clearDeletedProgress
 import com.radium.inkwell.core.webdav.containsOutOfMemoryError
 import com.radium.inkwell.core.webdav.isBackupLimitExceeded
@@ -32,10 +38,14 @@ import com.radium.inkwell.data.db.InkwellDb
 import com.radium.inkwell.data.db.dao.BookDao
 import com.radium.inkwell.data.db.dao.BookSourceDao
 import com.radium.inkwell.data.db.dao.ChapterDao
+import com.radium.inkwell.data.db.dao.TagDao
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookSourceEntity
+import com.radium.inkwell.data.db.entity.BookTagEntity
 import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.db.entity.ReplaceRuleEntity
+import com.radium.inkwell.data.db.entity.TagEntity
+import com.radium.inkwell.data.db.entity.TagGroupEntity
 import com.radium.inkwell.data.net.OfficialWebDav
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.prefs.ReaderPrefs
@@ -77,6 +87,7 @@ class WebDavRepository(
      */
     private val http: okhttp3.OkHttpClient,
     private val readingStats: ReadingStatsRepository,
+    private val tagDao: TagDao = db.tagDao(),
 ) {
     private companion object {
         const val DIR = "inkwell"
@@ -144,8 +155,13 @@ class WebDavRepository(
                         }
                         throw e
                     }
-                    if (config != null || !syncNative(target, resolution, recreateMissing)) legacy
-                    else "$legacy · 原生来源已同步"
+                    val nativeSynced = config == null && syncNative(target, resolution, recreateMissing)
+                    val tagsSynced = config == null && syncTags(auto, target)
+                    when {
+                        nativeSynced -> "$legacy · 原生来源已同步"
+                        tagsSynced && legacy == UP_TO_DATE -> "同步完成"
+                        else -> legacy
+                    }
                 }
             }
             outcome = if (message == UP_TO_DATE) "up_to_date" else "ok"
@@ -292,6 +308,143 @@ class WebDavRepository(
             apply = ::applyNativeBackup,
             saveBase = { snapshot, verified -> prefs.saveNativeBase(account, snapshot, verified) },
         )
+    }
+
+    private suspend fun syncTags(auto: Boolean, config: WebDavConfig): Boolean {
+        val url = OfficialWebDav.resolveDavUrl(config.url)
+        val client = clientFor(config, url)
+        val official = url == OfficialWebDav.DAV
+        val account = "tags-v1\u0000" + url + "\u0000" + config.username + "\u0000"
+
+        if (auto && official) {
+            val mark = prefs.tagsSyncMark()
+            if (mark.remote != null && tagDao.lastChangeAt() == mark.localStamp) {
+                val remoteNow = remoteTagVersion(client)?.let { account + it }
+                if (remoteNow == mark.remote) return false
+            }
+        }
+
+        client.mkcol(DIR)
+        val sync = TagBackupSync(client)
+        if (!official) {
+            return sync.runDevices(
+                device = "android:" + prefs.deviceId(),
+                local = ::buildTagBackup,
+                apply = ::applyTagBackup,
+            )
+        }
+        var localStamp = 0L
+        var appliedRemote = false
+        val davAcc = davAccount(config)
+        val result = sync.run(
+            verified = prefs.isTagsConditionsVerified(davAcc),
+            local = {
+                localStamp = tagDao.lastChangeAt()
+                buildTagBackup()
+            },
+            apply = { before, merged ->
+                if (before != merged) appliedRemote = true
+                applyTagBackup(before, merged)
+            },
+            onVerified = { prefs.markTagsConditionsVerified(davAcc) },
+        )
+        if (result.synced) {
+            val finalStamp = if (appliedRemote) tagDao.lastChangeAt() else localStamp
+            prefs.saveTagsSyncMark(finalStamp, result.remoteVersion?.let { account + it })
+        }
+        return appliedRemote
+    }
+
+    private suspend fun remoteTagVersion(client: WebDavClient): String? =
+        try {
+            client.version(TAG_BACKUP_PATH)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+
+    internal suspend fun buildTagBackup(): TagBackup = TagBackup(
+        groups = tagDao.getAllGroupsIncludingDeleted().map {
+            BackupTagGroup(
+                id = it.id,
+                name = it.name,
+                sortOrder = it.sortOrder,
+                updatedAt = it.updatedAt,
+                deleted = it.deleted,
+            )
+        },
+        tags = tagDao.getAllTagsIncludingDeleted().map {
+            BackupTag(
+                id = it.id,
+                groupId = it.groupId,
+                name = it.name,
+                sortOrder = it.sortOrder,
+                updatedAt = it.updatedAt,
+                deleted = it.deleted,
+            )
+        },
+        bookTags = tagDao.getAllBookTagsIncludingDeleted().map {
+            BackupBookTag(
+                bookId = it.bookId,
+                tagId = it.tagId,
+                deleted = it.deleted,
+                updatedAt = it.updatedAt,
+            )
+        },
+    ).canonical()
+
+    internal suspend fun applyTagBackup(before: TagBackup, merged: TagBackup): Boolean {
+        if (before == merged) return true
+        val oldGroups = before.groups.associateBy { it.id }
+        val oldTags = before.tags.associateBy { it.id }
+        val oldEdges = before.bookTags.associateBy { it.bookId to it.tagId }
+        val changedGroups = merged.groups.filter { oldGroups[it.id] != it }
+        val changedTags = merged.tags.filter { oldTags[it.id] != it }
+        val changedEdges = merged.bookTags.filter { oldEdges[it.bookId to it.tagId] != it }
+        return db.withWriteTransaction {
+            if (buildTagBackup() != before) return@withWriteTransaction false
+            if (changedGroups.isNotEmpty()) {
+                tagDao.upsertGroups(
+                    changedGroups.map {
+                        TagGroupEntity(
+                            id = it.id,
+                            name = it.name,
+                            sortOrder = it.sortOrder,
+                            updatedAt = it.updatedAt,
+                            deleted = it.deleted,
+                        )
+                    },
+                )
+            }
+            if (changedTags.isNotEmpty()) {
+                tagDao.upsertTags(
+                    changedTags.map {
+                        TagEntity(
+                            id = it.id,
+                            groupId = it.groupId,
+                            name = it.name,
+                            sortOrder = it.sortOrder,
+                            updatedAt = it.updatedAt,
+                            deleted = it.deleted,
+                        )
+                    },
+                )
+            }
+            if (changedEdges.isNotEmpty()) {
+                tagDao.upsertBookTags(
+                    changedEdges.map {
+                        BookTagEntity(
+                            bookId = it.bookId,
+                            tagId = it.tagId,
+                            deleted = it.deleted,
+                            updatedAt = it.updatedAt,
+                        )
+                    },
+                )
+            }
+            true
+        }
     }
 
     suspend fun exportNativeBackup(): ByteArray = withWebDavMemoryGuard("原生备份导出") {

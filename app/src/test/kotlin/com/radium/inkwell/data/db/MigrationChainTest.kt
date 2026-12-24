@@ -19,7 +19,7 @@ import kotlin.test.assertTrue
 
 /** v1 夹具取自 be399b89 的三个实体，再核对 Room 导出的最新结构。 */
 class MigrationChainTest {
-    private val currentVersion = 30
+    private val currentVersion = 31
 
     @Test fun `upgraded bookmarks deduplicate ranges independently per book and chapter`() = runBlocking {
         BundledSQLiteDriver().open(":memory:").use { db ->
@@ -167,6 +167,9 @@ class MigrationChainTest {
         }
         assertEquals(expectedTables, actualTables)
         assertTrue("bookmark" in actualTables)
+        assertTrue("tag_group" in actualTables)
+        assertTrue("tag" in actualTables)
+        assertTrue("book_tag" in actualTables)
         entities.forEach { entity ->
             val table = entity.string("tableName")
             val pk = entity.getValue("primaryKey").jsonObject.getValue("columnNames").jsonArray.map { it.jsonPrimitive.content }
