@@ -53,6 +53,7 @@ import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.AppMenuItem
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppToolbar
 import com.radium.inkwell.ui.components.SelectionToolbar
 import com.radium.inkwell.ui.components.BackButton
@@ -79,13 +80,13 @@ import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.highlightMatches
 import com.radium.inkwell.ui.components.horizontalOnly
+import com.radium.inkwell.ui.components.verticalPlus
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.settingsPageColor
 import com.radium.inkwell.ui.components.sheetBottomInset
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.FloatingActionButton
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.LocalContentColor
@@ -97,7 +98,7 @@ fun ReplaceRuleScreen(
     viewModel: ReplaceRuleViewModel,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     var showImportMenu by remember { mutableStateOf(false) }
     var showUrlImport by remember { mutableStateOf(false) }
     var importUrl by remember { mutableStateOf("") }
@@ -254,13 +255,12 @@ fun ReplaceRuleScreen(
                     .fillMaxSize()
                     .padding(padding.horizontalOnly())
                     .pageScroll(),
-                contentPadding = PaddingValues(
-                    top = padding.calculateTopPadding() + Dimens.gapS,
+                contentPadding = padding.verticalPlus(
+                    top = Dimens.gapS,
                     // 平时给悬浮的「新建」按钮让位（Miuix 悬浮按钮 60dp 高 + 边距）：不留的话最后一条行尾的开关
                     // 正好压在按钮下面，还滚不出来；按钮坐在导航栏上面，所以再加上导航栏的高度。
                     // 多选时按钮收起，底部压着的是操作条：最后几行要能滚到它上面
-                    bottom = padding.calculateBottomPadding() +
-                        if (selectionMode) batchBarHeight else Dimens.touchTarget + Dimens.gapXXL,
+                    bottom = if (selectionMode) batchBarHeight else Dimens.touchTarget + Dimens.gapXXL,
                 ),
                 overscrollEffect = null,
             ) {

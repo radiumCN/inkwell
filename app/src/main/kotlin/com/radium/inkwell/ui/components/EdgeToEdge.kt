@@ -8,10 +8,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.LocalActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -103,6 +105,7 @@ internal fun SyncDialogWindowEdgeToEdge() {
 fun sheetBottomInset(): Dp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
 /** 整页只扣掉键盘实际遮挡的高度。系统已缩小的部分由父容器的约束体现。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun Modifier.imeViewport(): Modifier {
     val view = LocalView.current
@@ -110,7 +113,7 @@ internal fun Modifier.imeViewport(): Modifier {
     val manager = view.context.getSystemService(WindowManager::class.java)
     val windowBottom = remember(manager, configuration) { manager.currentWindowMetrics.bounds.bottom }
     val ime = WindowInsets.ime
-    val navigation = WindowInsets.navigationBars
+    val navigation = WindowInsets.navigationBarsIgnoringVisibility
     var topOnScreen by remember { mutableStateOf<Int?>(null) }
     return onGloballyPositioned { coordinates ->
         val top = coordinates.positionOnScreen().y

@@ -34,6 +34,7 @@ import com.radium.inkwell.ui.components.expandEnter
 import com.radium.inkwell.ui.components.expandExit
 import androidx.compose.animation.AnimatedVisibility
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppTopBar
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.MessageBus
@@ -56,7 +57,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import com.radium.inkwell.ui.components.AppScaffold
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -69,7 +69,7 @@ fun AppearanceSettingsScreen(
     val context = LocalContext.current
     val appPrefs = koinInject<AppPrefs>()
     val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     // 提示走 MessageBus：新提示替换正在显示的那条，而不是排在它后面等 4 秒
     val messages = remember { MessageBus() }
     CollectMessages(messages, snackbar)

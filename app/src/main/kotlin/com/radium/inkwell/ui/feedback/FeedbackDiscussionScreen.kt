@@ -44,6 +44,8 @@ import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.AppSnackbarHostState
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.AppTopBar
 import com.radium.inkwell.ui.components.CollectMessages
@@ -75,7 +77,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -164,7 +165,7 @@ internal fun FeedbackDiscussionScreen(
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val messages = remember { MessageBus() }
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     val links = rememberExternalLinkOpener { messages.emit(NO_BROWSER_MESSAGE) }
     CollectMessages(messages, snackbar)
 
@@ -479,7 +480,7 @@ private fun ReplyAttachmentRows(
 private fun FeedbackPage(
     title: String,
     onBack: () -> Unit,
-    snackbar: SnackbarHostState? = null,
+    snackbar: AppSnackbarHostState? = null,
     avoidIme: Boolean = false,
     content: @Composable (PaddingValues) -> Unit,
 ) {

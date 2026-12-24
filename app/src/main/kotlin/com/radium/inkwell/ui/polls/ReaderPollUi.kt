@@ -21,7 +21,6 @@ import com.radium.inkwell.data.repo.PollInvitation
 import com.radium.inkwell.ui.components.*
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TopAppBarDefaults
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -57,7 +56,7 @@ internal fun ReaderPollToolbarButton(
 }
 
 @Composable
-internal fun ReaderPollHost(vm: ReaderPollViewModel, visible: Boolean, snackbar: SnackbarHostState) {
+internal fun ReaderPollHost(vm: ReaderPollViewModel, visible: Boolean, snackbar: AppSnackbarHostState) {
     val owner = LocalLifecycleOwner.current
     val invitation by vm.invitation.collectAsStateWithLifecycle()
     LaunchedEffect(owner, visible, invitation.enabled) {

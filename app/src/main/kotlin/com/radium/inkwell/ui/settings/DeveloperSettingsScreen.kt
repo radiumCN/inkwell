@@ -24,6 +24,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppTopBar
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.Dimens
@@ -35,7 +36,6 @@ import com.radium.inkwell.ui.components.rememberAppTopBarScroll
 import com.radium.inkwell.ui.components.settingsPageColor
 import com.radium.inkwell.ui.components.topBarScroll
 import com.radium.inkwell.ui.components.AppScaffold
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 
 /** 开发者选项：关于页连点版本号进来。目前只管运行日志 */
 @Composable
@@ -47,7 +47,7 @@ fun DeveloperSettingsScreen(
     val recording by viewModel.logRecording.collectAsStateWithLifecycle()
     val summary by viewModel.summary.collectAsStateWithLifecycle()
     val exporting by viewModel.exporting.collectAsStateWithLifecycle()
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     CollectMessages(viewModel.messages, snackbar)
     var confirmClear by remember { mutableStateOf(false) }
 

@@ -32,6 +32,7 @@ import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.rememberBarBlurDeferral
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppTopBar
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.Dimens
@@ -50,7 +51,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -70,7 +70,7 @@ internal fun TranslationModelsScreen(onBack: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val downloads = remember(context) { TranslationModelDownloads(context) }
     val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     val messages = remember { MessageBus() }
     var states by remember { mutableStateOf<Map<TranslationModel, TranslationModelDownload>?>(null) }
     var modelGroups by remember { mutableStateOf(translationModelGroups(emptySet())) }

@@ -20,6 +20,7 @@ import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.BackButton
 import com.radium.inkwell.ui.components.DeterminateProgressBar
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppToolbar
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppDropdownMenu
@@ -88,7 +89,6 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -106,7 +106,7 @@ fun SearchScreen(
     val hiddenAnchor by SharedViewReaderBridge.hiddenAnchor.collectAsStateWithLifecycle()
     val shelfResults by viewModel.shelfResults.collectAsStateWithLifecycle()
     val exploreState by exploreViewModel.state.collectAsStateWithLifecycle()
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     CollectMessages(viewModel.messages, snackbar)
     CollectMessages(exploreViewModel.messages, snackbar)
     var confirmClearHistory by rememberSaveable { mutableStateOf(false) }

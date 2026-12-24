@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppDropdownMenu
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppMenuItem
@@ -65,7 +66,6 @@ import com.radium.inkwell.ui.nav.CoverAnchor
 import com.radium.inkwell.ui.nav.SharedViewReaderBridge
 import com.radium.inkwell.ui.theme.AppShapes
 import coil3.compose.AsyncImagePainter
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -84,7 +84,7 @@ fun BookPreviewScreen(
     val density = androidx.compose.ui.platform.LocalDensity.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val barCoverPx = remember { floatArrayOf(0f, 0f) }
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     val chapters = state.chapters
     var tocReversed by rememberSaveable { mutableStateOf(false) }
     val shownChapters = remember(chapters, tocReversed) {

@@ -150,7 +150,7 @@ Miuix 没有主题级 Shapes，组件按 Dp 收圆角。刻度：`extraSmall`(4)
 
 ### 浮层与卡片
 
-- **页面内浮层。** 顶栏用 `AppTopBar` / `AppToolbar`，状态胶囊与批量动作进 `AppScaffold` 的 `floatingToolbar`，分别用 `FloatingGlassBar` / `BatchActionBar`。`FloatingGlassBar` 进退场走 `floatingBottomBarEnter/Exit`（展开/收缩布局高度且不裁切、归零宽），让 Miuix `Scaffold` 里的 `AppSnackbarHost` 随浮条平滑升降，避免退出多选同时发提示时突然跳位；`BatchActionBar` 在退场动画期间自动冻结最后一次可见的动作列表，防止条件按钮（「合并」「合订」）在滑出途中消失导致胶囊缩宽。短消息用 `AppSnackbarHost`，阅读页提示放在纸色主题下并参与底部避让。单个主动作可使用 `FloatingActionButton`，给列表末行留出按钮占用的空间，进入多选时让位给批量操作。
+- **页面内浮层。** 顶栏用 `AppTopBar` / `AppToolbar`，状态胶囊与批量动作进 `AppScaffold` 的 `floatingToolbar`，分别用 `FloatingGlassBar` / `BatchActionBar`。`FloatingGlassBar` 进退场走 `floatingBottomBarEnter/Exit`（展开/收缩布局高度且不裁切、归零宽），让 Miuix `Scaffold` 里的 `AppSnackbarHost` 随浮条平滑升降，避免退出多选同时发提示时突然跳位；`BatchActionBar` 在退场动画期间自动冻结最后一次可见的动作列表，防止条件按钮（「合并」「合订」）在滑出途中消失导致胶囊缩宽。短消息一律用 `rememberAppSnackbarHostState()` + `AppSnackbarHost`（无裁剪原地轻浮淡入淡出 `snackbarEnter/Exit`，未开 `avoidIme` 的页面自动避让收起中的软键盘），不要再用 Miuix 裸 `SnackbarHost` / `SnackbarHostState`（其内部 `LazyColumn` + `shrinkVertically(clip = true)` 会在手势导航条上方水平切平胶囊）；阅读页提示放在纸色主题下并参与底部避让。单个主动作可使用 `FloatingActionButton`，给列表末行留出按钮占用的空间，进入多选时让位给批量操作。
 - **模态弹层与风格切换。** 锚点菜单用 `AppDropdownMenu` / `SpinnerSettingRow`（外轮廓 `24dp`），确认对话框用 `AppAlertDialog`（`32dp`，对齐 `DialogDefaults.CornerRadius`），多步操作、表单和较长列表默认用 `AppBottomSheet`（`28dp`，对齐 `BottomSheetDefaults.cornerRadius`）。通过 `LocalPopupStyle` 获取有效材质。玻璃态下优先用 `AppScaffold` / `ScreenOverlayHost` 的 `Overlay*`，取样后按材质静态烘焙。实色态、WebView 页、嵌套二次弹层或系统关模糊时，普通弹层从 `Window*` 打开。已显示的浮层在原宿主内切换材质，直至退场回调结束。菜单与触发控件共用锚点容器。需要关面板再执行或打开下一层时，用 `dismiss { … }` 在退场后执行。`AppBottomSheet` 与 `AppAlertDialog` 收起开始时必须同步隐藏键盘并清除焦点，避免面板先滑走、键盘滞后落下并遮挡后续提示条。
 - **导航条沉浸（金标联盟 Edge-to-Edge 规范）。**
   - **Activity 窗口**：所有 Activity（`MainActivity`、`ReaderActivity`）启动一律调用 `enableInkwellEdgeToEdge()`（透明状态栏与透明导航栏），并在主题变化时通过 `applyWindowEdgeToEdge()` 关闭系统对比度保护遮罩（`isNavigationBarContrastEnforced = false`、`isStatusBarContrastEnforced = false`）、启用 `LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS` 并实时同步系统栏图标明暗。不要再调用无参 `enableEdgeToEdge()`（它在 Android 11–14 上会启用导航栏对比度遮罩）。
@@ -174,7 +174,7 @@ Miuix 没有主题级 Shapes，组件按 Dp 收圆角。刻度：`extraSmall`(4)
 - **对比度**：正文 ≥ 4.5:1（见「颜色」）。阅读纸张主题在 `ReaderThemeContrastTest` 里钉死 ≥ 7:1，新增纸色配色不合格测试直接挂。
 - **系统返回键**：有暂态浮层（菜单/面板/选区/多选模式）时用 `BackHandler` 先收起它们，再退页面。
 - **edge-to-edge / 键盘**：有输入框的整页用 `AppScaffold(avoidIme = true)`，由页面骨架按实际遮挡调整高度。`AppBottomSheet` 的键盘避让由 Miuix 面板统一处理。
-- **内容滚到顶栏与手势条下面**：可滚动的页面外层只用 `padding(padding.horizontalOnly())`（`AppScaffold.kt`），顶栏高度 `padding.calculateTopPadding()` 垫在**滚动内容开头**、导航栏高度 `padding.calculateBottomPadding()` 垫在**滚动内容末尾**（Lazy 列表进 `contentPadding`，滚动 Column 加在 `verticalScroll` 之后）—— 顶栏是毛玻璃，内容不滚到它下面就白做了。别再 `Modifier.padding(padding)` 整块抬上去 —— 列表会在手势条上方截断、下面空一条底色。不滚动的加载 / 空态 / 错误态照旧整块 `padding(padding)`。底部弹层的导航栏留白与页脚处理按「浮层与卡片」。
+- **内容滚到顶栏与手势条下面**：可滚动的页面外层只用 `padding(padding.horizontalOnly())`（`AppScaffold.kt`），顶栏高度 `padding.calculateTopPadding()` 垫在**滚动内容开头**、导航栏高度 `padding.calculateBottomPadding()` 垫在**滚动内容末尾**（Lazy 列表进 `contentPadding`，滚动 Column 加在 `verticalScroll` 之后）—— 顶栏是毛玻璃，内容不滚到它下面就白做了。当顶栏 `bottomContent` 会动态显隐（如搜索框、筛选条）时，列表 `contentPadding` 用 `padding.verticalPlus(top = ..., bottom = ...)` 延迟到测量期读取高度，避免组合期读到旧顶栏高度导致首帧列表压在搜索框下、次帧整块下跳。别再 `Modifier.padding(padding)` 整块抬上去 —— 列表会在手势条上方截断、下面空一条底色。不滚动的加载 / 空态 / 错误态照旧整块 `padding(padding)`。底部弹层的导航栏留白与页脚处理按「浮层与卡片」。
 
 ---
 

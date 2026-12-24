@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.map
 import java.time.LocalDate
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppTopBar
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.Dimens
@@ -60,7 +61,6 @@ import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.rememberBarBlurDeferral
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -100,7 +100,7 @@ fun SettingsScreen(
     var syncing by remember { mutableStateOf(false) }
     val appPrefs = koinInject<AppPrefs>()
     val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     // 提示一律走 MessageBus：emit 不挂起，转圈/「正在检查…」不必陪着提示多挂 4 秒，
     // 新提示也直接替换正在显示的那条
     val messages = remember { MessageBus() }

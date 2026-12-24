@@ -37,6 +37,7 @@ import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppMenuItem
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppToolbar
 import com.radium.inkwell.ui.components.BackButton
 import com.radium.inkwell.ui.components.BatchAction
@@ -59,6 +60,7 @@ import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.groupPosition
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.horizontalOnly
+import com.radium.inkwell.ui.components.verticalPlus
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.rememberBarBlurDeferral
 import com.radium.inkwell.ui.components.settingGroupItemCorners
@@ -66,7 +68,6 @@ import com.radium.inkwell.ui.components.settingsPageColor
 import com.radium.inkwell.ui.components.sheetBottomInset
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -79,7 +80,7 @@ fun TagManageScreen(
     val query by viewModel.query.collectAsStateWithLifecycle()
     val selected by viewModel.selected.collectAsStateWithLifecycle()
     val selectionMode = selected.isNotEmpty()
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     CollectMessages(viewModel.messages, snackbar)
     val haptic = LocalHapticFeedback.current
     val listState = rememberLazyListState()
@@ -140,6 +141,7 @@ fun TagManageScreen(
 
     AppScaffold(
         containerColor = pageColor,
+        avoidIme = true,
         deferBarBlur = rememberBarBlurDeferral(listState),
         topBar = {
             if (selectionMode) {
@@ -224,9 +226,6 @@ fun TagManageScreen(
             )
         },
     ) { padding ->
-        val topInset = padding.calculateTopPadding()
-        val bottomInset = padding.calculateBottomPadding() + if (selectionMode) floatingToolbarHeight else 0.dp
-
         if (snapshot.allSections.isEmpty()) {
             EmptyState(
                 icon = AppIcons.Bookmark,
@@ -252,9 +251,9 @@ fun TagManageScreen(
                     .padding(padding.horizontalOnly())
                     .pageScroll(),
                 state = listState,
-                contentPadding = PaddingValues(
-                    top = topInset + Dimens.gapS,
-                    bottom = bottomInset + Dimens.gapL,
+                contentPadding = padding.verticalPlus(
+                    top = Dimens.gapS,
+                    bottom = Dimens.gapL + if (selectionMode) floatingToolbarHeight else 0.dp,
                 ),
                 overscrollEffect = null,
             ) {
@@ -436,9 +435,7 @@ fun TagManageScreen(
             initialGroupId = initialGroup,
             explicitGroups = explicitGroups,
             onDismiss = { createTagInitialGroup = null },
-            onCreate = { name, groupId ->
-                viewModel.createTag(name, groupId) { createTagInitialGroup = null }
-            },
+            onCreate = { name, groupId -> viewModel.createTag(name, groupId) },
         )
     }
 
@@ -586,6 +583,7 @@ private fun CreateTagSheet(
 ) {
     var name by remember { mutableStateOf("") }
     var selectedGroupId by remember(initialGroupId) { mutableStateOf(initialGroupId) }
+    var submitted by remember { mutableStateOf(false) }
     val groupChoices = remember(explicitGroups) {
         explicitGroups.map { it.id to it.name } + (UNGROUPED_TAG_GROUP_ID to UNGROUPED_TAG_GROUP_NAME)
     }
@@ -633,10 +631,14 @@ private fun CreateTagSheet(
             }
             PrimaryButton(
                 text = "创建",
+                // 收起中的重复点击只吞掉、不把按钮置灰，避免退场动画里闪一下禁用色
                 enabled = name.trim().isNotEmpty(),
                 onClick = {
+                    if (submitted) return@PrimaryButton
+                    submitted = true
                     val trimmed = name.trim()
-                    dismiss { onCreate(trimmed, selectedGroupId) }
+                    onCreate(trimmed, selectedGroupId)
+                    dismiss()
                 },
                 modifier = Modifier
                     .fillMaxWidth()

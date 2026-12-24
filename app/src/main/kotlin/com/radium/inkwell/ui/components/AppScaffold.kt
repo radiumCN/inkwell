@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.annotation.ChecksSdkIntAtLeast
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -11,9 +12,11 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -34,6 +37,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
@@ -63,6 +68,9 @@ internal val LocalBarBackdrop = compositionLocalOf<LayerBackdrop?> { null }
 
 /** 只在可取样的顶栏等待转场时为真。实色、WebView 和没有背景源的浮层都不走此路径。 */
 internal val LocalBarBlurDeferred = compositionLocalOf { false }
+
+/** 当前 [AppScaffold] 是否已通过 `imeViewport()` 自行避让软键盘，供 [AppSnackbarHost] 避免重复加 IME 留白。 */
+internal val LocalScaffoldAvoidsIme = compositionLocalOf { false }
 
 /**
  * 当前导航页面是否已结束进场转场并稳定停留在前台（由 [rememberPageSlideDecorator] 提供）。
@@ -138,6 +146,7 @@ internal fun Modifier.recordGlassBackdrop(backdrop: LayerBackdrop?): Modifier =
  * @param floatingToolbar 底部居中的悬浮工具条（多选态的 [BatchActionBar]）。Miuix Scaffold **不**把它算进
  *   给内容的 padding，列表末尾要自己再垫它的高度（见 [BatchActionBar]）
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppScaffold(
     modifier: Modifier = Modifier,
@@ -173,12 +182,16 @@ fun AppScaffold(
     val density = LocalDensity.current
     val keyboardOpen = avoidIme && remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }.value
     val systemBars = WindowInsets.systemBars
+    // Android 17 上软键盘收尾的 2~3 帧里 navigationBars 可见性尚未恢复，WindowInsets.systemBars 底边会瞬时归零，
+    // 导致底部提示条先掉到手势条上再弹回。合并 navigationBarsIgnoringVisibility 保持稳态底部高度。
+    val steadySystemBars = systemBars.union(WindowInsets.navigationBarsIgnoringVisibility)
     // 键盘已经盖住底部导航栏，滚动内容和浮动控件都不用再为它垫一截。
-    val contentInsets = if (keyboardOpen) systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal) else systemBars
+    val contentInsets = if (keyboardOpen) systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal) else steadySystemBars
     CompositionLocalProvider(
         LocalBarBackdrop provides backdrop,
         LocalOverlayBackdrop provides backdrop,
         LocalOverlayPageColor provides containerColor,
+        LocalScaffoldAvoidsIme provides avoidIme,
     ) {
         Scaffold(
             modifier = if (avoidIme) modifier.fillMaxSize().imeViewport() else modifier,
@@ -303,4 +316,38 @@ fun PaddingValues.horizontalOnly(): PaddingValues {
         start = calculateStartPadding(direction),
         end = calculateEndPadding(direction),
     )
+}
+
+/**
+ * 延迟读取 [PaddingValues] 的上下内边距并叠加额外留白（左右归零，配合外层 [horizontalOnly] 使用）。
+ *
+ * Miuix `Scaffold` 传入的 `contentPadding` 是在布局测量 `topBar` 后才更新内部状态的；
+ * 若在组合期直接调用 `padding.calculateTopPadding()` 再塞进静态 `PaddingValues`，当 `topBar` 动态出现/收起
+ * 搜索框或筛选条时，列表会按旧高度画一帧再在下一帧整块跳位。用本包装把读取延迟到列表测量期即可首帧对齐。
+ */
+fun PaddingValues.verticalPlus(top: Dp = 0.dp, bottom: Dp = 0.dp): PaddingValues =
+    VerticalAddedPaddingValues(this, top, bottom)
+
+private class VerticalAddedPaddingValues(
+    private val base: PaddingValues,
+    private val extraTop: Dp,
+    private val extraBottom: Dp,
+) : PaddingValues {
+    override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp = 0.dp
+    override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp = 0.dp
+    override fun calculateTopPadding(): Dp = base.calculateTopPadding() + extraTop
+    override fun calculateBottomPadding(): Dp = base.calculateBottomPadding() + extraBottom
+
+    override fun equals(other: Any?): Boolean =
+        other is VerticalAddedPaddingValues &&
+            base == other.base &&
+            extraTop == other.extraTop &&
+            extraBottom == other.extraBottom
+
+    override fun hashCode(): Int {
+        var result = base.hashCode()
+        result = 31 * result + extraTop.hashCode()
+        result = 31 * result + extraBottom.hashCode()
+        return result
+    }
 }

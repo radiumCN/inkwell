@@ -63,6 +63,7 @@ import com.radium.inkwell.ui.components.AppMenuItem
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppSlider
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.AppToolbar
 import com.radium.inkwell.ui.components.SelectionToolbar
@@ -89,6 +90,7 @@ import com.radium.inkwell.ui.components.ToolbarTitle
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.highlightMatches
 import com.radium.inkwell.ui.components.horizontalOnly
+import com.radium.inkwell.ui.components.verticalPlus
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.settingsPageColor
 import com.radium.inkwell.util.isTrustedSourceImport
@@ -97,7 +99,6 @@ import com.radium.inkwell.util.sourceUrlFromDeepLink
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -143,7 +144,7 @@ fun SourceManageScreen(
     BackHandler(selectionMode) { viewModel.clearSelection() }
     var confirmBatchDelete by remember { mutableStateOf(false) }
     var confirmDeleteInvalid by remember { mutableStateOf(false) }
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     CollectMessages(viewModel.messages, snackbar)
     // 多选态底部操作条占掉的高度（BatchActionBar 量好报上来），垫到列表末尾
     var batchBarHeight by remember { mutableStateOf(0.dp) }
@@ -358,10 +359,10 @@ fun SourceManageScreen(
                     .fillMaxSize()
                     .padding(padding.horizontalOnly())
                     .pageScroll(),
-                contentPadding = PaddingValues(
-                    top = padding.calculateTopPadding() + Dimens.gapS,
+                contentPadding = padding.verticalPlus(
+                    top = Dimens.gapS,
                     // 多选时底部还压着操作条：最后几行要能滚到它上面
-                    bottom = padding.calculateBottomPadding() + if (selectionMode) batchBarHeight else 0.dp,
+                    bottom = if (selectionMode) batchBarHeight else 0.dp,
                 ),
                 overscrollEffect = null,
             ) {

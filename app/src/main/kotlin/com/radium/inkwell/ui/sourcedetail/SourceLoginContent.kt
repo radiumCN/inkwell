@@ -37,6 +37,7 @@ import com.radium.inkwell.data.source.sourceLoginHttpUrl
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.AppSnackbarHostState
 import com.radium.inkwell.ui.components.AppDropdownMenu
 import com.radium.inkwell.ui.components.AppFormField
 import com.radium.inkwell.ui.components.AppIconButton
@@ -54,7 +55,6 @@ import com.radium.inkwell.ui.components.ToolbarTitle
 import com.radium.inkwell.ui.components.blockTouchesBelow
 import org.json.JSONTokener
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -110,7 +110,7 @@ internal fun SourceLoginFields(
 @Composable
 internal fun SourceLoginBrowser(
     page: SourceLoginBrowserPage,
-    snackbar: SnackbarHostState,
+    snackbar: AppSnackbarHostState,
     onBack: () -> Unit,
     onDone: (url: String, html: String, userAgent: String, status: Int) -> Unit,
 ) {

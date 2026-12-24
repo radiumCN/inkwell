@@ -15,9 +15,9 @@ import com.radium.inkwell.reader.flip.ScrollPageState
 import com.radium.inkwell.reader.paginate.PageSpec
 import com.radium.inkwell.reader.render.TextSelection
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.theme.AppTheme
 import kotlinx.coroutines.delay
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.SnackbarResult
 
 internal data class ReaderBookmarksUi(
@@ -82,11 +82,11 @@ internal fun rememberReaderBookmarks(
 
 @Composable
 internal fun ReaderBookmarkSnackbar(bookmarks: ReaderBookmarksUi, modifier: Modifier = Modifier) {
-    val host = remember { SnackbarHostState() }
+    val host = rememberAppSnackbarHostState()
     val latest by rememberUpdatedState(bookmarks)
     val notice = bookmarks.notice
     LaunchedEffect(notice) {
-        host.newestSnackbarData()?.dismiss()
+        host.dismissCurrent()
         if (notice == null) return@LaunchedEffect
         val action = if (notice.added != null || notice.deleted != null) "撤销" else null
         when (host.showSnackbar(notice.message, action)) {
