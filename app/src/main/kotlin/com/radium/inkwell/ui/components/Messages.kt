@@ -5,12 +5,13 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -267,6 +268,7 @@ internal fun snackbarGlassContrast(container: Color, soft: Boolean = false): Gla
  * 页面只通过这里挂 host，别再用 Miuix 裸 `SnackbarHost`（其 `LazyColumn` + 垂直裁切会在手势条上方削平胶囊）。
  * 未开启 `AppScaffold(avoidIme = true)` 的页面自动避让正在收起或展开的软键盘。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppSnackbarHost(hostState: AppSnackbarHostState, modifier: Modifier = Modifier) {
     val current = hostState.currentSnackbarData
@@ -289,7 +291,7 @@ fun AppSnackbarHost(hostState: AppSnackbarHostState, modifier: Modifier = Modifi
     val imeModifier = if (LocalScaffoldAvoidsIme.current) {
         Modifier
     } else {
-        Modifier.windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars))
+        Modifier.windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBarsIgnoringVisibility))
     }
 
     Box(

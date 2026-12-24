@@ -26,7 +26,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
@@ -131,4 +133,46 @@ internal fun Modifier.imeViewport(): Modifier {
 internal fun imeViewportHeight(windowBottom: Int, viewportTop: Int?, viewportHeight: Int, bottomInset: Int): Int {
     val available = if (viewportTop == null) viewportHeight - bottomInset else windowBottom - bottomInset - viewportTop
     return available.coerceIn(0, viewportHeight)
+}
+
+/**
+ * 与 [imeViewport] 配套的布局期 `contentWindowInsets`：
+ * 两者在同一轮测量/布局阶段读取同一份 `ime` 与 `navigationBarsIgnoringVisibility` 快照，
+ * 避免在组合期用 `keyboardOpen` 切换两套 `WindowInsets` 导致键盘归零那 1 帧出现相位错位、提示胶囊瞬时掉到手势条上再弹回。
+ */
+internal fun imeAwareContentInsets(
+    systemBars: WindowInsets,
+    navigation: WindowInsets,
+    ime: WindowInsets,
+): WindowInsets = ImeAwareContentInsets(systemBars, navigation, ime)
+
+private class ImeAwareContentInsets(
+    private val systemBars: WindowInsets,
+    private val navigation: WindowInsets,
+    private val ime: WindowInsets,
+) : WindowInsets {
+    override fun getLeft(density: Density, layoutDirection: LayoutDirection): Int =
+        systemBars.getLeft(density, layoutDirection)
+
+    override fun getTop(density: Density): Int =
+        systemBars.getTop(density)
+
+    override fun getRight(density: Density, layoutDirection: LayoutDirection): Int =
+        systemBars.getRight(density, layoutDirection)
+
+    override fun getBottom(density: Density): Int =
+        if (ime.getBottom(density) > 0) 0 else maxOf(systemBars.getBottom(density), navigation.getBottom(density))
+
+    override fun equals(other: Any?): Boolean =
+        other is ImeAwareContentInsets &&
+            systemBars == other.systemBars &&
+            navigation == other.navigation &&
+            ime == other.ime
+
+    override fun hashCode(): Int {
+        var result = systemBars.hashCode()
+        result = 31 * result + navigation.hashCode()
+        result = 31 * result + ime.hashCode()
+        return result
+    }
 }

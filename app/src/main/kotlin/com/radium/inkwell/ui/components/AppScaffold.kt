@@ -7,13 +7,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
@@ -24,7 +22,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,7 +32,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -178,15 +174,19 @@ fun AppScaffold(
             }
         }
     }
-    val ime = WindowInsets.ime
-    val density = LocalDensity.current
-    val keyboardOpen = avoidIme && remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }.value
     val systemBars = WindowInsets.systemBars
-    // Android 17 上软键盘收尾的 2~3 帧里 navigationBars 可见性尚未恢复，WindowInsets.systemBars 底边会瞬时归零，
-    // 导致底部提示条先掉到手势条上再弹回。合并 navigationBarsIgnoringVisibility 保持稳态底部高度。
-    val steadySystemBars = systemBars.union(WindowInsets.navigationBarsIgnoringVisibility)
-    // 键盘已经盖住底部导航栏，滚动内容和浮动控件都不用再为它垫一截。
-    val contentInsets = if (keyboardOpen) systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal) else steadySystemBars
+    val navigation = WindowInsets.navigationBarsIgnoringVisibility
+    val ime = WindowInsets.ime
+    // Android 17 上软键盘收尾时 navigationBars 可见性会短暂归零，且 onEnd 在布局阶段派发；
+    // avoidIme 页面改用布局期同步求值的 imeAwareContentInsets，与 imeViewport() 读取同一帧快照，
+    // 消除组合期 keyboardOpen 滞后 1 帧导致的提示胶囊瞬时掉到手势条再弹回。
+    val contentInsets = remember(avoidIme, systemBars, navigation, ime) {
+        if (avoidIme) {
+            imeAwareContentInsets(systemBars, navigation, ime)
+        } else {
+            systemBars.union(navigation)
+        }
+    }
     CompositionLocalProvider(
         LocalBarBackdrop provides backdrop,
         LocalOverlayBackdrop provides backdrop,
