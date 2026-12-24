@@ -155,7 +155,7 @@ Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号�
 Inkwell 免费开源、无广告。如果这个项目对你有帮助，欢迎自愿赞赏支持后续开发与维护。
 
 <p align="center">
-  <img src="docs/assets/sponsor-qr.jpg" width="280" alt="微信赞赏码" />
+  <img src="docs/assets/sponsor-qr.png" width="260" alt="微信赞赏码" />
 </p>
 
 ## ⚠️ 用户协议与免责声明
