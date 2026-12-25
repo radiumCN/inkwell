@@ -474,7 +474,7 @@ fun BookListRow(
                     width = Dimens.coverThumbWidth,
                     height = Dimens.coverThumbHeight,
                 )
-                .graphicsLayer { alpha = if (hiddenAnchor === coverAnchor) 0f else 1f }
+                .graphicsLayer { alpha = if (coverAnchor != null && hiddenAnchor === coverAnchor) 0f else 1f }
                 .onPlaced { coverAnchor?.coordinates = it },
             placeholderChars = 2,
             // 书名就是这一行的标题，读屏不必再念一遍封面
