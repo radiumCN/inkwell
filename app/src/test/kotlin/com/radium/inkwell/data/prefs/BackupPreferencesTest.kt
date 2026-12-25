@@ -374,6 +374,7 @@ class BackupPreferencesTest {
                         "bookshelf_list_show_cover" to "false",
                         "bookshelf_sort" to "RATING",
                         "bookshelf_sort_ascending" to "true",
+                        "bookshelf_show_sort_entry" to "false",
                     ),
                 ),
             ),
@@ -381,6 +382,7 @@ class BackupPreferencesTest {
         assertEquals(false, p[keys.BOOKSHELF_LIST_SHOW_COVER])
         assertEquals("RATING", p[keys.BOOKSHELF_SORT])
         assertEquals(true, p[keys.BOOKSHELF_SORT_ASC])
+        assertEquals(false, p[keys.BOOKSHELF_SHOW_SORT_ENTRY])
 
         assertTrue(
             AppPrefs.BackupImport.applyBackup(
@@ -391,6 +393,7 @@ class BackupPreferencesTest {
                         "bookshelf_list_show_cover" to "not_bool",
                         "bookshelf_sort" to "UNKNOWN_SORT",
                         "bookshelf_sort_ascending" to "invalid",
+                        "bookshelf_show_sort_entry" to "bad_bool",
                     ),
                 ),
             ),
@@ -398,5 +401,6 @@ class BackupPreferencesTest {
         assertEquals(false, p[keys.BOOKSHELF_LIST_SHOW_COVER])
         assertEquals("RATING", p[keys.BOOKSHELF_SORT])
         assertEquals(true, p[keys.BOOKSHELF_SORT_ASC])
+        assertEquals(false, p[keys.BOOKSHELF_SHOW_SORT_ENTRY])
     }
 }

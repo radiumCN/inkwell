@@ -81,6 +81,7 @@ fun AppearanceSettingsScreen(
     val bookshelfLayout = appPrefs.bookshelfLayoutState.collectAsStateWithLifecycle().value ?: BookshelfLayout.GRID
     val bookshelfColumns = appPrefs.bookshelfColumnsState.collectAsStateWithLifecycle().value ?: ShelfColumns.DEFAULT
     val bookshelfListShowCover = appPrefs.bookshelfListShowCoverState.collectAsStateWithLifecycle().value ?: true
+    val bookshelfShowSortEntry = appPrefs.bookshelfShowSortEntryState.collectAsStateWithLifecycle().value ?: true
     val popupStyle = appPrefs.popupStyleState.collectAsStateWithLifecycle().value ?: PopupStyle.GLASS
     var appIcon by remember(context) { mutableStateOf<AppIcon?>(null) }
     var showIconPicker by remember { mutableStateOf(false) }
@@ -209,6 +210,14 @@ fun AppearanceSettingsScreen(
                         compact = true,
                     )
                 }
+                SwitchRow(
+                    title = "顶栏显示排序入口",
+                    subtitle = "在书架顶栏胶囊中显示排序按钮，关闭后保持简洁顶栏",
+                    checked = bookshelfShowSortEntry,
+                    onCheckedChange = { on -> scope.launch { appPrefs.setBookshelfShowSortEntry(on) } },
+                    position = SettingGroupPosition.Middle,
+                    compact = true,
+                )
                 // 关掉只是书架上不再出那张提示卡；「设置 → 同步与存储 → 整理重复的书」照样能进去
                 SwitchRow(
                     title = "提示重复的书",

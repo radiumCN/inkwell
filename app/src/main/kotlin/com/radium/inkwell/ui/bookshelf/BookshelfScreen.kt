@@ -207,12 +207,17 @@ fun BookshelfScreen(
     val savedListShowCover by viewModel.listShowCover.collectAsStateWithLifecycle()
     val savedSort by viewModel.sort.collectAsStateWithLifecycle()
     val savedSortAscending by viewModel.sortAscending.collectAsStateWithLifecycle()
+    val savedShowSortEntry by viewModel.showSortEntry.collectAsStateWithLifecycle()
     val layout = savedLayout ?: BookshelfLayout.GRID
     val columns = savedColumns ?: ShelfColumns.DEFAULT
     val listShowCover = savedListShowCover ?: true
     val shelfSort = savedSort ?: BookshelfSort.RECENT_READ
     val shelfSortAscending = savedSortAscending ?: shelfSort.defaultAscending
+    val showSortEntry = savedShowSortEntry ?: true
     var showSortMenu by remember { mutableStateOf(false) }
+    LaunchedEffect(showSortEntry) {
+        if (!showSortEntry) showSortMenu = false
+    }
     val shelfReady = snapshot?.let {
         when {
             it.allBooks.isEmpty() -> onboarded != null
@@ -489,113 +494,73 @@ fun BookshelfScreen(
             } else {
                 "标签"
             }
-            val sortActive = shelfSort != BookshelfSort.RECENT_READ || shelfSortAscending != BookshelfSort.RECENT_READ.defaultAscending
-            val sortChipLabel = if (sortActive) {
-                "${shelfSort.shortLabel} ${if (shelfSortAscending) "↑" else "↓"}"
-            } else {
-                "排序"
-            }
-            val sortTrigger: @Composable () -> Unit = {
-                Box {
-                    AppFilterChip(
-                        selected = sortActive,
-                        onClick = { showSortMenu = true },
-                        label = sortChipLabel,
-                    )
-                    AppDropdownMenu(
-                        expanded = showSortMenu,
-                        onDismissRequest = { showSortMenu = false },
-                        items = BookshelfSort.entries.map { option ->
-                            val isCurrent = option == shelfSort
-                            AppMenuItem(
-                                text = option.label,
-                                summary = if (isCurrent) {
-                                    "${option.directionHint(shelfSortAscending)} · 再点切${if (shelfSortAscending) "降序" else "升序"}"
-                                } else {
-                                    null
-                                },
-                                selected = isCurrent,
-                                onClick = {
-                                    groupSwitchFrom = books
-                                    viewModel.selectSort(option)
-                                },
-                            )
-                        },
-                    )
-                }
-            }
-            Column {
-                // 书架分组、多维标签筛选与排序共用同一条横滚筛选栏；无分组时也保留标签与排序入口。
-                if (groups.isNotEmpty()) {
-                    val chipOptions = listOf("全部") + groups + listOf("未分组")
-                    val selectedChip = when (group) {
-                        null -> 0
-                        BookshelfViewModel.UNGROUPED -> chipOptions.lastIndex
-                        else -> (groups.indexOf(group) + 1).coerceAtLeast(0)
-                    }
-                    ChipRow(
-                        options = chipOptions,
-                        selectedIndex = selectedChip,
-                        onSelect = { i ->
-                            groupSwitchFrom = books
-                            viewModel.setGroup(
-                                when (i) {
-                                    0 -> null
-                                    chipOptions.lastIndex -> BookshelfViewModel.UNGROUPED
-                                    // chipOptions[0] 是「全部」，所以分组下标 = i-1
-                                    else -> groups[i - 1]
-                                }
-                            )
-                        },
-                        trailing = {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(Dimens.chipSpacing),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (showTagTrigger) {
+            if (groups.isNotEmpty() || showTagTrigger || tagFilter.isActive) {
+                Column {
+                    // 书架分组与多维标签筛选共用同一条横滚筛选栏；无分组也无标签时不占空行。
+                    if (groups.isNotEmpty()) {
+                        val chipOptions = listOf("全部") + groups + listOf("未分组")
+                        val selectedChip = when (group) {
+                            null -> 0
+                            BookshelfViewModel.UNGROUPED -> chipOptions.lastIndex
+                            else -> (groups.indexOf(group) + 1).coerceAtLeast(0)
+                        }
+                        ChipRow(
+                            options = chipOptions,
+                            selectedIndex = selectedChip,
+                            onSelect = { i ->
+                                groupSwitchFrom = books
+                                viewModel.setGroup(
+                                    when (i) {
+                                        0 -> null
+                                        chipOptions.lastIndex -> BookshelfViewModel.UNGROUPED
+                                        // chipOptions[0] 是「全部」，所以分组下标 = i-1
+                                        else -> groups[i - 1]
+                                    }
+                                )
+                            },
+                            trailing = if (showTagTrigger) {
+                                {
                                     AppFilterChip(
                                         selected = tagFilter.isActive,
                                         onClick = { showTagFilter = true },
                                         label = tagChipLabel,
                                     )
                                 }
-                                sortTrigger()
-                            }
-                        },
-                        contentPadding = PaddingValues(
-                            horizontal = Dimens.listHorizontal,
-                            vertical = Dimens.gapXS,
-                        ),
-                    )
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = Dimens.listHorizontal, vertical = Dimens.gapXS),
-                        horizontalArrangement = Arrangement.spacedBy(Dimens.chipSpacing),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (showTagTrigger) {
+                            } else {
+                                null
+                            },
+                            contentPadding = PaddingValues(
+                                horizontal = Dimens.listHorizontal,
+                                vertical = Dimens.gapXS,
+                            ),
+                        )
+                    } else if (showTagTrigger) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = Dimens.listHorizontal, vertical = Dimens.gapXS),
+                            horizontalArrangement = Arrangement.spacedBy(Dimens.chipSpacing),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             AppFilterChip(
                                 selected = tagFilter.isActive,
                                 onClick = { showTagFilter = true },
                                 label = tagChipLabel,
                             )
                         }
-                        sortTrigger()
                     }
-                }
-                if (tagFilter.isActive) {
-                    ActiveTagFilterStrip(
-                        filter = tagFilter,
-                        snapshot = tagSnapshot,
-                        onRemoveIncluded = viewModel::removeIncludedTag,
-                        onRemoveExcluded = viewModel::removeExcludedTag,
-                        onRemoveExcludedGroup = viewModel::removeExcludedGroup,
-                        onClearUntagged = viewModel::clearUntaggedOnly,
-                        onClearAll = viewModel::clearTagFilter,
-                    )
+                    if (tagFilter.isActive) {
+                        ActiveTagFilterStrip(
+                            filter = tagFilter,
+                            snapshot = tagSnapshot,
+                            onRemoveIncluded = viewModel::removeIncludedTag,
+                            onRemoveExcluded = viewModel::removeExcludedTag,
+                            onRemoveExcludedGroup = viewModel::removeExcludedGroup,
+                            onClearUntagged = viewModel::clearUntaggedOnly,
+                            onClearAll = viewModel::clearTagFilter,
+                        )
+                    }
                 }
             }
         }
@@ -738,6 +703,47 @@ fun BookshelfScreen(
                         }
                         AppIconButton(onClick = onOpenSearch) {
                             Icon(AppIcons.Search, contentDescription = "搜索")
+                        }
+                        if (showShelf && showSortEntry) {
+                            val sortActive = shelfSort != BookshelfSort.RECENT_READ ||
+                                shelfSortAscending != BookshelfSort.RECENT_READ.defaultAscending
+                            Box {
+                                AppIconButton(onClick = { showSortMenu = true }) {
+                                    Icon(
+                                        AppIcons.ArrowUpDown,
+                                        contentDescription = if (sortActive) {
+                                            "排序，当前按${shelfSort.label}${if (shelfSortAscending) "升序" else "降序"}"
+                                        } else {
+                                            "排序"
+                                        },
+                                        tint = if (sortActive) {
+                                            MiuixTheme.colorScheme.primary
+                                        } else {
+                                            LocalContentColor.current
+                                        },
+                                    )
+                                }
+                                AppDropdownMenu(
+                                    expanded = showSortMenu,
+                                    onDismissRequest = { showSortMenu = false },
+                                    items = BookshelfSort.entries.map { option ->
+                                        val isCurrent = option == shelfSort
+                                        AppMenuItem(
+                                            text = option.label,
+                                            summary = if (isCurrent) {
+                                                "${option.directionHint(shelfSortAscending)} · 再点切${if (shelfSortAscending) "降序" else "升序"}"
+                                            } else {
+                                                null
+                                            },
+                                            selected = isCurrent,
+                                            onClick = {
+                                                groupSwitchFrom = books
+                                                viewModel.selectSort(option)
+                                            },
+                                        )
+                                    },
+                                )
+                            }
                         }
                         // 导入从右下角的 FAB 挪上来：书架是个网格，FAB 会盖住右下角那本书。
                         // 点了先弹「选文件 / 选文件夹」（同来源管理的「＋」），菜单和按钮放在同一个 Box 里、从按钮上弹出来

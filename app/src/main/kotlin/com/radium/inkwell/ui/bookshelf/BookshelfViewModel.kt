@@ -214,6 +214,7 @@ class BookshelfViewModel(
     val listShowCover = appPrefs.bookshelfListShowCoverState
     val sort = appPrefs.bookshelfSortState
     val sortAscending = appPrefs.bookshelfSortAscendingState
+    val showSortEntry = appPrefs.bookshelfShowSortEntryState
 
     /** 书架上捏合换了一档 */
     fun setColumns(columns: Int) {

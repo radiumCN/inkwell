@@ -84,6 +84,8 @@ class AppPrefs(private val context: Context) {
         /** 书架排序维度与方向（见 [BookshelfSort]）。进备份 */
         val BOOKSHELF_SORT = stringPreferencesKey("bookshelf_sort")
         val BOOKSHELF_SORT_ASC = booleanPreferencesKey("bookshelf_sort_ascending")
+        /** 书架顶栏胶囊是否显示排序入口。默认开，关闭后保持 3 键简洁顶栏。进备份 */
+        val BOOKSHELF_SHOW_SORT_ENTRY = booleanPreferencesKey("bookshelf_show_sort_entry")
         /** 弹层风格（柔光玻璃 / 磨砂玻璃 / 实色卡片）。进备份，同外观设置 */
         val POPUP_STYLE = stringPreferencesKey("popup_style")
         val HIDDEN_REQUIRE_AUTH = booleanPreferencesKey("hidden_require_auth")
@@ -155,6 +157,7 @@ class AppPrefs(private val context: Context) {
                 "bookshelf_list_show_cover" to (p[Keys.BOOKSHELF_LIST_SHOW_COVER] ?: true).toString(),
                 "bookshelf_sort" to (p[Keys.BOOKSHELF_SORT] ?: BookshelfSort.RECENT_READ.name),
                 "bookshelf_sort_ascending" to (p[Keys.BOOKSHELF_SORT_ASC] ?: false).toString(),
+                "bookshelf_show_sort_entry" to (p[Keys.BOOKSHELF_SHOW_SORT_ENTRY] ?: true).toString(),
                 "popup_style" to (p[Keys.POPUP_STYLE] ?: PopupStyle.GLASS.name),
                 "cache_auto_prune_days" to (p[Keys.CACHE_AUTO_PRUNE_DAYS] ?: DEFAULT_CACHE_AUTO_PRUNE_DAYS).toString(),
                 "theme_mode" to theme.mode.name,
@@ -216,6 +219,8 @@ class AppPrefs(private val context: Context) {
                 ?.let { p[Keys.BOOKSHELF_SORT] = it }
             v["bookshelf_sort_ascending"]?.toBooleanStrictOrNull()
                 ?.let { p[Keys.BOOKSHELF_SORT_ASC] = it }
+            v["bookshelf_show_sort_entry"]?.toBooleanStrictOrNull()
+                ?.let { p[Keys.BOOKSHELF_SHOW_SORT_ENTRY] = it }
             v["popup_style"]
                 ?.takeIf { name -> PopupStyle.entries.any { it.name == name } }
                 ?.let { p[Keys.POPUP_STYLE] = it }
@@ -531,6 +536,15 @@ class AppPrefs(private val context: Context) {
         }
     }
 
+    /** 书架顶栏胶囊是否显示排序入口。默认开，关闭后隐藏该按钮保持简洁顶栏。 */
+    val bookshelfShowSortEntry: Flow<Boolean> = context.appDataStore.data.map { p ->
+        p[Keys.BOOKSHELF_SHOW_SORT_ENTRY] ?: true
+    }.distinctUntilChanged()
+
+    suspend fun setBookshelfShowSortEntry(show: Boolean) {
+        editTouched { it[Keys.BOOKSHELF_SHOW_SORT_ENTRY] = show }
+    }
+
     /** 外观材质支持柔光玻璃、磨砂玻璃和实色卡片。默认磨砂玻璃。 */
     val popupStyle: Flow<PopupStyle> = context.appDataStore.data.map { p ->
         p[Keys.POPUP_STYLE]
@@ -710,6 +724,7 @@ class AppPrefs(private val context: Context) {
     val bookshelfListShowCoverState: StateFlow<Boolean?> = bookshelfListShowCover.warm()
     val bookshelfSortState: StateFlow<BookshelfSort?> = bookshelfSort.warm()
     val bookshelfSortAscendingState: StateFlow<Boolean?> = bookshelfSortAscending.warm()
+    val bookshelfShowSortEntryState: StateFlow<Boolean?> = bookshelfShowSortEntry.warm()
     val popupStyleState: StateFlow<PopupStyle?> = popupStyle.warm()
     val cacheAutoPruneDaysState: StateFlow<Int?> = cacheAutoPruneDays.warm()
     val developerModeState: StateFlow<Boolean?> = developerMode.warm()
