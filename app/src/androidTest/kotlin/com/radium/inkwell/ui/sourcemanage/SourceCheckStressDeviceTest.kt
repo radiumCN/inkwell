@@ -1,12 +1,14 @@
 package com.radium.inkwell.ui.sourcemanage
 
 import android.content.Intent
+import android.util.Log
 import androidx.room3.useWriterConnection
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.radium.inkwell.MainActivity
 import com.radium.inkwell.data.db.InkwellDb
 import com.radium.inkwell.data.db.entity.BookSourceEntity
+import com.radium.inkwell.data.db.entity.CheckStatus
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -32,7 +34,6 @@ class SourceCheckStressDeviceTest {
 
     @Test
     fun threeHundredSixtyLocalSourcesFinishWithoutProcessExit() = runBlocking {
-        val context = instrumentation.targetContext
         val db = GlobalContext.get().get<InkwellDb>()
         val checker = GlobalContext.get().get<SourceChecker>()
         val activity = launchMainActivity()
@@ -54,14 +55,25 @@ class SourceCheckStressDeviceTest {
         try {
             db.bookSourceDao().upsertAll(sources)
             checker.setOptions(CheckOptions(checkDetail = false, checkToc = false, checkContent = false))
-            withContext(Dispatchers.Main) { assertTrue(checker.start(ids)) }
+            val workers = withContext(Dispatchers.Main) {
+                assertTrue(checker.start(ids))
+                checkNotNull(checker.progress.value).workerCount
+            }
 
-            withTimeout(STRESS_TIMEOUT_MS) {
+            // 每个空搜索结果都会重试。按本轮实际并发度向上取整，每条另留解析和落库时间。
+            val batches = (ids.size + workers - 1) / workers
+            val retryMs = SOURCE_CHECK_MAX_TRANSIENT_RETRIES * SOURCE_CHECK_RETRY_DELAY_MS
+            val timeoutMs = maxOf(MIN_STRESS_TIMEOUT_MS, batches * (retryMs + PROCESSING_MS_PER_SOURCE))
+            Log.i("SourceCheckStress", "sources=${ids.size} workers=$workers timeoutMs=$timeoutMs")
+            withTimeout(timeoutMs) {
                 checker.progress.first { it != null && it.done > 0 }
                 checker.progress.first { it == null }
             }
 
-            val checked = ids.count { id -> db.bookSourceDao().getById(id)?.checkStatus != 0 }
+            val checked = ids.count { id ->
+                val status = db.bookSourceDao().getById(id)?.checkStatus ?: CheckStatus.UNCHECKED
+                status != CheckStatus.UNCHECKED
+            }
             assertEquals(STRESS_SOURCE_COUNT, checked)
             assertFalse("校验结束后不应残留运行状态", checker.progress.value != null)
         } finally {
@@ -101,6 +113,7 @@ class SourceCheckStressDeviceTest {
 
     private companion object {
         const val STRESS_SOURCE_COUNT = 360
-        const val STRESS_TIMEOUT_MS = 120_000L
+        const val MIN_STRESS_TIMEOUT_MS = 120_000L
+        const val PROCESSING_MS_PER_SOURCE = 150L
     }
 }

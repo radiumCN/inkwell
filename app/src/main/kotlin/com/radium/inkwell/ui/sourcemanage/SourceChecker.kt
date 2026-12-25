@@ -33,6 +33,8 @@ import java.util.concurrent.atomic.AtomicInteger
 /** 校验比搜索更重，按应用堆上限、物理内存和 CPU 并发上限控制响应体、DOM 和目录列表的内存峰值。 */
 internal const val SOURCE_CHECK_WORKER_LIMIT = 3
 internal const val SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT = 1
+internal const val SOURCE_CHECK_MAX_TRANSIENT_RETRIES = 1
+internal const val SOURCE_CHECK_RETRY_DELAY_MS = 350L
 private const val HIGH_MEMORY_DEVICE_MB = 8 * 1024
 private const val HIGH_PERFORMANCE_MEMORY_CLASS_MB = 512
 private const val HIGH_PERFORMANCE_CPU_COUNT = 8
@@ -177,7 +179,7 @@ class SourceChecker(
             availableProcessors = processorCount,
             lowMemory = lowMemory,
         )
-        _progress.value = CheckProgress(runId, 0, uniqueTargets.size, pending = uniqueTargets.toSet())
+        _progress.value = CheckProgress(runId, 0, uniqueTargets.size, workerCount, pending = uniqueTargets.toSet())
         UsageLog.event(
             "source.check.start",
             "total" to uniqueTargets.size,
@@ -201,7 +203,9 @@ class SourceChecker(
             val saveFailed = AtomicInteger()
             fun publishLocked() {
                 if (job === self) {
-                    _progress.value = CheckProgress(runId, done, uniqueTargets.size, bad, running.toSet(), pending.toSet())
+                    _progress.value = CheckProgress(
+                        runId, done, uniqueTargets.size, workerCount, bad, running.toSet(), pending.toSet(),
+                    )
                 }
             }
             try {
@@ -302,10 +306,10 @@ class SourceChecker(
             withSourceFetchBudget(SourceFetchBudgets.validation) {
                 var attempt = 0
                 var result = checkOne(id, opts)
-                while (!result.ok && result.retryable && attempt < MAX_TRANSIENT_RETRIES) {
+                while (!result.ok && result.retryable && attempt < SOURCE_CHECK_MAX_TRANSIENT_RETRIES) {
                     attempt++
                     UsageLog.event("source.check.retry", "attempt" to attempt)
-                    delay(TRANSIENT_RETRY_DELAY_MS)
+                    delay(SOURCE_CHECK_RETRY_DELAY_MS)
                     result = checkOne(id, opts)
                 }
                 result.copy(retryable = false)
@@ -430,8 +434,6 @@ class SourceChecker(
     private companion object {
         /** 正文探测的地址集合上限，避免异常大目录再复制一份完整 URL 集合。 */
         const val MAX_VALIDATION_CHAPTER_URLS = 512
-        const val MAX_TRANSIENT_RETRIES = 1
-        const val TRANSIENT_RETRY_DELAY_MS = 350L
         /** 低于此字数只提示"正文偏短"，不判失败 —— 序章、过渡章本来就短 */
         const val SHORT_CONTENT_CHARS = 100
     }

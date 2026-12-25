@@ -50,6 +50,8 @@ data class CheckProgress(
     val runId: Long,
     val done: Int,
     val total: Int,
+    /** 本轮启动时确定的并发度，不随正在处理的来源数量变化。 */
+    val workerCount: Int,
     /** 这一轮已经判成失效的个数：概况行跟着涨，不用等跑完才知道坏了多少 */
     val failed: Int = 0,
     /** 正在跑的书源（同时最多几个）：那几行就地转圈 */
