@@ -710,7 +710,7 @@ fun BookshelfScreen(
                             Box {
                                 AppIconButton(onClick = { showSortMenu = true }) {
                                     Icon(
-                                        AppIcons.ArrowUpDown,
+                                        AppIcons.Sort,
                                         contentDescription = if (sortActive) {
                                             "排序，当前按${shelfSort.label}${if (shelfSortAscending) "升序" else "降序"}"
                                         } else {
