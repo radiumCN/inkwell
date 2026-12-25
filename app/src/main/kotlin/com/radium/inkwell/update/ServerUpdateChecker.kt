@@ -72,8 +72,18 @@ class ServerUpdateChecker(
         val version: String,
         val notes: String = "",
         @SerialName("has_update") val hasUpdate: Boolean? = null,
+        val changelog: List<ChangelogDto> = emptyList(),
+        @SerialName("changelog_truncated") val changelogTruncated: Boolean = false,
         val asset: Asset,
     ) {
+        @Serializable
+        data class ChangelogDto(
+            val version: String,
+            val notes: String = "",
+            val prerelease: Boolean? = null,
+            @SerialName("published_at") val publishedAt: String? = null,
+        )
+
         @Serializable
         data class Asset(
             val filename: String,
@@ -84,17 +94,30 @@ class ServerUpdateChecker(
         )
     }
 
-    private fun Dto.toUpdateInfo() = UpdateInfo(
-        latestVersion = version.removePrefix("v"),
-        notes = notes.trim(),
-        // 上游发版约定：tag 含 '-' 即预发布（v0.1.0-beta.63）
-        isPrerelease = version.contains('-'),
-        directInstall = DirectInstall(
-            url = asset.downloadUrl,
-            sha256 = asset.sha256,
-            size = asset.size,
-            filename = asset.filename,
-        ),
-        browserUrl = asset.sourceUrl.ifBlank { null },
-    )
+    private fun Dto.toUpdateInfo(): UpdateInfo {
+        val entries = changelog.mapNotNull { entry ->
+            val ver = entry.version.trim().removePrefix("v")
+            if (ver.isEmpty()) null else ReleaseNoteEntry(
+                version = ver,
+                notes = entry.notes.trim(),
+                isPrerelease = entry.prerelease ?: ('-' in ver),
+                publishedAt = entry.publishedAt?.trim()?.ifBlank { null },
+            )
+        }
+        return UpdateInfo(
+            latestVersion = version.removePrefix("v"),
+            notes = notes.trim(),
+            // 上游发版约定：tag 含 '-' 即预发布（v0.1.0-beta.63）
+            isPrerelease = version.contains('-'),
+            directInstall = DirectInstall(
+                url = asset.downloadUrl,
+                sha256 = asset.sha256,
+                size = asset.size,
+                filename = asset.filename,
+            ),
+            browserUrl = asset.sourceUrl.ifBlank { null },
+            changelog = entries,
+            changelogTruncated = changelogTruncated,
+        )
+    }
 }

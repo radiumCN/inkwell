@@ -175,6 +175,29 @@ class NetReaderRefreshTest {
     }
 
     @Test
+    fun `在线正文的 webp 插图经过正文和图片缓存`() = runBlocking {
+        val imageUrl = server.url("/image.webp").toString()
+        val bytes = java.util.Base64.getDecoder().decode(WEBP_IMAGE_BASE64)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/chapter" -> MockResponse().setBody(
+                    "<div id='content'><p>正文</p><img src='$imageUrl' alt='地图'></div>",
+                )
+                "/image.webp" -> MockResponse()
+                    .setBody(okio.Buffer().write(bytes))
+                    .setHeader("Content-Type", "image/webp")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val content = source.loadChapter(0)
+        val image = content.elements.filterIsInstance<ContentElement.Image>().single()
+        assertEquals(imageUrl, image.resourceId)
+        assertEquals(bytes.toList(), source.loadImage(image.resourceId)!!.toList())
+        assertEquals(bytes.toList(), cache.readImage("book", imageUrl)!!.toList())
+    }
+
+    @Test
     fun `手动刷新开始后清理缓存则拒绝提交且不打标记`() = runBlocking {
         val epoch = source.cacheEpoch()
         cache.clearAll()
@@ -228,6 +251,10 @@ class NetReaderRefreshTest {
             }
         }
         return release
+    }
+
+    private companion object {
+        const val WEBP_IMAGE_BASE64 = "UklGRh4AAABXRUJQVlA4TBEAAAAvAkAAAAdQs840s/+BiOh/AAA="
     }
 
 }

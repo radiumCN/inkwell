@@ -45,6 +45,7 @@ import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.AppMenuItem
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.MessageBus
 import com.radium.inkwell.ui.components.shareExportFile
@@ -70,7 +71,6 @@ import com.radium.inkwell.ui.components.AppScaffold
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.NumberPicker
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.basic.Card
@@ -94,7 +94,7 @@ fun ReadingStatsScreen(
     val topBarScroll = rememberAppTopBarScroll()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     val messages = remember { MessageBus() }
     var exporting by remember { mutableStateOf(false) }
     CollectMessages(messages, snackbar)

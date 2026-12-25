@@ -11,7 +11,11 @@ import kotlinx.serialization.json.Json
 data object BookshelfRoute : NavKey
 
 @Serializable
-data class BookDetailRoute(val bookId: String) : NavKey
+data class BookDetailRoute(
+    val bookId: String,
+    /** 导入文件 / 继续播放时先展示可测量的封面，再自动用它作为 SharedView 源封面。 */
+    val autoRead: Boolean = false,
+) : NavKey
 
 /**
  * 网络书籍预览（未入库）：看简介/目录，再决定加书架或直接读。
@@ -76,6 +80,9 @@ data object SourceWizardRoute : NavKey
 data object SettingsRoute : NavKey
 
 @Serializable
+data object TagManageRoute : NavKey
+
+@Serializable
 data object ReadingStatsRoute : NavKey
 
 @Serializable
@@ -123,6 +130,7 @@ internal fun NavKey?.diagnosticName(): String = when (this) {
     is SourceDetailRoute -> "source_detail"
     is SourceWizardRoute -> "source_wizard"
     is SettingsRoute -> "settings"
+    is TagManageRoute -> "tag_manage"
     is ReadingStatsRoute -> "reading_stats"
     is AppearanceSettingsRoute -> "appearance_settings"
     is ReadingSettingsRoute -> "reading_settings"
@@ -170,6 +178,7 @@ internal fun NavKey?.diagnosticName(): String = when (this) {
  */
 internal fun NavKey.settingsDetailDepth(): Int? = when (this) {
     is ReadingStatsRoute,
+    is TagManageRoute,
     is AppearanceSettingsRoute,
     is ReadingSettingsRoute,
     is TranslationModelsRoute,

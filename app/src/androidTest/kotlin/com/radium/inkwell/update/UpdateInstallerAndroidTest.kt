@@ -42,7 +42,7 @@ class UpdateInstallerAndroidTest {
                 )
                 .build()
         }.build()
-        val installer = UpdateInstaller(http, InstalledAppAuthenticity(context))
+        val installer = UpdateInstaller(http, authenticity = InstalledAppAuthenticity(context))
         val cache = Files.createTempDirectory(context.cacheDir.toPath(), "update-test-").toFile()
         try {
             val update = DirectInstall("https://update.invalid/inkwell.apk", hash, installed.length(), "inkwell.apk")

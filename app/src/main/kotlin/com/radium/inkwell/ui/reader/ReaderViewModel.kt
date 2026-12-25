@@ -33,6 +33,7 @@ import com.radium.inkwell.data.repo.ReadingClock
 import com.radium.inkwell.data.repo.ReadingStatsRepository
 import com.radium.inkwell.data.repo.UserFont
 import com.radium.inkwell.data.repo.BookRepository
+import com.radium.inkwell.data.repo.ProgressWriteOrder
 import com.radium.inkwell.data.repo.BookSourceRepository
 import com.radium.inkwell.data.repo.ChapterContentCache
 import com.radium.inkwell.data.repo.TEXT_ONLY_UPGRADE_INTERVAL_MS
@@ -79,12 +80,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
@@ -189,8 +187,6 @@ data class ReaderUiState(
     val currentSourceName: String = "",
     /** 长按选字是否开启 */
     val textSelectionEnabled: Boolean = true,
-    /** 自动翻页中 */
-    val autoFlipping: Boolean = false,
     /** 换源：null=未打开面板；空列表=搜索中/无结果 */
     val sourceCandidates: List<SearchResult>? = null,
     val searchingSources: Boolean = false,
@@ -276,7 +272,6 @@ data class ReaderSessionUi(
 
 data class ReaderOverlayUi(
     val menuVisible: Boolean = false,
-    val autoFlipping: Boolean = false,
     val sourceCandidates: List<SearchResult>? = null,
     val searchingSources: Boolean = false,
     val changingSource: Boolean = false,
@@ -307,7 +302,7 @@ private fun ReaderUiState.toSession() = ReaderSessionUi(
 )
 
 private fun ReaderUiState.toOverlay() = ReaderOverlayUi(
-    menuVisible, autoFlipping, sourceCandidates, searchingSources, changingSource,
+    menuVisible, sourceCandidates, searchingSources, changingSource,
     sourcesDone, sourcesTotal, checkAuthor, autoChanging, autoChangeDone, autoChangeTotal,
     autoChangedTo, readerSheetOpen, authorMismatched, changingTo, currentLatestChapter,
     refreshingChapter, chapterRefreshFailed,
@@ -995,7 +990,6 @@ class ReaderViewModel(
         val book = book ?: return
         val source = source ?: return
         if (sourceChanging || _state.value.loading || speech.state.value.active) return
-        stopAutoFlip()
         dismissMenu()
         val speechBook = ReaderSpeechBook(
             book, source, _state.value.settings.simplifyChinese, bookRepo, replaceRules, chineseConverter,
@@ -1145,7 +1139,6 @@ class ReaderViewModel(
             messageBus.emit("找不到书签对应的章节")
             return
         }
-        stopAutoFlip()
         progressHeld = false
         bookmarks.notice.value?.let(bookmarks::dismiss)
         _textMatch.value = null
@@ -1361,6 +1354,9 @@ class ReaderViewModel(
                 readerPrefs.adjustTypography {
                     if (fontId == font.id) copy(fontId = ReaderSettings.FONT_SYSTEM) else this
                 }
+                if (readerPrefs.uiFontId.value == font.id) {
+                    readerPrefs.setUiFont(ReaderSettings.FONT_SYSTEM)
+                }
             } catch (_: java.io.IOException) {
                 messageBus.emit("字体「${font.label}」已删除，排版设置保存失败")
                 return@launch
@@ -1385,72 +1381,6 @@ class ReaderViewModel(
             readerPrefs.deleteLayoutScheme(name)
             messageBus.emit("已删除排版方案「$name」")
         }
-    }
-
-    // ---------- 自动翻页 ----------
-
-    /**
-     * 自动翻页的程序化翻页请求。ReaderScreen 接到 FlipController，
-     * 与点击区 / 音量键走同一套翻页动画；勿在此直接调用 [flip]（那会瞬间切页）。
-     */
-    private val _animatedFlipRequests = MutableSharedFlow<FlipDirection>(extraBufferCapacity = 2)
-    val animatedFlipRequests: SharedFlow<FlipDirection> = _animatedFlipRequests.asSharedFlow()
-
-    private var autoFlipJob: Job? = null
-
-    /** 阅读页上有没有长按选中的文字（选区是 UI 状态，由 ReaderScreen 告知） */
-    private val selectionActive = MutableStateFlow(false)
-
-    fun setSelectionActive(active: Boolean) {
-        selectionActive.value = active
-    }
-
-    fun toggleAutoFlip() {
-        trace("auto_flip.toggle", "was_active" to _state.value.autoFlipping)
-        // 停在前面：停是任何时候都得停得下来的，只有「开」才看朗读、滚动模式
-        if (_state.value.autoFlipping) {
-            stopAutoFlip()
-            return
-        }
-        if (speech.state.value.active || _state.value.settings.flipAnimation == FlipAnimation.SCROLL) return
-        _state.value = _state.value.copy(autoFlipping = true, menuVisible = false)
-        autoFlipJob = viewModelScope.launch {
-            while (true) {
-                delay(_state.value.settings.autoFlipSeconds.coerceAtLeast(3) * 1000L)
-                // 选字期间停表：手指还按在选区上、工具条还开着，底下那页翻走了，复制/净化拿到的是别页的字。
-                // 选区收起后**重新计满一个间隔**再翻 —— 不然刚点完「复制」页面就立刻跳走，像是点出了翻页
-                if (selectionActive.value) {
-                    selectionActive.first { !it }
-                    continue
-                }
-                val s = _state.value
-                if (s.settings.flipAnimation == FlipAnimation.SCROLL) {
-                    stopAutoFlip()
-                    break
-                }
-                if (s.menuVisible || s.readerSheetOpen || s.sourceCandidates != null) {
-                    _state.first { !it.menuVisible && !it.readerSheetOpen && it.sourceCandidates == null }
-                    continue
-                }
-                // 到书末就停下，而不是每隔几秒弹一次"已经是最后一页了"
-                if (!s.hasNext) {
-                    stopAutoFlip()
-                    break
-                }
-                _animatedFlipRequests.tryEmit(FlipDirection.FORWARD)
-            }
-        }
-    }
-
-    /**
-     * 也由阅读页在 ON_STOP 时调用：锁屏、切走之后循环还在 viewModelScope 里按点发翻页请求，
-     * 回来已经翻过几百页、进度跟着存了，后台还白抓了一路章节。
-     */
-    fun stopAutoFlip() {
-        if (_state.value.autoFlipping) trace("auto_flip.stop")
-        autoFlipJob?.cancel()
-        autoFlipJob = null
-        _state.value = _state.value.copy(autoFlipping = false)
     }
 
     /** 正文加载失败后重试：清掉分页缓存重来一遍（站点抽风、临时封 IP 都可能只是一次性的） */
@@ -1566,7 +1496,6 @@ class ReaderViewModel(
         val cacheEpoch = src.cacheEpoch()
         val fromGlobalRule = _globalRuleRefreshChapter.compareAndSet(chapterIndex, null)
         stopSpeech(returnToText = false)
-        stopAutoFlip()
         _state.update { it.copy(refreshingChapter = true, chapterRefreshFailed = false) }
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -1805,7 +1734,6 @@ class ReaderViewModel(
         val revision = textSearchRevision
         val epoch = textSearchEpoch
         stopSpeech(returnToText = false)
-        stopAutoFlip()
         progressHeld = false
         _textMatch.value = null
         _textSearchDestination.value = null
@@ -2679,7 +2607,7 @@ class ReaderViewModel(
             atBookEnd = false,
         )
         saveProgress()
-        // 翻到一页 = 人在读。滚动、自动翻页越过页界也走这里
+        // 翻到一页 = 人在读。滚动越过页界也走这里
         readingClock.touch()
         if (readingClock.pendingMillis >= ReadingClock.FLUSH_EVERY_MS) flushReadingTime()
         notifyIfUnpurified(chapterIndex)
@@ -3026,7 +2954,8 @@ class ReaderViewModel(
     /** 试读结束：正式上架。调用方等它完成再退页，避免和丢弃竞态。 */
     suspend fun commitToShelf() = withContext(NonCancellable) {
         val p = speechPosition ?: position
-        bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset)
+        val readAt = ProgressWriteOrder.next(bookId)
+        bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset, readAt)
         bookRepo.commitToShelf(bookId)
         book = book?.copy(inShelf = true, deleted = false, removedFromShelf = false)
         _state.value = _state.value.copy(inShelf = true)
@@ -3041,28 +2970,32 @@ class ReaderViewModel(
 
     private fun saveProgress() {
         if (skipProgressFlush || progressHeld || speechPosition != null) return
+        // Capture the action order before the debounce coroutine is launched.
+        // A cancelled old job may already be inside NonCancellable IO.
+        val readAt = ProgressWriteOrder.next(bookId)
         saveProgressJob?.cancel()
         saveProgressJob = viewModelScope.launch {
             delay(PROGRESS_DEBOUNCE_MS)
-            persistProgress()
+            persistProgress(readAt)
         }
     }
 
-    private suspend fun persistProgress() {
+    private suspend fun persistProgress(readAt: Long) {
         if (skipProgressFlush || progressHeld || speechPosition != null) return
         val p = position
         withContext(Dispatchers.IO + NonCancellable) {
-            bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset)
+            bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset, readAt)
         }
     }
 
     /** 离开阅读页 / 进后台时立刻刷盘，避免防抖窗口里进程被杀丢进度 */
     fun flushProgress() {
         if (skipProgressFlush || progressHeld || speechPosition != null) return
+        val readAt = ProgressWriteOrder.next(bookId)
         saveProgressJob?.cancel()
         val p = position
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO + NonCancellable).launch {
-            bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset)
+            bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset, readAt)
         }
     }
 

@@ -5,6 +5,7 @@ import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -15,6 +16,13 @@ import kotlin.test.assertTrue
  * 算错一次的代价：别的设备加上架的书在这台永远看不见，或换源后进度与目录错位、落后好几章。
  */
 class SyncedBookTest {
+
+    @Test
+    fun `invalid max readAt is rejected before sync can persist it`() {
+        assertFailsWith<IllegalArgumentException> {
+            applySyncedBook(local(), remote(readAt = Long.MAX_VALUE))
+        }
+    }
 
     @Test
     fun `首次恢复和后续同步均保留胜出进度的迁入章名标志`() {

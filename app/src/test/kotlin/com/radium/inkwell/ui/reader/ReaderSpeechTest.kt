@@ -161,6 +161,26 @@ class ReaderSpeechTest {
     }
 
     @Test
+    fun `system default voice fills a missing current voice`() {
+        val systemDefault = SpeechVoice("system-default", false, "zh-CN")
+
+        assertEquals(systemDefault, chooseInitialSpeechVoice(current = null, systemDefault = systemDefault))
+    }
+
+    @Test
+    fun `current voice remains preferred over system default`() {
+        val current = SpeechVoice("current", false, "zh-CN")
+        val systemDefault = SpeechVoice("system-default", false, "zh-CN")
+
+        assertEquals(current, chooseInitialSpeechVoice(current, systemDefault))
+    }
+
+    @Test
+    fun `missing current and system default voices stay unavailable`() {
+        assertNull(chooseInitialSpeechVoice(current = null, systemDefault = null))
+    }
+
+    @Test
     fun `the current offline voice wins over other advertised offline voices`() {
         val requested = mutableListOf<String>()
         val choice = chooseOfflineSpeechVoice(
@@ -174,7 +194,9 @@ class ReaderSpeechTest {
     @Test
     fun `a saved or default network voice is never automatically restored`() {
         val voices = listOf(SpeechVoice("online", true))
-        assertNull(chooseOfflineSpeechVoice(voices, preferred = "online", current = "online") {
+        val systemDefault = chooseInitialSpeechVoice(current = null, systemDefault = voices.single())
+        assertEquals(voices.single(), systemDefault)
+        assertNull(chooseOfflineSpeechVoice(voices, preferred = systemDefault?.name, current = systemDefault?.name) {
             error("Network voice requires a new choice")
         })
     }

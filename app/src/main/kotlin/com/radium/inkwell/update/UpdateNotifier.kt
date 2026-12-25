@@ -48,31 +48,33 @@ class UpdateNotifier(
     }.stateIn(scope, SharingStarted.Eagerly, UpdateBadge())
 
     /**
-     * 这个进程里查到的完整信息（更新说明、下载地址）和查的是哪个「更新源/渠道」。
-     * 设置页点「检查更新」时它在就直接弹弹窗，不再转一圈重查；不在（上次是别的进程查的，本机只记了版本号）就照常查。
+     * 这个进程里查到的完整信息（更新说明、下载地址）、查的是哪个「更新源/渠道」以及检查时间戳。
+     * 只在短时间窗口 [CACHE_TTL_MS] 内有效；手动「检查更新」仍会直接联网刷新，避免进程常驻后弹出过旧版本。
      */
-    private val latestInfo = MutableStateFlow<Pair<String, UpdateInfo>?>(null)
+    private val latestInfo = MutableStateFlow<CachedUpdate?>(null)
 
-    fun cachedInfo(source: UpdateSource, channel: UpdateChannel): UpdateInfo? =
-        latestInfo.value
-            ?.takeIf { it.first == updateCheckTarget(source, channel) }
-            ?.second
-            ?.takeIf { UpdateChecker.isNewer(it.latestVersion, currentVersion) }
+    fun cachedInfo(
+        source: UpdateSource,
+        channel: UpdateChannel,
+        now: Long = System.currentTimeMillis(),
+    ): UpdateInfo? = latestInfo.value
+        ?.takeIf { isCachedUpdateFresh(it, updateCheckTarget(source, channel), currentVersion, now) }
+        ?.info
 
-    private val launchScheduled = AtomicBoolean(false)
+    private val launchInFlight = AtomicBoolean(false)
 
     /**
-     * 启动时查一次。MainActivity 每次 onCreate 都调（转屏、换深色也会重建），进程里只排一次。
+     * 启动或回到前台时在后台查一次。Activity 重建或短时间内切回前台会受 [LAUNCH_THROTTLE_MS] 节流拦截；
+     * 进程长期保活超过节流窗口后再次回到前台，会自动重新刷新角标，不再停留在几天前的旧版本号。
      *
-     * 等 [LAUNCH_DELAY_MS] 再查：书架那几十毫秒的首屏不跟网络抢；用户点开书立刻退出的话，也就不查了 —— 进程还在就照查，无妨。
-     * 离上次查成不到 [LAUNCH_THROTTLE_MS] 就不查（GitHub 不登录每小时 60 次的限额，也省电）；换过更新源 / 渠道不算在内，
-     * 那时上次的结果已经不作数（见 [KnownUpdate.checkedFor]）。
+     * 等 [LAUNCH_DELAY_MS] 再查：书架那几十毫秒的首屏不跟网络抢；换过更新源 / 渠道不受上次节流限制
+     * （见 [KnownUpdate.checkedFor]）。
      */
     fun scheduleLaunchCheck() {
-        if (!launchScheduled.compareAndSet(false, true)) return
+        if (!launchInFlight.compareAndSet(false, true)) return
         scope.launch {
-            delay(LAUNCH_DELAY_MS)
             try {
+                delay(LAUNCH_DELAY_MS)
                 if (!appPrefs.autoCheckUpdate.first()) return@launch
                 val source = appPrefs.updateSource.first()
                 val channel = appPrefs.updateChannel.first()
@@ -86,6 +88,8 @@ class UpdateNotifier(
                 throw e
             } catch (_: Exception) {
                 // 后台这一下查不成就算了：断网、GitHub 访问不了都是常事，下次启动再查。手动检查会把原因说出来
+            } finally {
+                launchInFlight.set(false)
             }
         }
     }
@@ -99,7 +103,7 @@ class UpdateNotifier(
         val now = System.currentTimeMillis()
         when (result) {
             is CheckResult.Available -> {
-                latestInfo.value = target to result.info
+                latestInfo.value = CachedUpdate(target, result.info, now)
                 appPrefs.recordUpdateCheck(result.info.latestVersion, target, now)
             }
             CheckResult.UpToDate -> {
@@ -113,11 +117,28 @@ class UpdateNotifier(
     /** 弹出了 [version] 的更新弹窗：两处红点一起收 */
     suspend fun markSeen(version: String) = appPrefs.markUpdateSeen(version)
 
-    private companion object {
+    internal companion object {
         const val LAUNCH_DELAY_MS = 5_000L
         const val LAUNCH_THROTTLE_MS = 6 * 60 * 60 * 1000L
+        const val CACHE_TTL_MS = 5 * 60 * 1000L
     }
 }
+
+internal data class CachedUpdate(
+    val target: String,
+    val info: UpdateInfo,
+    val checkedAt: Long,
+)
+
+internal fun isCachedUpdateFresh(
+    cached: CachedUpdate,
+    target: String,
+    currentVersion: String,
+    now: Long,
+    ttlMs: Long = UpdateNotifier.CACHE_TTL_MS,
+): Boolean = cached.target == target &&
+    UpdateChecker.isNewer(cached.info.latestVersion, currentVersion) &&
+    now - cached.checkedAt in 0 until ttlMs
 
 /**
  * @param latest 比装着的版本新、且是按当前「更新源/渠道」查到的那一版；没有就是 null。「检查更新」那一行写「$latest 可更新」

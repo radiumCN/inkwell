@@ -28,6 +28,18 @@ sealed interface CheckResult {
 }
 
 /**
+ * 单个版本的更新说明条目，用于跨版本更新时按版本倒序展示。
+ */
+data class ReleaseNoteEntry(
+    /** 不带 v 前缀，如 "0.6.9-beta.5" */
+    val version: String,
+    val notes: String,
+    val isPrerelease: Boolean = '-' in version,
+    /** 发布日期（`yyyy-MM-dd` 或 ISO-8601 时间戳），取不到为 null */
+    val publishedAt: String? = null,
+)
+
+/**
  * 统一的「有新版本」信息。
  *
  * - [directInstall] 非空（中转服务器）→ 可**应用内**下载 → 校验 sha256 → 拉起系统安装器；
@@ -43,7 +55,18 @@ data class UpdateInfo(
     val browserUrl: String? = null,
     /** browserUrl 是否指向 APK 直链（决定按钮文案：下载 APK vs 查看 Release） */
     val browserIsApk: Boolean = false,
+    /** 跨版本更新时从新到旧的各版本说明；为空或只有一条时沿用单版展示 */
+    val changelog: List<ReleaseNoteEntry> = emptyList(),
+    /** 跨版本较多或超出上游历史窗口时为 true，提示用户可查看更早记录 */
+    val changelogTruncated: Boolean = false,
 )
+
+/** 判断两份 [UpdateInfo] 是否指向同一份安装包（允许更新说明等展示字段刷新后仍复用已下载的 APK）。 */
+internal fun UpdateInfo?.sameArtifact(other: UpdateInfo?): Boolean =
+    this != null &&
+        other != null &&
+        latestVersion == other.latestVersion &&
+        directInstall?.sha256.equals(other.directInstall?.sha256, ignoreCase = true)
 
 /** 应用内直装的目标：直链 + 校验信息 */
 data class DirectInstall(

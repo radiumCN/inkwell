@@ -186,6 +186,10 @@ internal data class SpeechVoice(val name: String, val requiresNetwork: Boolean, 
 /** null 的 name 表示沿用引擎配置的中文音色。 */
 internal data class SpeechVoiceChoice(val name: String? = null)
 
+/** A fresh TextToSpeech instance may not expose its current voice yet. Keep the system default as a fallback. */
+internal fun chooseInitialSpeechVoice(current: SpeechVoice?, systemDefault: SpeechVoice?): SpeechVoice? =
+    current ?: systemDefault
+
 internal fun isChineseSpeechLanguage(language: String?): Boolean = when (language) {
     "zh", "zho", "chi", "cmn", "yue" -> true
     else -> false
@@ -299,7 +303,7 @@ internal class ReaderSpeech(val bookId: String) {
         playbackPosition.value = latest
     }
 
-    /** 仅推进内存与阅读页跟随位置（供长段落内按句自动翻页），不频繁触发 Room 事务。 */
+    /** 仅推进内存与阅读页跟随位置（供长段落内按句推进阅读页），不频繁触发 Room 事务。 */
     fun updateLivePosition(chapter: Int, offset: Int) {
         val latest = ReadPosition(chapter, offset)
         listener?.onPosition?.invoke(chapter, offset)

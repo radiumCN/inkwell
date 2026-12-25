@@ -1,6 +1,7 @@
 package com.radium.inkwell.core.webdav
 
 import java.io.IOException
+import java.io.InputStream
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -56,6 +57,34 @@ class BackupSync(
         return remote?.copy(replaceRules = recovered) ?: rulesOnly(recovered)
     }
 
+    private class PreparedSync(
+        val etag: String?,
+        val hasSnapshot: Boolean,
+        val payload: BackupPayload,
+        val merged: BackupMerger.MergeResult?,
+        val unchanged: Boolean,
+    )
+
+    private suspend fun prepareSyncStep(
+        path: String,
+        local: suspend () -> BackupPayload,
+        prepareRemote: suspend (BackupPayload, BackupPayload?) -> BackupPayload?,
+    ): PreparedSync {
+        val snapshot = client.getSnapshot(path, LEGACY_BACKUP_MAX_BYTES) { input -> decode(input) }
+        val remote = snapshot?.value
+        val current = local()
+        val merged = prepareRemote(current, remote)?.let { BackupMerger.merge(current, it) }
+        val payload = if (merged == null) current else current.withMerge(merged)
+        val unchanged = remote != null && sameContent(payload, remote)
+        return PreparedSync(
+            etag = snapshot?.etag,
+            hasSnapshot = snapshot != null,
+            payload = payload,
+            merged = merged,
+            unchanged = unchanged,
+        )
+    }
+
     private suspend fun syncFile(
         path: String,
         local: suspend () -> BackupPayload,
@@ -63,22 +92,22 @@ class BackupSync(
         prepareRemote: suspend (BackupPayload, BackupPayload?) -> BackupPayload? = { _, remote -> remote },
     ): Result {
         repeat(3) {
-            val snapshot = client.getSnapshot(path)
-            val remote = snapshot?.let { decode(it.bytes) }
-            val current = local()
-            val merged = prepareRemote(current, remote)?.let { BackupMerger.merge(current, it) }
-            val payload = if (merged == null) current else current.withMerge(merged)
-            if (merged != null) apply(merged)
-            if (remote != null && sameContent(payload, remote)) {
-                return Result(snapshot.etag?.let { "etag:$it" })
+            // remote 与 current 在 prepareSyncStep 返回后即离开栈帧，编码前可先被 GC 回收。
+            val prepared = prepareSyncStep(path, local, prepareRemote)
+            if (prepared.unchanged) {
+                if (prepared.merged != null) apply(prepared.merged)
+                return Result(prepared.etag?.let { "etag:$it" })
             }
+            // 编码先于本地 apply：超大/损坏载荷必须在任何本地写入前失败，避免「同步失败但本机已半合并」。
+            val encoded = BackupCodec.encode(prepared.payload)
+            val hadMerge = prepared.merged != null
+            if (prepared.merged != null) apply(prepared.merged)
             // 只有同一次下载提供了可靠的版本标识，才允许覆盖远端文件。
-            if (snapshot != null && snapshot.etag == null) {
+            if (prepared.hasSnapshot && prepared.etag == null) {
                 throw IOException("服务器未提供可靠的备份版本标识，已读取远端更新，但未覆盖上传；请检查 WebDAV 服务的 ETag 支持")
             }
-            val encoded = BackupCodec.encode(payload)
             try {
-                val written = client.putConditional(path, encoded, snapshot?.etag)
+                val written = client.putConditional(path, encoded, prepared.etag)
                 return Result(written?.let { "etag:$it" })
             } catch (e: WebDavClient.WebDavException) {
                 if (e.code != 412) throw e
@@ -86,12 +115,13 @@ class BackupSync(
             } catch (e: IOException) {
                 // 响应可以在服务器提交后丢失。只读回确认，下一次同步再决定是否需要写入。
                 val confirmed = try {
-                    client.getSnapshot(path)?.takeIf { it.bytes.contentEquals(encoded) }
+                    client.getSnapshot(path, LEGACY_BACKUP_MAX_BYTES) { input -> input.contentEquals(encoded) }
+                        ?.takeIf { it.value }
                 } catch (_: IOException) {
                     null
                 }
                 if (confirmed != null) return Result(confirmed.etag?.let { "etag:$it" })
-                val localStatus = if (merged == null) "本机数据已保留" else "已下载的更新已合并到本机"
+                val localStatus = if (!hadMerge) "本机数据已保留" else "已下载的更新已合并到本机"
                 throw IOException("服务器上的备份写入尚未确认，$localStatus。下次同步会重新读取服务器备份", e)
             }
         }
@@ -105,11 +135,12 @@ class BackupSync(
         apply: suspend (BackupMerger.MergeResult) -> Unit,
     ): Result {
         val devices = DeviceBackups(client, device, DeviceBackups.Kind.LEGACY)
-        var remote = client.getSnapshot(path, DeviceBackups.Kind.LEGACY.limit)?.let { decode(it.bytes) }
+        var remote = client.getSnapshot(path, DeviceBackups.Kind.LEGACY.limit) { input -> decode(input) }
+            ?.value
         val own = mutableListOf<Pair<String, BackupPayload>>()
         devices.prepare()
-        devices.readEach { file ->
-            val incoming = decode(file.bytes)
+        devices.readEach(decode = { input -> decode(input) }) { file ->
+            val incoming = file.value
             if (file.own) own += file.name to incoming
             val previous = remote
             remote = if (previous == null) incoming else previous.withMerge(BackupMerger.merge(previous, incoming))
@@ -117,21 +148,28 @@ class BackupSync(
         val current = local()
         val merged = remote?.let { BackupMerger.merge(current, it) }
         val payload = if (merged == null) current else current.withMerge(merged)
+        val needsPublish = own.none { sameContent(payload, it.second) }
+        // 设备快照同样先编码再 apply，超限时不能把只在本机合并的结果留下来却没发布出去。
+        val encoded = if (needsPublish) BackupCodec.encode(payload) else null
         if (merged != null) apply(merged)
-        if (own.none { sameContent(payload, it.second) }) {
-            val published = devices.publish(BackupCodec.encode(payload))
+        if (needsPublish) {
+            val published = devices.publish(checkNotNull(encoded))
             devices.prune(own.map { it.first }, published)
         }
         return Result(null)
     }
 
-    private fun decode(bytes: ByteArray): BackupPayload = try {
-        BackupCodec.decode(bytes).also(validateRemote)
+    private fun decode(input: InputStream): BackupPayload = try {
+        BackupCodec.decode(input).also(validateRemote)
     } catch (e: CancellationException) {
         throw e
     } catch (e: OutOfMemoryError) {
         throw IOException("远端备份太大，本机内存不足以解析，本次同步已跳过", e)
     } catch (e: Exception) {
+        if (e.containsOutOfMemoryError()) {
+            throw IOException("远端备份太大，本机内存不足以解析，本次同步已跳过", e)
+        }
+        if (e.isBackupLimitExceeded()) throw e
         // 损坏与未来版本都保留，方便恢复或升级后重试。
         throw IOException("远端备份无法读取，已保留原文件，请检查备份或升级应用后重试", e)
     }

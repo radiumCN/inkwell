@@ -206,7 +206,6 @@ internal fun ReaderMenu(
     typography: TypographyActions,
     onSearchSources: () -> Unit,
     onRefreshChapter: () -> Unit,
-    onToggleAutoFlip: () -> Unit,
     onTranslateBook: () -> Unit,
     onReadAloud: () -> Unit,
     speechActive: Boolean,
@@ -228,8 +227,6 @@ internal fun ReaderMenu(
     var dragging by remember { mutableStateOf<SettingsSlider?>(null) }
     var showMore by remember { mutableStateOf(false) }
     val scrollMode = session.settings.flipAnimation == FlipAnimation.SCROLL
-    val canToggleAutoFlip = overlay.autoFlipping ||
-        (!scrollMode && !speechActive && !pageUi.loading && pageUi.page != null)
     val motion = AppTheme.motionScheme
     val settingsShown by animateFloatAsState(
         targetValue = if (dragging == null) 1f else 0f,
@@ -420,21 +417,6 @@ internal fun ReaderMenu(
                                             enabled = !pageUi.loading && pageUi.page != null &&
                                                 !overlay.changingSource && !overlay.autoChanging,
                                             onClick = onTranslateBook,
-                                        ),
-                                    )
-                                    add(
-                                        AppMenuItem(
-                                            text = if (overlay.autoFlipping) "停止自动翻页" else "自动翻页",
-                                            summary = when {
-                                                overlay.autoFlipping -> null
-                                                scrollMode -> "滚动模式不可用"
-                                                speechActive -> "结束朗读后可用"
-                                                else -> null
-                                            },
-                                            // 只拦「开」：停是随时都得能点的。点正文不会停自动翻页，这里就是唯一的出口 ——
-                                            // 从前翻进一章加载中 / 读不出来的，这一项灰掉，自动翻页停不下来
-                                            enabled = canToggleAutoFlip,
-                                            onClick = onToggleAutoFlip,
                                         ),
                                     )
                                     if (session.isNetBook) {
@@ -639,9 +621,6 @@ internal fun ReaderMenu(
                         onSimplifiedChineseChange = onSetSimplifiedChinese,
                         orientation = orientation,
                         typography = typography,
-                        autoFlipping = overlay.autoFlipping,
-                        canToggleAutoFlip = canToggleAutoFlip,
-                        onToggleAutoFlip = onToggleAutoFlip,
                     )
                 }
             }
@@ -887,9 +866,6 @@ private fun TypographyPanel(
     onSimplifiedChineseChange: (Boolean) -> Unit,
     orientation: ReaderOrientationSetting,
     typography: TypographyActions,
-    autoFlipping: Boolean,
-    canToggleAutoFlip: Boolean,
-    onToggleAutoFlip: () -> Unit,
 ) {
     val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
     // 字体和导入共用一行后，限高内就能放下常用项和页签。各页等高，切换时正文预览留在原位。
@@ -975,7 +951,7 @@ private fun TypographyPanel(
                                 pageBackdrop = pageBackdrop,
                             )
                         } else {
-                            FlipTab(settings, onUpdate, autoFlipping, canToggleAutoFlip, onToggleAutoFlip)
+                            FlipTab(settings, onUpdate)
                         }
                     }
                 }
@@ -1761,9 +1737,6 @@ private fun LayoutNumberRow(
 private fun FlipTab(
     settings: ReaderSettings,
     onUpdate: (ReaderSettings) -> Unit,
-    autoFlipping: Boolean,
-    canToggleAutoFlip: Boolean,
-    onToggleAutoFlip: () -> Unit,
 ) {
     val scrollMode = settings.flipAnimation == FlipAnimation.SCROLL
     var zonesExpanded by rememberSaveable { mutableStateOf(false) }
@@ -1842,29 +1815,6 @@ private fun FlipTab(
         }
     }
 
-    if (!scrollMode || autoFlipping) {
-        ReaderGroup("自动翻页") {
-            if (!scrollMode) {
-                ReaderBlock {
-                    Text("翻页间隔", style = MiuixTheme.textStyles.body2)
-                }
-                ChipRow(
-                    options = AUTO_FLIP_OPTIONS.map { "${it} 秒" },
-                    selectedIndex = AUTO_FLIP_OPTIONS.indexOf(settings.autoFlipSeconds),
-                    onSelect = { onUpdate(settings.copy(autoFlipSeconds = AUTO_FLIP_OPTIONS[it])) },
-                    contentPadding = PaddingValues(horizontal = Dimens.listHorizontal),
-                )
-            }
-            ReaderBlock {
-                PrimaryButton(
-                    text = if (autoFlipping) "停止自动翻页" else "开始自动翻页",
-                    onClick = onToggleAutoFlip,
-                    enabled = canToggleAutoFlip,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-    }
 }
 
 /**
@@ -2409,9 +2359,6 @@ private const val DISABLED_CONTENT_ALPHA = 0.38f
 
 /** 短屏按窗口高度限制内容区，固定页签另算。 */
 private const val PANEL_HEIGHT_FRACTION = 0.52f
-
-/** 自动翻页可选间隔（秒）。太快来不及读，太慢不如自己翻 */
-private val AUTO_FLIP_OPTIONS = listOf(5, 10, 15, 20, 30, 45, 60)
 
 /** 阅读顶栏贴边圆角抽屉的下沿圆角；底栏与设置/目录面板统一用 AppShapes.radiusExtraLarge（28dp） */
 private val READER_TOP_BAR_CORNER = 22.dp

@@ -10,6 +10,8 @@ import com.radium.inkwell.core.source.RemoteBookDetail
 import com.radium.inkwell.core.source.RemoteChapter
 import com.radium.inkwell.core.source.SearchResult
 import com.radium.inkwell.core.source.SourceVariables
+import com.radium.inkwell.core.source.SourceTocLimits
+import com.radium.inkwell.core.source.SourceValidationLimits
 import com.radium.inkwell.core.source.bookNameAndAuthor
 import androidx.room3.withWriteTransaction
 import com.radium.inkwell.data.db.InkwellDb
@@ -45,16 +47,24 @@ class NetBookRepository(
          */
         variables: Map<String, String> = emptyMap(),
         trackReadHealth: Boolean = true,
+        /** 批量校验使用较小的目录和响应预算，正常阅读保持完整目录行为。 */
+        validation: Boolean = false,
         /** 详情页拿到了、开始取目录时调一下。书源校验靠它分清坏在详情页还是目录 */
         onDetailFetched: () -> Unit = {},
     ): Pair<RemoteBookDetail, List<RemoteChapter>> {
+        val tocLimits: SourceTocLimits? = SourceValidationLimits.toc.takeIf { validation }
         if (rule.nativeRevision != null) {
             var stage = ReadStage.DETAIL
-            suspend fun load() = engine.getNativeDetailAndToc(rule, bookUrl) {
-                if (trackReadHealth) readHealth.record(rule, ReadStage.DETAIL, true)
-                stage = ReadStage.TOC
-                onDetailFetched()
-            }
+            suspend fun load() = engine.getNativeDetailAndToc(
+                rule,
+                bookUrl,
+                onDetailFetched = {
+                    if (trackReadHealth) readHealth.record(rule, ReadStage.DETAIL, true)
+                    stage = ReadStage.TOC
+                    onDetailFetched()
+                },
+                tocLimits = tocLimits,
+            )
             return if (trackReadHealth) {
                 readHealth.measure(rule, { stage }, usable = { it.second.isNotEmpty() }) { load() }
             } else load()
@@ -67,6 +77,7 @@ class NetBookRepository(
             bookUrl = bookUrl, bookTitle = detail.title, bookAuthor = detail.author.orEmpty(),
             // 详情页 @put 下的书号之类，目录接口地址要拼它（Legado 挂在 Book 上的那张变量表）
             variables = detail.variables,
+            tocLimits = tocLimits,
         )
         val toc = if (trackReadHealth) {
             readHealth.measure(rule, ReadStage.TOC, usable = List<RemoteChapter>::isNotEmpty) { toc() }
@@ -117,6 +128,7 @@ class NetBookRepository(
      * 所以按标题在那本书自己的目录里找回对应章；对不上就不动原进度。
      */
     suspend fun setReadPosition(bookId: String, chapterIndex: Int, chapterTitle: String) {
+        val readAt = ProgressWriteOrder.next(bookId)
         val chapters = chapterDao.getByBook(bookId)
         val index = chapters.firstOrNull { it.index == chapterIndex && it.title == chapterTitle }?.index
             ?: TitleMatch.alignChapter(
@@ -125,7 +137,12 @@ class NetBookRepository(
                 indexOf = { it.index },
             )?.index
             ?: return
-        bookDao.updateProgress(bookId, index, 0, System.currentTimeMillis())
+        if (!ProgressWriteOrder.isLatest(bookId, readAt)) return
+        val persisted = bookDao.getById(bookId) ?: return
+        if (!ProgressWriteOrder.isLatest(bookId, readAt)) return
+        val effectiveReadAt = ProgressWriteOrder.after(bookId, readAt, persisted.readAt, System.currentTimeMillis())
+        if (effectiveReadAt == Long.MIN_VALUE) return
+        bookDao.updateProgress(bookId, index, 0, effectiveReadAt)
     }
 
     private suspend fun persist(

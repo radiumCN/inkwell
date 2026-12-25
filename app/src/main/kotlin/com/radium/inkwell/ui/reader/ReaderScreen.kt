@@ -3,7 +3,6 @@ package com.radium.inkwell.ui.reader
 import android.app.Activity
 import android.content.ClipData
 import android.view.WindowManager
-import com.radium.inkwell.MainActivity
 import com.radium.inkwell.ui.theme.AppTheme
 import com.radium.inkwell.util.UsageLog
 import androidx.activity.compose.BackHandler
@@ -236,7 +235,8 @@ private fun ReaderScreenContent(
     bookmarkAccent: Color,
 ) {
     val pageUi by viewModel.page.collectAsStateWithLifecycle()
-    val overlay by viewModel.overlay.collectAsStateWithLifecycle()
+    val overlayState = viewModel.overlay.collectAsStateWithLifecycle()
+    val overlay by overlayState
     val refreshChapter by viewModel.globalRuleRefreshChapter.collectAsStateWithLifecycle()
     val speech = viewModel.speech
     val speechState by speech.state.collectAsStateWithLifecycle()
@@ -345,7 +345,6 @@ private fun ReaderScreenContent(
     val onAnnotationTap: (PageAnnotationHit) -> Boolean = { hit ->
         when (hit) {
             is PageAnnotationHit.Footnote -> {
-                viewModel.stopAutoFlip()
                 requestedFootnote = hit
                 true
             }
@@ -471,7 +470,6 @@ private fun ReaderScreenContent(
             if (event == Lifecycle.Event.ON_STOP) {
                 viewModel.flushProgress()
                 viewModel.onReaderStopped()
-                viewModel.stopAutoFlip()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -564,20 +562,6 @@ private fun ReaderScreenContent(
         !addShelfPrompt
     LaunchedEffect(volumeFlip) { keyBus.volumeFlipEnabled = volumeFlip }
 
-    // 选字期间自动翻页暂停：ViewModel 停表（松手后重新计满一个间隔再翻，不会一取消选区就立刻跳页），
-    // 这里再拦一道 —— 万一请求已经在路上，也别在选区底下把页翻走
-    // 看大图时同理：底下那页别自己翻走，关掉大图还得找回刚才那一页
-    LaunchedEffect(selection != null || viewingImage != null) {
-        viewModel.setSelectionActive(selection != null || viewingImage != null)
-    }
-    // 自动翻页与音量键共用 FlipController，沿用用户选的仿真/覆盖/平移等效果
-    LaunchedEffect(Unit) {
-        viewModel.animatedFlipRequests.collect {
-            UsageLog.event("reader.input.auto", "direction" to it.name, "blocked" to (selection != null))
-            if (selection == null && !viewModel.overlay.value.menuVisible) requestReaderFlip.value(it)
-        }
-    }
-
     // 预览直读还没上架：退出先问要不要加入，而不是默默留在书架上。
     val requestExit: () -> Unit = {
         if (session.inShelf) onExit() else addShelfPrompt = true
@@ -604,7 +588,7 @@ private fun ReaderScreenContent(
     }
 
     val activity = LocalActivity.current
-    BrightnessEffect((activity as? MainActivity)?.readerBrightness, session.settings.brightnessOverride)
+    BrightnessEffect((activity as? ReaderBrightnessHost)?.readerBrightness, session.settings.brightnessOverride)
     KeepScreenOnEffect(activity, session.settings.keepScreenOn)
     ReaderSystemBarsEffect(
         activity,
@@ -1214,13 +1198,12 @@ private fun ReaderScreenContent(
             }
         }
 
-        overlay.sourceCandidates?.let { candidates ->
+        if (overlay.sourceCandidates != null) {
             ChangeSourceSheet(
-                overlay = overlay,
+                overlayState = overlayState,
                 currentSourceName = session.currentSourceName,
                 bookTitle = session.originalBookTitle,
                 bookAuthor = session.bookAuthor,
-                candidates = candidates,
                 onApplySource = { viewModel.applyChangeSource(it) },
                 onToggleCheckAuthor = { viewModel.setCheckAuthor(it) },
                 onRefresh = { viewModel.searchOtherSources(force = true) },
@@ -1261,7 +1244,6 @@ private fun ReaderScreenContent(
                     }
                 },
                 onTranslate = {
-                    viewModel.stopAutoFlip()
                     selectionTranslation = SelectionTranslation(sel, pageUi.page, selectionPage?.readableSelectionText(sel) ?: sel.text)
                 },
                 onPurify = {
@@ -1382,7 +1364,6 @@ private fun ReaderScreenContent(
             onGotoChapter = viewModel::jumpFromReaderMenu,
             onGotoTocEntry = viewModel::jumpFromToc,
             onShowTextSearch = {
-                viewModel.stopAutoFlip()
                 showTextSearch = true
             },
             onSeekPercent = { viewModel.seekToPercent(it) },
@@ -1397,9 +1378,7 @@ private fun ReaderScreenContent(
             typography = rememberTypographyActions(viewModel),
             onSearchSources = { viewModel.searchOtherSources() },
             onRefreshChapter = { viewModel.refreshCurrentChapter() },
-            onToggleAutoFlip = viewModel::toggleAutoFlip,
             onTranslateBook = {
-                viewModel.stopAutoFlip()
                 if (speechState.active) viewModel.endSpeech()
                 viewModel.dismissMenu()
                 showTranslationSettings = true

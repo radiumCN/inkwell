@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.map
 import java.time.LocalDate
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppTopBar
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.Dimens
@@ -60,7 +61,6 @@ import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.rememberBarBlurDeferral
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -77,6 +77,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 fun SettingsScreen(
     onBack: () -> Unit,
     onOpenReadingStats: () -> Unit,
+    onOpenTagManage: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenReading: () -> Unit,
     onOpenTranslationModels: () -> Unit,
@@ -99,7 +100,7 @@ fun SettingsScreen(
     var syncing by remember { mutableStateOf(false) }
     val appPrefs = koinInject<AppPrefs>()
     val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     // 提示一律走 MessageBus：emit 不挂起，转圈/「正在检查…」不必陪着提示多挂 4 秒，
     // 新提示也直接替换正在显示的那条
     val messages = remember { MessageBus() }
@@ -185,6 +186,12 @@ fun SettingsScreen(
                             icon = AppIcons.Notes,
                             onClick = onOpenReading,
                             position = SettingGroupPosition.First,
+                        )
+                        SettingRow(
+                            title = "标签管理",
+                            icon = AppIcons.Bookmark,
+                            onClick = onOpenTagManage,
+                            position = SettingGroupPosition.Middle,
                         )
                         SettingRow(
                             title = "外观",
@@ -284,14 +291,14 @@ fun SettingsScreen(
                     SectionHeader("更新")
                     SettingGroup {
                         // 启动时在后台查到了新版：写「0.5.5 可更新」，没看过那一版的弹窗时再亮一个红点（同书架齿轮上那个）。
-                        // 点一下直接弹那一版，不再转一圈重查（见 UpdateCheckState）
+                        // 手动点击仍会重新联网确认最新版本，避免常驻进程停留在旧缓存（见 UpdateCheckState）。
                         SettingRow(
                             title = "检查更新",
                             icon = AppIcons.Update,
                             value = when {
                                 updateCheck.downloadingPercent != null -> "正在下载 ${updateCheck.downloadingPercent}%"
-                                updateCheck.readyVersion != null -> "${updateCheck.readyVersion} 待安装"
                                 updateCheck.checking -> "正在检查…"
+                                updateCheck.readyVersion != null -> "${updateCheck.readyVersion} 待安装"
                                 updateCheck.available != null -> "${updateCheck.available} 可更新"
                                 else -> null
                             },

@@ -77,6 +77,18 @@ class BackupPreferencesTest {
         assertTrue(prefs.backupSnapshot().updatedAt > 200L)
     }
 
+    @Test fun bookScopedFontDoesNotReplaceTheGlobalUiFont() = runTest {
+        val prefs = readerPrefs()
+        prefs.update(ReaderSettings(fontId = "serif"))
+        prefs.setBookLayoutEnabled("book", true)
+
+        prefs.update(ReaderSettings(fontId = "file:book.ttf"), bookId = "book")
+
+        val snapshot = prefs.backupSnapshot()
+        assertEquals("serif", snapshot.values.getValue("ui_font_id"))
+        assertTrue(snapshot.bookLayouts.getValue("book").value.contains("file:book.ttf"))
+    }
+
     @Test fun `local reader edit after snapshot wins without changing any field or stamp`() {
         val keys = ReaderPrefs.Keys
         val p = mutablePreferencesOf(keys.UPDATED_AT to 300L, keys.FONT_SIZE to 24f, keys.SHOW_IMAGES to true)
@@ -348,5 +360,47 @@ class BackupPreferencesTest {
         assertEquals("GLASS", p[keys.POPUP_STYLE])
         assertTrue(AppPrefs.BackupImport.applyBackup(p, BackupSettings(400, mapOf("popup_style" to "SOFT_GLASS"))))
         assertEquals("SOFT_GLASS", p[keys.POPUP_STYLE])
+    }
+
+    @Test fun `app backup restores bookshelf sort and list cover toggle while ignoring unknown values`() {
+        val keys = AppPrefs.Keys
+        val p = mutablePreferencesOf()
+        assertTrue(
+            AppPrefs.BackupImport.applyBackup(
+                p,
+                BackupSettings(
+                    100,
+                    mapOf(
+                        "bookshelf_list_show_cover" to "false",
+                        "bookshelf_sort" to "RATING",
+                        "bookshelf_sort_ascending" to "true",
+                        "bookshelf_show_sort_entry" to "false",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(false, p[keys.BOOKSHELF_LIST_SHOW_COVER])
+        assertEquals("RATING", p[keys.BOOKSHELF_SORT])
+        assertEquals(true, p[keys.BOOKSHELF_SORT_ASC])
+        assertEquals(false, p[keys.BOOKSHELF_SHOW_SORT_ENTRY])
+
+        assertTrue(
+            AppPrefs.BackupImport.applyBackup(
+                p,
+                BackupSettings(
+                    200,
+                    mapOf(
+                        "bookshelf_list_show_cover" to "not_bool",
+                        "bookshelf_sort" to "UNKNOWN_SORT",
+                        "bookshelf_sort_ascending" to "invalid",
+                        "bookshelf_show_sort_entry" to "bad_bool",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(false, p[keys.BOOKSHELF_LIST_SHOW_COVER])
+        assertEquals("RATING", p[keys.BOOKSHELF_SORT])
+        assertEquals(true, p[keys.BOOKSHELF_SORT_ASC])
+        assertEquals(false, p[keys.BOOKSHELF_SHOW_SORT_ENTRY])
     }
 }

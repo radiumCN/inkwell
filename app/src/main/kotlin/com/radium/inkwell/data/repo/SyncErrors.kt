@@ -3,6 +3,8 @@ package com.radium.inkwell.data.repo
 import com.radium.inkwell.core.webdav.WebDavClient
 import com.radium.inkwell.core.webdav.WebDavCertificateChanged
 import com.radium.inkwell.util.LocalNetworkPermissionMissing
+import kotlinx.coroutines.CancellationException
+import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
@@ -12,6 +14,18 @@ import java.net.UnknownHostException
 import java.security.cert.CertificateException
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLPeerUnverifiedException
+
+/** 将手动 WebDAV 备份中的 OOM 降级为可展示的操作失败，避免 UI 协程直接崩溃。 */
+internal suspend fun <T> withWebDavMemoryGuard(
+    operation: String,
+    block: suspend () -> T,
+): T = try {
+    block()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: OutOfMemoryError) {
+    throw IOException("${operation}时内存不足，本次操作已跳过", e)
+}
 
 internal fun syncErrorCategory(error: Throwable): String {
     var cause: Throwable? = error

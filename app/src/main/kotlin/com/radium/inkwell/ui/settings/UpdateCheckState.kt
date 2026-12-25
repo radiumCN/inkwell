@@ -27,6 +27,7 @@ import com.radium.inkwell.update.UpdateInfo
 import com.radium.inkwell.update.UpdateManager
 import com.radium.inkwell.update.UpdateNotifier
 import com.radium.inkwell.update.UpdateSource
+import com.radium.inkwell.update.sameArtifact
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
@@ -98,18 +99,15 @@ internal fun rememberUpdateCheckState(messages: MessageBus): UpdateCheckState {
     }
 
     fun checkUpdate(useMirror: Boolean = false) {
-        // 已有进行中的后台下载或已下完待安装的包：直接回到对应版本的更新弹窗，不重复查、不重置进度。
-        if (!useMirror) downloadState.info?.let {
-            showUpdate(it, markSeen = false)
+        // 正在后台下载中：直接回到下载进度弹窗，不打断当前任务。
+        if (!useMirror && downloadState is UpdateDownloadState.Downloading) {
+            showUpdate(downloadState.info, markSeen = false)
             return
         }
         val actualSource = if (useMirror) UpdateSource.SERVER else source
         if (checking) return
-        // 启动时在后台已经查到了（行上写着「可更新」、亮着红点）：直接弹那一版，不再转一圈重查
-        if (!useMirror) notifier.cachedInfo(source, channel)?.let {
-            showUpdate(it)
-            return
-        }
+        val existingDownload = if (!useMirror) downloadState else UpdateDownloadState.Idle
+        // 手动点「检查更新」总是联网校验最新版本，避免进程长期保活或已有旧待装包时停留在过旧版本。
         denied = null
         checking = true
         scope.launch {
@@ -124,13 +122,31 @@ internal fun rememberUpdateCheckState(messages: MessageBus): UpdateCheckState {
             if (!useMirror) notifier.record(result, actualSource, channel)
             if (currentTarget != target) return@launch
             when (result) {
-                is CheckResult.Available -> showUpdate(result.info, markSeen = !useMirror)
-                CheckResult.UpToDate -> messages.emit(if (useMirror) "中转服务器暂无更新版本" else "已是最新版本")
+                is CheckResult.Available -> {
+                    if (existingDownload !is UpdateDownloadState.Idle &&
+                        !existingDownload.info.sameArtifact(result.info)
+                    ) {
+                        downloader.clearErrorOrReady(existingDownload)
+                    }
+                    showUpdate(result.info, markSeen = !useMirror)
+                }
+                CheckResult.UpToDate -> {
+                    if (existingDownload !is UpdateDownloadState.Idle) {
+                        downloader.clearErrorOrReady(existingDownload)
+                    }
+                    messages.emit(if (useMirror) "中转服务器暂无更新版本" else "已是最新版本")
+                }
                 is CheckResult.Failed -> {
-                    if (actualSource == UpdateSource.GITHUB &&
+                    // 已有校验完成的待装包但此时断网/检查失败：仍打开已下载版本的弹窗，不挡住安装。
+                    if (existingDownload is UpdateDownloadState.ReadyToInstall) {
+                        showUpdate(existingDownload.info, markSeen = false)
+                    } else if (actualSource == UpdateSource.GITHUB &&
                         (result.httpStatus == 403 || result.httpStatus == 429 || result.retryAt != null)
-                    ) denied = result
-                    else messages.emit("${actualSource.label}检查失败：${result.message}")
+                    ) {
+                        denied = result
+                    } else {
+                        messages.emit("${actualSource.label}检查失败：${result.message}")
+                    }
                 }
             }
         }
@@ -138,7 +154,7 @@ internal fun rememberUpdateCheckState(messages: MessageBus): UpdateCheckState {
 
     fun dismissDialog() {
         autoInstall = false
-        if (downloadState is UpdateDownloadState.Failed && downloadState.info == update) {
+        if (downloadState is UpdateDownloadState.Failed && downloadState.info.sameArtifact(update)) {
             downloader.clearErrorOrReady(downloadState)
         }
         update = null
@@ -158,7 +174,7 @@ internal fun rememberUpdateCheckState(messages: MessageBus): UpdateCheckState {
     // 只为这次「下载并安装」自动尝试一次。收起、切换渠道或从授权页返回后由用户点「立即安装」。
     LaunchedEffect(downloadState, update) {
         val ready = downloadState as? UpdateDownloadState.ReadyToInstall ?: return@LaunchedEffect
-        if (autoInstall && ready.info == update) installReady(ready)
+        if (autoInstall && ready.info.sameArtifact(update)) installReady(ready)
     }
 
     val dialog: @Composable () -> Unit = {
@@ -180,7 +196,7 @@ internal fun rememberUpdateCheckState(messages: MessageBus): UpdateCheckState {
         }
         update?.let { info ->
             val direct = info.directInstall
-            val active = downloadState.takeIf { it.info == info }
+            val active = downloadState.takeIf { it.info.sameArtifact(info) }
             val activeDownloading = active as? UpdateDownloadState.Downloading
             val activeReady = active as? UpdateDownloadState.ReadyToInstall
             val activeFailed = active as? UpdateDownloadState.Failed
@@ -230,7 +246,11 @@ internal fun rememberUpdateCheckState(messages: MessageBus): UpdateCheckState {
                 },
                 content = {
                     UpdateHero(currentVersion, info, Modifier.padding(bottom = Dimens.gapXS))
-                    ReleaseNotesPanel(info.notes)
+                    ReleaseNotesPanel(
+                        notes = info.notes,
+                        changelog = info.changelog,
+                        truncated = info.changelogTruncated,
+                    )
                     UpdateDownloadStatus(downloading, downloadProgress, direct?.size, displayError)
                 },
             )

@@ -44,7 +44,7 @@ internal fun requestDialogDismissal(
 }
 
 /**
- * 确认 / 表单弹窗的统一出口：在 [AppScaffold] 内且开启玻璃效果（Android 13+ 与系统模糊开启）时使用同窗口
+ * 确认 / 表单弹窗的统一出口：在 [AppScaffold] 内且应用内玻璃能力可用（Android 13+）时使用同窗口
  * [OverlayDialog] 局部磨砂玻璃浮卡（背景清晰不糊、提亮次按钮与内块）；其余场景退回独立窗口 [WindowDialog]
  * （HyperOS 的居中标题弹窗，窄屏贴底、宽屏居中），标题 → 正文/内容 → 等宽「次要 | 主要」两块实心按钮。
  *
@@ -77,6 +77,7 @@ internal fun requestDialogDismissal(
  *   调用方在 [onConfirm] 里把弹窗摘掉的话，不开它就是「弹窗一下没了、键盘后脚才落」
  * @param onDismissWhileLoading 允许加载时通过返回键或遮罩收起，在退场开始时通知后台任务。
  *   退场完成后仍调用 [onDismissRequest]，次按钮仍只调用 [onDismiss]。
+ * @param dismissRequested 异步表单保存成功后置为 true，复用键盘收起和退场动画，结束后调用 [onDismissRequest]。
  */
 @Composable
 fun AppAlertDialog(
@@ -95,9 +96,11 @@ fun AppAlertDialog(
     closeOnConfirm: Boolean = false,
     bodyMaxHeight: Dp = Dimens.dialogBodyMaxHeight,
     onDismissWhileLoading: (() -> Unit)? = null,
+    dismissRequested: Boolean = false,
     content: @Composable (ColumnScope.() -> Unit)? = null,
 ) {
     var show by remember { mutableStateOf(true) }
+    if (dismissRequested) LaunchedEffect(Unit) { show = false }
     // 取消键与「点外面 / 返回键」可能是两个不同的回调（「稍后再说」要记一笔，点外面不记），
     // closeOnConfirm 时确认键也是一条：收起时记下这次走的是哪条，动画播完再调。取的是重组后最新的那个回调
     var exit by remember { mutableStateOf(DialogExit.Request) }
@@ -252,8 +255,16 @@ fun AppAlertDialog(
                     }
                 },
             ) {
+                SyncDialogWindowEdgeToEdge()
                 if (preferGlass) DialogWindowBlur(visible = show)
-                CompositionLocalProvider(LocalPopupGlass provides null) {
+                val solidLayer = CardLayer(
+                    color = sheetCardColor(MiuixTheme.colorScheme, MiuixTheme.colorScheme.background),
+                    margin = 0.dp,
+                )
+                CompositionLocalProvider(
+                    LocalCardLayer provides solidLayer,
+                    LocalPopupGlass provides null,
+                ) {
                     DialogBodyContent(
                         show = show,
                         text = latestText,

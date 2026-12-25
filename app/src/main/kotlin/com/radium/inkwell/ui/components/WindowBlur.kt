@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.components
 
+import android.os.Build
 import android.view.WindowManager
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.runtime.Composable
@@ -25,8 +26,18 @@ import com.radium.inkwell.ui.theme.AppTheme
  */
 @Composable
 internal fun DialogWindowBlur(visible: Boolean) {
-    val material = LocalPopupStyle.current.glassMaterialOrNull() ?: return
-    if (!supportsGlassEffects()) return
+    // The app's glass-effect capability is deliberately API 33+, while the
+    // window blur properties themselves were added in API 31. Keep this
+    // explicit guard next to the property access so old devices never reach
+    // the API 31 calls and lint can verify the same runtime contract.
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val style = LocalPopupStyle.current
+    val effectsSupported = supportsGlassEffects()
+    if (!crossWindowBlurAllowed(style, effectsSupported, LocalCrossWindowBlurEnabled.current)) return
+    val material = style.glassMaterialOrNull() ?: return
+    // HyperOS and Android can disable cross-window blur while same-window
+    // RenderEffect remains available. Keep the window opaque in that case and
+    // leave the in-window glass path untouched.
     val view = LocalView.current
     val window = (view.parent as? DialogWindowProvider)?.window ?: return
     val entering = visible

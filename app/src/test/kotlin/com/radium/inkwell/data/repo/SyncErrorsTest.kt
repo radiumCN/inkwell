@@ -1,6 +1,9 @@
 package com.radium.inkwell.data.repo
 
+import com.radium.inkwell.core.webdav.BackupLimitExceededException
+import com.radium.inkwell.core.webdav.BackupStreamLimitExceededException
 import com.radium.inkwell.core.webdav.WebDavClient
+import com.radium.inkwell.core.webdav.isBackupLimitExceeded
 import com.radium.inkwell.util.LocalNetworkPermissionMissing
 import java.io.IOException
 import java.net.ConnectException
@@ -9,8 +12,10 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.cert.CertificateException
 import javax.net.ssl.SSLHandshakeException
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class SyncErrorsTest {
@@ -59,5 +64,42 @@ class SyncErrorsTest {
     fun `认不出的保留原文，反馈时有东西可查`() {
         assertEquals("出了点意外（boom）", describeSyncError(IllegalArgumentException("boom")))
         assertEquals("出了点意外（IllegalStateException）", describeSyncError(IllegalStateException()))
+    }
+
+    @Test
+    fun `后台同步只对暂时性错误重试`() {
+        assertTrue(shouldRetryAutoWebDavSync(SocketException("network changed")))
+        assertTrue(shouldRetryAutoWebDavSync(WebDavClient.WebDavException(503, "busy")))
+        assertTrue(shouldRetryAutoWebDavSync(WebDavClient.WebDavException(429, "busy")))
+        assertTrue(!shouldRetryAutoWebDavSync(WebDavClient.WebDavException(401, "unauthorized")))
+        assertTrue(!shouldRetryAutoWebDavSync(WebDavClient.WebDavException(507, "full")))
+        assertTrue(!shouldRetryAutoWebDavSync(IOException("备份文件损坏")))
+        assertTrue(!shouldRetryAutoWebDavSync(SSLHandshakeException("bad certificate")))
+    }
+
+    @Test
+    fun `内存不足不会交给系统立即重试`() {
+        assertTrue(!shouldRetryAutoWebDavSync(OutOfMemoryError("heap exhausted")))
+    }
+
+    @Test
+    fun `备份超限异常不会交给系统立即重试且保留中文提示`() {
+        val rawLimit = BackupLimitExceededException("旧备份解压后超过 64 MiB")
+        val streamLimit = BackupStreamLimitExceededException("远端文件超过允许的大小")
+        assertTrue(rawLimit.isBackupLimitExceeded())
+        assertTrue(streamLimit.isBackupLimitExceeded())
+        assertTrue(!shouldRetryAutoWebDavSync(rawLimit))
+        assertTrue(!shouldRetryAutoWebDavSync(streamLimit))
+        assertEquals("旧备份解压后超过 64 MiB", describeSyncError(rawLimit))
+        assertEquals("远端文件超过允许的大小", describeSyncError(streamLimit))
+    }
+
+    @Test
+    fun `手动备份内存不足会转换为可展示的失败`() = runBlocking {
+        val error = assertFailsWith<IOException> {
+            withWebDavMemoryGuard("原生备份导入") { throw OutOfMemoryError("heap exhausted") }
+        }
+        assertTrue(error.message.orEmpty().contains("原生备份导入时内存不足"))
+        assertTrue(error.cause is OutOfMemoryError)
     }
 }

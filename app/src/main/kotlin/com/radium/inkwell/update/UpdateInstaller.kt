@@ -26,7 +26,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import java.io.File
@@ -51,6 +50,7 @@ import kotlin.time.TimeSource
  */
 class UpdateInstaller(
     private val http: OkHttpClient,
+    private val rangeHttp: OkHttpClient = http.forUpdateDownload(),
     private val authenticity: ApkAuthenticity,
 ) {
     private val downloadLock = Mutex()
@@ -392,7 +392,7 @@ class UpdateInstaller(
             coroutineScope {
                 ranges.mapIndexed { index, range ->
                     async {
-                        withResponse(http.newCall(rangeRequest(range))) {
+                        withResponse(rangeHttp.newCall(rangeRequest(range))) {
                             checkRange(it, range)
                             writeRange(it, range, parts[index])
                         }
@@ -415,15 +415,16 @@ class UpdateInstaller(
                 if (!response.isSuccessful || response.code == 206) {
                     throw IOException("下载失败: HTTP ${response.code}")
                 }
+                checkServerArtifactVersion(response, install)
                 val rangeCapable = response.code == 200 && response.body.contentLength() == total &&
                     response.header("ETag") == etag &&
                     "bytes".equals(response.header("Accept-Ranges"), ignoreCase = true) &&
                     response.header("Content-Encoding")?.equals("identity", ignoreCase = true) != false
                 supportsRange = rangeCapable
-                // HTTP/2 多路复用共用单条 TCP 连接：在慢连接上额外起两路 Range 不仅拿不到多条 TCP 带宽，
-                // 还会和主 200 全量流在同一条连接上互相争抢窗口，导致传输量膨胀到 1.67× 且首轮奇慢。
-                // 因此仅在 HTTP/1.1 上并发分段，HTTP/2 直接保持干净单流并走断点续传兜底。
-                val canParallel = rangeCapable && response.protocol == Protocol.HTTP_1_1
+                // 先在共享客户端的主流上测速。快响应保持 HTTP/2 单流，慢响应才把后两段交给
+                // 独立的 HTTP/1.1 客户端。主流加上两条 Range 流组成三段，避免 HTTP/2 多路复用
+                // 在单连接限速时把所有请求绑在同一个 TCP 窗口里。
+                val canParallel = rangeCapable
                 if (!canParallel) {
                     val digest = MessageDigest.getInstance("SHA-256")
                     out.outputStream().use { output ->
@@ -501,6 +502,7 @@ class UpdateInstaller(
             if (response.code in 400..499) throw NonResumableHttpException("下载失败: HTTP ${response.code}")
             throw IOException("下载失败: HTTP ${response.code}")
         }
+        checkServerArtifactVersion(response, install)
         val total = install.size.takeIf { it > 0 } ?: response.body.contentLength()
         val digest = MessageDigest.getInstance("SHA-256")
         var written = 0L
@@ -516,6 +518,18 @@ class UpdateInstaller(
             throw IOException("安装包下载不完整（已下载 $written / ${install.size} 字节）")
         }
         return digest.digest().toHex()
+    }
+
+    /**
+     * 中转服务器把安装包 SHA-256 作为强 ETag。若下载时服务端已切到更新版本，
+     * 立即中断并清理旧暂存文件，避免白下整包后再报晦涩的 sha256 不一致。
+     */
+    private fun checkServerArtifactVersion(response: Response, install: DirectInstall) {
+        if (!SHA256.matches(install.sha256)) return
+        val serverEtag = response.header("ETag")?.trim()?.removeSurrounding("\"") ?: return
+        if (SHA256.matches(serverEtag) && !serverEtag.equals(install.sha256, ignoreCase = true)) {
+            throw NonResumableHttpException("服务端已发布新版本，请重新检查更新")
+        }
     }
 
     private class NonResumableHttpException(message: String) : IOException(message)
@@ -560,6 +574,7 @@ class UpdateInstaller(
         val PARTIAL_NAME = Regex("update-(?:[0-9]{1,20}[.]apk|[0-9a-f]{64}[.]part)")
         const val STALE_PARTIAL_MS = 24L * 60 * 60 * 1_000
         const val MIN_PARALLEL_SIZE = 8L * 1024 * 1024
+        // 512 KiB / 600 ms 约为 0.83 MiB/s，低于这个速度才启动分段请求。
         const val SAMPLE_BYTES = 512L * 1024
         const val SLOW_SAMPLE_MS = 600
         const val DOWNLOAD_PARTS = 3
@@ -612,15 +627,18 @@ class InstalledAppAuthenticity(private val context: Context) : ApkAuthenticity {
     @Suppress("DEPRECATION") // Int flags 保持 Android 12 上读取同一份签名与轮换历史。
     override fun verify(apk: File) {
         val pm = context.packageManager
-        val flags = PackageManager.GET_SIGNING_CERTIFICATES
-        val archive = pm.getPackageArchiveInfo(apk.path, flags)
+        // Android 13's archive parser may leave signingInfo null when only
+        // GET_SIGNING_CERTIFICATES is supplied. GET_SIGNATURES is deprecated
+        // for installed packages, but is still required here for archives.
+        val archiveFlags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+        val archive = pm.getPackageArchiveInfo(apk.path, archiveFlags)
             ?: throw SecurityException("安装包无法解析，已删除")
         if (archive.packageName != context.packageName) {
             throw SecurityException("安装包不是 Inkwell（${archive.packageName}），已删除、未安装")
         }
         val apkSigning = archive.signingInfo
             ?: throw SecurityException("安装包没有签名，已删除、未安装")
-        val installed = pm.getPackageInfo(context.packageName, flags).signingInfo
+        val installed = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo
             ?: throw SecurityException("读不到当前应用的签名，已删除、未安装")
         val trusted = isTrustedUpdateSigner(
             apkSigners = apkSigning.apkContentsSigners.orEmpty().toCharsSet(),

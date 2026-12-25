@@ -8,9 +8,9 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewTreeObserver
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,11 +18,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.core.os.BundleCompat
-import androidx.core.view.WindowCompat
 import com.radium.inkwell.data.prefs.AppPrefs
+import com.radium.inkwell.data.prefs.ReaderPrefs
+import com.radium.inkwell.data.repo.ReaderFontStore
 import com.radium.inkwell.ui.components.ProvidePopupStyle
 import com.radium.inkwell.ui.components.PopupStyle
+import com.radium.inkwell.ui.components.applyWindowEdgeToEdge
+import com.radium.inkwell.ui.components.enableInkwellEdgeToEdge
 import com.radium.inkwell.ui.nav.InkwellNavDisplay
+import com.radium.inkwell.ui.reader.ReaderBrightnessHost
 import com.radium.inkwell.ui.reader.ReaderSpeechService
 import com.radium.inkwell.ui.reader.ReaderWindowBrightness
 import com.radium.inkwell.ui.theme.InkwellTheme
@@ -40,18 +44,20 @@ import org.koin.android.ext.android.inject
  * 继承 FragmentActivity 而不是 ComponentActivity：BiometricPrompt 只认 FragmentActivity。
  * 除此之外与 ComponentActivity 没有区别（我们不用 Fragment）。
  */
-class MainActivity : androidx.fragment.app.FragmentActivity() {
+class MainActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnessHost {
 
-    internal val readerBrightness by lazy { ReaderWindowBrightness(this) }
+    override val readerBrightness by lazy { ReaderWindowBrightness(this) }
     private val keyEventBus: KeyEventBus by inject()
     private val appPrefs: AppPrefs by inject()
+    private val readerPrefs: ReaderPrefs by inject()
+    private val fontStore: ReaderFontStore by inject()
     private val updateNotifier: UpdateNotifier by inject()
     private var externalFiles by mutableStateOf<List<Intent>>(emptyList())
     private val externalSources = PendingSourceLinks()
     private var openPlayingBook by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        enableInkwellEdgeToEdge()
         super.onCreate(savedInstanceState)
         openPlayingBook = savedInstanceState?.getBoolean(ReaderSpeechService.OPEN_PLAYING_BOOK)
             ?: (intent.action == ReaderSpeechService.OPEN_PLAYING_BOOK)
@@ -72,12 +78,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             }
         }
         holdFirstFrameUntilThemed()
-        // 启动时在后台查一次更新，有新版只亮红点（见 UpdateNotifier）。生成 Baseline Profile 的变体不查：
-        // 那几轮冷启动是在量启动，模拟器上平白多一个联网请求只会添噪声
-        if (!ProfileSeed.enabled(this)) updateNotifier.scheduleLaunchCheck()
         setContent {
             val loadedTheme by appPrefs.themeState.collectAsStateWithLifecycle()
             val popupStyle by appPrefs.popupStyleState.collectAsStateWithLifecycle()
+            val uiFontId by readerPrefs.uiFontId.collectAsStateWithLifecycle()
+            val availableFonts by fontStore.fonts.collectAsStateWithLifecycle()
+            val uiFontFamily = remember(uiFontId, availableFonts) { fontStore.registry.resolve(uiFontId) }
             val themeConfig = loadedTheme ?: ThemeConfig()
             // 主题和弹层风格独立预热。等两项都参与本次组合再放首帧，避免先显示默认实色。
             val appearanceReady = loadedTheme != null && popupStyle != null
@@ -92,12 +98,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             SideEffect {
                 // 页面底是 surface（Miuix 的分层：background 是弹窗/面板的底），与 InkwellTheme 根上铺的同一色
                 window.setBackgroundDrawable(ColorDrawable(scheme.surface.toArgb()))
-                WindowCompat.getInsetsController(window, view).apply {
-                    isAppearanceLightStatusBars = !dark
-                    isAppearanceLightNavigationBars = !dark
-                }
+                applyWindowEdgeToEdge(
+                    window = window,
+                    view = view,
+                    lightStatusBars = !dark,
+                    lightNavigationBars = !dark,
+                )
             }
-            InkwellTheme(config = themeConfig) {
+            InkwellTheme(config = themeConfig, uiFontFamily = uiFontFamily) {
                 ProvidePopupStyle(popupStyle ?: PopupStyle.SOLID) {
                     InkwellNavDisplay(
                         externalFile = externalFiles.firstOrNull(),
@@ -167,6 +175,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         const val EXTERNAL_FILES = "external_book_requests" // 沿用旧版的状态键
         const val EXTERNAL_SOURCE_URL = "external_source_url"
         const val EXTERNAL_SOURCE_URLS = "external_source_urls"
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // 启动及长时间保活回到前台时检查一次更新（内置 6 小时节流），有新版只亮红点（见 UpdateNotifier）。
+        // 生成 Baseline Profile 的变体不查：那几轮冷启动是在量启动，模拟器上平白多一个联网请求只会添噪声。
+        if (!ProfileSeed.enabled(this)) updateNotifier.scheduleLaunchCheck()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

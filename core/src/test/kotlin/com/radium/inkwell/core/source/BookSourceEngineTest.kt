@@ -712,6 +712,18 @@ class BookSourceEngineTest {
     // ---- 正文插图 ----
 
     @Test
+    fun `在线正文保留并下载 webp 插图`() = runBlocking {
+        val content = engine().getContent(source(), "$base/webp/chap", allowJsRender = false)
+        val image = content.elements.filterIsInstance<ContentElement.Image>().single()
+
+        assertEquals(
+            ContentElement.Image("$base/img/scene.webp", "地图"),
+            image,
+        )
+        assertEquals(WEBP_IMAGE.toList(), engine().getImage(source(), image.resourceId).toList())
+    }
+
+    @Test
     fun `取插图：相对地址按来源补全，带来源请求头`() = runBlocking {
         assertEquals(listOf<Byte>(1, 2, 3), engine().getImage(source(), "/img/scene.jpg").toList())
     }
@@ -776,6 +788,10 @@ class BookSourceEngineTest {
                 path == "/mp/slowtoc2" -> html(MP_TOC_2).setBodyDelay(300, java.util.concurrent.TimeUnit.MILLISECONDS)
                 path == "/selftoc" -> html(SELF_TOC_PAGE)
                 path == "/img/scene.jpg" -> MockResponse().setBody(Buffer().write(byteArrayOf(1, 2, 3)))
+                path == "/webp/chap" -> html(WEBP_CHAP)
+                path == "/img/scene.webp" -> MockResponse()
+                    .setBody(Buffer().write(WEBP_IMAGE))
+                    .setHeader("Content-Type", "image/webp")
                 // 防盗链图床：不带本站 Referer 一律 403
                 path == "/img/guarded.jpg" ->
                     if (request.getHeader("Referer")?.startsWith("http://") == true) {
@@ -1269,6 +1285,14 @@ class BookSourceEngineTest {
             <p>　　他背起行囊，踏上了修真之路。</p>
             <img src="/img/scene.jpg">
             </div></body></html>"""
+
+        const val WEBP_CHAP = """<html><body><div id="content">
+            <p>　　地图显示在这里。</p>
+            <img src="/img/scene.webp" alt="地图">
+            </div></body></html>"""
+
+        val WEBP_IMAGE: ByteArray
+            get() = java.util.Base64.getDecoder().decode("UklGRh4AAABXRUJQVlA4TBEAAAAvAkAAAAdQs840s/+BiOh/AAA=")
 
         const val VAR_TOC = """<html><body>
             <div class="chap"><a href="/vchap/1" data-cid="c101">第一章</a></div>

@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.MessageBus
 import com.radium.inkwell.ui.components.NO_BROWSER_MESSAGE
@@ -50,7 +51,6 @@ import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.rememberBarBlurDeferral
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -112,7 +112,7 @@ fun AboutSettingsScreen(
     val messages = remember { MessageBus() }
     // 官网、开源地址：先问一句再跳去浏览器（见 rememberExternalLinkOpener）
     val links = rememberExternalLinkOpener { messages.emit(NO_BROWSER_MESSAGE) }
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     CollectMessages(messages, snackbar)
     val polls: ReaderPollViewModel = koinViewModel()
     val invite by polls.invitation.collectAsStateWithLifecycle()

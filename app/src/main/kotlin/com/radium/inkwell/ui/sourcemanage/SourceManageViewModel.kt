@@ -16,6 +16,7 @@ import com.radium.inkwell.ui.components.MessageBus
 import com.radium.inkwell.ui.components.splitGroups
 import com.radium.inkwell.ui.components.writeExportFile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -36,13 +37,21 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /** 一个书源的校验结果。[respondMs] 响应耗时 —— 书源好坏很大程度上就是"快不快" */
-data class SourceCheck(val ok: Boolean, val message: String, val respondMs: Long = 0)
+data class SourceCheck(
+    val ok: Boolean,
+    val message: String,
+    val respondMs: Long = 0,
+    /** 网络瞬态失败允许在当前校验会话内重试一次，不写入数据库。 */
+    val retryable: Boolean = false,
+)
 
 /** 校验进度；null = 没在校验 */
 data class CheckProgress(
     val runId: Long,
     val done: Int,
     val total: Int,
+    /** 本轮启动时确定的并发度，不随正在处理的来源数量变化。 */
+    val workerCount: Int,
     /** 这一轮已经判成失效的个数：概况行跟着涨，不用等跑完才知道坏了多少 */
     val failed: Int = 0,
     /** 正在跑的书源（同时最多几个）：那几行就地转圈 */
@@ -410,7 +419,9 @@ class SourceManageViewModel(
             messages.emit("上一次导入还没完成")
             return
         }
-        importJob = viewModelScope.launch {
+        // 立刻进入导入协程，先让仓库建立导入屏障。
+        // 默认启动方式会把任务排到 Main 队列，用户紧接着进入搜索页时可能先读到旧来源快照。
+        importJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             _importing.value = true
             try {
                 block()

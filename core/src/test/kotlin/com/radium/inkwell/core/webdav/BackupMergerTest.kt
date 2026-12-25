@@ -155,12 +155,23 @@ class BackupMergerTest {
 
     @Test
     fun `书源的删除同样按 updatedAt 裁决`() {
-        val alive = BackupSource("s1", "源1", json = "{}", updatedAt = 100)
-        val tomb = BackupSource("s1", "源1", json = "{}", updatedAt = 200, deleted = true)
-        assertTrue(BackupMerger.merge(payload(sources = listOf(tomb)), payload(sources = listOf(alive)))
-            .sources.single().deleted)
-        assertTrue(BackupMerger.merge(payload(sources = listOf(alive)), payload(sources = listOf(tomb)))
-            .sources.single().deleted)
+        val alive = BackupSource("s1", "源1", json = "{\"bookSourceName\":\"源1\"}", updatedAt = 100)
+        val tomb = BackupSource("s1", "源1", json = "{\"bookSourceName\":\"旧正文\"}", updatedAt = 200, deleted = true)
+        val mergedFromLocalTomb = BackupMerger.merge(payload(sources = listOf(tomb)), payload(sources = listOf(alive)))
+            .sources.single()
+        assertTrue(mergedFromLocalTomb.deleted)
+        assertEquals("{}", mergedFromLocalTomb.json)
+
+        val mergedFromRemoteTomb = BackupMerger.merge(payload(sources = listOf(alive)), payload(sources = listOf(tomb)))
+            .sources.single()
+        assertTrue(mergedFromRemoteTomb.deleted)
+        assertEquals("{}", mergedFromRemoteTomb.json)
+
+        val resurrected = BackupSource("s1", "源1", json = "{\"bookSourceName\":\"新正文\"}", updatedAt = 300, deleted = false)
+        val mergedRevived = BackupMerger.merge(payload(sources = listOf(tomb)), payload(sources = listOf(resurrected)))
+            .sources.single()
+        assertTrue(!mergedRevived.deleted)
+        assertEquals("{\"bookSourceName\":\"新正文\"}", mergedRevived.json)
     }
 
     /** 老备份没有 deleted 键 → 默认 false，读起来还是活的 */
@@ -263,5 +274,22 @@ class BackupMergerTest {
         val p = payload(book("a", readChapter = 7, readAt = 42))
         val decoded = BackupCodec.decode(BackupCodec.encode(p))
         assertEquals(p, decoded)
+    }
+
+    @Test
+    fun `customAuthor and rating merge by updatedAt and clear on tombstone`() {
+        val older = book("a", updatedAt = 100).copy(customAuthor = "旧作者", rating = 6)
+        val newer = book("a", updatedAt = 200).copy(customAuthor = "周往", rating = 9)
+        val merged = BackupMerger.merge(payload(older), payload(newer)).books.single()
+        assertEquals("周往", merged.customAuthor)
+        assertEquals(9, merged.rating)
+
+        val decoded = BackupCodec.decode(BackupCodec.encode(payload(merged)))
+        assertEquals("周往", decoded.books.single().customAuthor)
+        assertEquals(9, decoded.books.single().rating)
+
+        val tomb = newer.copy(deleted = true, updatedAt = 300).clearDeletedProgress()
+        assertEquals(null, tomb.customAuthor)
+        assertEquals(0, tomb.rating)
     }
 }

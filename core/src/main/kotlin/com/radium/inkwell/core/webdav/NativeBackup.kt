@@ -13,12 +13,13 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 import kotlinx.serialization.json.longOrNull
-import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
-import java.util.zip.GZIPOutputStream
 
 const val NATIVE_BACKUP_PATH = "inkwell/native-backup-v1.json.gz"
 const val NATIVE_BACKUP_MAX_BYTES = 16 * 1024 * 1024
@@ -67,32 +68,37 @@ object NativeBackupCodec {
     internal val json = Json { encodeDefaults = true }
     private val serializer = ListSerializer(NativeBackup.serializer())
 
-    fun encode(payload: NativeBackup): ByteArray {
+    @OptIn(ExperimentalSerializationApi::class)
+    fun encode(payload: NativeBackup): ByteArray = withBackupEncodeMemoryGuard {
         validate(payload)
-        val raw = json.encodeToString(serializer, listOf(payload.sorted())).toByteArray()
-        require(raw.size <= DECODED_LIMIT) { "原生备份解压后超过 64 MiB" }
-        val output = ByteArrayOutputStream()
-        GZIPOutputStream(output).use { it.write(raw) }
-        require(output.size() <= NATIVE_BACKUP_MAX_BYTES) { "原生备份超过 16 MiB" }
-        return output.toByteArray()
+        encodeBackupGzip(
+            rawLimit = DECODED_LIMIT,
+            rawLimitMessage = "原生备份解压后超过 64 MiB",
+            compressedLimit = NATIVE_BACKUP_MAX_BYTES,
+            compressedLimitMessage = "原生备份超过 16 MiB",
+        ) { output -> json.encodeToStream(serializer, listOf(payload.sorted()), output) }
     }
 
     fun decode(bytes: ByteArray): NativeBackup {
-        require(bytes.size <= NATIVE_BACKUP_MAX_BYTES) { "原生备份超过 16 MiB" }
-        val raw = GZIPInputStream(bytes.inputStream()).use { stream ->
-            val output = ByteArrayOutputStream()
-            val buffer = ByteArray(8192)
-            while (true) {
-                val count = stream.read(buffer)
-                if (count < 0) break
-                require(count <= DECODED_LIMIT - output.size()) { "原生备份解压后超过 64 MiB" }
-                output.write(buffer, 0, count)
-            }
-            output.toByteArray()
+        if (bytes.size > NATIVE_BACKUP_MAX_BYTES) throw BackupLimitExceededException("原生备份超过 16 MiB")
+        return decode(bytes.inputStream())
+    }
+
+    /** Decodes a bounded compressed response without materializing its compressed bytes. */
+    @OptIn(ExperimentalSerializationApi::class)
+    fun decode(input: InputStream): NativeBackup = withNativeBackupDecodeMemoryGuard {
+        GZIPInputStream(input).use { gzip ->
+            val limited = LimitedBackupInputStream(
+                gzip, DECODED_LIMIT,
+                "原生备份解压后超过 64 MiB",
+                throwIllegalArgument = true,
+            )
+            val raw = Utf8ValidatingInputStream(limited)
+            val root = json.decodeFromStream(serializer, raw)
+            raw.drainBackupStream()
+            require(root.size == 1) { "原生备份封装无效" }
+            root.single().also(::validate).sorted()
         }
-        val root = json.decodeFromString(serializer, raw.decodeToString(throwOnInvalidSequence = true))
-        require(root.size == 1) { "原生备份封装无效" }
-        return root.single().also(::validate).sorted()
     }
 
     private fun validate(payload: NativeBackup) {
@@ -128,6 +134,16 @@ object NativeBackupCodec {
     }
 
     private val NATIVE_RULE_DIGEST = Regex("[a-f0-9]{64}")
+}
+
+/**
+ * Android 设备可能在解压和解析大型原生备份时先抛 [OutOfMemoryError]，而不是普通异常。
+ * 自动同步属于可恢复的后台操作，必须把它降级成同步失败，不能让错误穿透到应用的未捕获异常处理器。
+ */
+internal inline fun <T> withNativeBackupDecodeMemoryGuard(block: () -> T): T = try {
+    block()
+} catch (e: OutOfMemoryError) {
+    throw IOException("原生备份太大，本机内存不足以解析，本次同步已跳过", e)
 }
 
 private fun NativeBackup.sorted() = copy(sources = sources.sortedBy { it.id }, books = books.sortedBy { it.book.id })
@@ -226,7 +242,8 @@ object NativeBackupMerge {
         val meta = when {
             a.updatedAt > b.updatedAt -> a
             a.updatedAt < b.updatedAt -> b
-            compareValuesBy(a, b, { it.title }, { it.author }, { it.groupName }, { it.hidden },
+            compareValuesBy(a, b, { it.title }, { it.author }, { it.customAuthor.orEmpty() },
+                { it.rating }, { it.groupName }, { it.hidden },
                 { it.intro.orEmpty() }, { it.coverUrl.orEmpty() }) >= 0 -> a
             else -> b
         }

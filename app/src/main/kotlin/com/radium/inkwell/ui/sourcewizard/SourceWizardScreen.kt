@@ -165,11 +165,12 @@ private fun WebStep(state: SourceWizardUiState, viewModel: SourceWizardViewModel
             }
         },
     ) { padding ->
-        // 不滚动的整页：整块让开系统栏；搜索框在网页里，键盘弹起时把网页和底下的按钮一起顶上去
+        // 只让开两侧与顶栏：底部提示与按钮区自己承担一次导航栏留白，让页面底色自然延伸到导航条下方
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .padding(padding.horizontalOnly())
+                .padding(top = padding.calculateTopPadding()),
         ) {
             // 换步骤（搜索 → 点目录）就换一个全新的 WebView：注入的脚本跟着模式走，旧页面的状态别带过来
             key(state.step, start) {
@@ -186,7 +187,12 @@ private fun WebStep(state: SourceWizardUiState, viewModel: SourceWizardViewModel
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = Dimens.listHorizontal, vertical = Dimens.gapM),
+                    .padding(
+                        start = Dimens.listHorizontal,
+                        end = Dimens.listHorizontal,
+                        top = Dimens.gapM,
+                        bottom = Dimens.gapM + padding.calculateBottomPadding(),
+                    ),
                 verticalArrangement = Arrangement.spacedBy(Dimens.gapS),
             ) {
                 Text(hint, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)

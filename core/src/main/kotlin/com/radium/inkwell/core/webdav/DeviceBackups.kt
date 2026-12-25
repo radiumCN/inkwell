@@ -1,7 +1,10 @@
 package com.radium.inkwell.core.webdav
 
 import com.radium.inkwell.core.util.toHex
+import kotlinx.coroutines.CancellationException
+import java.io.InputStream
 import java.io.IOException
+import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -14,9 +17,10 @@ internal class DeviceBackups(
     enum class Kind(val prefix: String, val limit: Int) {
         LEGACY("backup", 32 * 1024 * 1024),
         NATIVE("native", NATIVE_BACKUP_MAX_BYTES),
+        TAGS("tags", TAG_BACKUP_MAX_BYTES),
     }
 
-    data class Snapshot(val name: String, val own: Boolean, val bytes: ByteArray)
+    data class Snapshot<T>(val name: String, val own: Boolean, val value: T)
 
     private val owner = device.toByteArray().backupDigest()
     private val pattern = Regex(kind.prefix + "-([a-f0-9]{64})-([a-f0-9]{64})-[a-f0-9]{32}\\.json\\.gz")
@@ -25,18 +29,40 @@ internal class DeviceBackups(
         client.mkcol(DIRECTORY)
     }
 
-    suspend fun readEach(consume: suspend (Snapshot) -> Unit) {
+    suspend fun <T> readEach(
+        decode: suspend (InputStream) -> T,
+        consume: suspend (Snapshot<T>) -> Unit,
+    ) {
         for (name in client.deviceBackupNames(DIRECTORY)) {
             val match = pattern.matchEntire(name) ?: continue
-            val bytes = client.getSnapshot("$DIRECTORY/$name", kind.limit)?.bytes ?: continue
             val (_, writer, digest) = match.groupValues
             // 正在上传的文件也可能已经能在目录里看到，只有正文完整时才能参与合并。
-            if (bytes.backupDigest() == digest) consume(Snapshot(name, writer == owner, bytes))
+            val value = client.getSnapshot("$DIRECTORY/$name", kind.limit) { input ->
+                val digesting = DigestInputStream(input, MessageDigest.getInstance("SHA-256"))
+                var value: T? = null
+                var failure: Exception? = null
+                try {
+                    value = decode(digesting)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: OutOfMemoryError) {
+                    throw e
+                } catch (e: Exception) {
+                    if (e.containsOutOfMemoryError() || e.isBackupLimitExceeded()) throw e
+                    // A truncated upload can be decoded only after its digest is checked below.
+                    failure = e
+                }
+                digesting.drainBackupStream()
+                if (digesting.messageDigest.digest().toHex() != digest) return@getSnapshot null
+                failure?.let { throw it }
+                checkNotNull(value)
+            }?.value ?: continue
+            consume(Snapshot(name, writer == owner, value))
         }
     }
 
     suspend fun publish(bytes: ByteArray): String {
-        if (bytes.size > kind.limit) throw IOException("设备备份超过允许的大小")
+        if (bytes.size > kind.limit) throw BackupStreamLimitExceededException("设备备份超过允许的大小")
         val generation = UUID.randomUUID().toString().replace("-", "")
         val name = "${kind.prefix}-$owner-${bytes.backupDigest()}-$generation.json.gz"
         val path = "$DIRECTORY/$name"
@@ -59,7 +85,7 @@ internal class DeviceBackups(
     }
 
     private suspend fun confirmed(path: String, bytes: ByteArray): Boolean =
-        client.getSnapshot(path, kind.limit)?.bytes?.contentEquals(bytes) == true
+        client.getSnapshot(path, kind.limit) { input -> input.contentEquals(bytes) }?.value == true
 
     private companion object {
         const val DIRECTORY = "inkwell/devices-v1"

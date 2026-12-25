@@ -6,6 +6,7 @@ import com.radium.inkwell.core.webdav.BackupCodec
 import com.radium.inkwell.core.webdav.BackupMerger
 import com.radium.inkwell.core.webdav.BackupPayload
 import com.radium.inkwell.core.webdav.BackupSource
+import com.radium.inkwell.core.webdav.clearDeletedJson
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.serialization.json.jsonArray
@@ -108,7 +109,7 @@ class NativeSourceMigrationTest {
         assertNull(restored.nativeRules)
         val deleted = changed.copy(deleted = true, updatedAt = 7)
         assertEquals(
-            deleted,
+            deleted.clearDeletedJson(),
             BackupMerger.merge(android, old.copy(sources = listOf(deleted))).changedSources.single(),
         )
     }

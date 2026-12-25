@@ -57,6 +57,9 @@ android {
 
     buildTypes {
         debug {
+            // Debug builds use the dedicated debug signature and package ID so they can be
+            // installed beside a signed beta without touching the user's production data.
+            applicationIdSuffix = ".debug"
             manifestPlaceholders["translationEnginePackage"] = "com.radium.inkwell.translationengine.debug"
         }
         release {
@@ -211,6 +214,9 @@ dependencies {
     implementation(libs.zxing.core)
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
+    // 金标联盟（ITGSA）SharedView Kit：一镜到底跨 Activity 转场（运行期由支持协议的厂商 ROM 承接，
+    // AAR 自带 consumer proguard 规则，本地集成免引入明文 HTTP Nexus 仓库）。
+    implementation(files("libs/sharedview-kit-1.0.0.5.aar"))
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test)

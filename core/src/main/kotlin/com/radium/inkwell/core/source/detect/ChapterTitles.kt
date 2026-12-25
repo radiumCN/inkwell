@@ -56,10 +56,12 @@ internal object ChapterTitles {
         var section = 0L
         var number = 0L
         var pending = false
+        var digitSeen = false
         for (c in s) {
             val digit = CN_DIGIT_VALUES[c]
             if (digit != null) {
                 // 「一百零三」的零只是占位；两个非零数字连着、中间没有单位（「二十一二」）就不是个数
+                digitSeen = true
                 if (digit == 0) continue
                 if (pending) return null
                 number = digit.toLong()
@@ -72,11 +74,17 @@ internal object ChapterTitles {
                     total += section * unit
                     section = 0
                 }
-                // 「十二」的十前面没有数字，按一十算
-                else -> section += (if (number == 0L && unit == 10) 1L else number) * unit
+                // 「十二」「百」「千」「百零三」等写法可省略十/百/千前面的「一」。
+                // 十在已有节后仍可省略（「百十」），百/千只在没有数字的节首补一；
+                // 显式「零百」「零千」保持为 0，不把占位零误认成省略的一。
+                else -> {
+                    val implicitOne = number == 0L && (unit == 10 || (!digitSeen && section == 0L))
+                    section += (if (implicitOne) 1L else number) * unit
+                }
             }
             number = 0
             pending = false
+            digitSeen = false
         }
         val v = total + section + number
         return if (v > Int.MAX_VALUE) null else v.toInt()

@@ -34,6 +34,8 @@ class UpdateChecker(
         val body: String? = null,
         val draft: Boolean = false,
         val prerelease: Boolean = false,
+        @SerialName("published_at") val publishedAt: String? = null,
+        @SerialName("created_at") val createdAt: String? = null,
         val assets: List<Asset> = emptyList(),
     )
 
@@ -50,33 +52,32 @@ class UpdateChecker(
         versionName: String,
     ): CheckResult = withContext(Dispatchers.IO) {
         try {
-            val path = when (channel) {
-                UpdateChannel.STABLE -> "releases/latest"
-                UpdateChannel.BETA -> "releases?per_page=15"
+            val releases = fetchReleases<List<GithubRelease>>("releases?per_page=$GITHUB_PAGE_SIZE") {
+                return@withContext it
             }
-            val request = Request.Builder()
-                .url("https://api.github.com/repos/$repo/$path")
-                .header("Accept", "application/vnd.github+json")
-                .build()
-            val candidate = http.newCall(request).execute().use { response ->
-                if (response.code == 404) return@withContext CheckResult.UpToDate
-                if (!response.isSuccessful) return@withContext githubFailure(response)
-                val body = response.body.string()
-                when (channel) {
-                    UpdateChannel.STABLE -> listOf(json.decodeFromString<GithubRelease>(body))
-                    UpdateChannel.BETA -> json.decodeFromString<List<GithubRelease>>(body)
-                }
-            }
-            val latest = candidate
-                .filter { !it.draft }
-                .maxWithOrNull { a, b ->
-                    if (isNewer(a.tagName, b.tagName)) 1
-                    else if (isNewer(b.tagName, a.tagName)) -1
-                    else 0
-                } ?: return@withContext CheckResult.UpToDate
+            val published = releases.filter { !it.draft }
+            var usedStableFallback = false
+            val latest = when (channel) {
+                UpdateChannel.BETA -> published.maxWithOrNull(::compareRelease)
+                UpdateChannel.STABLE -> published.filter { !it.prerelease }.maxWithOrNull(::compareRelease)
+                    ?: run {
+                        usedStableFallback = true
+                        fetchReleases<GithubRelease>("releases/latest") { return@withContext it }
+                            .takeUnless { it.draft }
+                    }
+            } ?: return@withContext CheckResult.UpToDate
 
             val latestVersion = latest.tagName.removePrefix("v")
             if (isNewer(latestVersion, versionName)) {
+                val entries = (published + latest).map { it.toEntry() }
+                val selected = selectChangelog(
+                    candidates = entries,
+                    channel = channel,
+                    currentVersion = versionName,
+                    latestVersion = latestVersion,
+                    limit = MAX_CHANGELOG_ENTRIES,
+                    historyWindowSize = if (usedStableFallback) null else GITHUB_PAGE_SIZE,
+                )
                 // GitHub 不给 sha256，无法应用内校验安装 —— 走浏览器：有 APK 附件直链就下 APK，否则跳 Release 页
                 val apkUrl = latest.assets.firstOrNull { it.name.endsWith(".apk") }?.downloadUrl
                 CheckResult.Available(
@@ -87,6 +88,8 @@ class UpdateChecker(
                         directInstall = null,
                         browserUrl = apkUrl ?: latest.htmlUrl,
                         browserIsApk = apkUrl != null,
+                        changelog = selected.entries,
+                        changelogTruncated = selected.truncated || usedStableFallback,
                     )
                 )
             } else {
@@ -99,6 +102,29 @@ class UpdateChecker(
             CheckResult.Failed(e.message ?: "网络错误")
         }
     }
+
+    /** 列表与正式版兜底请求共用错误处理，保留限流信号和重试时间。 */
+    private inline fun <reified T> fetchReleases(path: String, onFailure: (CheckResult) -> Nothing): T {
+        val request = Request.Builder()
+            .url("https://api.github.com/repos/$repo/$path")
+            .header("Accept", "application/vnd.github+json")
+            .build()
+        return http.newCall(request).execute().use { response ->
+            if (response.code == 404) onFailure(CheckResult.UpToDate)
+            if (!response.isSuccessful) onFailure(githubFailure(response))
+            json.decodeFromString<T>(response.body.string())
+        }
+    }
+
+    private fun compareRelease(a: GithubRelease, b: GithubRelease): Int =
+        compare(a.tagName, b.tagName)
+
+    private fun GithubRelease.toEntry(): ReleaseNoteEntry = ReleaseNoteEntry(
+        version = tagName.trim().removePrefix("v"),
+        notes = body?.trim().orEmpty(),
+        isPrerelease = prerelease,
+        publishedAt = (publishedAt ?: createdAt)?.trim()?.ifBlank { null },
+    )
 
     private fun githubFailure(response: Response): CheckResult.Failed {
         val code = response.code
@@ -142,6 +168,13 @@ class UpdateChecker(
     companion object {
         const val REPO = "radiumCN/inkwell"
         const val REPO_URL = "https://github.com/radiumCN/inkwell"
+        internal const val GITHUB_PAGE_SIZE = 30
+        internal const val MAX_CHANGELOG_ENTRIES = 15
+
+        internal data class SelectedChangelog(
+            val entries: List<ReleaseNoteEntry>,
+            val truncated: Boolean,
+        )
 
         /**
          * 语义化版本比较，含预发布规则：主版本相同时，正式版 > 预发布版，
@@ -150,6 +183,76 @@ class UpdateChecker(
          */
         fun isNewer(latest: String, current: String): Boolean =
             compare(latest, current) > 0
+
+        internal fun baseVersion(version: String): String {
+            val v = version.trim().removePrefix("v")
+            val dash = v.indexOf('-')
+            return if (dash < 0) v else v.substring(0, dash)
+        }
+
+        /**
+         * 从候选发行列表挑出 `(currentVersion, latestVersion]` 区间内应展示的各版本说明（从新到旧）。
+         *
+         * - 稳定版渠道只保留正式版；
+         * - 测试版渠道保留正式版与预发布版，但当某个基础版本（如 0.6.8）的正式版也在区间内时，
+         *   跳过该基础版本的预发布版（0.6.8-beta.*），因为正式版说明已汇总该周期改动；
+         * - 当前版本未知（"?"）时只返回最新一版，避免倒出全部历史。
+         */
+        internal fun selectChangelog(
+            candidates: List<ReleaseNoteEntry>,
+            channel: UpdateChannel,
+            currentVersion: String,
+            latestVersion: String,
+            limit: Int = MAX_CHANGELOG_ENTRIES,
+            historyWindowSize: Int? = null,
+        ): SelectedChangelog {
+            val current = currentVersion.trim().removePrefix("v")
+            val latest = latestVersion.trim().removePrefix("v")
+            val seen = HashSet<String>()
+            val dedup = ArrayList<ReleaseNoteEntry>(candidates.size)
+            var oldestInWindow: String? = null
+            for (raw in candidates) {
+                val ver = raw.version.trim().removePrefix("v")
+                if (ver.isEmpty()) continue
+                if (oldestInWindow == null || compare(ver, oldestInWindow) < 0) {
+                    oldestInWindow = ver
+                }
+                if (seen.add(ver)) {
+                    dedup += raw.copy(version = ver, notes = raw.notes.trim())
+                }
+            }
+            if (current.isEmpty() || current == "?") {
+                val single = dedup.firstOrNull { it.version == latest }?.let(::listOf).orEmpty()
+                return SelectedChangelog(single, truncated = false)
+            }
+            if (!isNewer(latest, current)) {
+                return SelectedChangelog(emptyList(), truncated = false)
+            }
+
+            val windowExhausted = historyWindowSize != null &&
+                candidates.size >= historyWindowSize &&
+                oldestInWindow != null &&
+                isNewer(oldestInWindow, current)
+
+            var filtered = dedup.filter { entry ->
+                isNewer(entry.version, current) &&
+                    compare(entry.version, latest) <= 0 &&
+                    (channel != UpdateChannel.STABLE || !entry.isPrerelease)
+            }
+
+            if (channel == UpdateChannel.BETA) {
+                val formalBases = filtered
+                    .filter { !it.isPrerelease }
+                    .mapTo(HashSet()) { baseVersion(it.version) }
+                if (formalBases.isNotEmpty()) {
+                    filtered = filtered.filter { !(it.isPrerelease && baseVersion(it.version) in formalBases) }
+                }
+            }
+
+            val sorted = filtered.sortedWith { a, b -> compare(b.version, a.version) }
+            val truncated = sorted.size > limit || windowExhausted
+            return SelectedChangelog(sorted.take(limit), truncated)
+        }
 
         private fun compare(a: String, b: String): Int {
             val (aMain, aPre) = split(a)

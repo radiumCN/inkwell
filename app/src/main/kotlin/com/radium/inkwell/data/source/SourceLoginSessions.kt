@@ -100,7 +100,11 @@ internal class SourceLoginSessions(context: Context) : SourceSessionStore {
         if (hasWebLogin(sessionId, url)) profileCookies(sessionId)?.getCookie(url.toString()) else null
 
     fun hasWebLogin(sessionId: String, url: HttpUrl): Boolean =
-        url.sourceOrigin().toString() in webLoginOrigins(sessionId)
+        hasIsolatedWebLogin(
+            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE),
+            webLoginOrigins(sessionId),
+            url,
+        )
 
     fun updateWebCookies(sessionId: String, url: HttpUrl, cookies: List<Cookie>) {
         if (!hasWebLogin(sessionId, url)) return
@@ -182,6 +186,10 @@ internal class SourceLoginSessions(context: Context) : SourceSessionStore {
 
     private fun file(sourceId: String): AtomicFile = AtomicFile(File(directory, loginProfileName(sourceId)))
 }
+
+/** A stored web login is usable only while per-source WebView profiles exist. */
+internal fun hasIsolatedWebLogin(multiProfileSupported: Boolean, origins: Set<String>, url: HttpUrl): Boolean =
+    multiProfileSupported && url.sourceOrigin().toString() in origins
 
 private const val PROFILE_PREFIX = "source-"
 

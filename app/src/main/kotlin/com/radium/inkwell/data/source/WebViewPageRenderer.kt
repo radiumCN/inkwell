@@ -55,6 +55,10 @@ class WebViewPageRenderer internal constructor(
         userAgent: String?,
         credentialHeaders: Map<String, String>,
     ): FetchedPage? {
+        // A session without WebView profiles would fall back to the global
+        // CookieManager and could mix cookies between sources. Use the static
+        // renderer's safe fallback instead of loading a shared WebView.
+        if (!canRenderWithSession(sessionId, WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))) return null
         val target = url.sourceLoginHttpUrl()
         if (credentialHeaders.isNotEmpty() && (target == null || sessionId == null)) return null
         val profile = if (sessionId != null && target != null &&
@@ -235,3 +239,7 @@ class WebViewPageRenderer internal constructor(
         const val MAX_POLLS = 24 // 与 timeoutMs 共同兜底；连续两次稳定就提前返回
     }
 }
+
+/** A session-bearing page must never fall back to the global WebView cookie jar. */
+internal fun canRenderWithSession(sessionId: String?, multiProfileSupported: Boolean): Boolean =
+    sessionId == null || multiProfileSupported

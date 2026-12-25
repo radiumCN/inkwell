@@ -41,6 +41,8 @@ import com.radium.inkwell.util.UsageLog
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -153,8 +155,7 @@ fun InkwellNavDisplay(
             if (book != null && book.inShelf && !book.deleted && !book.hidden &&
                 ReaderSpeechService.playingBookId() == book.id && backStack.lastOrNull() != ReaderRoute(book.id)
             ) {
-                nav.openOrigin.value = TransformOrigin.Center
-                nav.go(ReaderRoute(book.id))
+                nav.go(BookDetailRoute(book.id, autoRead = true))
             }
             onPlayingBookOpened()
         }
@@ -176,9 +177,7 @@ fun InkwellNavDisplay(
             onSource = { sourceFile = it },
             onDismiss = { onExternalFileHandled(externalFile) },
             onOpen = { id ->
-                nav.openOrigin.value = TransformOrigin.Center
-                if (backStack.lastOrNull() is ReaderRoute) nav.go(ReaderRoute(id))
-                else nav.openBook(id, TransformOrigin.Center)
+                nav.go(BookDetailRoute(id, autoRead = true))
                 onExternalFileHandled(externalFile)
             },
         )
@@ -189,6 +188,20 @@ fun InkwellNavDisplay(
 
     // 页面 / 阅读器 tween 由 MotionDurationScale 乘倍率；这里只区分「关动画 → 瞬间」。
     val animate = animationsEnabled()
+    val hostView = LocalView.current
+    val surfaceArgb = MiuixTheme.colorScheme.surface.toArgb()
+    val sharedViewReaderOpen by SharedViewReaderBridge.readerOpen.collectAsStateWithLifecycle()
+    val openBookWithTransition: (String, BookLaunchSource) -> Unit = { bookId, source ->
+        val launched = activity != null && SharedViewReaderBridge.tryLaunchReader(
+            activity = activity,
+            hostView = hostView,
+            bookId = bookId,
+            source = source,
+            surfaceArgb = surfaceArgb,
+            animate = animate,
+        )
+        if (!launched) nav.openBook(bookId, source.origin)
+    }
     val windowAdaptiveInfo = currentWindowAdaptiveInfoV2()
     val directive = remember(windowAdaptiveInfo) {
         calculatePaneScaffoldDirective(windowAdaptiveInfo)
@@ -283,10 +296,11 @@ fun InkwellNavDisplay(
                     animate && !dualPane && pageSlide.mode == PageSlideMode.Predictive
                 }
                 BookshelfScreen(
-                    onOpenBook = { id, origin -> nav.openBook(id, origin) },
+                    onOpenBook = openBookWithTransition,
                     onOpenDetail = { nav.go(BookDetailRoute(it)) },
                     onOpenSearch = { nav.go(SearchRoute()) },
                     onOpenSettings = { nav.go(SettingsRoute) },
+                    onOpenTagManage = { nav.go(TagManageRoute) },
                     onOpenWebDav = { nav.go(WebDavSettingsRoute) },
                     onOpenDisclaimer = { nav.go(DisclaimerRoute) },
                     // 只管宽屏：右栏就在收好的书架旁边，还摊着隐藏书的详情一眼就露了。
@@ -294,6 +308,7 @@ fun InkwellNavDisplay(
                     onHiddenCollapsed = { ids -> if (dualPane) nav.closeBookDetail(ids) },
                     viewModel = vm,
                     readerOpen = backStack.any { it is ReaderRoute },
+                    sharedViewReaderOpen = sharedViewReaderOpen,
                     openedForPreview = openedForPreview,
                 )
                 // 由导航层决定何时拦截返回，确认框须在书架的 ScreenOverlayHost 内取样。
@@ -313,8 +328,10 @@ fun InkwellNavDisplay(
                 val vm = koinViewModel<BookDetailViewModel> { parametersOf(route.bookId) }
                 BookDetailScreen(
                     showBack = !dualPane,
-                    onRead = { nav.openBook(route.bookId, TransformOrigin.Center) },
+                    autoRead = route.autoRead,
+                    onRead = { source -> openBookWithTransition(route.bookId, source) },
                     onBack = { nav.back() },
+                    onOpenTagManage = { nav.go(TagManageRoute) },
                     viewModel = vm,
                 )
             }
@@ -337,7 +354,7 @@ fun InkwellNavDisplay(
             entry<SearchRoute> { route ->
                 SearchScreen(
                     onBack = { nav.back() },
-                    onOpenBook = { nav.openBook(it, TransformOrigin.Center) },
+                    onOpenBook = { bookId, source -> openBookWithTransition(bookId, source) },
                     onOpenPreview = { nav.go(BookPreviewRoute.of(it)) },
                     onOpenSourceManage = { nav.go(SourceManageRoute) },
                     viewModel = koinViewModel<SearchViewModel>(),
@@ -349,7 +366,7 @@ fun InkwellNavDisplay(
                 val vm = koinViewModel<BookPreviewViewModel> { parametersOf(route.results) }
                 BookPreviewScreen(
                     results = route.results,
-                    onRead = { nav.openBook(it, TransformOrigin.Center) },
+                    onRead = { bookId, source -> openBookWithTransition(bookId, source) },
                     onBack = { nav.back() },
                     viewModel = vm,
                 )
@@ -392,12 +409,17 @@ fun InkwellNavDisplay(
                 SettingsScreen(
                     onBack = { nav.back() },
                     onOpenReadingStats = { nav.go(ReadingStatsRoute) },
+                    onOpenTagManage = { nav.go(TagManageRoute) },
                     onOpenAppearance = { nav.go(AppearanceSettingsRoute) },
                     onOpenReading = { nav.go(ReadingSettingsRoute) },
                     onOpenTranslationModels = { nav.go(TranslationModelsRoute) },
                     onOpenWebDav = { nav.go(WebDavSettingsRoute) },
                     onOpenAbout = { nav.go(AboutSettingsRoute) },
                 )
+            }
+            entry<TagManageRoute>(metadata = NavPaneGroup.SETTINGS.detail) {
+                val vm = koinViewModel<com.radium.inkwell.ui.tags.TagManageViewModel>()
+                com.radium.inkwell.ui.tags.TagManageScreen(onBack = { nav.back() }, viewModel = vm)
             }
             entry<ReadingStatsRoute>(metadata = NavPaneGroup.SETTINGS.detail) {
                 val vm = koinViewModel<com.radium.inkwell.ui.stats.ReadingStatsViewModel>()

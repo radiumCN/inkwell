@@ -27,6 +27,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.radium.inkwell.core.source.SourceHttpClient
 import com.radium.inkwell.core.source.SourceLoginForm
 import com.radium.inkwell.data.source.GuardedWebViewClient
@@ -36,6 +37,7 @@ import com.radium.inkwell.data.source.sourceLoginHttpUrl
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.AppSnackbarHostState
 import com.radium.inkwell.ui.components.AppDropdownMenu
 import com.radium.inkwell.ui.components.AppFormField
 import com.radium.inkwell.ui.components.AppIconButton
@@ -53,7 +55,6 @@ import com.radium.inkwell.ui.components.ToolbarTitle
 import com.radium.inkwell.ui.components.blockTouchesBelow
 import org.json.JSONTokener
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -109,7 +110,7 @@ internal fun SourceLoginFields(
 @Composable
 internal fun SourceLoginBrowser(
     page: SourceLoginBrowserPage,
-    snackbar: SnackbarHostState,
+    snackbar: AppSnackbarHostState,
     onBack: () -> Unit,
     onDone: (url: String, html: String, userAgent: String, status: Int) -> Unit,
 ) {
@@ -200,7 +201,9 @@ internal fun SourceLoginBrowser(
                     modifier = Modifier.fillMaxSize(),
                     factory = { context ->
                         WebView(context).apply {
-                            WebViewCompat.setProfile(this, page.profile)
+                            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                                WebViewCompat.setProfile(this, page.profile)
+                            }
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.allowFileAccess = false

@@ -28,6 +28,16 @@ class PageDetectorsTest {
         // 逐位写法：从前每一位都覆盖上一位，「二〇五」成了 5
         assertEquals(205, ChapterTitles.parseNumber("二〇五"))
         assertEquals(123, ChapterTitles.parseNumber("一二三"))
+        // 十万原本就能正确组合，百/千省略「一」则曾被解析成 0，影响目录序号比较。
+        assertEquals(100_000, ChapterTitles.parseNumber("十万"))
+        assertEquals(100, ChapterTitles.parseNumber("百"))
+        assertEquals(1_000, ChapterTitles.parseNumber("千"))
+        assertEquals(100, ChapterTitles.parseNumber("百零"))
+        assertEquals(110, ChapterTitles.parseNumber("百十"))
+        // 显式零不是省略的一：保持旧解析结果，不把「零百/零千」变成 100/1000。
+        assertEquals(0, ChapterTitles.parseNumber("零百"))
+        assertEquals(0, ChapterTitles.parseNumber("零千"))
+        assertEquals(10, ChapterTitles.parseNumber("零十"))
         // 阿拉伯数字配单位、两个数字连着没有单位隔开：说不清是多少，返回 null 而不是猜一个
         assertNull(ChapterTitles.parseNumber("12万"))
         assertNull(ChapterTitles.parseNumber("二十一二"))

@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -20,12 +21,19 @@ import java.util.function.Consumer
 /** 每个 Activity 只注册一份系统监听，向各页面传递当前实际可绘制的材质。 */
 @Composable
 internal fun ProvidePopupStyle(preference: PopupStyle, content: @Composable () -> Unit) {
-    val style = resolvedPopupStyle(preference, supportsGlassEffects(), observeSystemBlur())
-    CompositionLocalProvider(LocalPopupStyle provides style, content = content)
+    // 同窗口的 LayerBackdrop / RenderEffect 不依赖系统的跨窗口模糊开关。
+    // 只有 Window* 弹层需要下面这个独立状态。
+    val crossWindowBlurEnabled = observeCrossWindowBlur()
+    val style = resolvedPopupStyle(preference, supportsGlassEffects())
+    CompositionLocalProvider(
+        LocalPopupStyle provides style,
+        LocalCrossWindowBlurEnabled provides crossWindowBlurEnabled,
+        content = content,
+    )
 }
 
 @Composable
-private fun observeSystemBlur(): Boolean {
+private fun observeCrossWindowBlur(): Boolean {
     if (!supportsGlassEffects()) return false
     val context = LocalContext.current
     val windowManager = remember(context) { context.getSystemService(WindowManager::class.java) }
@@ -39,12 +47,20 @@ private fun observeSystemBlur(): Boolean {
     return enabled
 }
 
-/** 只在入口解析设备能力，保留用户偏好，以便系统恢复模糊后自动恢复材质。 */
+/** 跨窗口模糊只影响独立窗口。未经过应用入口提供能力状态时保持关闭。 */
+internal val LocalCrossWindowBlurEnabled = compositionLocalOf { false }
+
+/** 只按同窗口能力解析设备材质，保留用户偏好，以便系统能力恢复后自动恢复材质。 */
 internal fun resolvedPopupStyle(
     preference: PopupStyle,
     effectsSupported: Boolean,
-    systemBlurEnabled: Boolean,
-): PopupStyle = if (effectsSupported && systemBlurEnabled) preference else PopupStyle.SOLID
+): PopupStyle = if (effectsSupported) preference else PopupStyle.SOLID
+
+internal fun crossWindowBlurAllowed(
+    style: PopupStyle,
+    effectsSupported: Boolean,
+    crossWindowEnabled: Boolean,
+): Boolean = style.usesGlass && effectsSupported && crossWindowEnabled
 
 internal fun PopupStyle.forReader(lightweightEffects: Boolean): PopupStyle =
     if (lightweightEffects) PopupStyle.SOLID else this

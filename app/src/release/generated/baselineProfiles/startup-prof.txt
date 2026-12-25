@@ -18714,7 +18714,6 @@ PLcom/radium/inkwell/data/prefs/ReaderPrefs;->setDarkActive(Z)V
 Lcom/radium/inkwell/data/prefs/ReaderPrefs$Keys;
 SPLcom/radium/inkwell/data/prefs/ReaderPrefs$Keys;-><clinit>()V
 SPLcom/radium/inkwell/data/prefs/ReaderPrefs$Keys;-><init>()V
-SPLcom/radium/inkwell/data/prefs/ReaderPrefs$Keys;->getAUTO_FLIP_SECONDS()Landroidx/datastore/preferences/core/Preferences$Key;
 SPLcom/radium/inkwell/data/prefs/ReaderPrefs$Keys;->getBRIGHTNESS()Landroidx/datastore/preferences/core/Preferences$Key;
 SPLcom/radium/inkwell/data/prefs/ReaderPrefs$Keys;->getCUSTOM_BG()Landroidx/datastore/preferences/core/Preferences$Key;
 SPLcom/radium/inkwell/data/prefs/ReaderPrefs$Keys;->getCUSTOM_DAY_BG()Landroidx/datastore/preferences/core/Preferences$Key;
@@ -20352,7 +20351,6 @@ HPLcom/radium/inkwell/ui/reader/ReaderOverlayUi;-><init>(ZLjava/lang/String;ZLja
 HPLcom/radium/inkwell/ui/reader/ReaderOverlayUi;->equals(Ljava/lang/Object;)Z
 PLcom/radium/inkwell/ui/reader/ReaderOverlayUi;->getAutoChangedTo()Ljava/lang/String;
 PLcom/radium/inkwell/ui/reader/ReaderOverlayUi;->getAutoChanging()Z
-PLcom/radium/inkwell/ui/reader/ReaderOverlayUi;->getAutoFlipping()Z
 PLcom/radium/inkwell/ui/reader/ReaderOverlayUi;->getMenuVisible()Z
 PLcom/radium/inkwell/ui/reader/ReaderOverlayUi;->getSourceCandidates()Ljava/util/List;
 PLcom/radium/inkwell/ui/reader/ReaderOverlayUi;->getToast()Ljava/lang/String;
@@ -20533,7 +20531,6 @@ PLcom/radium/inkwell/ui/reader/ReaderUiState;->getAutoChangeDone()I
 PLcom/radium/inkwell/ui/reader/ReaderUiState;->getAutoChangeTotal()I
 PLcom/radium/inkwell/ui/reader/ReaderUiState;->getAutoChangedTo()Ljava/lang/String;
 PLcom/radium/inkwell/ui/reader/ReaderUiState;->getAutoChanging()Z
-PLcom/radium/inkwell/ui/reader/ReaderUiState;->getAutoFlipping()Z
 PLcom/radium/inkwell/ui/reader/ReaderUiState;->getBookTitle()Ljava/lang/String;
 PLcom/radium/inkwell/ui/reader/ReaderUiState;->getChangingSource()Z
 PLcom/radium/inkwell/ui/reader/ReaderUiState;->getChapterCount()I
@@ -20590,7 +20587,6 @@ PLcom/radium/inkwell/ui/reader/ReaderViewModel;->ensurePaginated$default(Lcom/ra
 HPLcom/radium/inkwell/ui/reader/ReaderViewModel;->ensurePaginated(IZILkotlin/coroutines/Continuation;)Ljava/lang/Object;
 PLcom/radium/inkwell/ui/reader/ReaderViewModel;->flip(Lcom/radium/inkwell/reader/api/FlipDirection;)V
 PLcom/radium/inkwell/ui/reader/ReaderViewModel;->flushProgress()V
-PLcom/radium/inkwell/ui/reader/ReaderViewModel;->getAnimatedFlipRequests()Lkotlinx/coroutines/flow/SharedFlow;
 PLcom/radium/inkwell/ui/reader/ReaderViewModel;->getOverlay()Lkotlinx/coroutines/flow/StateFlow;
 PLcom/radium/inkwell/ui/reader/ReaderViewModel;->getPage()Lkotlinx/coroutines/flow/StateFlow;
 PLcom/radium/inkwell/ui/reader/ReaderViewModel;->getSession()Lkotlinx/coroutines/flow/StateFlow;
@@ -20614,7 +20610,6 @@ PLcom/radium/inkwell/ui/reader/ReaderViewModel;->setReaderSheetOpen(Z)V
 PLcom/radium/inkwell/ui/reader/ReaderViewModel;->showPage$default(Lcom/radium/inkwell/ui/reader/ReaderViewModel;IILjava/lang/Integer;ILjava/lang/Object;)V
 HPLcom/radium/inkwell/ui/reader/ReaderViewModel;->showPage(IILjava/lang/Integer;)V
 HPLcom/radium/inkwell/ui/reader/ReaderViewModel;->showPosition(Lcom/radium/inkwell/reader/api/ReadPosition;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-PLcom/radium/inkwell/ui/reader/ReaderViewModel;->stopAutoFlip()V
 PLcom/radium/inkwell/ui/reader/ReaderViewModel;->toggleMenu()V
 PLcom/radium/inkwell/ui/reader/ReaderViewModel;->trimWindow$lambda$0(Ljava/util/Set;Ljava/lang/Integer;)Z
 HPLcom/radium/inkwell/ui/reader/ReaderViewModel;->trimWindow(II)V

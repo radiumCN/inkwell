@@ -150,6 +150,14 @@ Inkwell Android 用 Jetpack Compose 从零写成，没有广告、无需账号�
 - 稳定版 tag 注解结尾加一行 `安卓 APK 官方下载 https://book.skylark.run/android`，让 GitHub Release 和应用内更新说明都能指向官网。
 - 带 `-` 后缀的 tag（如 `v0.1.9-beta.7`）会标为预发布，只推测试渠道。
 
+## ☕ 赞赏支持
+
+Inkwell 免费开源、无广告。如果这个项目对你有帮助，欢迎自愿赞赏支持后续开发与维护。
+
+<p align="center">
+  <img src="docs/assets/sponsor-qr.png" width="260" alt="微信赞赏码" />
+</p>
+
 ## ⚠️ 用户协议与免责声明
 
 > **【特别提示】** 在下载、安装或使用 Inkwell（墨水）前，请您务必仔细阅读并充分理解本协议及免责声明的全部内容。您一旦下载、安装或使用本软件，即视为已阅读、理解并同意接受本声明的全部内容。

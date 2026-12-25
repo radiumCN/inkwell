@@ -112,7 +112,8 @@ internal class ReaderSpeechService : Service() {
             ?.apply { setReferenceCounted(false) }
         focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(attributes)
-            .setWillPauseWhenDucked(true)
+            // 通知等短暂提示音可以压低朗读音量。由应用主动暂停会丢失句内连续播放位置。
+            .setWillPauseWhenDucked(false)
             .setOnAudioFocusChangeListener(::onAudioFocusChange, handler)
             .build()
         ContextCompat.registerReceiver(
@@ -450,18 +451,22 @@ internal class ReaderSpeechService : Service() {
 
     private fun onAudioFocusChange(change: Int) {
         if (!hasFocus) return
-        when (change) {
-            AudioManager.AUDIOFOCUS_GAIN -> if (resumeOnFocusGain) {
+        when (classifyAudioFocusChange(change)) {
+            ReaderAudioFocusChange.GAIN -> if (resumeOnFocusGain) {
                 resumeOnFocusGain = false
                 play()
             }
-            AudioManager.AUDIOFOCUS_LOSS -> pause()
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+            ReaderAudioFocusChange.LOSS -> pause()
+            ReaderAudioFocusChange.LOSS_TRANSIENT -> {
                 if (playWhenReady) {
                     resumeOnFocusGain = true
                     pause(keepFocusRequest = true)
                 }
             }
+            // setWillPauseWhenDucked(false) lets the system duck TTS while the notification plays.
+            ReaderAudioFocusChange.LOSS_TRANSIENT_CAN_DUCK,
+            ReaderAudioFocusChange.UNKNOWN,
+            -> Unit
         }
     }
 

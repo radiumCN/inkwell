@@ -11,6 +11,7 @@ import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.db.entity.DetailChapter
 import com.radium.inkwell.data.repo.BookRepository
+import com.radium.inkwell.data.repo.ProgressWriteOrder
 import com.radium.inkwell.data.repo.BookSourceRepository
 import com.radium.inkwell.data.repo.AutoSourceSwitcher
 import com.radium.inkwell.data.repo.CoverCandidate
@@ -21,7 +22,10 @@ import com.radium.inkwell.data.repo.OfflineDownload
 import com.radium.inkwell.data.repo.OfflineDownloader
 import com.radium.inkwell.data.repo.OfflineRange
 import com.radium.inkwell.data.repo.LocalSeriesVolume
+import com.radium.inkwell.data.repo.TagRepository
 import com.radium.inkwell.ui.components.MessageBus
+import com.radium.inkwell.ui.tags.VisibleTagSnapshot
+import com.radium.inkwell.ui.tags.buildVisibleTagSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -115,6 +119,7 @@ class BookDetailViewModel(
     private val chapterDao: ChapterDao,
     private val downloader: OfflineDownloader,
     private val engine: BookSourceEngine,
+    private val tagRepo: TagRepository,
 ) : ViewModel() {
 
     private val refreshing = MutableStateFlow(false)
@@ -162,6 +167,52 @@ class BookDetailViewModel(
 
     val messages = MessageBus()
 
+    val tagSnapshot: StateFlow<VisibleTagSnapshot> = combine(
+        bookRepo.books,
+        tagRepo.groups,
+        tagRepo.tags,
+        tagRepo.bookTags,
+    ) { books, groups, tags, bookTags ->
+        val currentBook = books.firstOrNull { it.id == bookId }
+        // Viewing a public book never reveals hidden-only tags; viewing a hidden book reveals its own tags.
+        buildVisibleTagSnapshot(
+            allBooks = books,
+            groups = groups,
+            tags = tags,
+            bookTags = bookTags,
+            showHidden = currentBook?.hidden == true,
+        )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), VisibleTagSnapshot.EMPTY)
+
+    fun editTags(changes: Map<String, Boolean>) {
+        if (changes.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                tagRepo.editBookTags(listOf(bookId), changes)
+                messages.emit("已更新标签")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit(e.message ?: "更新标签失败")
+            }
+        }
+    }
+
+    fun quickAddTag(name: String, groupId: String, onCreated: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            try {
+                val created = tagRepo.createTagAndAssign(name, groupId, listOf(bookId))
+                onCreated(created.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit(e.message ?: "添加标签失败")
+            }
+        }
+    }
+
     private val _coverEditor = MutableStateFlow<CoverEditorState?>(null)
     internal val coverEditor = _coverEditor.asStateFlow()
     private var coverSearch: Job? = null
@@ -175,6 +226,35 @@ class BookDetailViewModel(
                 throw e
             } catch (e: Exception) {
                 messages.emit(e.message ?: "无法保存书名")
+            }
+        }
+    }
+
+    fun updateBookInfo(customTitle: String?, customAuthor: String?) {
+        viewModelScope.launch {
+            try {
+                bookRepo.updateBookInfo(bookId, customTitle, customAuthor)
+                messages.emit("已保存书籍信息")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit(e.message ?: "无法保存书籍信息")
+            }
+        }
+    }
+
+    fun setRating(rating: Int) {
+        viewModelScope.launch {
+            try {
+                bookRepo.setRating(bookId, rating)
+                messages.emit(
+                    if (rating > 0) "已评 ${com.radium.inkwell.data.db.entity.formatBookRating(rating)} 分"
+                    else "已清除评分",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit(e.message ?: "无法保存评分")
             }
         }
     }
@@ -426,8 +506,9 @@ class BookDetailViewModel(
      */
     fun openChapter(chapterIndex: Int) {
         if (state.value.missingLocalFile) return
+        val readAt = ProgressWriteOrder.next(bookId)
         viewModelScope.launch(NonCancellable) {
-            bookRepo.saveProgress(bookId, chapterIndex, 0)
+            bookRepo.saveProgress(bookId, chapterIndex, 0, readAt)
             _openReader.emit(Unit)
         }
     }

@@ -1,7 +1,6 @@
 package com.radium.inkwell.ui.components
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,7 +41,6 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -51,8 +48,6 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.roundToIntRect
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
 import com.radium.inkwell.ui.theme.AppThemes
@@ -83,7 +78,7 @@ import top.yukonga.miuix.kmp.window.WindowListPopup
  * - **同窗口局部磨砂（首选，Android 13+ 且位于 [AppScaffold] 内）**：经 [MiuixPopupUtils.PopupLayout]
  *   渲染到 `Scaffold` 顶部的同窗口宿主，沿用 [ListPopupDefaults.DropdownPositionProvider] 锚点定位，
  *   卡片本身用 [popupGlassSurface] 根据材质对页面图层降采样并局部模糊，底层页面保持清晰不糊、仅叠极轻遮罩与顶缘高光。
- * - **跨窗口与实色降级**：不在 `AppScaffold` 内、Android 12 及以下、WebView 页、系统关闭模糊或
+ * - **跨窗口与实色降级**：不在 `AppScaffold` 内、Android 12 及以下、WebView 页、系统关闭跨窗口模糊或
  *   `enableWindowBackdrop = false`（阅读设置内菜单）时，沿用 [WindowListPopup]；支持跨窗口模糊时叠 [DialogWindowBlur]，
  *   关闭模糊时退回实色卡片。
  *
@@ -162,8 +157,8 @@ internal fun GlassDropdownPopup(
             val dark = isDarkTheme(scheme)
             val glass = material.style.usesGlass
             val softGlass = material.style.isSoftGlass
+            SyncDialogWindowEdgeToEdge()
             if (glass) DialogWindowBlur(visible = show)
-            if (!enableWindowBackdrop) FollowHostSystemBarAppearance()
             val dismiss = LocalDismissState.current
             val surface = Modifier.squircleSurface(material.container, AppShapes.radiusPopup)
             Box(
@@ -411,21 +406,6 @@ private fun OverlayGlassDropdownPopup(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun FollowHostSystemBarAppearance() {
-    val host = LocalActivity.current?.window ?: return
-    val view = LocalView.current
-    val popup = (view.parent as? DialogWindowProvider)?.window ?: return
-    SideEffect {
-        // 正文还露在弹层后面，系统栏图标继续随阅读页的纸色取深浅。
-        val hostBars = WindowCompat.getInsetsController(host, host.decorView)
-        WindowCompat.getInsetsController(popup, view).apply {
-            isAppearanceLightStatusBars = hostBars.isAppearanceLightStatusBars
-            isAppearanceLightNavigationBars = hostBars.isAppearanceLightNavigationBars
         }
     }
 }

@@ -9,12 +9,12 @@ import kotlin.test.assertTrue
 
 class GlassMaterialTest {
     @Test
-    fun `系统和页面限制只影响有效材质且移除限制后恢复原选项`() {
+    fun `同窗口能力只影响有效材质且移除限制后恢复原选项`() {
         val switches = listOf(true, false)
         for (requested in PopupStyle.entries) {
-            for (supported in switches) for (enabled in switches) {
-                val effective = resolvedPopupStyle(requested, supported, enabled)
-                val expected = if (supported && enabled) requested else PopupStyle.SOLID
+            for (supported in switches) {
+                val effective = resolvedPopupStyle(requested, supported)
+                val expected = if (supported) requested else PopupStyle.SOLID
                 assertEquals(expected, effective)
                 assertEquals(expected, effective.forReader(lightweightEffects = false))
                 assertEquals(PopupStyle.SOLID, effective.forReader(lightweightEffects = true))
@@ -24,8 +24,24 @@ class GlassMaterialTest {
                     assertEquals(1f, popupPanelAlpha(effective))
                 }
             }
-            assertEquals(requested, resolvedPopupStyle(requested, true, true))
+            assertEquals(requested, resolvedPopupStyle(requested, true))
         }
+    }
+
+    @Test
+    fun `跨窗口开关不影响同窗口有效材质`() {
+        for (requested in PopupStyle.entries) {
+            assertEquals(requested, resolvedPopupStyle(requested, effectsSupported = true))
+        }
+    }
+
+    @Test
+    fun `跨窗口模糊只允许玻璃材质且遵循系统状态`() {
+        assertTrue(crossWindowBlurAllowed(PopupStyle.GLASS, effectsSupported = true, crossWindowEnabled = true))
+        assertTrue(crossWindowBlurAllowed(PopupStyle.SOFT_GLASS, effectsSupported = true, crossWindowEnabled = true))
+        assertEquals(false, crossWindowBlurAllowed(PopupStyle.GLASS, effectsSupported = true, crossWindowEnabled = false))
+        assertEquals(false, crossWindowBlurAllowed(PopupStyle.GLASS, effectsSupported = false, crossWindowEnabled = true))
+        assertEquals(false, crossWindowBlurAllowed(PopupStyle.SOLID, effectsSupported = true, crossWindowEnabled = true))
     }
 
     @Test

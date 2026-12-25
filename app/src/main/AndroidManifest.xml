@@ -6,6 +6,7 @@
     <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -40,8 +41,10 @@
       NavDisplay 拿它 seek 阅读页「缩回书位」的 predictivePopTransitionSpec（关书跟手，
       松手才提交、半途可反悔）。App 内返回全部走 BackHandler，无旧式 onBackPressed。
     -->
+    <!-- 阅读器属于生产力应用；避免 HyperOS 将未分类的图形应用加入游戏空间。 -->
     <application
         android:name=".InkwellApp"
+        android:appCategory="productivity"
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher_mark_paper"
         android:theme="@style/Theme.Inkwell"
@@ -59,6 +62,12 @@
             android:name=".update.UpdateDownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- 后台 WebDAV 同步由 JobScheduler 按网络可用条件唤醒，不依赖退后台后的普通协程。 -->
+        <service
+            android:name=".data.repo.WebDavSyncJobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <service
             android:name=".ui.reader.ReaderSpeechService"
@@ -79,6 +88,13 @@
             android:name=".MainActivity"
             android:exported="false"
             android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
+
+        <!-- 仅在设备声明支持金标联盟 SharedView Kit 时拉起，承接跨 Activity 一镜到底阅读转场 -->
+        <activity
+            android:name=".ReaderActivity"
+            android:exported="false"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
 

@@ -65,4 +65,15 @@ class UpdateBadgeTest {
     fun `没查到过 —— 什么都没有`() {
         assertEquals(UpdateBadge(), badge(latest = null))
     }
+
+    @Test
+    fun `进程内缓存超过有效期或版本不再更新时失效`() {
+        val info = UpdateInfo(latestVersion = "0.6.9-beta.3", notes = "", isPrerelease = true)
+        val cached = CachedUpdate(target = target, info = info, checkedAt = 1_000L)
+        assertTrue(isCachedUpdateFresh(cached, target, "0.6.9-beta.1", now = 1_000L + 60_000L, ttlMs = 300_000L))
+        assertFalse(isCachedUpdateFresh(cached, target, "0.6.9-beta.1", now = 1_000L + 300_000L, ttlMs = 300_000L))
+        assertFalse(isCachedUpdateFresh(cached, target, "0.6.9-beta.1", now = 500L, ttlMs = 300_000L))
+        assertFalse(isCachedUpdateFresh(cached, "SERVER/BETA", "0.6.9-beta.1", now = 2_000L, ttlMs = 300_000L))
+        assertFalse(isCachedUpdateFresh(cached, target, "0.6.9-beta.3", now = 2_000L, ttlMs = 300_000L))
+    }
 }

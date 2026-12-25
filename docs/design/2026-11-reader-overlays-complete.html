@@ -254,7 +254,7 @@ function dialog(title, description, content, secondary, primary, {ime=false} = {
 }
 const rail = (local = false) => '<div class="rail"><div class="seek">'+icon('left',true)+track+icon('right',true)+'</div><p class="seek-label">3 / 8 页 · 全书 38%</p><div class="actions">'+action('chapters','目录')+action('swap','换源',local?'off':'')+action('headphones','朗读')+action('tune','设置')+'</div></div>';
 const popup = (content, extra = '') => '<div class="pop-veil"></div><div class="pop '+extra+'">'+content+'</div>';
-const more = (local, active = false) => popup(row(active?'停止自动翻页':'自动翻页')+(local?'':row('重新获取本章','','从当前书源获取最新内容')));
+const more = local => popup(row('整本翻译')+(local?'':row('重新获取本章','','从当前书源获取最新内容')));
 const chapters = card(row('第十章　来信','已缓存'),row('第十一章　归港','已缓存'),row('第十二章　雾里的灯','在读','',true),row('第十三章　北岸'),row('第十四章　风起'));
 const toc = (query='', result=chapters, summary='全书 84 章 · 已缓存 12 章', showLocate=false) =>
   sheet('目录',search(query||'搜索章节')+label(summary)+result+'<span class="toc-index" aria-hidden="true"></span>',{height:62,right:'sort',dim:true,compact:true,fixed:showLocate?footer('','定位当前章 '+icon('up',true)):''});
@@ -287,7 +287,7 @@ const typeset = () => setting('排版',
 const flip = (scroll=false) => setting('翻页',
   label('翻页方式')+card(pills(['仿真','覆盖','平移','无','滚动'],scroll?4:0))+
   (scroll ? card(row('点击翻页',toggle(true),'开启后按下方区域跳页')) :
-    label('自动翻页间隔')+card(pills(['5','10','15','20','30','45','60 秒'],3),row('音量键翻页',toggle(false)),row('翻页震动',toggle(false))))+
+    card(row('音量键翻页',toggle(false)),row('翻页震动',toggle(false))))+
   label('点击区域 · 恢复预设')+card(pills(['经典','左右','仅菜单'],0),'<div class="zones">'+['上一页','菜单','下一页','上一页','菜单','下一页','上一页','菜单','下一页'].map(t=>'<span>'+t+'</span>').join('')+'</div>'));
 const moreSettings = () => setting('更多',
   card(row('正文显示图片',toggle(true),'长按图片可看大图'),row('预加载章节',pills(['关闭','1','3','5','10 章'],2)))+
@@ -305,8 +305,8 @@ const screens = [
     id:'menu',title:'阅读菜单与入口',intro:'点正文唤出通栏顶栏和底栏。常用操作在底部，次要操作从右上角展开。',
     entries:[
       ['阅读菜单','has-bars neutral',rail(),'顶栏显示书名、章节、返回和「⋯」。底栏保留章内进度、上一章／下一章、目录、换源、朗读和设置。点空白收起，滑动正文直接翻页。'],
-      ['本地书 · 右上角更多','has-bars',rail(true)+more(true),'本地书也显示「⋯」，从这里开启自动翻页；换源留在底栏原位并禁用。滚动阅读时自动翻页不可用，菜单显示原因。'],
-      ['网络书 · 右上角更多','has-bars',rail()+more(false,true),'自动翻页运行时显示「停止自动翻页」。网络书多一项「重新获取本章」，执行时禁用，失败保留原正文并可重试。'],
+      ['本地书 · 右上角更多','has-bars',rail(true)+more(true),'本地书也显示「⋯」，提供整本翻译；换源留在底栏原位并禁用。'],
+      ['网络书 · 右上角更多','has-bars',rail()+more(false),'网络书的更多菜单提供整本翻译和重新获取本章，执行时禁用，失败保留原正文并可重试。'],
       ['夜间 · 朗读控制','night',playerPanel(),'夜间纸仍使用同一套 Miuix 排布，面板比纸面亮一档，夜色纸沿用应用强调色。正文显示正在朗读的段落，播放、暂停均有文字状态。',true]
     ]
   },
@@ -331,14 +331,14 @@ const screens = [
   {
     id:'flip-type',title:'翻页与方案管理',intro:'数值控件放在面板内，命名与删除沿用应用的贴底对话框。',
     entries:[
-      ['翻页 · 分页模式','',flip(),'仿真、覆盖、平移、无动画可切换。自动翻页间隔保留 5–60 秒七档，音量键和震动各有开关。点击区域九宫格可换预设或逐格调整，中心固定为菜单。'],
-      ['翻页 · 滚动模式','',flip(true),'滚动模式显示「点击翻页」开关。开启后显示点击区域；关掉时正文点击只呼出菜单。自动翻页间隔、音量键翻页和震动随模式隐藏。'],
+      ['翻页 · 分页模式','',flip(),'仿真、覆盖、平移、无动画可切换。音量键翻页和震动各有开关。点击区域九宫格可换预设或逐格调整，中心固定为菜单。'],
+      ['翻页 · 滚动模式','',flip(true),'滚动模式显示「点击翻页」开关。开启后显示点击区域；关掉时正文点击只唤出菜单。'],
       ['存为排版方案','',typeset()+dialog('存为排版方案','保存当前阅读排版，之后可一键应用。',input('名称','长篇夜读'),'取消','保存',{ime:true}),'从「设置 → 排版 → 排版方案」的加号进入。输入名称后保存，同名时显示覆盖说明，主按钮改为「覆盖」。取消或完成后回到排版页。'],
       ['删除排版方案','',typeset()+dialog('删除排版方案？','删除「长篇」，当前正文排版保持原样。','','取消','删除'),'长按用户方案唤出确认。删除是显式确认，取消返回原方案列表。']
     ]
   },
   {
-    id:'tts',title:'朗读 · 播放及收起',intro:'从当前页首个正文段落开始。播放时关闭自动翻页，正文定位与朗读位置共用章节和字符偏移。',
+    id:'tts',title:'朗读 · 播放及收起',intro:'从当前页首个正文段落开始。正文定位与朗读位置共用章节和字符偏移。',
     entries:[
       ['朗读控制','',playerPanel(),'底栏「朗读」打开面板并开始播放。首屏保留暂停／继续、上一段／下一段、播放设置和结束。章节切换后更新标题和段落计数。',true],
       ['播放设置','',playerSettings(),'倍速和定时的当前值显示在行尾，音色进入可滚动的内页。切换内页时面板等高，返回保留播放状态。',true],
@@ -380,7 +380,6 @@ screens.push(
     entries:[
       ['目录 · 输入状态','',toc('雾',card(row('第十二章　雾里的灯','在读','',true)),'1 个结果')+keyboard,'键盘位于目录列表下方。保留已输入的关键词和正倒序，返回先收键盘；点命中项跳章并收起目录。'],
       ['换源 · 正在切换','',sourceState('找到 2 个来源',card(row('北岸书库','切换中…','最新：第九十二章　远行',true),row('码头文库','少 3 章','最新：第八十一章　潮声'))),'点击目标后让该行显示进度，禁用重复切换和刷新。失败恢复可点状态，同时展示失败原因。'],
-      ['自动翻页 · 滚动模式','has-bars',rail()+popup('<div class="unavailable">'+row('自动翻页','','滚动模式不可用')+'</div>'+row('重新获取本章','','从当前书源获取正文')),'滚动模式保留说明；原有自动翻页间隔仍在「设置 → 翻页」的分页模式中配置。'],
       ['手势快调 · 字号','',tip('字号 24'),'双指缩放时顶部显示字号，松手提交并按原位置重排。一次只显示正在操作的读数。']
     ]
   },
@@ -429,7 +428,6 @@ const screenComponents = {
   '进度提示与自动换源':'AutoChangedSourceHint · AppTextButton',
   '目录 · 输入状态':'SearchField · IME 安全区',
   '换源 · 正在切换':'ContentListItem · AppLoadingIndicator',
-  '自动翻页 · 滚动模式':'AppMenuItem(enabled = false)',
   '手势快调 · 字号':'QuickAdjustOverlay · 读屏读数',
   '朗读 · 暂停中':'AppIconButton · 播放状态',
   '朗读 · 续章失败':'ErrorState · AppTextButton',
@@ -448,7 +446,7 @@ const systemNotes = [
   ['按用途确定面板高度','阅读设置沿用现有定高公式，内容区为窗口高度 × 0.42（最多 420dp）再加 48dp 与底部安全区。换源候选区独立定高。朗读组共享高度，优先保证主控和按钮完整显示。'],
   ['沿用现有组件与尺寸','52dp 窄顶栏、48dp 最小触控区、56dp 标准行、48dp 章节行、24dp 面板内容边距。16dp 分组卡和 28dp 面板使用连续圆角；字级跟随 Miuix textStyles。'],
   ['纸色和颜色层次','HyperOS 默认主体沿用 App 配色。阅读页的底纸、弹层、分组卡使用 ReaderThemeScope 的色阶；象牙纸使用褐色，夜色纸使用应用强调色。排版与朗读预览保留清晰正文；目录、换源、弹出菜单与确认框使用各自窗口的遮罩／模糊设置。'],
-  ['听读切换','开始朗读停止自动翻页；主动在目录、进度条跳位置时，朗读切到新位置。每段完成或暂停时保存章节与字符偏移。收起继续听，结束才关播放器。'],
+  ['听读切换','主动在目录、进度条跳位置时，朗读切到新位置。每段完成或暂停时保存章节与字符偏移。收起继续听，结束才关播放器。'],
   ['布局中的状态标记','加载保留原位，失败把重试放到失败内容旁。开关整行只保留一个读屏焦点。选中、暂停、禁用用文字或图标辅助颜色，图标按钮有可访问名称。系统媒体卡片、文件选择器和语音安装器遵循设备外观。']
 ];
 function figure([name, theme, overlay, caption, highlight]) {

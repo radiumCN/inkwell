@@ -1,5 +1,7 @@
 package com.radium.inkwell.data.repo
 
+import java.io.IOException
+
 import com.radium.inkwell.core.source.BookSourceTypes
 import com.radium.inkwell.core.webdav.BackupBook
 import com.radium.inkwell.core.webdav.BackupSync
@@ -12,6 +14,9 @@ import com.radium.inkwell.core.webdav.WebDavClient
 import com.radium.inkwell.core.webdav.WebDavCertificatePin
 import com.radium.inkwell.core.webdav.inspectWebDavCertificate
 import com.radium.inkwell.core.webdav.WebDavQuota
+import com.radium.inkwell.core.webdav.BackupBookTag
+import com.radium.inkwell.core.webdav.BackupTag
+import com.radium.inkwell.core.webdav.BackupTagGroup
 import com.radium.inkwell.core.webdav.NativeBackup
 import com.radium.inkwell.core.webdav.NativeBackupBook
 import com.radium.inkwell.core.webdav.NativeBackupCodec
@@ -21,17 +26,27 @@ import com.radium.inkwell.core.webdav.NativeBackupMissing
 import com.radium.inkwell.core.webdav.NativeBackupSync
 import com.radium.inkwell.core.webdav.NativeReadingAnchor
 import com.radium.inkwell.core.webdav.NativeResolution
+import com.radium.inkwell.core.webdav.TAG_BACKUP_PATH
+import com.radium.inkwell.core.webdav.TagBackup
+import com.radium.inkwell.core.webdav.TagBackupSync
 import com.radium.inkwell.core.webdav.clearDeletedProgress
+import com.radium.inkwell.core.webdav.containsOutOfMemoryError
+import com.radium.inkwell.core.webdav.isBackupLimitExceeded
 import com.radium.inkwell.core.webdav.nativeTextHash
+import androidx.room3.withReadTransaction
 import androidx.room3.withWriteTransaction
 import com.radium.inkwell.data.db.InkwellDb
 import com.radium.inkwell.data.db.dao.BookDao
 import com.radium.inkwell.data.db.dao.BookSourceDao
 import com.radium.inkwell.data.db.dao.ChapterDao
+import com.radium.inkwell.data.db.dao.TagDao
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookSourceEntity
+import com.radium.inkwell.data.db.entity.BookTagEntity
 import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.db.entity.ReplaceRuleEntity
+import com.radium.inkwell.data.db.entity.TagEntity
+import com.radium.inkwell.data.db.entity.TagGroupEntity
 import com.radium.inkwell.data.net.OfficialWebDav
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.prefs.ReaderPrefs
@@ -73,6 +88,7 @@ class WebDavRepository(
      */
     private val http: okhttp3.OkHttpClient,
     private val readingStats: ReadingStatsRepository,
+    private val tagDao: TagDao = db.tagDao(),
 ) {
     private companion object {
         const val DIR = "inkwell"
@@ -129,7 +145,7 @@ class WebDavRepository(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (config != null) throw e
+                        if (config != null || e.containsOutOfMemoryError()) throw e
                         // A broken old file must not prevent recovery of the independent native file.
                         try {
                             syncNative(target, resolution, recreateMissing)
@@ -140,19 +156,54 @@ class WebDavRepository(
                         }
                         throw e
                     }
-                    if (config != null || !syncNative(target, resolution, recreateMissing)) legacy
-                    else "$legacy · 原生来源已同步"
+                    val nativeSynced = config == null && syncNative(target, resolution, recreateMissing)
+                    val tagsSynced = config == null && syncTags(auto, target)
+                    when {
+                        nativeSynced -> "$legacy · 原生来源已同步"
+                        tagsSynced && legacy == UP_TO_DATE -> "同步完成"
+                        else -> legacy
+                    }
                 }
             }
             outcome = if (message == UP_TO_DATE) "up_to_date" else "ok"
             return Result.success(message)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: OutOfMemoryError) {
+            outcome = "failed"
+            errorCategory = "memory"
+            val failure = IOException("备份同步时内存不足，本次同步已跳过", e)
+            val failedAt = System.currentTimeMillis()
+            ignoreFailure {
+                if (auto) {
+                    prefs.markAutoSyncFailed(
+                        describeSyncError(failure), failedAt, failedAt + AUTO_SYNC_OOM_BACKOFF_MS,
+                    )
+                } else {
+                    prefs.markSyncFailed(describeSyncError(failure), failedAt)
+                }
+            }
+            return Result.failure(failure)
         } catch (e: Exception) {
             outcome = "failed"
-            errorCategory = syncErrorCategory(e)
+            val outOfMemory = e.containsOutOfMemoryError()
+            val limitExceeded = e.isBackupLimitExceeded()
+            errorCategory = when {
+                outOfMemory -> "memory"
+                limitExceeded -> "limit"
+                else -> syncErrorCategory(e)
+            }
             // 记录失败本身出错时，仍把原来的失败交还给设置页。
-            runCatching { prefs.markSyncFailed(describeSyncError(e), System.currentTimeMillis()) }
+            val failedAt = System.currentTimeMillis()
+            ignoreFailure {
+                if (auto && (outOfMemory || limitExceeded)) {
+                    prefs.markAutoSyncFailed(
+                        describeSyncError(e), failedAt, failedAt + AUTO_SYNC_OOM_BACKOFF_MS,
+                    )
+                } else {
+                    prefs.markSyncFailed(describeSyncError(e), failedAt)
+                }
+            }
             return Result.failure(e)
         } finally {
             val trigger = when {
@@ -160,10 +211,19 @@ class WebDavRepository(
                 config != null -> "before_book_backup"
                 else -> "manual"
             }
-            UsageLog.event(
-                "webdav.sync.result", "trigger" to trigger, "outcome" to outcome,
-                "duration_ms" to started.elapsedNow().inWholeMilliseconds, "error_category" to errorCategory,
-            )
+            ignoreFailure {
+                UsageLog.event(
+                    "webdav.sync.result", "trigger" to trigger, "outcome" to outcome,
+                    "duration_ms" to started.elapsedNow().inWholeMilliseconds, "error_category" to errorCategory,
+                )
+            }
+        }
+    }
+
+    private inline fun ignoreFailure(block: () -> Unit) {
+        try {
+            block()
+        } catch (_: Throwable) {
         }
     }
 
@@ -251,19 +311,169 @@ class WebDavRepository(
         )
     }
 
-    suspend fun exportNativeBackup(): ByteArray = withContext(Dispatchers.IO) {
-        syncMutex.withLock { NativeBackupCodec.encode(buildNativeBackup(localAnchorBase())) }
+    private suspend fun syncTags(auto: Boolean, config: WebDavConfig): Boolean {
+        val url = OfficialWebDav.resolveDavUrl(config.url)
+        val client = clientFor(config, url)
+        val official = url == OfficialWebDav.DAV
+        // 旧标记可能包含尚未上传的编辑。只更新本地标记前缀，让升级后的首次同步重新核对远端。
+        val account = "tags-snapshot-v1\u0000" + url + "\u0000" + config.username + "\u0000"
+
+        if (auto && official) {
+            val mark = prefs.tagsSyncMark()
+            if (mark.remote?.startsWith(account) == true && tagDao.lastChangeAt() == mark.localStamp) {
+                val remoteNow = remoteTagVersion(client)?.let { account + it }
+                if (remoteNow == mark.remote) return false
+            }
+        }
+
+        client.mkcol(DIR)
+        val sync = TagBackupSync(client)
+        // 分组、标签和关联需来自同一个数据库快照。网络操作在事务外执行。
+        suspend fun localSnapshot() = db.withReadTransaction { buildTagBackup() }
+        if (!official) {
+            return sync.runDevices(
+                device = "android:" + prefs.deviceId(),
+                local = ::localSnapshot,
+                apply = ::applyTagBackup,
+            )
+        }
+        var syncedStamp = 0L
+        var appliedRemote = false
+        val davAcc = davAccount(config)
+        val result = sync.run(
+            verified = prefs.isTagsConditionsVerified(davAcc),
+            local = ::localSnapshot,
+            apply = { before, merged ->
+                val applied = applyTagBackup(before, merged)
+                if (applied) {
+                    if (before != merged) appliedRemote = true
+                    // 与 TagDao.lastChangeAt 同口径，只标记本次快照，排除上传期间的编辑。
+                    syncedStamp = maxOf(
+                        merged.groups.maxOfOrNull { it.updatedAt } ?: 0L,
+                        merged.tags.maxOfOrNull { it.updatedAt } ?: 0L,
+                        merged.bookTags.maxOfOrNull { it.updatedAt } ?: 0L,
+                    )
+                }
+                applied
+            },
+            onVerified = { prefs.markTagsConditionsVerified(davAcc) },
+        )
+        if (result.synced) {
+            prefs.saveTagsSyncMark(syncedStamp, result.remoteVersion?.let { account + it })
+        }
+        return appliedRemote
     }
 
-    suspend fun importNativeBackup(bytes: ByteArray, resolution: NativeResolution? = null) = withContext(Dispatchers.IO) {
-        syncMutex.withLock {
-            val remote = NativeBackupCodec.decode(bytes)
-            val local = buildNativeBackup(localAnchorBase())
-            val merged = NativeBackupMerge.merge(local, remote, resolution = resolution)
-            check(applyNativeBackup(local, merged)) { "本机数据刚发生变化，请重试导入" }
-            prefs.saveNativeBase(MANUAL_NATIVE_BASE, merged, false)
+    private suspend fun remoteTagVersion(client: WebDavClient): String? =
+        try {
+            client.version(TAG_BACKUP_PATH)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+
+    internal suspend fun buildTagBackup(): TagBackup = TagBackup(
+        groups = tagDao.getAllGroupsIncludingDeleted().map {
+            BackupTagGroup(
+                id = it.id,
+                name = it.name,
+                sortOrder = it.sortOrder,
+                updatedAt = it.updatedAt,
+                deleted = it.deleted,
+            )
+        },
+        tags = tagDao.getAllTagsIncludingDeleted().map {
+            BackupTag(
+                id = it.id,
+                groupId = it.groupId,
+                name = it.name,
+                sortOrder = it.sortOrder,
+                updatedAt = it.updatedAt,
+                deleted = it.deleted,
+            )
+        },
+        bookTags = tagDao.getAllBookTagsIncludingDeleted().map {
+            BackupBookTag(
+                bookId = it.bookId,
+                tagId = it.tagId,
+                deleted = it.deleted,
+                updatedAt = it.updatedAt,
+            )
+        },
+    ).canonical()
+
+    internal suspend fun applyTagBackup(before: TagBackup, merged: TagBackup): Boolean {
+        if (before == merged) return true
+        val oldGroups = before.groups.associateBy { it.id }
+        val oldTags = before.tags.associateBy { it.id }
+        val oldEdges = before.bookTags.associateBy { it.bookId to it.tagId }
+        val changedGroups = merged.groups.filter { oldGroups[it.id] != it }
+        val changedTags = merged.tags.filter { oldTags[it.id] != it }
+        val changedEdges = merged.bookTags.filter { oldEdges[it.bookId to it.tagId] != it }
+        return db.withWriteTransaction {
+            if (buildTagBackup() != before) return@withWriteTransaction false
+            if (changedGroups.isNotEmpty()) {
+                tagDao.upsertGroups(
+                    changedGroups.map {
+                        TagGroupEntity(
+                            id = it.id,
+                            name = it.name,
+                            sortOrder = it.sortOrder,
+                            updatedAt = it.updatedAt,
+                            deleted = it.deleted,
+                        )
+                    },
+                )
+            }
+            if (changedTags.isNotEmpty()) {
+                tagDao.upsertTags(
+                    changedTags.map {
+                        TagEntity(
+                            id = it.id,
+                            groupId = it.groupId,
+                            name = it.name,
+                            sortOrder = it.sortOrder,
+                            updatedAt = it.updatedAt,
+                            deleted = it.deleted,
+                        )
+                    },
+                )
+            }
+            if (changedEdges.isNotEmpty()) {
+                tagDao.upsertBookTags(
+                    changedEdges.map {
+                        BookTagEntity(
+                            bookId = it.bookId,
+                            tagId = it.tagId,
+                            deleted = it.deleted,
+                            updatedAt = it.updatedAt,
+                        )
+                    },
+                )
+            }
+            true
         }
     }
+
+    suspend fun exportNativeBackup(): ByteArray = withWebDavMemoryGuard("原生备份导出") {
+        withContext(Dispatchers.IO) {
+            syncMutex.withLock { NativeBackupCodec.encode(buildNativeBackup(localAnchorBase())) }
+        }
+    }
+
+    suspend fun importNativeBackup(bytes: ByteArray, resolution: NativeResolution? = null) =
+        withWebDavMemoryGuard("原生备份导入") {
+            withContext(Dispatchers.IO) {
+                syncMutex.withLock {
+                    val remote = NativeBackupCodec.decode(bytes)
+                    val local = buildNativeBackup(localAnchorBase())
+                    val merged = NativeBackupMerge.merge(local, remote, resolution = resolution)
+                    check(applyNativeBackup(local, merged)) { "本机数据刚发生变化，请重试导入" }
+                    prefs.saveNativeBase(MANUAL_NATIVE_BASE, merged, false)
+                }
+            }
+        }
 
     internal suspend fun nativeAnchor(book: BookEntity): NativeReadingAnchor? = withContext(Dispatchers.IO) {
         if (book.pendingChapterTitle != null || book.readAt <= 0 ||
@@ -383,6 +593,7 @@ class WebDavRepository(
                     title = book.title, author = book.author, intro = book.intro, coverPath = book.coverUrl,
                     customCoverPath = existing?.customCoverPath.takeUnless { book.deleted },
                     customTitle = existing?.customTitle.takeUnless { book.deleted },
+                    customAuthor = book.customAuthor, rating = book.rating.coerceIn(0, 10),
                     sourceId = book.sourceId, bookUrl = book.bookUrl, tocUrl = tocUrl,
                     totalChapters = book.totalChapters, readChapterIndex = book.readChapterIndex,
                     readCharOffset = book.readCharOffset, readAt = book.readAt, addedAt = book.addedAt,
@@ -491,7 +702,8 @@ class WebDavRepository(
                 }
             }.map { s ->
                 BackupSource(
-                    id = s.id, name = s.name, enabled = s.enabled, json = s.json,
+                    id = s.id, name = s.name, enabled = s.enabled,
+                    json = if (s.deleted) "{}" else s.json,
                     updatedAt = s.updatedAt,
                     sortOrder = s.sortOrder,
                     groupName = s.groupName,
@@ -632,6 +844,7 @@ internal fun BookEntity.toBackupBook() = BackupBook(
     pendingChapterTitle = pendingChapterTitle.takeIf { type == BookType.NET },
     addedAt = addedAt, updatedAt = updatedAt, groupName = groupName, hidden = hidden,
     deleted = deleted, removedFromShelf = removedFromShelf,
+    customAuthor = customAuthor, rating = rating.coerceIn(0, 10),
 ).clearDeletedProgress()
 
 /**
@@ -652,6 +865,8 @@ internal fun BackupBook.toSyncedBook() = BookEntity(
     addedAt = if (addedAt > 0) addedAt else System.currentTimeMillis(), updatedAt = updatedAt,
     groupName = groupName, hidden = hidden,
     deleted = deleted, inShelf = !deleted && !removedFromShelf, removedFromShelf = removedFromShelf,
+    customAuthor = customAuthor.takeUnless { deleted },
+    rating = if (deleted) 0 else rating.coerceIn(0, 10),
 ).clearDeletedProgress()
 
 /** 同步来的一条书目落到本机已有书行上的结果 */
@@ -673,6 +888,11 @@ internal data class SyncedBook(
  * 抽成纯函数是为了能脱离 Room 单测。
  */
 internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
+    // readAt is an epoch-millisecond LWW value. Long.MAX_VALUE has no
+    // representable successor, so accepting it would make every later local
+    // progress save fail. Reject malformed/imported input before the caller's
+    // write transaction can persist a poisoned row.
+    require(b.readAt in 0 until Long.MAX_VALUE) { "invalid reading progress timestamp" }
     // 本机这一行只是试读（预览直读落的库，不进备份），远端却是一本真正在架上的书：别的设备把它加上了书架，
     // 这台只是之后点开看了一眼。试读行的 updatedAt 是点开那一刻盖的，按 LWW 它永远比远端新 ——
     // 这本书在这台设备上就一直看不见，每次同步还都报「合并了 1 项远端更新」。
@@ -704,6 +924,8 @@ internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
             // 被远端一份活书盖过来时必须上架，否则书架上永远看不见。
             inShelf = !b.deleted && !b.removedFromShelf,
             removedFromShelf = b.removedFromShelf,
+            customAuthor = if (b.deleted) null else b.customAuthor,
+            rating = if (b.deleted) 0 else b.rating.coerceIn(0, 10),
         )
     } else {
         existing

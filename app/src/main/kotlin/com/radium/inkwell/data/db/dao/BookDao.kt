@@ -54,6 +54,16 @@ interface BookDao {
     @Query("UPDATE book SET customTitle = NULLIF(:name, title) WHERE id = :id AND deleted = 0")
     suspend fun rename(id: String, name: String?): Int
 
+    @Query(
+        "UPDATE book SET customTitle = NULLIF(:customTitle, title), " +
+            "customAuthor = NULLIF(:customAuthor, author), " +
+            "updatedAt = :now WHERE id = :id AND deleted = 0",
+    )
+    suspend fun updateBookInfo(id: String, customTitle: String?, customAuthor: String?, now: Long): Int
+
+    @Query("UPDATE book SET rating = :rating, updatedAt = :now WHERE id = :id AND deleted = 0")
+    suspend fun setRating(id: String, rating: Int, now: Long): Int
+
     /**
      * 软删除：打标记而不是删行，并**同时更新 updatedAt** —— 合并靠它做 LWW 裁决，
      * 不更新的话远端那份旧副本会比墓碑还"新"，删除又被覆盖回来。
@@ -62,7 +72,8 @@ interface BookDao {
         "UPDATE book SET deleted = 1, inShelf = 0, removedFromShelf = 0, newChapterCount = 0, " +
             "readChapterIndex = 0, readCharOffset = 0, readAt = 0, openedAt = 0, " +
             "nativeChapterUrl = NULL, nativeTextHash = NULL, pendingChapterTitle = NULL, " +
-            "updatedAt = :now, localPath = NULL, coverPath = NULL, customCoverPath = NULL, customTitle = NULL WHERE id = :id",
+            "updatedAt = :now, localPath = NULL, coverPath = NULL, customCoverPath = NULL, " +
+            "customTitle = NULL, customAuthor = NULL, rating = 0 WHERE id = :id",
     )
     suspend fun softDelete(id: String, now: Long)
 
@@ -82,6 +93,8 @@ interface BookDao {
      * 一律盖新时间戳的话，还没同步的旧设备开一下书就拿旧位置赢过别的设备。
      * SQLite 的 SET 里各表达式读的都是更新前的行，CASE 比较的是旧位置。
      * 删除后忽略旧阅读器的迟到写入。重新试读时会重新建目录，此时允许记录新进度。
+     * readAt 也是写入顺序栅栏：阅读页退出时的旧协程即使晚于新页面恢复，也只能影响更旧的行。
+     * 调用方用 [ProgressWriteOrder] 生成单调时间戳，所以同一毫秒内也不会出现并列版本。
      */
     @Query(
         """
@@ -94,7 +107,9 @@ interface BookDao {
                 THEN NULL ELSE nativeTextHash END,
             readChapterIndex = :chapterIndex,
             readCharOffset = :charOffset
-        WHERE id = :id AND (deleted = 0 OR EXISTS (SELECT 1 FROM chapter WHERE bookId = :id))
+        WHERE id = :id
+          AND :readAt > readAt
+          AND (deleted = 0 OR EXISTS (SELECT 1 FROM chapter WHERE bookId = :id))
         """,
     )
     suspend fun updateProgress(id: String, chapterIndex: Int, charOffset: Int, readAt: Long)
@@ -122,7 +137,7 @@ interface BookDao {
     ): List<BookEntity>
 
     /** 榜单只需这几列；保留墓碑书的名称，隐藏状态变化也会实时重算。 */
-    @Query("SELECT id, COALESCE(customTitle, title) AS title, author, hidden FROM book ORDER BY id")
+    @Query("SELECT id, COALESCE(customTitle, title) AS title, COALESCE(customAuthor, author) AS author, hidden FROM book ORDER BY id")
     fun observeStatsBooks(): Flow<List<StatsBook>>
 
     /**

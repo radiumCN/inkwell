@@ -161,10 +161,12 @@ private fun ThemePresetSection(
     }
     val wallpaperSwatch = if (wallpaper != null) {
         wallpaper.background to wallpaper.primary
-    } else if (dark) {
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && dark) {
         colorResource(android.R.color.system_neutral1_900) to colorResource(android.R.color.system_accent1_200)
-    } else {
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         colorResource(android.R.color.system_neutral1_10) to colorResource(android.R.color.system_accent1_600)
+    } else {
+        customBackground to customAccent
     }
 
     SectionHeader(title)

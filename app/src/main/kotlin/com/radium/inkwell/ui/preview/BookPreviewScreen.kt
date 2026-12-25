@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppDropdownMenu
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppMenuItem
@@ -34,11 +35,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.LayoutDirection
 import com.radium.inkwell.ui.components.ChapterListItem
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.PrimaryButton
@@ -55,7 +61,11 @@ import com.radium.inkwell.ui.components.ErrorState
 import com.radium.inkwell.ui.components.LoadingState
 import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.SecondaryButton
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
+import com.radium.inkwell.ui.nav.BookLaunchSource
+import com.radium.inkwell.ui.nav.CoverAnchor
+import com.radium.inkwell.ui.nav.SharedViewReaderBridge
+import com.radium.inkwell.ui.theme.AppShapes
+import coil3.compose.AsyncImagePainter
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -63,12 +73,18 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 fun BookPreviewScreen(
     results: List<SearchResult>,
-    onRead: (String) -> Unit,
+    onRead: (String, BookLaunchSource) -> Unit,
     onBack: () -> Unit,
     viewModel: BookPreviewViewModel,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val snackbar = remember { SnackbarHostState() }
+    val coverAnchor = remember(state.title, state.coverUrl) { CoverAnchor() }
+    val hiddenAnchor by SharedViewReaderBridge.hiddenAnchor.collectAsStateWithLifecycle()
+    val windowSize = LocalWindowInfo.current.containerSize
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val barCoverPx = remember { floatArrayOf(0f, 0f) }
+    val snackbar = rememberAppSnackbarHostState()
     val chapters = state.chapters
     var tocReversed by rememberSaveable { mutableStateOf(false) }
     val shownChapters = remember(chapters, tocReversed) {
@@ -78,8 +94,24 @@ fun BookPreviewScreen(
     // 走共享的 CollectMessages：新提示直接替换正在显示的那条。从前这里自己 collect + showSnackbar，
     // showSnackbar 挂到上一条消失才返回 —— 连点「加入」「开始阅读」时提示一条条排队，几秒后才轮到
     CollectMessages(viewModel.messages, snackbar)
+    val launchRead: (String) -> Unit = { bookId ->
+        onRead(
+            bookId,
+            BookLaunchSource.fromAnchor(
+                anchor = coverAnchor,
+                windowSize = windowSize,
+                title = state.title,
+                cornerRadiusPx = with(density) { AppShapes.radiusSmall.toPx() },
+                placeholderChars = 8,
+                isRtl = isRtl,
+                topCoverPx = barCoverPx[0],
+                bottomCoverPx = barCoverPx[1],
+            ),
+        )
+    }
+    val latestLaunchRead by rememberUpdatedState(launchRead)
     LaunchedEffect(Unit) {
-        viewModel.openReader.collect(onRead)
+        viewModel.openReader.collect { latestLaunchRead(it) }
     }
 
     // 窄栏，栏里的书名等头部的书名滚到栏底下才淡出 —— 同书籍详情（理由见那边与 ToolbarTitleReveal）
@@ -93,6 +125,8 @@ fun BookPreviewScreen(
         },
         snackbarHost = { AppSnackbarHost(snackbar) },
     ) { padding ->
+        barCoverPx[0] = with(density) { padding.calculateTopPadding().toPx() }
+        barCoverPx[1] = with(density) { padding.calculateBottomPadding().toPx() }
         when {
             // 连书名都还没有（不是从搜索结果点进来的）才整页转圈；有就边加载边把已知的先画出来
             state.loading && state.title.isBlank() -> Box(Modifier.fillMaxSize().padding(padding)) {
@@ -144,9 +178,12 @@ fun BookPreviewScreen(
                 // 换源入口在头部里（多于一个源时），不必干等超时。
                 item {
                     Header(
-                        state, viewModel,
+                        state = state,
+                        viewModel = viewModel,
                         titleModifier = reveal.title,
                         loading = state.loading,
+                        coverAnchor = coverAnchor,
+                        hiddenAnchor = hiddenAnchor,
                     )
                 }
                 if (state.loading) {
@@ -243,6 +280,8 @@ private fun Header(
     titleModifier: Modifier,
     /** 详情与目录还在取：书名等先按搜索结果画，按钮先置灰（没目录可读、可加） */
     loading: Boolean = false,
+    coverAnchor: CoverAnchor,
+    hiddenAnchor: CoverAnchor?,
 ) {
 
     // 左右与下面目录卡的边对齐（listHorizontal），同书籍详情
@@ -257,10 +296,14 @@ private fun Header(
                 modifier = Modifier.size(
                     width = Dimens.coverDetailWidth,
                     height = Dimens.coverDetailHeight,
-                ),
+                ).graphicsLayer { alpha = if (hiddenAnchor === coverAnchor) 0f else 1f }
+                    .onPlaced { coverAnchor.coordinates = it },
                 placeholderChars = 8,
                 // 书名就在右边，封面不再进读屏
                 contentDescription = null,
+                onCoverResult = { result ->
+                    coverAnchor.coverImage = (result as? AsyncImagePainter.State.Success)?.result?.image
+                },
             )
             Column(Modifier.padding(start = Dimens.gapL).align(Alignment.CenterVertically)) {
                 Text(

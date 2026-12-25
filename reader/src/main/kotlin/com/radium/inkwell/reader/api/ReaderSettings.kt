@@ -60,8 +60,6 @@ data class ReaderSettings(
      * 滚动模式只在 [scrollClickToFlip] 打开时才按它走，关着时点哪儿都是开菜单。
      */
     val tapZones: TapZones = TapZones.DEFAULT,
-    /** 自动翻页间隔（秒）；每页停留这么久后自动往下翻 */
-    val autoFlipSeconds: Int = 15,
     /**
      * 往后预加载多少章正文（0 = 关闭）。
      * 翻到章末才去抓下一章，网络书必然卡一下；提前抓好放进缓存就没有这个停顿。

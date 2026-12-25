@@ -80,6 +80,24 @@ class DeviceBackupSyncTest {
         }
     }
 
+    @Test fun `device sync surfaces OOM error instead of skipping file on digest mismatch`() = runBlocking {
+        withDav { client, dav ->
+            val bytes = BackupCodec.encode(payload("a"))
+            val wrongDigest = "0".repeat(64)
+            val writer = "1".repeat(64)
+            val gen = "2".repeat(32)
+            dav.files["${DEVICE_DIR}backup-$writer-$wrongDigest-$gen.json.gz"] = bytes
+            val sync = BackupSync(client, validateRemote = {
+                throw IOException("备份解码时内存不足，本次同步已跳过", OutOfMemoryError("oom"))
+            })
+            val error = assertFailsWith<IOException> {
+                sync.runDevices(LEGACY, "android:a", { payload() }, {})
+            }
+            assertTrue(error.message.orEmpty().contains("内存不足"))
+            assertTrue(error.containsOutOfMemoryError())
+        }
+    }
+
     private suspend fun sync(client: WebDavClient, device: String, initial: BackupPayload): BackupPayload {
         var local = initial
         BackupSync(client).runDevices(LEGACY, device, { local }) { local = local.copy(books = it.books) }

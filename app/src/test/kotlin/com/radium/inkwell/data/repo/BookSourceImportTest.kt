@@ -15,6 +15,9 @@ import com.radium.inkwell.data.db.entity.EnabledSourceMeta
 import java.io.File
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -270,6 +273,9 @@ class BookSourceImportTest {
         var getByIdCalls = 0
         var batchCalls = 0
         var failBatch = false
+        var upsertAllStarted: CompletableDeferred<Unit>? = null
+        var releaseUpsertAll: CompletableDeferred<Unit>? = null
+        @Volatile var importCommitted = true
 
         private fun BookSourceEntity.toListItem() = BookSourceListItem(
             id = id, name = name, enabled = enabled, sortOrder = sortOrder,
@@ -284,8 +290,9 @@ class BookSourceImportTest {
             store.values.filter { it.enabled && !it.deleted }.sortedByDescending { it.searchAt }
                 .take(count).map { WarmupSource(it.id, it.updatedAt) }
 
-        override suspend fun getEnabledMeta() =
-            store.values.filter { it.enabled && !it.deleted }.map {
+        override suspend fun getEnabledMeta(): List<EnabledSourceMeta> {
+            check(importCommitted) { "搜索在书源导入提交前读取了来源快照" }
+            return store.values.filter { it.enabled && !it.deleted }.map {
                 EnabledSourceMeta(
                     id = it.id, updatedAt = it.updatedAt, checkStatus = it.checkStatus,
                     respondTime = it.respondTime, sortOrder = it.sortOrder,
@@ -293,6 +300,7 @@ class BookSourceImportTest {
                     searchAt = it.searchAt, searchRetryAt = it.searchRetryAt,
                 )
             }
+        }
         override suspend fun getSmallRules(ids: List<String>): List<SourcePayload> = synchronized(store) {
             check(ids.size <= 16)
             batchCalls++
@@ -306,7 +314,11 @@ class BookSourceImportTest {
             singleUpsertCalls++; store[source.id] = source
         }
         override suspend fun upsertAll(sources: List<BookSourceEntity>) {
-            upsertAllCalls++; sources.forEach { store[it.id] = it }
+            upsertAllCalls++
+            upsertAllStarted?.complete(Unit)
+            releaseUpsertAll?.await()
+            sources.forEach { store[it.id] = it }
+            importCommitted = true
         }
         override suspend fun getAllIds() = store.values.filter { !it.deleted }.map { it.id }
         override suspend fun getAllIdsIncludingDeleted() = store.keys.toList()
@@ -408,6 +420,46 @@ class BookSourceImportTest {
         // 关键：批量写只调一次 upsertAll，而非逐条 upsert
         assertEquals(1, dao.upsertAllCalls)
         assertEquals(0, dao.singleUpsertCalls)
+    }
+
+    @Test
+    fun `freshly imported enabled sources are available to the first search snapshot`() = runTest {
+        val dao = FakeDao()
+        val repo = BookSourceRepository(dao, FakeHitDao())
+
+        repo.importSources(legadoArray)
+
+        // 搜索页第一次提交时会直接读取启用来源快照，不能依赖第二次搜索或后台预热才看见新来源。
+        val firstSnapshot = repo.getEnabledForSwitch()
+        assertEquals(setOf("https://a.com", "https://b.com", "https://d.com"), firstSnapshot.map { it.rule.id }.toSet())
+        assertTrue(firstSnapshot.all { it.rule.search != null })
+
+        // 第二次读取应保持同一来源集合，避免把“第二次正常”误当成缓存建立的必经步骤。
+        val secondSnapshot = repo.getEnabledForSwitch()
+        assertEquals(firstSnapshot.map { it.rule.id }, secondSnapshot.map { it.rule.id })
+    }
+
+    @Test
+    fun `first search snapshot waits for an import transaction to commit`() = runTest {
+        val dao = FakeDao().apply {
+            upsertAllStarted = CompletableDeferred()
+            releaseUpsertAll = CompletableDeferred()
+            importCommitted = false
+        }
+        val repo = BookSourceRepository(dao, FakeHitDao())
+
+        val importing = async(start = CoroutineStart.UNDISPATCHED) { repo.importSources(legadoArray) }
+        dao.upsertAllStarted!!.await()
+
+        // 导入尚未提交时，搜索不能拍到旧的空来源快照。
+        val firstSearchSnapshot = async(start = CoroutineStart.UNDISPATCHED) { repo.getEnabledForSwitch() }
+
+        dao.releaseUpsertAll!!.complete(Unit)
+        importing.await()
+        assertEquals(
+            setOf("https://a.com", "https://b.com", "https://d.com"),
+            firstSearchSnapshot.await().map { it.rule.id }.toSet(),
+        )
     }
 
     @Test

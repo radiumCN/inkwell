@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -91,30 +92,44 @@ fun BatchActionBar(
     onHeightChange: ((Dp) -> Unit)? = null,
     more: List<AppMenuItem> = emptyList(),
 ) {
+    // 退场动画期间冻结最后一次可见的动作列表，防止因 selected 清空导致条件按钮（如「合并」「合订」）在滑出途中突然消失、胶囊缩宽。
+    var renderedActions by remember { mutableStateOf(actions) }
+    var renderedMore by remember { mutableStateOf(more) }
+    if (visible) {
+        renderedActions = actions
+        renderedMore = more
+    }
     val scheme = MiuixTheme.colorScheme
     FloatingGlassBar(visible = visible, onHeightChange = onHeightChange) { contrast ->
         Row(Modifier.padding(horizontal = Dimens.gapS)) {
             val delete = contrast.readable(scheme.error)
             val text = contrast.readable(scheme.onSurface)
-            actions.forEach { action ->
+            renderedActions.forEach { action ->
                 IconLabelButton(
                     icon = action.icon,
                     label = action.label,
                     onClick = action.onClick,
-                    enabled = action.enabled,
+                    enabled = action.enabled && visible,
                     contentColor = if (action.destructive) delete else text,
                 )
             }
-            if (more.isNotEmpty()) {
+            if (renderedMore.isNotEmpty()) {
                 var open by remember { mutableStateOf(false) }
+                if (!visible && open) open = false
                 // 菜单和「更多」放进同一个 Box，从按钮上弹出来（见 AppDropdownMenu）
                 Box {
-                    IconLabelButton(icon = AppIcons.More, label = "更多", onClick = { open = true }, contentColor = text)
+                    IconLabelButton(
+                        icon = AppIcons.More,
+                        label = "更多",
+                        onClick = { open = true },
+                        enabled = visible,
+                        contentColor = text,
+                    )
                     AppDropdownMenu(
-                        expanded = open,
+                        expanded = open && visible,
                         onDismissRequest = { open = false },
                         // 点了哪项都先收起菜单，调用方的 onClick 不必各自记得关
-                        items = more.map { item -> item.copy(onClick = { open = false; item.onClick() }) },
+                        items = renderedMore.map { item -> item.copy(onClick = { open = false; item.onClick() }) },
                     )
                 }
             }
@@ -162,7 +177,17 @@ internal fun FloatingGlassBar(
     } else {
         Modifier
     }
-    AnimatedVisibility(visible = visible, enter = bottomBarEnter(), exit = bottomBarExit()) {
+    AnimatedVisibility(
+        visible = visible,
+        modifier = Modifier.layout { measurable, constraints ->
+            val placeable = measurable.measure(constraints)
+            // 收缩到 0 高时同步把宽归零，让 Miuix Scaffold 视为无浮条，消除末尾 4dp 间距跳变。
+            if (placeable.height == 0) layout(0, 0) {}
+            else layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+        },
+        enter = floatingBottomBarEnter(),
+        exit = floatingBottomBarExit(),
+    ) {
         FloatingToolbar(
             // 量的是连同外边距在内的整块：Scaffold 就按这一块的高度往导航栏上面摆。
             // 外边距挪到玻璃外面来（玻璃只铺胶囊本身），所以 Miuix 那份外边距给 0

@@ -95,12 +95,11 @@ private fun rememberScreenCornerRadius(): Dp {
 private fun screenCornerRadiusPx(view: View): Int {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return 0
     val insets = view.rootWindowInsets ?: return 0
-    return SCREEN_CORNERS.maxOf { insets.getRoundedCorner(it)?.radius ?: 0 }
+    val corners = intArrayOf(
+        RoundedCorner.POSITION_TOP_LEFT,
+        RoundedCorner.POSITION_TOP_RIGHT,
+        RoundedCorner.POSITION_BOTTOM_RIGHT,
+        RoundedCorner.POSITION_BOTTOM_LEFT,
+    )
+    return corners.maxOf { insets.getRoundedCorner(it)?.radius ?: 0 }
 }
-
-private val SCREEN_CORNERS = intArrayOf(
-    RoundedCorner.POSITION_TOP_LEFT,
-    RoundedCorner.POSITION_TOP_RIGHT,
-    RoundedCorner.POSITION_BOTTOM_RIGHT,
-    RoundedCorner.POSITION_BOTTOM_LEFT,
-)

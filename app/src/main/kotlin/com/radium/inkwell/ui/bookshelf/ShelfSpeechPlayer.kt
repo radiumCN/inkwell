@@ -16,7 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.compose.AsyncImagePainter
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppIcons
@@ -32,6 +33,7 @@ import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.BookCover
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.FloatingGlassBar
+import com.radium.inkwell.ui.nav.CoverAnchor
 import com.radium.inkwell.ui.reader.ReaderSpeech
 import com.radium.inkwell.ui.reader.SpeechStatus
 import com.radium.inkwell.ui.reader.description
@@ -48,11 +50,12 @@ internal fun ShelfSpeechPlayer(
     book: BookEntity,
     speech: ReaderSpeech,
     visible: Boolean,
-    onOpen: (Rect?) -> Unit,
+    onOpen: (CoverAnchor) -> Unit,
+    hiddenAnchor: CoverAnchor? = null,
 ) {
     val state by speech.state.collectAsStateWithLifecycle()
     val progress by speech.chapterProgress.collectAsStateWithLifecycle()
-    val cover = remember(book.id) { CoverAnchor() }
+    val cover = remember(book.id, book.displayCoverPath) { CoverAnchor() }
     val show = visible && state.active && state.status != SpeechStatus.COMPLETE
     FloatingGlassBar(visible = show) { contrast ->
         val scheme = MiuixTheme.colorScheme
@@ -72,18 +75,24 @@ internal fun ShelfSpeechPlayer(
                 onClick = {
                     speech.service?.let { service ->
                         service.savePlaybackCheckpoint()
-                        onOpen(cover.boundsInWindow())
+                        onOpen(cover)
                     }
                 },
             ) {
                 BookCover(
                     title = book.displayTitle,
                     coverModel = book.displayCoverPath,
-                    modifier = Modifier.size(Dimens.barButton).clip(CircleShape)
+                    modifier = Modifier
+                        .size(Dimens.barButton)
+                        .graphicsLayer { alpha = if (hiddenAnchor === cover) 0f else 1f }
+                        .clip(CircleShape)
                         .onGloballyPositioned { cover.coordinates = it },
                     placeholderChars = 1,
                     contentDescription = null,
                     shelfThumbnail = true,
+                    onCoverResult = { state ->
+                        cover.coverImage = (state as? AsyncImagePainter.State.Success)?.result?.image
+                    },
                 )
                 Column(Modifier.weight(1f).padding(start = Dimens.gapS), verticalArrangement = Arrangement.Center) {
                     Text(

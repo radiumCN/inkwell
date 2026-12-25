@@ -43,6 +43,8 @@ data class ReplaceRuleUiState(
     val rulesLoaded: Boolean = false,
     /** 正在编辑的规则；null = 没开编辑面板 */
     val editing: ReplaceRuleEntity? = null,
+    /** 每次打开编辑面板递增的会话号，供页面以同步 Compose 状态托管输入，避免新建规则与 StateFlow 异步回环导致光标回跳 */
+    val editorSessionId: Long = 0L,
     /** 打开编辑面板那一刻的规则，用来判断有没有没保存的改动 */
     val editingOriginal: ReplaceRuleEntity? = null,
     /** 编辑面板里的试算：用当前规则跑一遍示例文本 */
@@ -244,13 +246,16 @@ class ReplaceRuleViewModel(
     private fun openEditor(rule: ReplaceRuleEntity) {
         // 上一个面板还在飞的正则试算别落到这一个上
         recomputeJob?.cancel()
+        val nextSession = _state.value.editorSessionId + 1L
         _state.value = _state.value.copy(
             editing = rule,
+            editorSessionId = nextSession,
             editingOriginal = rule,
             sampleText = "",
             sampleResult = null,
             patternError = null,
         )
+        recompute(rule, "")
     }
 
     fun dismissEditor() {
@@ -266,6 +271,29 @@ class ReplaceRuleViewModel(
     fun updateSample(text: String) {
         _state.value = _state.value.copy(sampleText = text)
         _state.value.editing?.let { recompute(it, text) }
+    }
+
+    /**
+     * 仅根据编辑面板里的同步草稿重算校验错误与试算结果，不回写输入框文本，
+     * 避免 StateFlow 异步往返干扰 IME 组合态与光标位置。
+     */
+    fun recomputePreview(
+        pattern: String,
+        replacement: String,
+        isRegex: Boolean,
+        matchSimplified: Boolean,
+        sample: String,
+    ) {
+        val base = _state.value.editing ?: return
+        recompute(
+            base.copy(
+                pattern = pattern,
+                replacement = replacement,
+                isRegex = isRegex,
+                matchSimplified = matchSimplified,
+            ),
+            sample,
+        )
     }
 
     /**
@@ -323,12 +351,12 @@ class ReplaceRuleViewModel(
 
     private var recomputeJob: Job? = null
 
-    fun save() {
+    fun save(overrideDraft: ReplaceRuleEntity? = null) {
         val s = _state.value
         // 连点两下「保存」：新建规则的 editing 要等 repo.create 回来才清空，这期间第二下照样进得来，
         // 于是建出两条一模一样的规则
         if (s.saving) return
-        val draft = s.editing ?: return
+        val draft = overrideDraft ?: s.editing ?: return
         if (draft.pattern.isBlank()) {
             messages.emit("要替换的内容不能为空")
             return

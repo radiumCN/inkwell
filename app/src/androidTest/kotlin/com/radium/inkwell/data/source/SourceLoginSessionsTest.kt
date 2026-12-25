@@ -10,6 +10,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.radium.inkwell.core.source.SourceHttpClient
 import com.radium.inkwell.core.source.SourceSessionKey
+import com.radium.inkwell.core.source.sourceOrigin
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -20,6 +21,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,6 +29,22 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class SourceLoginSessionsTest {
+    @Test
+    fun storedWebLoginIsDisabledWhenProfilesAreUnavailable() {
+        assumeFalse(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val sessions = SourceLoginSessions(context)
+        val id = UUID.randomUUID().toString()
+        val url = "https://login.example.test/".toHttpUrl()
+        sessions.write(id, SourceSessionKey.WEB_ORIGINS, "[\"${url.sourceOrigin()}\"]")
+        try {
+            assertFalse(sessions.hasWebLogin(id, url))
+            assertNull(sessions.webCookies(id, url))
+        } finally {
+            sessions.writeAll(id, mapOf(SourceSessionKey.WEB_ORIGINS to null, SourceSessionKey.WEB_USER_AGENTS to null))
+        }
+    }
+
     @Test
     fun changingSourceSettingsForgetsTheLastSearchOrigin() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

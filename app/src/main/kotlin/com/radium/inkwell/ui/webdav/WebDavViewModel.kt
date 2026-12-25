@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.webdav
 
+import android.content.Context
 import com.radium.inkwell.util.UsageLog
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -19,7 +20,9 @@ import com.radium.inkwell.core.webdav.NativeResolution
 import com.radium.inkwell.core.webdav.NATIVE_BACKUP_MAX_BYTES
 import com.radium.inkwell.data.repo.OfficialWebDavRepository
 import com.radium.inkwell.data.repo.WebDavRepository
+import com.radium.inkwell.data.repo.WebDavSyncScheduler
 import com.radium.inkwell.data.repo.describeSyncError
+import com.radium.inkwell.data.repo.withWebDavMemoryGuard
 import com.radium.inkwell.ui.components.MessageBus
 import com.radium.inkwell.util.LocalNetworkAccess
 import com.radium.inkwell.util.LocalNetworkPermissionMissing
@@ -94,6 +97,7 @@ data class BookFilesUiState(
 )
 
 class WebDavViewModel(
+    private val context: Context,
     private val prefs: WebDavPrefs,
     private val repo: WebDavRepository,
     private val official: OfficialWebDavRepository,
@@ -205,7 +209,10 @@ class WebDavViewModel(
 
     fun setAutoSync(on: Boolean) {
         _state.update { it.copy(autoSync = on) }
-        viewModelScope.launch { prefs.setAutoSync(on) }
+        viewModelScope.launch {
+            prefs.setAutoSync(on)
+            WebDavSyncScheduler.refresh(context, prefs.config.first())
+        }
     }
 
     fun sendCode() {
@@ -438,13 +445,20 @@ class WebDavViewModel(
         viewModelScope.launch {
             _state.update { it.copy(syncing = true) }
             try {
-                val data = repo.exportNativeBackup()
-                withContext(Dispatchers.IO) {
-                    (open() ?: error("无法打开导出文件")).use { it.write(data) }
+                withWebDavMemoryGuard("原生备份导出") {
+                    val data = repo.exportNativeBackup()
+                    withContext(Dispatchers.IO) {
+                        (open() ?: error("无法打开导出文件")).use { it.write(data) }
+                    }
                 }
                 messages.emit("原生备份已导出")
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: OutOfMemoryError) {
+                try {
+                    messages.emit("导出失败：内存不足，本次操作已跳过")
+                } catch (_: Throwable) {
+                }
             } catch (e: Exception) {
                 messages.emit("导出失败：${describeSyncError(e)}")
             } finally {
@@ -459,26 +473,34 @@ class WebDavViewModel(
             _state.update { it.copy(syncing = true, nativeConflict = null) }
             pendingNativeImport = open
             try {
-                val bytes = withContext(Dispatchers.IO) {
-                    (open() ?: error("无法读取备份文件")).use { input ->
-                        val out = java.io.ByteArrayOutputStream()
-                        val buf = ByteArray(8192)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            check(n <= NATIVE_BACKUP_MAX_BYTES - out.size()) { "原生备份超过 16 MiB" }
-                            out.write(buf, 0, n)
+                withWebDavMemoryGuard("原生备份导入") {
+                    val bytes = withContext(Dispatchers.IO) {
+                        (open() ?: error("无法读取备份文件")).use { input ->
+                            val out = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(8192)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                check(n <= NATIVE_BACKUP_MAX_BYTES - out.size()) { "原生备份超过 16 MiB" }
+                                out.write(buf, 0, n)
+                            }
+                            out.toByteArray()
                         }
-                        out.toByteArray()
                     }
+                    repo.importNativeBackup(bytes, resolution)
+                    pendingNativeImport = null
                 }
-                repo.importNativeBackup(bytes, resolution)
-                pendingNativeImport = null
                 messages.emit("原生来源、书架和阅读进度已合并")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NativeBackupConflict) {
                 _state.update { it.copy(nativeConflict = e) }
+            } catch (_: OutOfMemoryError) {
+                pendingNativeImport = null
+                try {
+                    messages.emit("恢复失败：内存不足，本次操作已跳过")
+                } catch (_: Throwable) {
+                }
             } catch (e: Exception) {
                 pendingNativeImport = null
                 messages.emit("恢复失败：${describeSyncError(e)}")

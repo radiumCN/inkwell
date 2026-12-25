@@ -4,12 +4,17 @@ import android.net.Uri
 import com.radium.inkwell.util.UsageLog
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.radium.inkwell.core.model.BookTagFilter
 import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.data.db.entity.BookTagEntity
+import com.radium.inkwell.data.db.entity.TagEntity
+import com.radium.inkwell.data.db.entity.TagGroupEntity
 import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.data.repo.FolderBook
 import com.radium.inkwell.data.repo.FolderBooks
 import com.radium.inkwell.data.repo.LocalFolderScanner
 import com.radium.inkwell.data.repo.LocalImportResult
+import com.radium.inkwell.data.repo.TagRepository
 import com.radium.inkwell.ui.components.MessageBus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -57,6 +62,7 @@ class BookshelfViewModel(
     private val folderScanner: LocalFolderScanner,
     private val folderLibrary: com.radium.inkwell.data.repo.LocalFolderLibrary,
     private val shelfImporter: com.radium.inkwell.data.repo.LegadoShelfImporter,
+    private val tagRepo: TagRepository,
 ) : ViewModel() {
 
     // ---------- 追更 ----------
@@ -205,10 +211,22 @@ class BookshelfViewModel(
     /** 和首批书一起就绪后再排内容，避免先出现一次默认网格。 */
     val layout = appPrefs.bookshelfLayoutState
     val columns = appPrefs.bookshelfColumnsState
+    val listShowCover = appPrefs.bookshelfListShowCoverState
+    val sort = appPrefs.bookshelfSortState
+    val sortAscending = appPrefs.bookshelfSortAscendingState
+    val showSortEntry = appPrefs.bookshelfShowSortEntryState
 
     /** 书架上捏合换了一档 */
     fun setColumns(columns: Int) {
         viewModelScope.launch { appPrefs.setBookshelfColumns(columns) }
+    }
+
+    /** 切换书架排序：点当前排序则反转升降序，点其他排序切至该维度的默认方向。 */
+    fun selectSort(picked: BookshelfSort) {
+        val currentSort = sort.value ?: BookshelfSort.RECENT_READ
+        val currentAsc = sortAscending.value ?: currentSort.defaultAscending
+        val nextAsc = if (picked == currentSort) !currentAsc else picked.defaultAscending
+        viewModelScope.launch { appPrefs.setBookshelfSort(picked, nextAsc) }
     }
 
     /** Room 送来的书架，null 表示首批数据正在读取。 */
@@ -240,6 +258,18 @@ class BookshelfViewModel(
     /** null = 全部；"" 也是一个真实分组（未分组的书） */
     private val _group = MutableStateFlow<String?>(null)
     fun setGroup(g: String?) { _group.value = g }
+
+    // ---- 多维标签筛选（与书架分组正交） ----
+
+    private val _tagFilter = MutableStateFlow(BookTagFilter.EMPTY)
+    val tagFilter: StateFlow<BookTagFilter> = _tagFilter.asStateFlow()
+
+    fun setTagFilter(filter: BookTagFilter) { _tagFilter.value = filter }
+    fun clearTagFilter() { _tagFilter.value = BookTagFilter.EMPTY }
+    fun removeIncludedTag(tagId: String) { _tagFilter.update { it.removeIncludedTag(tagId) } }
+    fun removeExcludedTag(tagId: String) { _tagFilter.update { it.removeExcludedTag(tagId) } }
+    fun removeExcludedGroup(groupId: String) { _tagFilter.update { it.removeExcludedGroup(groupId) } }
+    fun clearUntaggedOnly() { _tagFilter.update { it.copy(untaggedOnly = false) } }
 
     // ---- 隐藏 ----
 
@@ -375,28 +405,78 @@ class BookshelfViewModel(
     private fun shelfIds(): Set<String> = shelf.value.orEmpty().mapTo(HashSet()) { it.id }
 
     /**
-     * 开书那一刻的书架顺序，冻结期间 [content] 照它摆。
+     * 开书那一刻的书架视觉快照，冻结期间 [content] 照它摆。
      *
-     * 书架按「最近读 / 打开」排序，而开书当场就会 markOpened —— 这本书立刻跳到第一位。阅读页的
-     * 退出动画却是缩回「点开它时的位置」（InkwellNavigator.openOrigin）：缩回去的地方已经换成了别的书；
-     * 读满几秒再退出，还会先看见旧顺序、紧接着整架重排一次。冻住顺序，等退出动画播完再放开
-     * （[releaseShelfOrder]），这本书再用 animateItem 滑到最前面 —— 顺带交代了它为什么换了位置。
-     * 冻结期间新冒出来的书排在最后；书本身的增删、改动照常反映。
+     * 书架按「最近读 / 打开」排序，而开书当场就会 markOpened。只冻结 ID 顺序仍会让顶部继续阅读卡片
+     * 和书籍实体在返回动画下方先更新，随后再触发一次网格重排。这里把可见实体、顺序和顶部卡片身份
+     * 一起冻结，等最后一轮返回动画完成后再一次性释放。
      */
-    private val frozenOrder = MutableStateFlow<Lazy<List<String>>?>(null)
+    private val frozenShelf = MutableStateFlow<ShelfVisualSnapshot?>(null)
 
-    fun freezeShelfOrder(visibleBooks: List<BookEntity>) {
-        // 点击时只固定这一版不可变列表。首次合并在 Default 取 ID，此后不再持有整份旧书籍。
-        frozenOrder.value = lazy { visibleBooks.map { it.id } }
+    fun freezeShelfOrder(visibleBooks: List<BookEntity>, continuingBookId: String? = null) {
+        // 快速连续进出时沿用第一轮快照，避免每次点书都重新改变返回中的视觉状态。
+        if (frozenShelf.value == null) {
+            frozenShelf.value = ShelfVisualSnapshot(
+                books = visibleBooks.toList(),
+                continuingBookId = continuingBookId
+                    ?: visibleBooks.asSequence()
+                        .filter { it.lastActiveAt() > 0L }
+                        .maxWithOrNull(compareBy<BookEntity> { it.lastActiveAt() }.thenBy { it.addedAt })
+                        ?.id,
+            )
+        }
     }
 
     fun releaseShelfOrder() {
-        frozenOrder.value = null
+        frozenShelf.value = null
+    }
+
+    private data class TagDbState(
+        val groups: List<TagGroupEntity> = emptyList(),
+        val tags: List<TagEntity> = emptyList(),
+        val bookTags: List<BookTagEntity> = emptyList(),
+    )
+
+    private val tagDbState = combine(tagRepo.groups, tagRepo.tags, tagRepo.bookTags) { g, t, bt ->
+        TagDbState(g, t, bt)
+    }
+
+    private data class ShelfFilterInputs(
+        val group: String?,
+        val showHidden: Boolean,
+        val frozen: ShelfVisualSnapshot?,
+        val tagFilter: BookTagFilter,
+        val sort: BookshelfSort,
+        val sortAscending: Boolean,
+    )
+
+    private val sortConfig = combine(sort, sortAscending) { s, asc ->
+        val resolvedSort = s ?: BookshelfSort.RECENT_READ
+        resolvedSort to (asc ?: resolvedSort.defaultAscending)
     }
 
     internal val content: StateFlow<BookshelfContent?> =
-        combine(shelf, _group, _showHidden, frozenOrder) { list, group, showHidden, frozen ->
-            list?.let { bookshelfContent(it, group, showHidden, frozen?.value) }
+        combine(
+            shelf,
+            tagDbState,
+            combine(_group, _showHidden, frozenShelf, _tagFilter, sortConfig) { g, hidden, frozen, tf, (s, asc) ->
+                ShelfFilterInputs(g, hidden, frozen, tf, s, asc)
+            },
+        ) { list, tagDb, inputs ->
+            list?.let {
+                bookshelfContent(
+                    allBooks = it,
+                    group = inputs.group,
+                    showHidden = inputs.showHidden,
+                    frozen = inputs.frozen,
+                    tagGroups = tagDb.groups,
+                    tags = tagDb.tags,
+                    bookTags = tagDb.bookTags,
+                    tagFilter = inputs.tagFilter,
+                    sort = inputs.sort,
+                    sortAscending = inputs.sortAscending,
+                )
+            }
         }
             .flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -438,6 +518,10 @@ class BookshelfViewModel(
                 val currentGroup = _group.value
                 if (currentGroup != null && currentGroup != UNGROUPED && currentGroup !in snapshot.groups) {
                     _group.compareAndSet(currentGroup, null)
+                }
+                val currentFilter = _tagFilter.value
+                if (currentFilter != snapshot.tagFilter) {
+                    _tagFilter.compareAndSet(currentFilter, snapshot.tagFilter)
                 }
                 if (_selected.value.isEmpty()) return@collect
                 val ids = snapshot.books.mapTo(HashSet()) { it.id }
@@ -482,6 +566,40 @@ class BookshelfViewModel(
             bookRepo.editGroups(ids, changes)
             if (bookId == null) clearSelection()
             messages.emit("已更新 ${ids.size} 本书的分组")
+        }
+    }
+
+    fun editTags(bookId: String?, changes: Map<String, Boolean>) {
+        val ids = if (bookId == null) _selected.value else setOf(bookId)
+        if (ids.isEmpty() || changes.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                tagRepo.editBookTags(ids, changes)
+                if (bookId == null) clearSelection()
+                messages.emit("已更新 ${ids.size} 本书的标签")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit(e.message ?: "更新标签失败")
+            }
+        }
+    }
+
+    fun quickAddTagForBooks(
+        name: String,
+        groupId: String,
+        bookIds: List<String>,
+        onCreated: (String) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            try {
+                val created = tagRepo.createTagAndAssign(name, groupId, bookIds)
+                onCreated(created.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit(e.message ?: "添加标签失败")
+            }
         }
     }
 

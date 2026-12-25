@@ -55,6 +55,12 @@ class AppIconManifestTest {
     }
 
     @Test
+    fun `应用明确声明为生产力应用`() {
+        val app = manifest.getElementsByTagName("application").item(0) as Element
+        assertEquals("productivity", app.attr("appCategory"))
+    }
+
+    @Test
     fun `发布过的 alias 名一个都没少`() {
         // 0.5.2 之前那五款图标的 alias 名，已经写进了用户桌面的快捷方式
         val published = listOf(".IconClassic", ".IconLine", ".IconNight", ".IconBook", ".IconInk")

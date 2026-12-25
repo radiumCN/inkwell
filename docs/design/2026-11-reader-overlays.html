@@ -111,7 +111,7 @@ figure:not(:last-child) .step::after{content:'→';margin-left:auto;font-weight:
 <section class="flow" aria-label="阅读弹出层四个状态" id="flow"></section>
 <section class="notes" aria-label="弹出层布局与交互规则">
   <h2>布局与交互规则</h2>
-  <p><strong>右上角菜单</strong>本地书和网络书都显示「⋯」。自动翻页开启后改为「停止自动翻页」。只有网络书显示「重新获取本章」。</p>
+  <p><strong>右上角菜单</strong>本地书和网络书都显示「⋯」，提供整本翻译。只有网络书显示「重新获取本章」。</p>
   <p><strong>底部面板</strong>沿用阅读纸色，正文保持原亮度。朗读控制和播放设置同高切换。目录可随内容展开，阅读设置继续保留正文预览。</p>
   <p><strong>返回与收起</strong>播放设置返回朗读控制；再次返回或下滑收起为播放器。点播放器标题展开，点暂停键暂停。结束朗读才关闭播放器并回到听到的段落。</p>
 </section>
@@ -160,7 +160,7 @@ const rail = '<div class="rail"><div class="seek">'+icon('back',true)+'<div clas
   action('book','目录')+action('source','换源')+action('headphones','朗读',true)+action('tune','设置')+'</div></div>';
 
 const dropdown = '<div class="anchor">'+icon('more')+'</div><div class="dropdown">'+
-  '<div class="menurow">'+icon('play')+'自动翻页</div>'+
+  '<div class="menurow">'+icon('play')+'整本翻译</div>'+
   '<div class="menurow">'+icon('refresh')+'<div>重新获取本章<span class="subline">仅网络书显示</span></div></div></div>';
 
 const panel = (header, content) =>
@@ -193,7 +193,7 @@ const mini = '<div class="mini-player">'+icon('headphones')+
   '<div class="disc" role="img" aria-label="暂停朗读">'+icon('pause')+'</div></div>';
 
 const screens = [
-  ['右上角「更多」','原来的自动翻页入口移到这里。底栏留出一个位置给「朗读」。','',status('20:42')+topbar+page()+rail+dropdown+gesture],
+  ['右上角「更多」','更多菜单提供整本翻译和网络书刷新。底栏留出一个位置给「朗读」。','',status('20:42')+topbar+page()+rail+dropdown+gesture],
   ['展开朗读控制','打开就能暂停或跳段。倍速、音色和定时从底部的「播放设置」进入。','reading',status('20:42')+page(true)+playingPanel+gesture],
   ['在面板内切换设置','点左上角返回控制页。面板高度保持一致，正文位置保持稳定。','reading',status('20:42')+page(true)+settingsPanel+gesture],
   ['收起后留在正文','最小播放器保留暂停和展开入口。正文底部让出空间，避免末行被遮挡。','collapsed',status('20:42')+page(true,true)+mini+gesture]

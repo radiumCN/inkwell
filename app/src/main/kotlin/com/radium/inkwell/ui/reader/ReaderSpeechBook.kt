@@ -9,6 +9,7 @@ import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.db.entity.ChapterEntity
 import com.radium.inkwell.data.db.entity.hasSameReadingSource
 import com.radium.inkwell.data.repo.BookRepository
+import com.radium.inkwell.data.repo.ProgressWriteOrder
 import com.radium.inkwell.data.repo.LocalReaderBookSource
 import com.radium.inkwell.data.repo.NetReaderBookSource
 import com.radium.inkwell.data.repo.ReplaceRuleRepository
@@ -33,7 +34,7 @@ internal class ReaderSpeechBook(
     private val chineseConverter: IcuChineseConverter,
 ) : AutoCloseable {
     private val source = (source as? LocalReaderBookSource)?.retain() ?: source
-    private data class Progress(val position: ReadPosition, val sourceChapter: ChapterEntity?)
+    private data class Progress(val position: ReadPosition, val sourceChapter: ChapterEntity?, val readAt: Long)
     private val progress = Channel<Progress>(Channel.CONFLATED)
     var title = book.displayTitle
         private set
@@ -45,9 +46,9 @@ internal class ReaderSpeechBook(
     init {
         // 单个写入者按顺序落库；关闭时让队列写完最后一个位置。
         CoroutineScope(Dispatchers.IO).launch {
-            for ((position, sourceChapter) in progress) {
+            for ((position, sourceChapter, readAt) in progress) {
                 try {
-                    bookRepo.saveSpeechProgress(book, position.chapterIndex, position.charOffset, sourceChapter)
+                    bookRepo.saveSpeechProgress(book, position.chapterIndex, position.charOffset, sourceChapter, readAt)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -79,7 +80,8 @@ internal class ReaderSpeechBook(
     }
 
     fun save(position: ReadPosition, sourceChapter: ChapterEntity?) {
-        progress.trySend(Progress(position, sourceChapter))
+        // Capture before the conflated queue can be delayed by a slow chapter write.
+        progress.trySend(Progress(position, sourceChapter, ProgressWriteOrder.next(book.id)))
     }
 
     override fun close() {

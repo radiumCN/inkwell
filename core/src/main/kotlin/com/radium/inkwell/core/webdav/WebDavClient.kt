@@ -18,6 +18,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.util.UUID
 
 /**
@@ -123,6 +124,9 @@ class WebDavClient(
     /** 文件与版本必须来自同一次 GET，不能拿另一次 HEAD 的版本给这份正文作担保。 */
     data class Snapshot(val bytes: ByteArray, val etag: String?)
 
+    /** A single GET whose body is consumed in bounded chunks while retaining its ETag. */
+    data class StreamSnapshot<T>(val value: T, val etag: String?)
+
     suspend fun getSnapshot(path: String, limit: Int? = null): Snapshot? {
         execute(request(path).header("Accept-Encoding", "identity").get().build()).use { response ->
             return when {
@@ -138,6 +142,34 @@ class WebDavClient(
                     Snapshot(bytes, response.conditionalEtag())
                 }
                 else -> throw WebDavException(response.code, "GET 失败: ${response.code}")
+            }
+        }
+    }
+
+    /**
+     * Reads a snapshot without materializing its compressed body. The callback runs while the
+     * response is open, so the returned ETag belongs to the exact bytes it consumed.
+     */
+    suspend fun <T> getSnapshot(
+        path: String,
+        limit: Int,
+        consume: suspend (InputStream) -> T,
+    ): StreamSnapshot<T>? {
+        require(limit >= 0)
+        execute(request(path).header("Accept-Encoding", "identity").get().build()).use { response ->
+            when {
+                response.code == 404 || response.code == 409 -> return null
+                !response.isSuccessful -> throw WebDavException(response.code, "GET 失败: ${response.code}")
+            }
+            return withContext(Dispatchers.IO) {
+                val body = response.body
+                if (body.contentLength() > limit) throw BackupStreamLimitExceededException("远端文件超过允许的大小")
+                val stream = LimitedBackupInputStream(
+                    body.byteStream(), limit, "远端文件超过允许的大小",
+                )
+                val value = consume(stream)
+                stream.drainBackupStream()
+                StreamSnapshot(value, response.conditionalEtag())
             }
         }
     }
@@ -163,12 +195,12 @@ class WebDavClient(
         try {
             putConditional(probe, initial, null)
             expectConflict { putConditional(probe, updated, null) }
-            val snapshot = getSnapshot(probe, 16)
+            val snapshot = getSnapshot(probe, 16) { input -> input.readBytes() }
             if (snapshot?.etag == null) throw IOException("服务器未提供可靠的备份版本标识，已停止上传")
-            if (!snapshot.bytes.contentEquals(initial)) throw IOException("WebDAV 未保留检测文件，已停止上传")
+            if (!snapshot.value.contentEquals(initial)) throw IOException("WebDAV 未保留检测文件，已停止上传")
             putConditional(probe, updated, snapshot.etag)
             expectConflict { putConditional(probe, initial, snapshot.etag) }
-            if (getSnapshot(probe, 16)?.bytes?.contentEquals(updated) != true) {
+            if (getSnapshot(probe, 16) { input -> input.contentEquals(updated) }?.value != true) {
                 throw IOException("WebDAV 忽略了条件写入，已停止上传")
             }
         } finally {

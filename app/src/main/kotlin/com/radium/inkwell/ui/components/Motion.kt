@@ -14,6 +14,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -23,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import com.radium.inkwell.ui.theme.AppMotionScheme
 import com.radium.inkwell.ui.theme.AppTheme
@@ -205,6 +208,42 @@ fun bottomBarEnter(): EnterTransition {
 fun bottomBarExit(): ExitTransition {
     val motion = AppTheme.motionScheme
     return slideOutVertically(motion.fastSpatialSpec()) { it } + fadeOut(motion.fastEffectsSpec())
+}
+
+/**
+ * 底部悬浮胶囊（[FloatingGlassBar] / [BatchActionBar]）：展开/收起自身布局高度且不裁切，
+ * 让 Miuix `Scaffold` 里的 `snackbarHost` 跟着胶囊高度平滑升降，避免退出多选同时弹提示时突然跳位。
+ */
+@Composable
+fun floatingBottomBarEnter(): EnterTransition {
+    val motion = AppTheme.motionScheme
+    return expandVertically(motion.defaultSpatialSpec(), expandFrom = Alignment.Top, clip = false) +
+        fadeIn(motion.defaultEffectsSpec())
+}
+
+@Composable
+fun floatingBottomBarExit(): ExitTransition {
+    val motion = AppTheme.motionScheme
+    return shrinkVertically(motion.fastSpatialSpec(), shrinkTowards = Alignment.Top, clip = false) +
+        fadeOut(motion.fastEffectsSpec())
+}
+
+/**
+ * 一次性悬浮提示胶囊（[AppSnackbarHost]）：无裁剪原地轻浮淡入、轻缩淡出（HyperOS Toast 风格）。
+ * 不走 `expandVertically` / `shrinkVertically` 或 `LazyColumn`，避免在手势导航条或底部浮条上方被水平硬切平。
+ */
+@Composable
+fun snackbarEnter(): EnterTransition {
+    val motion = AppTheme.motionScheme
+    return fadeIn(motion.defaultEffectsSpec()) +
+        scaleIn(motion.defaultSpatialSpec(), initialScale = 0.92f)
+}
+
+@Composable
+fun snackbarExit(): ExitTransition {
+    val motion = AppTheme.motionScheme
+    return fadeOut(motion.fastEffectsSpec()) +
+        scaleOut(motion.fastSpatialSpec(), targetScale = 0.94f)
 }
 
 /** 蒙层等纯淡入淡出的东西：只动 alpha，走 effects（spatial 的回弹会让透明度过冲） */

@@ -20,6 +20,7 @@ import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.BackButton
 import com.radium.inkwell.ui.components.DeterminateProgressBar
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppToolbar
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppDropdownMenu
@@ -50,6 +51,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -78,16 +80,22 @@ import com.radium.inkwell.ui.explore.ExploreSourceCapsule
 import com.radium.inkwell.ui.explore.ExploreSourceSheet
 import com.radium.inkwell.ui.explore.ExploreViewModel
 import com.radium.inkwell.ui.theme.AppTheme
+import com.radium.inkwell.ui.theme.AppShapes
+import com.radium.inkwell.ui.nav.BookLaunchSource
+import com.radium.inkwell.ui.nav.CoverAnchor
+import com.radium.inkwell.ui.nav.SharedViewReaderBridge
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 fun SearchScreen(
     onBack: () -> Unit,
-    onOpenBook: (String) -> Unit,
+    onOpenBook: (String, BookLaunchSource) -> Unit,
     onOpenPreview: (List<SearchResult>) -> Unit,
     onOpenSourceManage: () -> Unit,
     viewModel: SearchViewModel,
@@ -95,9 +103,10 @@ fun SearchScreen(
     initiallyExplore: Boolean = false,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val hiddenAnchor by SharedViewReaderBridge.hiddenAnchor.collectAsStateWithLifecycle()
     val shelfResults by viewModel.shelfResults.collectAsStateWithLifecycle()
     val exploreState by exploreViewModel.state.collectAsStateWithLifecycle()
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     CollectMessages(viewModel.messages, snackbar)
     CollectMessages(exploreViewModel.messages, snackbar)
     var confirmClearHistory by rememberSaveable { mutableStateOf(false) }
@@ -333,6 +342,10 @@ fun SearchScreen(
                             SectionHeader("书架", trailing = jumpToOnline)
                         }
                         itemsIndexed(shelfBooks, key = { _, book -> "shelf:${book.id}" }, contentType = { _, _ -> "shelf" }) { index, book ->
+                            val coverAnchor = remember(book.id, book.displayCoverPath) { CoverAnchor() }
+                            val windowSize = LocalWindowInfo.current.containerSize
+                            val density = LocalDensity.current
+                            val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                             BookListRow(
                                 title = book.displayTitle,
                                 subtitle = book.author,
@@ -342,9 +355,23 @@ fun SearchScreen(
                                     if (state.searching || state.loadingMore) viewModel.pauseSearch()
                                     keyboard?.hide()
                                     focusManager.clearFocus()
-                                    onOpenBook(book.id)
+                                    onOpenBook(
+                                        book.id,
+                                        BookLaunchSource.fromAnchor(
+                                            anchor = coverAnchor,
+                                            windowSize = windowSize,
+                                            title = book.displayTitle,
+                                            cornerRadiusPx = with(density) { AppShapes.radiusSmall.toPx() },
+                                            placeholderChars = 2,
+                                            isRtl = isRtl,
+                                            topCoverPx = with(density) { padding.calculateTopPadding().toPx() },
+                                            bottomCoverPx = with(density) { padding.calculateBottomPadding().toPx() },
+                                        ),
+                                    )
                                 },
                                 modifier = Modifier.groupedCardItem(index, shelfBooks.size),
+                                coverAnchor = coverAnchor,
+                                hiddenAnchor = hiddenAnchor,
                             )
                         }
                         if (showOnlineResults) {

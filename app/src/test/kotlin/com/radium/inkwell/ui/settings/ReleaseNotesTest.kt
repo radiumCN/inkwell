@@ -37,6 +37,19 @@ class ReleaseNotesTest {
     }
 
     @Test
+    fun `中文新增和修复前缀也会去掉并分组`() {
+        val notes = "新增：新的能力\n修复：窗口模糊降级\n优化：校验并发"
+        assertEquals(
+            listOf(
+                NoteSection("新功能", listOf("新的能力")),
+                NoteSection("修复", listOf("窗口模糊降级")),
+                NoteSection("优化", listOf("校验并发")),
+            ),
+            parseReleaseNotes(notes),
+        )
+    }
+
+    @Test
     fun `老格式也认：Markdown 列表、半角冒号、英文前缀`() {
         val notes = "- Feat: 新的\n* perf：快了\n• docs:文档\n· FIX ： 修了"
         assertEquals(
@@ -85,5 +98,15 @@ class ReleaseNotesTest {
         assertNull(releaseDateLabel(null, today))
         assertNull(releaseDateLabel("", today))
         assertNull(releaseDateLabel("Wed Nov 5", today))
+    }
+
+    @Test
+    fun `跨版本分块里的紧凑日期兼容纯日期和 ISO 时间戳`() {
+        val today = LocalDate.of(2026, 12, 23)
+        assertEquals("12 月 21 日", shortReleaseDateLabel("2026-12-21T02:28:11Z", today))
+        assertEquals("12 月 20 日", shortReleaseDateLabel("2026-12-20", today))
+        assertEquals("2025 年 12 月 30 日", shortReleaseDateLabel("2025-12-30T08:00:00Z", today))
+        assertNull(shortReleaseDateLabel(null, today))
+        assertNull(shortReleaseDateLabel("bad-date", today))
     }
 }

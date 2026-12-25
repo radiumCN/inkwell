@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -46,6 +47,7 @@ import coil3.decode.DataSource
 import coil3.request.ImageRequest
 import coil3.size.Precision
 import com.radium.inkwell.core.util.htmlToPlainText
+import com.radium.inkwell.ui.nav.CoverAnchor
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
 import top.yukonga.miuix.kmp.basic.Icon
@@ -446,6 +448,10 @@ fun BookListRow(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     colors: ContentListColors = ContentListDefaults.plainColors(),
+    /** 可选的封面锚点，供搜索结果等入口接入 SharedView 一镜到底。 */
+    coverAnchor: CoverAnchor? = null,
+    /** SharedView 退场期间隐藏当前正在飞行的源封面，避免位图回退路径出现双影。 */
+    hiddenAnchor: CoverAnchor? = null,
 ) {
     val overline: (@Composable () -> Unit)? = subtitle?.takeIf { it.isNotBlank() }?.let {
         {
@@ -463,13 +469,19 @@ fun BookListRow(
         BookCover(
             title = title,
             coverModel = coverModel,
-            modifier = Modifier.size(
-                width = Dimens.coverThumbWidth,
-                height = Dimens.coverThumbHeight,
-            ),
+            modifier = Modifier
+                .size(
+                    width = Dimens.coverThumbWidth,
+                    height = Dimens.coverThumbHeight,
+                )
+                .graphicsLayer { alpha = if (coverAnchor != null && hiddenAnchor === coverAnchor) 0f else 1f }
+                .onPlaced { coverAnchor?.coordinates = it },
             placeholderChars = 2,
             // 书名就是这一行的标题，读屏不必再念一遍封面
             contentDescription = null,
+            onCoverResult = { state ->
+                coverAnchor?.coverImage = (state as? AsyncImagePainter.State.Success)?.result?.image
+            },
         )
     }
     val trailing: (@Composable () -> Unit)? = if (trailingLabel != null && onTrailing != null) {

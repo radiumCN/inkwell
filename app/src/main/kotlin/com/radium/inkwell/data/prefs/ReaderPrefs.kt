@@ -148,9 +148,10 @@ class ReaderPrefs internal constructor(
         val LOCAL_SHOW_IMAGES = booleanPreferencesKey("local_show_images")
         /** 九宫格点击分区，见 [TapZones.encode] */
         val TAP_ZONES = stringPreferencesKey("tap_zones")
-        val AUTO_FLIP_SECONDS = intPreferencesKey("auto_flip_seconds")
         val PRELOAD_CHAPTERS = intPreferencesKey("preload_chapters")
         val FONT_ID = stringPreferencesKey("font_id")
+        /** 应用界面字体。缺失时沿用旧版共享阅读字体，保证升级后无需重新选择。 */
+        val UI_FONT_ID = stringPreferencesKey("ui_font_id")
         val BODY_FONT_WEIGHT = intPreferencesKey("body_font_weight")
         val FIRST_LINE_INDENT = floatPreferencesKey("first_line_indent")
         val JUSTIFY = booleanPreferencesKey("justify")
@@ -196,6 +197,12 @@ class ReaderPrefs internal constructor(
         // 首个真实值到达前的占位：按系统日夜给深/浅底，绝不给浅色默认，杜绝进书闪一帧浅色
         ReaderSettings(theme = if (initiallyDark) ReaderTheme.NIGHT else ReaderTheme.PAPER),
     )
+
+    /** 书架、设置和弹层使用的应用字体。书籍排版启用单书范围时，不会把界面字体带进单书范围。 */
+    val uiFontId: StateFlow<String> = store.data
+        .map { it[Keys.UI_FONT_ID] ?: it[Keys.FONT_ID] ?: ReaderSettings.FONT_SYSTEM }
+        .distinctUntilChanged()
+        .stateIn(scope, SharingStarted.Eagerly, ReaderSettings.FONT_SYSTEM)
 
     private fun readSettings(p: Preferences, dark: Boolean): ReaderSettings {
         val customPaper = ReaderPaperPrefs.custom(p, dark)
@@ -249,7 +256,6 @@ class ReaderPrefs internal constructor(
             showImages = p[Keys.SHOW_IMAGES] ?: false,
             localShowImages = p[Keys.LOCAL_SHOW_IMAGES] ?: true,
             tapZones = TapZones.decode(p[Keys.TAP_ZONES]),
-            autoFlipSeconds = p[Keys.AUTO_FLIP_SECONDS] ?: 15,
             preloadChapters = p[Keys.PRELOAD_CHAPTERS] ?: 3,
         )
     }
@@ -258,7 +264,10 @@ class ReaderPrefs internal constructor(
         store.edit { p ->
             val dark = darkActive.value
             val sharedBefore = readSettings(p, dark)
+            val before = bookId?.let { applyBookLayout(sharedBefore, readBookLayout(p, it)) } ?: sharedBefore
+            val hasBookTypographyScope = bookId != null && readBookLayout(p, bookId)?.enabled == true
             writeScopedTypography(p, settings, bookId)
+            if (!hasBookTypographyScope && settings.fontId != before.fontId) p[Keys.UI_FONT_ID] = settings.fontId
             p[Keys.FLIP] = settings.flipAnimation.name
             p[Keys.BRIGHTNESS] = settings.brightnessOverride ?: -1f
             p[Keys.KEEP_SCREEN_ON] = settings.keepScreenOn
@@ -286,7 +295,6 @@ class ReaderPrefs internal constructor(
             if (localBook) p[Keys.LOCAL_SHOW_IMAGES] = settings.showImages
             else p[Keys.SHOW_IMAGES] = settings.showImages
             p[Keys.TAP_ZONES] = settings.tapZones.encode()
-            p[Keys.AUTO_FLIP_SECONDS] = settings.autoFlipSeconds
             p[Keys.PRELOAD_CHAPTERS] = settings.preloadChapters
             // 轻量效果仅在本机生效，不参与 WebDAV 的通用设置合并。
             if (readSettings(p, dark) != sharedBefore.copy(lightweightEffects = settings.lightweightEffects)) {
@@ -302,10 +310,21 @@ class ReaderPrefs internal constructor(
             val before = bookId?.let { applyBookLayout(shared, readBookLayout(p, it)) } ?: shared
             val after = before.change()
             if (before == after) return@edit
+            val hasBookTypographyScope = bookId != null && readBookLayout(p, bookId)?.enabled == true
             writeScopedTypography(p, after, bookId)
+            if (!hasBookTypographyScope && after.fontId != before.fontId) p[Keys.UI_FONT_ID] = after.fontId
             if (bookId == null || readBookLayout(p, bookId)?.enabled != true || before.raiseHeader != after.raiseHeader) {
                 p[Keys.UPDATED_AT] = maxOf(System.currentTimeMillis(), (p[Keys.UPDATED_AT] ?: 0L) + 1)
             }
+        }
+    }
+
+    /** 删除当前应用字体或同步修复字体文件时，将界面字体安全地回退到默认字体。 */
+    suspend fun setUiFont(fontId: String) {
+        store.edit { p ->
+            if (p[Keys.UI_FONT_ID] == fontId) return@edit
+            p[Keys.UI_FONT_ID] = fontId
+            p[Keys.UPDATED_AT] = maxOf(System.currentTimeMillis(), (p[Keys.UPDATED_AT] ?: 0L) + 1)
         }
     }
 
@@ -449,6 +468,7 @@ class ReaderPrefs internal constructor(
                 Keys.HEADER_TOP_SPACING.name to p[Keys.HEADER_TOP_SPACING]?.toString().orEmpty(),
                 Keys.HEADER_TOP_OFFSET.name to p[Keys.HEADER_TOP_OFFSET]?.toString().orEmpty(),
                 "font_id" to s.fontId,
+                "ui_font_id" to (p[Keys.UI_FONT_ID] ?: s.fontId),
                 Keys.BODY_FONT_WEIGHT.name to s.bodyFontWeight.toString(),
                 "line_spacing" to s.lineSpacingMult.toString(),
                 "para_spacing" to s.paragraphSpacingEm.toString(),
@@ -483,7 +503,6 @@ class ReaderPrefs internal constructor(
                 "show_images" to s.showImages.toString(),
                 "local_show_images" to s.localShowImages.toString(),
                 "tap_zones" to s.tapZones.encode(),
-                "auto_flip_seconds" to s.autoFlipSeconds.toString(),
                 "preload_chapters" to s.preloadChapters.toString(),
             ) + ReaderPaperPrefs.exportPresets(p),
             bookLayouts = p.asMap().entries.mapNotNull { (key, value) ->
@@ -651,12 +670,13 @@ internal object ReaderBackupImport {
         decodeDialogueHighlightStyle(v[keys.DIALOGUE_HIGHLIGHT_STYLE.name])?.let { p[keys.DIALOGUE_HIGHLIGHT_STYLE] = it.name }
         restoreOpaqueColor(p, keys.DIALOGUE_HIGHLIGHT_COLOR, v[keys.DIALOGUE_HIGHLIGHT_COLOR.name])
         v["font_id"]?.takeIf(fontAvailable)?.let { p[keys.FONT_ID] = it }
+        v["ui_font_id"]?.takeIf(fontAvailable)?.let { p[keys.UI_FONT_ID] = it }
         v[keys.BODY_FONT_WEIGHT.name]?.toIntOrNull()?.takeIf { it in ReaderSettings.BODY_FONT_WEIGHTS }
             ?.let { p[keys.BODY_FONT_WEIGHT] = it }
         v["flip"]?.takeIf { value -> FlipAnimation.entries.any { it.name == value } }
             ?.let { p[keys.FLIP] = it }
         v["tap_zones"]?.let(TapZones::decodeOrNull)?.let { p[keys.TAP_ZONES] = it.encode() }
-        listOf(keys.AUTO_FLIP_SECONDS, keys.PRELOAD_CHAPTERS).forEach { key ->
+        listOf(keys.PRELOAD_CHAPTERS).forEach { key ->
             v[key.name]?.toIntOrNull()?.let { p[key] = it }
         }
         (v["theme_day"] ?: v["theme"])?.let { p[keys.THEME_DAY] = it }

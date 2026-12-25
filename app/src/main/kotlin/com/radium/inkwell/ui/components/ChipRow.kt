@@ -1,7 +1,9 @@
 package com.radium.inkwell.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -36,6 +38,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import com.radium.inkwell.ui.theme.AppTheme
@@ -46,7 +49,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 一排单选 chip。
  *
  * **内部固定横向滚动**，而不是让调用方自己记得加。原来阅读菜单里的 ChipRow 是个固定宽度的
- * Row：选项一多（自动翻页有 7 档）就塞不下，Row 把剩余宽度硬分给最后一个 chip，
+ * Row：选项一多就塞不下，Row 把剩余宽度硬分给最后一个 chip，
  * 它的文字被压成竖排单字 ——「45s」变成了三行。这种事只要有一处忘了加滚动就会再犯，
  * 所以把它焊死在组件里。
  *
@@ -250,5 +253,73 @@ private fun ChipPill(
                 maxLines = 1,
             )
         }
+    }
+}
+
+/**
+ * 统一的小号可点胶囊：外框保底 48dp 触控区（[Dimens.touchTarget]）并关闭外框按压反馈（`indication = null`），
+ * 内层视觉胶囊沿连续圆角 [cornerRadius] 裁切，经共享 [MutableInteractionSource] 在胶囊轮廓内绘制 Miuix 按压压暗。
+ *
+ * 凡是视觉高度小于 48dp 的可点圆角胶囊/标签（分组选择、筛选条件、排除整组、书籍详情标签等）一律走这里，
+ * 避免直接在 48dp 外框上挂 `clickable()` 把按压阴影画成超出圆角的一块矩形。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun InteractivePill(
+    onClick: () -> Unit,
+    containerColor: Color,
+    cornerRadius: Dp,
+    modifier: Modifier = Modifier,
+    borderColor: Color = Color.Transparent,
+    minPillHeight: Dp = Dimens.chipHeight,
+    contentPadding: PaddingValues = PaddingValues(horizontal = Dimens.gapS, vertical = Dimens.gapXS),
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(Dimens.gapXS),
+    enabled: Boolean = true,
+    role: Role = Role.Button,
+    onLongClick: (() -> Unit)? = null,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val clickModifier = if (onLongClick != null) {
+        Modifier.combinedClickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            role = role,
+            onClick = onClick,
+            onLongClick = onLongClick,
+        )
+    } else {
+        Modifier.clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            role = role,
+            onClick = onClick,
+        )
+    }
+    Box(
+        modifier = modifier
+            .defaultMinSize(minHeight = Dimens.touchTarget)
+            .then(clickModifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .heightIn(min = minPillHeight)
+                .squircleSurface(containerColor, cornerRadius)
+                .then(
+                    if (borderColor.alpha > 0f) {
+                        Modifier.squircleOverlayBorder(Dimens.strokeThin, borderColor, cornerRadius)
+                    } else {
+                        Modifier
+                    },
+                )
+                .indication(interactionSource, LocalIndication.current)
+                .padding(contentPadding),
+            horizontalArrangement = horizontalArrangement,
+            verticalAlignment = Alignment.CenterVertically,
+            content = content,
+        )
     }
 }

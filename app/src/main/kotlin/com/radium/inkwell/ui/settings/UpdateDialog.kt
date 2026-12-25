@@ -5,8 +5,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,6 +45,7 @@ import com.radium.inkwell.ui.components.PopupGlassStyle
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppThemes
+import com.radium.inkwell.update.ReleaseNoteEntry
 import com.radium.inkwell.update.UpdateInfo
 import com.radium.inkwell.util.AppIconManager
 import top.yukonga.miuix.kmp.basic.Icon
@@ -67,6 +71,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 图标取 [AppIconManager.current]（桌面上摆着的那个），不是固定的默认款 —— 换过图标的人看见的是自己桌面上那个。
  * 裁成与 Miuix 卡片同档的平滑圆角，再描一圈细线：几款图标的底色都很浅（米白、浅灰），白弹窗上没有这圈就看不出边。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun UpdateHero(currentVersion: String, info: UpdateInfo, modifier: Modifier = Modifier) {
     val scheme = MiuixTheme.colorScheme
@@ -106,12 +111,17 @@ internal fun UpdateHero(currentVersion: String, info: UpdateInfo, modifier: Modi
                 color = LocalPopupGlass.current?.readablePrimary ?: scheme.onTertiaryContainer,
             )
         }
-        Row(
+        FlowRow(
             Modifier.padding(top = Dimens.gapS),
-            horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
+            horizontalArrangement = Arrangement.spacedBy(Dimens.gapS, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(Dimens.gapXS),
         ) {
             UpdateTag(if (info.isPrerelease) "测试版" else "正式版", accent = true)
             info.directInstall?.size?.takeIf { it > 0 }?.let { UpdateTag(formatSize(it), accent = false) }
+            if (info.changelog.size > 1) {
+                val countLabel = if (info.changelogTruncated) "含 ${info.changelog.size}+ 个版本" else "含 ${info.changelog.size} 个版本"
+                UpdateTag(countLabel, accent = false)
+            }
         }
     }
 }
@@ -194,7 +204,8 @@ private fun UpdateTag(text: String, accent: Boolean) {
 }
 
 /**
- * 更新说明：按「新功能 / 修复 / 优化」分组（[parseReleaseNotes]），每组一个小标签，条目左对齐、带圆点。
+ * 更新说明：单版时按「新功能 / 修复 / 优化」分组（[parseReleaseNotes]）；跨多版时按版本号倒序分块，
+ * 每块顶部标出版本号与发布日期，下面沿用同一套分组排版。
  * 装在一块页面底色的平滑圆角面板里（弹窗底是 background，面板比它深 / 暗一档，看得出是一块「内容区」）。
  *
  * 面板自己滚，仅在还有内容的方向渐隐。遮罩只作用于正文，保留内卡底色，所有材质都无需额外取样。
@@ -203,10 +214,17 @@ private fun UpdateTag(text: String, accent: Boolean) {
 internal fun ReleaseNotesPanel(
     notes: String,
     modifier: Modifier = Modifier,
+    changelog: List<ReleaseNoteEntry> = emptyList(),
+    truncated: Boolean = false,
     /** 说明是空的时候写什么。关于页：本地编的包没带说明，说清是这个包的事，别像是这一版没改东西 */
     emptyText: String = "暂无更新说明",
 ) {
-    val sections = remember(notes) { parseReleaseNotes(notes) }
+    val multiVersion = changelog.size > 1
+    val singleNotes = if (multiVersion) "" else changelog.firstOrNull()?.notes?.ifBlank { notes } ?: notes
+    val sections = remember(singleNotes) { if (multiVersion) emptyList() else parseReleaseNotes(singleNotes) }
+    val hasMixedChannel = remember(changelog) {
+        multiVersion && changelog.any { it.isPrerelease } && changelog.any { !it.isPrerelease }
+    }
     val glass = LocalPopupGlass.current
     val panel = glass?.innerCardColor ?: MiuixTheme.colorScheme.surface
     val scroll = rememberScrollState()
@@ -246,15 +264,89 @@ internal fun ReleaseNotesPanel(
                 .padding(Dimens.gapL),
             verticalArrangement = Arrangement.spacedBy(Dimens.gapL),
         ) {
-            if (sections.isEmpty()) {
+            if (multiVersion) {
+                val divider = MiuixTheme.colorScheme.dividerLine
+                changelog.forEachIndexed { index, entry ->
+                    if (index > 0) {
+                        Box(Modifier.fillMaxWidth().height(Dimens.strokeThin).background(divider))
+                    }
+                    VersionNotesBlock(
+                        entry = entry,
+                        showStableBadge = hasMixedChannel && !entry.isPrerelease,
+                        emptyText = emptyText,
+                    )
+                }
+                if (truncated) {
+                    Box(Modifier.fillMaxWidth().height(Dimens.strokeThin).background(divider))
+                    Text(
+                        "仅展示最近 ${changelog.size} 个版本的更新内容，更早记录可在 GitHub Releases 查看",
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+            } else {
+                if (sections.isEmpty()) {
+                    Text(
+                        emptyText,
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
+                sections.forEach { NoteGroup(it) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VersionNotesBlock(
+    entry: ReleaseNoteEntry,
+    showStableBadge: Boolean,
+    emptyText: String,
+) {
+    val scheme = MiuixTheme.colorScheme
+    val sections = remember(entry.notes) { parseReleaseNotes(entry.notes) }
+    val dateText = remember(entry.publishedAt) { shortReleaseDateLabel(entry.publishedAt) }
+    Column(verticalArrangement = Arrangement.spacedBy(Dimens.gapM)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) { heading() },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
+        ) {
+            Row(
+                Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
+            ) {
                 Text(
-                    emptyText,
+                    "v${entry.version}",
                     style = MiuixTheme.textStyles.body2,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSurface,
+                )
+                if (showStableBadge) {
+                    UpdateTag("正式版", accent = false)
+                }
+            }
+            dateText?.let {
+                Text(
+                    it,
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = scheme.onSurfaceVariantSummary,
+                    maxLines = 1,
                 )
             }
-            sections.forEach { NoteGroup(it) }
         }
+        if (sections.isEmpty()) {
+            Text(
+                emptyText,
+                style = MiuixTheme.textStyles.body2,
+                color = scheme.onSurfaceVariantSummary,
+            )
+        }
+        sections.forEach { NoteGroup(it) }
     }
 }
 

@@ -106,7 +106,7 @@ Miuix 没有主题级 Shapes，组件按 Dp 收圆角。刻度：`extraSmall`(4)
 | 页面骨架 | `AppScaffold`（`AppScaffold.kt`）用于普通导航页。它把内容录进 miuix-blur 的 `LayerBackdrop`，`AppTopBar` / `AppToolbar` 自动变成毛玻璃（透明 + 渐进模糊：状态栏那头最糊、往下渐渐变清，叠三成栏底色，照 Miuix 示例 App 的「Progressive」顶栏；渐变铺满整条栏，别再改回「满强度 + 底边一窄条淡出」—— 八成底色加 16dp 淡出在手机上就是一条实色栏）。前提是内容**真的滚到顶栏下面**：外层只 `padding(padding.horizontalOnly())`，顶栏高度垫进滚动内容开头（Lazy 进 `contentPadding.top`、滚动 Column 加在 `verticalScroll` 之后）；贴在标题下不随列表滚的东西（chip 条、页签）放进顶栏的 `bottomContent`。内容是 WebView 的页面传 `blurBars = false`（录不进图层）。主滚动区挂 `Modifier.pageScroll()`（HyperOS 回弹 + 到底轻震，内容不满一屏也弹）并给滚动组件传 `overscrollEffect = null`，免得和主题自带的回弹叠两层 |
 | 有标题的内容页顶栏 | `AppTopBar` + `rememberAppTopBarScroll()` + `Modifier.topBarScroll(...)`（`AppTopBar.kt`，Miuix 大标题 `TopAppBar`）。**三样必须配齐**：只换组件不接滚动＝白送一条永久变高的顶栏 |
 | 窄顶栏（标题位放控件 / 多选态 / 书架首页 / 标题就是内容的页） | `AppToolbar { … }` + 纯文字标题 `ToolbarTitle`（同文件）：52dp、自己让开状态栏。搜索页的标题位是交互控件，书架、书源管理、净化替换有多选态（多选时栏里只留 × · 已选 N 项 · 全选，批量动作在底部的 `BatchActionBar`），书架首页压着隐藏区与下拉刷新，关于页的流动头部本身就是标题（栏停在顶部时透明、头部滚上去才叠色出标题：`containerColor` 的透明度会乘进玻璃的叠色）；书籍详情、书籍预览的标题就是内容本身（书名），**别再给它们大标题「书籍详情」**（两行标题、大的那行没信息量），栏里的标题用 `rememberToolbarTitleReveal(listState)` 等页面上的真标题滚到栏底下再淡出 —— 理由写在 `AppTopBar` 的 KDoc 里 |
-| 弹出列表（⋮、导入方式、长按菜单、按钮触发的单选） | `AppDropdownMenu` + `AppMenuItem`（`AppMenu.kt`；弹层是 `GlassDropdownPopup`）：在 `AppScaffold` 内、Android 13+、系统模糊开启且用户选择「磨砂玻璃」（`PopupStyle.GLASS`）时，经 `MiuixPopupUtils.PopupLayout` 走同窗口 1/6 降采样烘焙磨砂（外轮廓 `radiusPopup` = 24dp，底层页面保持清晰）；用户选择「实色卡片」（`PopupStyle.SOLID`）、系统关模糊、WebView 页或 `enableWindowBackdrop = false` 时退回 `WindowListPopup` 实色卡片。**选中行对齐 Miuix `DropdownDefaults.dropdownColors()`**：无通栏色带（`selectedContainerColor = Color.Transparent`），以鲜明主题蓝字与勾选标识标示当前项、柔和灰字显示未选摘要，玻璃与实色风格一致。**玻璃弹层一律不加外投影**（`BlurMaskFilter` 在 `graphicsLayer` 硬件层边界处会被矩形裁切，且与全站玻璃「只靠高光与细外框分层」一致）。和锚点放进同一个 `Box`（长按一本书就把菜单放进那本书的格子）。从几项里选一个（排序方式）给当前项标 `selected`，弹出来带勾。**不要**再为单选或长按弹底部面板（来源数量无上限的除外 —— 发现页切来源走底部「来源胶囊」+ `AppBottomSheet` 的来源面板） |
+| 弹出列表（⋮、导入方式、长按菜单、按钮触发的单选） | `AppDropdownMenu` + `AppMenuItem`（`AppMenu.kt`；弹层是 `GlassDropdownPopup`）：在 Android 13+ 上选择玻璃风格且有同窗口取样源时，使用同窗口烘焙玻璃（外轮廓 `radiusPopup` = 24dp），不受系统跨窗口模糊开关影响。实色卡片、无取样源的 WebView 页或 `enableWindowBackdrop = false` 时使用 `WindowListPopup`。独立窗口的背景模糊受系统开关控制，禁用取样时使用实色。**选中行对齐 Miuix `DropdownDefaults.dropdownColors()`**：无通栏色带（`selectedContainerColor = Color.Transparent`），以鲜明主题蓝字与勾选标识标示当前项、柔和灰字显示未选摘要，玻璃与实色风格一致。**玻璃弹层一律不加外投影**（`BlurMaskFilter` 在 `graphicsLayer` 硬件层边界处会被矩形裁切，且与全站玻璃「只靠高光与细外框分层」一致）。和锚点放进同一个 `Box`（长按一本书就把菜单放进那本书的格子）。从几项里选一个（排序方式）给当前项标 `selected`，弹出来带勾。**不要**再为单选或长按弹底部面板（来源数量无上限的除外 —— 发现页切来源走底部「来源胶囊」+ `AppBottomSheet` 的来源面板） |
 | 多选态的批量动作 | `BatchActionBar`（`BatchActionBar.kt`，Miuix `FloatingToolbar`）放进 `AppScaffold(floatingToolbar = …)`，在里面是毛玻璃胶囊（对页面图层取样、糊 25 + 边缘高光 + 卡片色薄底，不混色 —— 照 Miuix 示例 App 的悬浮导航栏；从前糊 100 + Colored Thick，56dp 的胶囊底下被平均成一片浅灰，被指出「没有透明的效果」。不投影、不描实心边 —— 那两样会从半透明的玻璃里透出来）：HyperOS 编辑模式，顶栏只留 × · 已选 N 项 · 全选，动作沉到底部一条悬浮胶囊里、图标在上字在下（`IconLabelButton`，阅读菜单的操作条也是它），低频的给 `more`。Miuix Scaffold **不**把它算进内容 padding：`onHeightChange` 报的高度在多选态垫到列表末尾。网格里的书多选时不缩、不描边，勾选框在封面右上角。底部别的悬浮状态（书架隐藏区展开后的「🔓 隐藏区 ｜ 展开需验证 ✕」胶囊、发现页的书源胶囊「⟳ 来源名 ｜ 切换来源 ⇅」—— 整条可点开书源面板，切源入口别再挂回顶栏标题）用同一个玻璃壳 `FloatingGlassBar`（同文件），并放进页面的 `floatingToolbar` 槽。显示优先级按「浮层与卡片」。辅助文字和强调文字按胶囊提供的 `floor` 计算对比度。**别**再往顶栏 `bottomContent` 里塞实心卡：顶栏是渐进模糊的玻璃，嵌一块实心卡，书滚过去被切成「糊 / 实心 / 清楚」三层（被指出「滑动书架割裂」）|
 | 顶栏/工具条搜索框 | `SearchField`；对话框/表单行内 `CompactTextField`（`AppTextField.kt`）。紧凑单行框使用 Miuix `TextField`（`TextFieldDefaults.CornerRadius` = 16dp、`insideMargin`、`strokeThick` = 2dp 聚焦/报错描边），并自动适配 `LocalPopupGlass`。搜索保留 40dp 最小高度、搜索或完成两种键盘操作，使用 Miuix `SearchClearButton`。多行编辑区保留顶部对齐 |
 | 管理列表的搜索 + 筛选 + 多选（来源管理、净化替换） | 标题下面一律 `ListSearchHeader`（`ListSearchHeader.kt`：搜索框 + 一排单选筛选 chip），放进 `AppToolbar` 的 `bottomContent`，进出多选的两条栏都带上它（栏高不变）；有分组的条末放 `GroupFilterChip`，一个分组都没有时不放。长按进多选，「全选」只选**看得见的**，搜索 / 筛选一变就把选中收窄到看得见的（否则「删除 N 个」连看不见的一起删）；搜不到时 `EmptyState` +「清除筛选」；行上命中的字用 `highlightMatches` 标强调色。导出选中走 `writeExportFile` + `CollectExportShares`（`ExportShare.kt`：写在 cacheDir/export/，交给系统分享），格式是阅读认的 json（净化规则 `PurifyRuleExport`、订阅源 `RssSourceExport`，都在 core） |
@@ -114,7 +114,7 @@ Miuix 没有主题级 Shapes，组件按 Dp 收圆角。刻度：`extraSmall`(4)
 | 带 label 的整页表单输入 | `AppFormField`（同文件，Miuix `TextField` 的浮动 label；报错时描边换 error 色、`supportingText` 在框外）。意见反馈这类无 label 的整页输入走 `CompactTextArea` / `CompactTextField` |
 | 滑块 | `AppSlider`（`AppSlider.kt`，Miuix `Slider` 胶囊粗轨）：给 `label`（读屏名字）；夹在两行字之间的传 `height = Dimens.sliderCompact`。`activeColor` 只给阅读器浮层（纸色背景）用 |
 | 阅读配色 | 「阅读设置 → 纸色 → 调整配色」打开 `PaperColorEditor`。背景色和文字颜色共用一个对话框，各自可用调色盘、快捷色或色号输入。亮度、字号仍用 `AppSlider`。 |
-| 单选横滚 chip 条 | `ChipRow`（内部固定横滚，`contentPadding` 给首尾边距；额外动作 chip 走 `trailing`，别再手搓 `Row` + chip）；单个独立 chip 用 `AppFilterChip`。条里的项要长按删除传 `longClickActions`。Miuix 没有 chip，这两个是自画的 HyperOS 胶囊（选中 `tertiaryContainer`）。选中项跟着滚动变、不是手点出来的（协议页的节 chip）传 `bringSelectedIntoView = true`，亮到条外面会自己横滚过来。阅读设置用淡强调色，与紧凑选项一致 |
+| 单选横滚 chip 条 / 独立小胶囊 | `ChipRow`（内部固定横滚，`contentPadding` 给首尾边距；额外动作 chip 走 `trailing`，别再手搓 `Row` + chip）；单个独立开关 chip 用 `AppFilterChip`；视觉高度小于 48dp 的可点圆角小胶囊（分组选择、筛选条件、排除整组、书籍详情标签、三态筛选标签等）**一律走 `InteractivePill`**（同在 `ChipRow.kt`）：外框保底 `48dp` 触控区并关掉默认按压反馈（`indication = null`），内层沿 `squircleSurface` 轮廓经共享 `MutableInteractionSource` 画按压压暗。**禁止**在 48dp / 36dp 外框 `Box`/`Row` 上裸挂 `.clickable()` 再在里面套圆角胶囊 —— 按下会露出超出圆角的矩形按压阴影，也禁止把触控高度压到 48dp 以下。条里的项要长按删除传 `longClickActions`。选中项跟着滚动变（协议页的节 chip）传 `bringSelectedIntoView = true`。阅读设置用淡强调色，与紧凑选项一致 |
 | 几档里选一档（固定 2~5 档） | 阅读设置用 `SegmentedChoice` 的 `compact = true`，选中的文字加 28dp 高的淡强调底，触控高度至少 48dp。外观里的「书架显示」和「每行本数」同用 `SpinnerSettingRow`。选项多或会变的（字体、方案、七档间隔）用 `ChipRow` |
 | 从一排色块 / 图标里挑一个（主题色板、应用图标的图形与纸色） | `SwatchChoice`（`SwatchChoice.kt`）：52dp 的块 + 下面一行名字，选中描主色圈 + 右下角一枚勾 + 名字换主色加粗，没选中的描细分隔线（浅色块放白卡上才看得出边）；`cornerRadius` 给了是 squircle（图标预览），不给是圆形色板。整块一个单选目标、带名字（名字的 Text 在可点区外）。描边叠在内容**上面**一层画 —— Miuix 的 `squircleBorder` 画在内容底下（onDrawBehind），块里铺一张不透明的图就被整个盖住 |
 | 列表行密度 | 默认 `DefaultPadding`（= Miuix `BasicComponent`）；带封面/大图标/行尾 48dp 图标按钮的行（`BookListRow`、书架列表、`AppIconSheet`、搜索历史）用 `MediaPadding`。从前默认是上下 4dp，两三行字的行（书源、净化规则）挤成一片，被指出不合规范 |
@@ -150,11 +150,15 @@ Miuix 没有主题级 Shapes，组件按 Dp 收圆角。刻度：`extraSmall`(4)
 
 ### 浮层与卡片
 
-- **页面内浮层。** 顶栏用 `AppTopBar` / `AppToolbar`，状态胶囊与批量动作进 `AppScaffold` 的 `floatingToolbar`，分别用 `FloatingGlassBar` / `BatchActionBar`。短消息用 `AppSnackbarHost`，阅读页提示放在纸色主题下并参与底部避让。单个主动作可使用 `FloatingActionButton`，给列表末行留出按钮占用的空间，进入多选时让位给批量操作。
-- **模态弹层与风格切换。** 锚点菜单用 `AppDropdownMenu` / `SpinnerSettingRow`（外轮廓 `24dp`），确认对话框用 `AppAlertDialog`（`32dp`，对齐 `DialogDefaults.CornerRadius`），多步操作、表单和较长列表默认用 `AppBottomSheet`（`28dp`，对齐 `BottomSheetDefaults.cornerRadius`）。通过 `LocalPopupStyle` 获取有效材质。玻璃态下优先用 `AppScaffold` / `ScreenOverlayHost` 的 `Overlay*`，取样后按材质静态烘焙。实色态、WebView 页、嵌套二次弹层或系统关模糊时，普通弹层从 `Window*` 打开。已显示的浮层在原宿主内切换材质，直至退场回调结束。菜单与触发控件共用锚点容器。需要关面板再执行或打开下一层时，用 `dismiss { … }` 在退场后执行。
+- **页面内浮层。** 顶栏用 `AppTopBar` / `AppToolbar`，状态胶囊与批量动作进 `AppScaffold` 的 `floatingToolbar`，分别用 `FloatingGlassBar` / `BatchActionBar`。`FloatingGlassBar` 进退场走 `floatingBottomBarEnter/Exit`（展开/收缩布局高度且不裁切、归零宽），让 Miuix `Scaffold` 里的 `AppSnackbarHost` 随浮条平滑升降，避免退出多选同时发提示时突然跳位；`BatchActionBar` 在退场动画期间自动冻结最后一次可见的动作列表，防止条件按钮（「合并」「合订」）在滑出途中消失导致胶囊缩宽。短消息一律用 `rememberAppSnackbarHostState()` + `AppSnackbarHost`（无裁剪原地轻浮淡入淡出 `snackbarEnter/Exit`，未开 `avoidIme` 的页面自动避让收起中的软键盘），不要再用 Miuix 裸 `SnackbarHost` / `SnackbarHostState`（其内部 `LazyColumn` + `shrinkVertically(clip = true)` 会在手势导航条上方水平切平胶囊）；阅读页提示放在纸色主题下并参与底部避让。单个主动作可使用 `FloatingActionButton`，给列表末行留出按钮占用的空间，进入多选时让位给批量操作。
+- **模态弹层与风格切换。** 锚点菜单用 `AppDropdownMenu` / `SpinnerSettingRow`（外轮廓 `24dp`），确认对话框用 `AppAlertDialog`（`32dp`，对齐 `DialogDefaults.CornerRadius`），多步操作、表单和较长列表默认用 `AppBottomSheet`（`28dp`，对齐 `BottomSheetDefaults.cornerRadius`）。通过 `LocalPopupStyle` 获取有效材质。玻璃态下优先用 `AppScaffold` / `ScreenOverlayHost` 的 `Overlay*`，取样后按材质静态烘焙。实色态、WebView 页或嵌套二次弹层缺少页面取样源时，普通弹层从 `Window*` 打开。系统跨窗口模糊开关只影响独立窗口，不改变同窗口弹层的宿主和材质。已显示的浮层在原宿主内切换材质，直至退场回调结束。菜单与触发控件共用锚点容器。需要关面板再执行或打开下一层时，用 `dismiss { … }` 在退场后执行。`AppBottomSheet` 与 `AppAlertDialog` 收起开始时必须同步隐藏键盘并清除焦点，避免面板先滑走、键盘滞后落下并遮挡后续提示条。
+- **导航条沉浸（金标联盟 Edge-to-Edge 规范）。**
+  - **Activity 窗口**：所有 Activity（`MainActivity`、`ReaderActivity`）启动一律调用 `enableInkwellEdgeToEdge()`（透明状态栏与透明导航栏），并在主题变化时通过 `applyWindowEdgeToEdge()` 关闭系统对比度保护遮罩（`isNavigationBarContrastEnforced = false`、`isStatusBarContrastEnforced = false`）、启用 `LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS` 并实时同步系统栏图标明暗。不要再调用无参 `enableEdgeToEdge()`（它在 Android 11–14 上会启用导航栏对比度遮罩）。
+  - **独立窗口弹层**：凡走 Miuix `WindowBottomSheet` / `WindowDialog` / `WindowListPopup`（含实色模式、WebView 页、面板内二级菜单等），必须在内容中无条件调用 `SyncDialogWindowEdgeToEdge()`，将 Dialog 新建的 Android `Window` 设为透明系统栏、关闭对比度遮罩并同步宿主窗口的图标明暗，避免弹层弹出或消失销毁窗口瞬间导航条闪出色带或图标明暗跳变。
+  - **页面与底部面板**：可滚动页面外层只用 `padding(padding.horizontalOnly())`，导航栏高度 `padding.calculateBottomPadding()` 垫进滚动内容末尾；带底部固定操作区（如 `SourceWizardScreen` 网页步骤、`BookFilesContent`）由底部操作区背景延伸至手势条下方、内边距承担一次导航栏高度。无固定页脚的滚动面板（如 `MoveTagsSheet`、`MergeTagsSheet`、`ChangeSourceSheet`、`ExploreSourceSheet`、`BookCoverEditorSheet`、`ReaderPollUi`、`ReaderSpeechControls`、`ReaderTextSearch`）必须传 `padNavigationBar = false`，把 `sheetBottomInset()` 垫进滚动内容末尾（`CardViewport` 同时设 `clipBottom = false`）。仅纯第三方网页登录页（`SourceLoginContent`）为防网页自带贴底按钮被手势条遮挡允许保留底部避让，同时保持页面底色统一。
 - **阅读设置实时预览。** `ReaderScreen` 为此保留同窗口 `Scaffold` 宿主。阅读设置用 `OverlayBottomSheet`（`28dp`）从正文图层取样，经过 `ReaderThemeScope` 和 `CardLayer` 继承纸色与卡片层级，同样遵循 `LocalPopupStyle`：玻璃态使用全板纸色烘焙玻璃、内卡提亮与滚动区双向渐隐，实色态呈现不透明纸色面板。该预览关闭整屏压暗。面板内的锚点菜单用 `enablePopupBackdrop = false`，继续展示清晰的正文。
-- **阅读目录。** 使用阅读页的同窗口 `OverlayBottomSheet`（`28dp`），保留遮罩、键盘避让和纸色卡片，并遵循 `LocalPopupStyle`。玻璃态模糊背景取样正文与阅读菜单，复用低分辨率 GPU 图层；目录入场保持面板外框尺寸，在上滑过程中分帧展开章节视口（系统动画加快或关闭时直接使用完整视口）。用户选择「实色卡片」、系统关闭跨窗口模糊、开启阅读「轻量显示」或缺少正文取样层时，保留遮罩并使用实色面板。
-- **取样与降级。** 「设置 → 外观 → 弹层风格」提供柔光玻璃、磨砂玻璃、实色卡片。`ProvidePopupStyle` 统一解析用户偏好和设备能力，Android 13 以下、系统关闭模糊或阅读「轻量显示」时使用实色，关闭取样、窗口模糊和光学边光，保留模态遮罩。`GlassMaterial` 集中管理模糊参数，柔光与磨砂弹层分别以 1/4、1/6 降采样，柔光复用 Miuix 光学边。浮层放在宿主的录制区外，取样持续到退场结束。没有取样源的页面内浮层用主题实色，独立窗口仅在系统支持且开启时使用跨窗口模糊。玻璃文字按最差背景（含柔光叠色）验证对比度，强调文字和辅助文字用 `AppThemes.readableOn` 按实际叠色计算。封面玻璃沿用 `CoverGlassCard` 的内容色。新增玻璃表面时按 `CoverGlassTest` / `ReaderGlassTest` 补充最差背景测试。
+- **阅读目录。** 使用阅读页的同窗口 `OverlayBottomSheet`（`28dp`），保留遮罩、键盘避让和纸色卡片，并遵循 `LocalPopupStyle`。玻璃态模糊背景取样正文与阅读菜单，复用低分辨率 GPU 图层；目录入场保持面板外框尺寸，在上滑过程中分帧展开章节视口（系统动画加快或关闭时直接使用完整视口）。用户选择「实色卡片」、设备不支持同窗口玻璃、开启阅读「轻量显示」或缺少正文取样层时，保留遮罩并使用实色面板。仅关闭系统跨窗口模糊时，目录仍可使用同窗口玻璃。
+- **取样与降级。** 「设置 → 外观 → 弹层风格」提供柔光玻璃、磨砂玻璃、实色卡片。`ProvidePopupStyle` 用 `LocalPopupStyle` 传递同窗口材质，用 `LocalCrossWindowBlurEnabled` 单独传递系统跨窗口模糊状态。Android 13 以下或阅读「轻量显示」时使用实色，关闭取样、窗口模糊和光学边光，保留模态遮罩。系统关闭跨窗口模糊时，独立窗口停用窗口模糊，同窗口继续按偏好取样。`GlassMaterial` 集中管理模糊参数，柔光与磨砂弹层分别以 1/4、1/6 降采样，柔光复用 Miuix 光学边。浮层放在宿主的录制区外，取样持续到退场结束。没有取样源的页面内浮层用主题实色，独立窗口仅在系统支持且开启时使用跨窗口模糊。玻璃文字按最差背景（含柔光叠色）验证对比度，强调文字和辅助文字用 `AppThemes.readableOn` 按实际叠色计算。封面玻璃沿用 `CoverGlassCard` 的内容色。新增玻璃表面时按 `CoverGlassTest` / `ReaderGlassTest` 补充最差背景测试。
 - **浮层遮挡与触控。** 同窗口覆盖可操作内容的浮层用 `blockTouchesBelow()` 或整面可点的容器承接触摸，点文字和空白处也应只作用于上层。占用同一位置的浮条按场景互斥，例如多选时由批量操作条接管。书架朗读条和隐藏区胶囊可以垂直叠放，按整组实测高度留出空间，导航栏和整组外侧上抬各计一次。面板内覆盖列表的定位按钮同样预留实际占用空间，滚到末尾时末行应能完整显示与点击。
 - **卡片层级。** 静态短分组用 `SettingGroup` / `SettingCard`，可增长的懒列表逐行使用 `groupedCardItem`，同组贴合成一张连续卡片。卡色和外边距从 `CardLayer` 取，分组标题放在卡外，按压和选中态收在卡内。独立内容模块使用 Miuix `Card`。封面毛玻璃用 `CoverGlassCard`，普通信息卡继承当前层的实色。圆角和内边距用 `AppShapes`、`Dimens`、`cardMargin()`。
 - **滚动视口和页脚。** 卡片固定在面板内、内容在卡内滚动时，裁切放在视口。滚动延伸到屏幕底的列表用 `CardViewport` 保持圆上角。带独立页脚的内嵌卡片用共享视口保持上下轮廓，外部留白在视口外。滚动主体铺到导航栏时关闭 `padNavigationBar`，把 `sheetBottomInset()` 放在滚动内容末尾。短面板或带固定底部操作的面板由外层或固定页脚统一承担一次导航栏留白。
@@ -166,11 +170,11 @@ Miuix 没有主题级 Shapes，组件按 Dp 收圆角。刻度：`extraSmall`(4)
 
 - **语义角色**：可点击的 `Row/Box` 加 `Modifier.clickable(role = Role.Button)`；开关行用 `toggleable(role = Switch)` 且把行内 `Switch` 的 `onCheckedChange = null`（纯展示）；单选行用 `selectable(role = RadioButton)`。别让读屏出现「行 + 控件」两个焦点。
 - **可访问名称**：`AppIconButton` 必须有 `contentDescription`（装饰性的显式 `null`）。纯图形的可点元素（如色板）用 `Modifier.semantics { contentDescription = ... }` 补名字 —— 名字 Text 在可点区之外的，读屏念不到。
-- **触控目标 ≥ 48dp**（`Dimens.touchTarget`）。图标可小，可点区不能小；Miuix `IconButton` 默认只有 40dp，一律走 `AppIconButton`；别用 `Modifier.size(32.dp)` 把可点元素钉到下限以下。
+- **触控目标 ≥ 48dp 与按压反馈边界**：图标与视觉胶囊可小，可点区不能低于 `Dimens.touchTarget`（48dp）；Miuix `IconButton` 默认只有 40dp，一律走 `AppIconButton`；小号可点胶囊一律走 `InteractivePill`（外框 48dp `indication = null`，按压反馈经共享 `MutableInteractionSource` 画在内层 `squircleSurface` 轮廓内）；别用 `Modifier.size(32.dp)` / `defaultMinSize(minHeight = 36.dp)` 把可点元素钉到下限以下，也别在外框上裸写 `.clickable()` 画出矩形阴影。
 - **对比度**：正文 ≥ 4.5:1（见「颜色」）。阅读纸张主题在 `ReaderThemeContrastTest` 里钉死 ≥ 7:1，新增纸色配色不合格测试直接挂。
 - **系统返回键**：有暂态浮层（菜单/面板/选区/多选模式）时用 `BackHandler` 先收起它们，再退页面。
 - **edge-to-edge / 键盘**：有输入框的整页用 `AppScaffold(avoidIme = true)`，由页面骨架按实际遮挡调整高度。`AppBottomSheet` 的键盘避让由 Miuix 面板统一处理。
-- **内容滚到顶栏与手势条下面**：可滚动的页面外层只用 `padding(padding.horizontalOnly())`（`AppScaffold.kt`），顶栏高度 `padding.calculateTopPadding()` 垫在**滚动内容开头**、导航栏高度 `padding.calculateBottomPadding()` 垫在**滚动内容末尾**（Lazy 列表进 `contentPadding`，滚动 Column 加在 `verticalScroll` 之后）—— 顶栏是毛玻璃，内容不滚到它下面就白做了。别再 `Modifier.padding(padding)` 整块抬上去 —— 列表会在手势条上方截断、下面空一条底色。不滚动的加载 / 空态 / 错误态照旧整块 `padding(padding)`。底部弹层的导航栏留白与页脚处理按「浮层与卡片」。
+- **内容滚到顶栏与手势条下面**：可滚动的页面外层只用 `padding(padding.horizontalOnly())`（`AppScaffold.kt`），顶栏高度 `padding.calculateTopPadding()` 垫在**滚动内容开头**、导航栏高度 `padding.calculateBottomPadding()` 垫在**滚动内容末尾**（Lazy 列表进 `contentPadding`，滚动 Column 加在 `verticalScroll` 之后）—— 顶栏是毛玻璃，内容不滚到它下面就白做了。当顶栏 `bottomContent` 会动态显隐（如搜索框、筛选条）时，列表 `contentPadding` 用 `padding.verticalPlus(top = ..., bottom = ...)` 延迟到测量期读取高度，避免组合期读到旧顶栏高度导致首帧列表压在搜索框下、次帧整块下跳。别再 `Modifier.padding(padding)` 整块抬上去 —— 列表会在手势条上方截断、下面空一条底色。不滚动的加载 / 空态 / 错误态照旧整块 `padding(padding)`。底部弹层的导航栏留白与页脚处理按「浮层与卡片」。
 
 ---
 
@@ -219,14 +223,27 @@ Miuix 没有主题级 Shapes，组件按 Dp 收圆角。刻度：`extraSmall`(4)
 ```
 更新内容
 
-feat：一句话说明用户能感知到的新能力
-fix：一句话说明修了什么问题
+新增：一句话说明用户能感知到的新能力
+修复：一句话说明修了什么问题
 优化：一句话说明体验/性能上的改进
+文档：一句话说明文档或帮助内容的改动
+```
+
+示例：
+
+```
+更新内容
+
+新增：支持从搜索结果直接打开阅读
+修复：修复返回书架时封面闪烁
+优化：降低批量来源校验的内存峰值
+文档：补充来源校验的使用说明
 ```
 
 硬约束：
 - **第一行固定写** `更新内容`，下面空一行再列条目。
-- 每条一行，以类型前缀开头：`feat：` / `fix：` / `优化：`（必要时可加 `文档：`）。用全角冒号。
+- 每条一行，以用户能直接理解的中文前缀开头：`新增：` / `修复：` / `优化：` / `文档：`。用全角冒号。
+- 不要写版本号、`修复` / `优化` / `验证` 分组标题，也不要使用 Markdown 项目符号。分类由每条前缀表达。
 - 写**用户能感知的结果**，别写实现细节（别提类名、模块名、依赖坐标、误诊过程）。
 - 条目按 feat → fix → 优化 排；同类型里用户感知更强的靠前。
 - 别写成长段散文，也别把多个改动揉进一条。

@@ -73,4 +73,26 @@ class ServerUpdateCheckerTest {
         assertIs<CheckResult.UpToDate>(checker.check(UpdateChannel.STABLE, "0.1.0"))
         assertEquals("/api/v1/update/stable?current=v0.1.0", server.takeRequest().path)
     }
+
+    @Test
+    fun `parses server changelog and truncation flag`() = runBlocking {
+        val withChangelog = """
+            {"channel":"beta","version":"v0.6.9-beta.5","name":"v0.6.9-beta.5",
+             "notes":"更新内容\n\n修复：WebP","published_at":"2026-12-21T02:28:11Z","synced_at":"y","has_update":true,
+             "changelog":[
+               {"version":"v0.6.9-beta.5","prerelease":true,"notes":"更新内容\n\n修复：WebP","published_at":"2026-12-21T02:28:11Z"},
+               {"version":"v0.6.9-beta.4","prerelease":true,"notes":"更新内容\n\n修复：朗读","published_at":"2026-12-21T01:16:21Z"}
+             ],
+             "changelog_truncated":true,
+             "asset":{"filename":"inkwell-v0.6.9-beta.5.apk","size":10012181,
+                      "sha256":"ccb8eb91","content_type":"application/vnd.android.package-archive",
+                      "download_url":"https://book-server.skylark.run/api/v1/download/beta",
+                      "source_url":"https://github.com/radiumCN/inkwell/releases/tag/x"}}
+        """.trimIndent()
+        server.enqueue(MockResponse().setBody(withChangelog))
+        val avail = assertIs<CheckResult.Available>(checker.check(UpdateChannel.BETA, "0.6.9-beta.1"))
+        assertEquals(listOf("0.6.9-beta.5", "0.6.9-beta.4"), avail.info.changelog.map { it.version })
+        assertEquals("2026-12-21T02:28:11Z", avail.info.changelog.first().publishedAt)
+        assertTrue(avail.info.changelogTruncated)
+    }
 }

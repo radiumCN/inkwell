@@ -34,6 +34,7 @@ import com.radium.inkwell.ui.components.expandEnter
 import com.radium.inkwell.ui.components.expandExit
 import androidx.compose.animation.AnimatedVisibility
 import com.radium.inkwell.ui.components.AppSnackbarHost
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppTopBar
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.MessageBus
@@ -56,7 +57,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import com.radium.inkwell.ui.components.AppScaffold
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -69,7 +69,7 @@ fun AppearanceSettingsScreen(
     val context = LocalContext.current
     val appPrefs = koinInject<AppPrefs>()
     val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = rememberAppSnackbarHostState()
     // 提示走 MessageBus：新提示替换正在显示的那条，而不是排在它后面等 4 秒
     val messages = remember { MessageBus() }
     CollectMessages(messages, snackbar)
@@ -80,6 +80,8 @@ fun AppearanceSettingsScreen(
     val duplicateHint = appPrefs.duplicateHintEnabledState.collectAsStateWithLifecycle().value ?: true
     val bookshelfLayout = appPrefs.bookshelfLayoutState.collectAsStateWithLifecycle().value ?: BookshelfLayout.GRID
     val bookshelfColumns = appPrefs.bookshelfColumnsState.collectAsStateWithLifecycle().value ?: ShelfColumns.DEFAULT
+    val bookshelfListShowCover = appPrefs.bookshelfListShowCoverState.collectAsStateWithLifecycle().value ?: true
+    val bookshelfShowSortEntry = appPrefs.bookshelfShowSortEntryState.collectAsStateWithLifecycle().value ?: true
     val popupStyle = appPrefs.popupStyleState.collectAsStateWithLifecycle().value ?: PopupStyle.GLASS
     var appIcon by remember(context) { mutableStateOf<AppIcon?>(null) }
     var showIconPicker by remember { mutableStateOf(false) }
@@ -193,6 +195,29 @@ fun AppearanceSettingsScreen(
                         position = SettingGroupPosition.Middle,
                     )
                 }
+                // 无封面开关只对列表模式有意义：切回网格就收起
+                AnimatedVisibility(
+                    visible = bookshelfLayout == BookshelfLayout.LIST,
+                    enter = expandEnter(),
+                    exit = expandExit(),
+                ) {
+                    SwitchRow(
+                        title = "列表显示封面",
+                        subtitle = "关闭后隐藏左侧封面缩略图，释放空间展示更多书名与标签",
+                        checked = bookshelfListShowCover,
+                        onCheckedChange = { on -> scope.launch { appPrefs.setBookshelfListShowCover(on) } },
+                        position = SettingGroupPosition.Middle,
+                        compact = true,
+                    )
+                }
+                SwitchRow(
+                    title = "顶栏显示排序入口",
+                    subtitle = "在书架顶栏胶囊中显示排序按钮，关闭后保持简洁顶栏",
+                    checked = bookshelfShowSortEntry,
+                    onCheckedChange = { on -> scope.launch { appPrefs.setBookshelfShowSortEntry(on) } },
+                    position = SettingGroupPosition.Middle,
+                    compact = true,
+                )
                 // 关掉只是书架上不再出那张提示卡；「设置 → 同步与存储 → 整理重复的书」照样能进去
                 SwitchRow(
                     title = "提示重复的书",

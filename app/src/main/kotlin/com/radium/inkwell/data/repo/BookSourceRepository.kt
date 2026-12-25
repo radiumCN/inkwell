@@ -30,6 +30,11 @@ import kotlinx.serialization.json.DecodeSequenceMode
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.lang.ref.SoftReference
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 
 class BookSourceRepository(
     private val dao: BookSourceDao,
@@ -37,6 +42,50 @@ class BookSourceRepository(
     private val readHealth: SourceReadHealth? = null,
     private val db: InkwellDb? = null,
 ) {
+
+    /**
+     * 导入会在单独协程里执行。Room 的 WAL 允许读事务在写事务提交前看到旧快照，
+     * 搜索若恰好在这个窗口读取，就会把刚导入的来源当成不存在，下一次搜索才恢复。
+     * 读搜索来源时经过这道屏障，确保导入事务提交后再取快照。
+     */
+    private val importReadGate = Mutex()
+    private val importsInFlight = MutableStateFlow(0)
+
+    private suspend fun <T> withImportWrite(block: suspend () -> T): T {
+        importsInFlight.update { it + 1 }
+        try {
+            return importReadGate.withLock { block() }
+        } finally {
+            // 等锁期间也可能被取消，计数必须与上面的登记一一对应。
+            importsInFlight.update { it - 1 }
+        }
+    }
+
+    private suspend fun awaitImportsIdle() {
+        importsInFlight.first { it == 0 }
+    }
+
+    /**
+     * 读快照时在拿锁前后都检查导入计数。这样即使搜索和导入在同一帧并发启动，
+     * 先排到锁的搜索也会让出读取，等写事务提交后再拿新集合。
+     */
+    private suspend fun <T> withImportRead(block: suspend () -> T): T {
+        while (true) {
+            if (importsInFlight.value > 0) {
+                awaitImportsIdle()
+                continue
+            }
+            importReadGate.lock()
+            try {
+                if (importsInFlight.value == 0) {
+                    return block()
+                }
+            } finally {
+                importReadGate.unlock()
+            }
+            awaitImportsIdle()
+        }
+    }
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -134,7 +183,7 @@ class BookSourceRepository(
     }
 
     /** group=null 沿用规则自带分组，空串表示不分组。提交时以库里的最新分组为准。 */
-    suspend fun confirmImport(preview: ImportPreview, group: String?): ImportReport =
+    suspend fun confirmImport(preview: ImportPreview, group: String?): ImportReport = withImportWrite {
         withContext(Dispatchers.Default) {
             val write: suspend () -> ImportReport = {
                 val selected = selectImports(preview.rules, preview.portable)
@@ -144,6 +193,7 @@ class BookSourceRepository(
             }
             db?.withWriteTransaction { write() } ?: write()
         }
+    }
 
     /** 迁移只取书架中真正用到的文本来源，不接受夹带的原生规则，也不替换已有来源。 */
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
@@ -536,13 +586,17 @@ class BookSourceRepository(
         }
     }.flatten()
 
-    suspend fun getEnabledRules(): List<BookSourceRule> = withContext(Dispatchers.Default) {
-        mapEnabled(dao.getEnabledMeta()) { _, rule -> rule }
+    suspend fun getEnabledRules(): List<BookSourceRule> = withImportRead {
+        withContext(Dispatchers.Default) {
+            mapEnabled(dao.getEnabledMeta()) { _, rule -> rule }
+        }
     }
 
-    suspend fun singleEnabledForSearchWarmup(): BookSourceRule? = withContext(Dispatchers.Default) {
-        dao.getEnabledMeta().singleOrNull()?.takeIf { it.searchRetryAt <= System.currentTimeMillis() }
-            ?.let { ruleAt(it.id, it.updatedAt) }
+    suspend fun singleEnabledForSearchWarmup(): BookSourceRule? = withImportRead {
+        withContext(Dispatchers.Default) {
+            dao.getEnabledMeta().singleOrNull()?.takeIf { it.searchRetryAt <= System.currentTimeMillis() }
+                ?.let { ruleAt(it.id, it.updatedAt) }
+        }
     }
 
     /**
@@ -551,25 +605,27 @@ class BookSourceRepository(
      * [getEnabledRules] 只给 rule，把 entity 上的 checkStatus/respondTime/sortOrder 全丢了 ——
      * 自动换源要靠这些决定先试谁（校验通过的、响应快的优先占住并发名额）。
      */
-    suspend fun getEnabledForSwitch(ids: Set<String>? = null): List<EnabledSource> = withContext(Dispatchers.Default) {
-        val now = System.currentTimeMillis()
-        val health = readHealth?.snapshot(now).orEmpty()
-        // 校验结果与测速每次现查（元数据投影），只有规则正文走解码缓存：它们改了不动 updatedAt
-        val enabled = dao.getEnabledMeta()
-        mapEnabled(if (ids == null) enabled else enabled.filter { it.id in ids }) { meta, rule ->
-            EnabledSource(
-                rule = rule,
-                checkStatus = meta.checkStatus,
-                respondTime = meta.respondTime,
-                sortOrder = meta.sortOrder,
-                searchMs = meta.searchMs,
-                searchFails = meta.searchFails,
-                searchAt = meta.searchAt,
-                searchRetryAt = meta.searchRetryAt,
-                revision = meta.updatedAt,
-                readHealthScore = readingHealthScore(rule, health[rule.id].orEmpty(), now),
-                checkedAt = meta.checkedAt,
-            )
+    suspend fun getEnabledForSwitch(ids: Set<String>? = null): List<EnabledSource> = withImportRead {
+        withContext(Dispatchers.Default) {
+            val now = System.currentTimeMillis()
+            val health = readHealth?.snapshot(now).orEmpty()
+            // 校验结果与测速每次现查（元数据投影），只有规则正文走解码缓存：它们改了不动 updatedAt
+            val enabled = dao.getEnabledMeta()
+            mapEnabled(if (ids == null) enabled else enabled.filter { it.id in ids }) { meta, rule ->
+                EnabledSource(
+                    rule = rule,
+                    checkStatus = meta.checkStatus,
+                    respondTime = meta.respondTime,
+                    sortOrder = meta.sortOrder,
+                    searchMs = meta.searchMs,
+                    searchFails = meta.searchFails,
+                    searchAt = meta.searchAt,
+                    searchRetryAt = meta.searchRetryAt,
+                    revision = meta.updatedAt,
+                    readHealthScore = readingHealthScore(rule, health[rule.id].orEmpty(), now),
+                    checkedAt = meta.checkedAt,
+                )
+            }
         }
     }
 
