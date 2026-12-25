@@ -84,6 +84,7 @@ import com.radium.inkwell.ui.components.ContentListItem
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.EmptyState
 import com.radium.inkwell.ui.components.InteractivePill
+import com.radium.inkwell.ui.components.LocalDialogConfirm
 import com.radium.inkwell.ui.components.LocalPopupGlass
 import com.radium.inkwell.ui.components.PrimaryButton
 import com.radium.inkwell.ui.components.SearchField
@@ -614,7 +615,7 @@ fun TagManageScreen(
             initialValue = "",
             confirmText = "创建",
             onDismiss = { showCreateGroup = false },
-            onConfirm = { name -> viewModel.createGroup(name) { showCreateGroup = false } },
+            onConfirm = viewModel::createGroup,
         )
     }
 
@@ -625,7 +626,7 @@ fun TagManageScreen(
             initialValue = group.name,
             confirmText = "保存",
             onDismiss = { renameGroupTarget = null },
-            onConfirm = { name -> viewModel.renameGroup(group.id, name) { renameGroupTarget = null } },
+            onConfirm = { name, result -> viewModel.renameGroup(group.id, name, result) },
         )
     }
 
@@ -645,7 +646,7 @@ fun TagManageScreen(
             initialValue = tag.name,
             confirmText = "保存",
             onDismiss = { renameTagTarget = null },
-            onConfirm = { name -> viewModel.renameTag(tag.id, name) { renameTagTarget = null } },
+            onConfirm = { name, result -> viewModel.renameTag(tag.id, name, result) },
         )
     }
 
@@ -663,22 +664,25 @@ fun TagManageScreen(
             ) {
                 Text(
                     if (group.tags.isEmpty()) {
-                        "该标签组目前没有标签，删除后不可撤销。"
+                        "删除后，组内标签将移至未分组。"
                     } else {
-                        "该标签组内有 ${group.tags.size} 个标签。请选择如何处理这些标签："
+                        "当前列表中有 ${group.tags.size} 个该组标签。可选择一并删除，其他标签将移至未分组。"
                     },
                     style = MiuixTheme.textStyles.body2,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
                 PrimaryButton(
                     text = if (group.tags.isEmpty()) "删除标签组" else "仅删分组（标签移至未分组）",
-                    onClick = { dismiss { viewModel.deleteGroup(group.id, deleteTags = false) } },
+                    onClick = { dismiss { viewModel.deleteGroup(group.id) } },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (group.tags.isNotEmpty()) {
                     SecondaryButton(
-                        text = "连同 ${group.tags.size} 个标签一起删除",
-                        onClick = { dismiss { viewModel.deleteGroup(group.id, deleteTags = true) } },
+                        text = "连同这 ${group.tags.size} 个标签一起删除",
+                        onClick = {
+                            val confirmedIds = group.tags.mapTo(mutableSetOf()) { it.id }
+                            dismiss { viewModel.deleteGroup(group.id, confirmedIds) }
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -1078,24 +1082,46 @@ private fun TextInputDialog(
     initialValue: String,
     confirmText: String,
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
+    onConfirm: (String, (String?) -> Unit) -> Unit,
 ) {
     var text by remember(initialValue) { mutableStateOf(initialValue) }
+    var saving by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
     AppAlertDialog(
         title = title,
         confirmText = confirmText,
         dismissText = "取消",
-        confirmEnabled = text.trim().isNotEmpty(),
-        closeOnConfirm = true,
+        confirmEnabled = text.isNotBlank() && !saved,
+        confirmLoading = saving,
+        dismissEnabled = !saving && !saved,
+        dismissRequested = saved,
         onDismissRequest = onDismiss,
-        onConfirm = { onConfirm(text.trim()) },
+        onConfirm = {
+            if (!saving && !saved) {
+                saving = true
+                error = null
+                onConfirm(text.trim()) { failure ->
+                    saving = false
+                    error = failure
+                    saved = failure == null
+                }
+            }
+        },
     ) {
         CompactTextField(
             value = text,
-            onValueChange = { text = it.replace('\n', ' ').replace('\r', ' ') },
+            onValueChange = {
+                text = it.replace('\n', ' ').replace('\r', ' ')
+                error = null
+            },
             placeholder = placeholder,
             modifier = Modifier.fillMaxWidth(),
+            readOnly = saving || saved,
+            onDone = LocalDialogConfirm.current,
+            isError = error != null,
         )
+        error?.let { Text(it, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.error) }
     }
 }
 

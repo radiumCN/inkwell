@@ -21,10 +21,12 @@ data class SourceTocLimits(
     val maxPages: Int,
     val maxChapters: Int,
     val maxConcurrency: Int,
+    /** 校验只需要有效的章节样本，正常阅读仍需完整目录。 */
+    val allowPartialToc: Boolean = false,
 )
 
 object SourceValidationLimits {
-    val toc = SourceTocLimits(maxPages = 32, maxChapters = 512, maxConcurrency = 1)
+    val toc = SourceTocLimits(maxPages = 32, maxChapters = 512, maxConcurrency = 1, allowPartialToc = true)
 }
 
 class SourceFetchBudgetContext(val budget: SourceFetchBudget) : CoroutineContext.Element {

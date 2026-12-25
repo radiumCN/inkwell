@@ -56,26 +56,21 @@ class TagRepository(
         }
     }
 
-    /**
-     * Soft-deletes a tag group.
-     * - [deleteTags] = false: moves all tags inside to the implicit ungrouped bucket (`""`).
-     * - [deleteTags] = true: soft-deletes all tags inside AND their book-tag edges.
-     */
-    suspend fun deleteGroup(groupId: String, deleteTags: Boolean) {
+    /** 只删除用户确认过且仍在组内的标签。未展示的标签和确认后新加入的标签移至未分组。 */
+    suspend fun deleteGroup(groupId: String, confirmedTagIds: Set<String>) {
         db.withWriteTransaction {
             val existing = tagDao.getGroupById(groupId)?.takeUnless { it.deleted }
                 ?: return@withWriteTransaction
             val ts = nextTimestamp(existing.updatedAt)
             tagDao.upsertGroup(existing.copy(deleted = true, updatedAt = ts))
             val memberTags = tagDao.getLiveTagsInGroup(groupId)
-            if (memberTags.isEmpty()) return@withWriteTransaction
-            if (deleteTags) {
-                softDeleteTagsLocked(memberTags, ts)
-            } else {
+            val (toDelete, toKeep) = memberTags.partition { it.id in confirmedTagIds }
+            if (toDelete.isNotEmpty()) softDeleteTagsLocked(toDelete, ts)
+            if (toKeep.isNotEmpty()) {
                 val ungrouped = tagDao.getLiveTagsInGroup(UNGROUPED_TAG_GROUP_ID)
                 val usedNames = ungrouped.mapTo(HashSet()) { it.name }
                 var nextOrder = (ungrouped.maxOfOrNull { it.sortOrder } ?: -1) + 1
-                val moved = memberTags.map { tag ->
+                val moved = toKeep.map { tag ->
                     val safeName = uniqueName(tag.name, usedNames)
                     usedNames.add(safeName)
                     tag.copy(

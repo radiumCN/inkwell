@@ -152,7 +152,6 @@ internal fun ShelfTagsSheet(
                     onValueChange = { input = it.replace('\n', ' ').replace('\r', ' ') },
                     placeholder = "搜索或新建标签",
                     modifier = Modifier.weight(1f),
-                    onDone = ::quickAdd,
                 )
                 Box {
                     val pillColor = popupGlass?.pillButtonColor ?: scheme.secondaryVariant
@@ -210,7 +209,7 @@ internal fun ShelfTagsSheet(
                 if (books.size > 1) {
                     "已选 ${books.size} 本。只保存改动的标签，「−」表示部分书已贴，点按切全选。"
                 } else {
-                    "按分组点选标签；在上方输入可直接新建并归入右侧所选标签组。"
+                    "输入关键词搜索标签，点「添加」可在所选分组新建标签。"
                 },
             )
 
@@ -257,18 +256,10 @@ internal fun ShelfTagsSheet(
 
             PrimaryButton(
                 text = "确定",
-                enabled = books.isNotEmpty() && (changes.isNotEmpty() || query.isNotEmpty()),
+                enabled = books.isNotEmpty() && changes.isNotEmpty(),
                 onClick = {
-                    val pendingName = query
                     val edits = changes.toMap()
-                    if (pendingName.isNotEmpty()) {
-                        onQuickAddTag(pendingName, targetGroupId) { createdId ->
-                            onSave(edits + (createdId to true))
-                        }
-                        dismiss()
-                    } else {
-                        dismiss { onSave(edits) }
-                    }
+                    dismiss { onSave(edits) }
                 },
                 modifier = Modifier
                     .fillMaxWidth()

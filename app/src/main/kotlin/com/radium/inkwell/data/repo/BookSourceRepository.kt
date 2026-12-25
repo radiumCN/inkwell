@@ -31,6 +31,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.lang.ref.SoftReference
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -52,12 +53,11 @@ class BookSourceRepository(
 
     private suspend fun <T> withImportWrite(block: suspend () -> T): T {
         importsInFlight.update { it + 1 }
-        importReadGate.lock()
         try {
-            return block()
+            return importReadGate.withLock { block() }
         } finally {
-            importReadGate.unlock()
-            importsInFlight.update { (it - 1).coerceAtLeast(0) }
+            // 等锁期间也可能被取消，计数必须与上面的登记一一对应。
+            importsInFlight.update { it - 1 }
         }
     }
 

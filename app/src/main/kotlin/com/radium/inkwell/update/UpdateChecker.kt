@@ -52,14 +52,8 @@ class UpdateChecker(
         versionName: String,
     ): CheckResult = withContext(Dispatchers.IO) {
         try {
-            val request = Request.Builder()
-                .url("https://api.github.com/repos/$repo/releases?per_page=$GITHUB_PAGE_SIZE")
-                .header("Accept", "application/vnd.github+json")
-                .build()
-            val releases = http.newCall(request).execute().use { response ->
-                if (response.code == 404) return@withContext CheckResult.UpToDate
-                if (!response.isSuccessful) return@withContext githubFailure(response)
-                json.decodeFromString<List<GithubRelease>>(response.body.string())
+            val releases = fetchReleases<List<GithubRelease>>("releases?per_page=$GITHUB_PAGE_SIZE") {
+                return@withContext it
             }
             val published = releases.filter { !it.draft }
             var usedStableFallback = false
@@ -68,7 +62,8 @@ class UpdateChecker(
                 UpdateChannel.STABLE -> published.filter { !it.prerelease }.maxWithOrNull(::compareRelease)
                     ?: run {
                         usedStableFallback = true
-                        fetchLatestStable() ?: return@withContext CheckResult.UpToDate
+                        fetchReleases<GithubRelease>("releases/latest") { return@withContext it }
+                            .takeUnless { it.draft }
                     }
             } ?: return@withContext CheckResult.UpToDate
 
@@ -108,15 +103,16 @@ class UpdateChecker(
         }
     }
 
-    /** 前一页全是预发布导致没扫到正式版时，回退查 /releases/latest 兜底。 */
-    private fun fetchLatestStable(): GithubRelease? {
+    /** 列表与正式版兜底请求共用错误处理，保留限流信号和重试时间。 */
+    private inline fun <reified T> fetchReleases(path: String, onFailure: (CheckResult) -> Nothing): T {
         val request = Request.Builder()
-            .url("https://api.github.com/repos/$repo/releases/latest")
+            .url("https://api.github.com/repos/$repo/$path")
             .header("Accept", "application/vnd.github+json")
             .build()
         return http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return null
-            json.decodeFromString<GithubRelease>(response.body.string()).takeIf { !it.draft }
+            if (response.code == 404) onFailure(CheckResult.UpToDate)
+            if (!response.isSuccessful) onFailure(githubFailure(response))
+            json.decodeFromString<T>(response.body.string())
         }
     }
 

@@ -24,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -290,12 +291,12 @@ fun ReplaceRuleScreen(
         // 编辑面板用同步 Compose Snapshot 状态托管表单输入（按 editorSessionId 隔离），
         // 彻底切断击键经过 StateFlow 异步回环导致的 IME 组合失步与光标倒走问题。
         val sessionId = state.editorSessionId
-        var name by remember(sessionId) { mutableStateOf(initialDraft.name) }
-        var pattern by remember(sessionId) { mutableStateOf(initialDraft.pattern) }
-        var replacement by remember(sessionId) { mutableStateOf(initialDraft.replacement) }
-        var isRegex by remember(sessionId) { mutableStateOf(initialDraft.isRegex) }
-        var scope by remember(sessionId) { mutableStateOf(initialDraft.scope) }
-        var sampleText by remember(sessionId) { mutableStateOf("") }
+        var name by rememberSaveable(sessionId) { mutableStateOf(initialDraft.name) }
+        var pattern by rememberSaveable(sessionId) { mutableStateOf(initialDraft.pattern) }
+        var replacement by rememberSaveable(sessionId) { mutableStateOf(initialDraft.replacement) }
+        var isRegex by rememberSaveable(sessionId) { mutableStateOf(initialDraft.isRegex) }
+        var scope by rememberSaveable(sessionId) { mutableStateOf(initialDraft.scope) }
+        var sampleText by rememberSaveable(sessionId) { mutableStateOf("") }
 
         val currentDraft = initialDraft.copy(
             name = name,

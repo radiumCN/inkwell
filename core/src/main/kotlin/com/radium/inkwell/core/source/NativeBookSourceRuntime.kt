@@ -179,7 +179,8 @@ internal class NativeBookSourceRuntime(
                 }
             }
         }
-        if (chapters.size < maxChapters && pending.any { it !in visited }) {
+        val sampled = tocLimits.allowPartialToc && chapters.isNotEmpty()
+        if (!sampled && chapters.size < maxChapters && pending.any { it !in visited }) {
             throw SourceException("目录分页超过 $maxPages 页，请检查下一页规则")
         }
         if (chapters.isEmpty()) {

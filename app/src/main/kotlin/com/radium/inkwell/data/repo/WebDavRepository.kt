@@ -33,6 +33,7 @@ import com.radium.inkwell.core.webdav.clearDeletedProgress
 import com.radium.inkwell.core.webdav.containsOutOfMemoryError
 import com.radium.inkwell.core.webdav.isBackupLimitExceeded
 import com.radium.inkwell.core.webdav.nativeTextHash
+import androidx.room3.withReadTransaction
 import androidx.room3.withWriteTransaction
 import com.radium.inkwell.data.db.InkwellDb
 import com.radium.inkwell.data.db.dao.BookDao
@@ -314,11 +315,12 @@ class WebDavRepository(
         val url = OfficialWebDav.resolveDavUrl(config.url)
         val client = clientFor(config, url)
         val official = url == OfficialWebDav.DAV
-        val account = "tags-v1\u0000" + url + "\u0000" + config.username + "\u0000"
+        // 旧标记可能包含尚未上传的编辑。只更新本地标记前缀，让升级后的首次同步重新核对远端。
+        val account = "tags-snapshot-v1\u0000" + url + "\u0000" + config.username + "\u0000"
 
         if (auto && official) {
             val mark = prefs.tagsSyncMark()
-            if (mark.remote != null && tagDao.lastChangeAt() == mark.localStamp) {
+            if (mark.remote?.startsWith(account) == true && tagDao.lastChangeAt() == mark.localStamp) {
                 val remoteNow = remoteTagVersion(client)?.let { account + it }
                 if (remoteNow == mark.remote) return false
             }
@@ -326,31 +328,38 @@ class WebDavRepository(
 
         client.mkcol(DIR)
         val sync = TagBackupSync(client)
+        // 分组、标签和关联需来自同一个数据库快照。网络操作在事务外执行。
+        suspend fun localSnapshot() = db.withReadTransaction { buildTagBackup() }
         if (!official) {
             return sync.runDevices(
                 device = "android:" + prefs.deviceId(),
-                local = ::buildTagBackup,
+                local = ::localSnapshot,
                 apply = ::applyTagBackup,
             )
         }
-        var localStamp = 0L
+        var syncedStamp = 0L
         var appliedRemote = false
         val davAcc = davAccount(config)
         val result = sync.run(
             verified = prefs.isTagsConditionsVerified(davAcc),
-            local = {
-                localStamp = tagDao.lastChangeAt()
-                buildTagBackup()
-            },
+            local = ::localSnapshot,
             apply = { before, merged ->
-                if (before != merged) appliedRemote = true
-                applyTagBackup(before, merged)
+                val applied = applyTagBackup(before, merged)
+                if (applied) {
+                    if (before != merged) appliedRemote = true
+                    // 与 TagDao.lastChangeAt 同口径，只标记本次快照，排除上传期间的编辑。
+                    syncedStamp = maxOf(
+                        merged.groups.maxOfOrNull { it.updatedAt } ?: 0L,
+                        merged.tags.maxOfOrNull { it.updatedAt } ?: 0L,
+                        merged.bookTags.maxOfOrNull { it.updatedAt } ?: 0L,
+                    )
+                }
+                applied
             },
             onVerified = { prefs.markTagsConditionsVerified(davAcc) },
         )
         if (result.synced) {
-            val finalStamp = if (appliedRemote) tagDao.lastChangeAt() else localStamp
-            prefs.saveTagsSyncMark(finalStamp, result.remoteVersion?.let { account + it })
+            prefs.saveTagsSyncMark(syncedStamp, result.remoteVersion?.let { account + it })
         }
         return appliedRemote
     }
@@ -584,6 +593,7 @@ class WebDavRepository(
                     title = book.title, author = book.author, intro = book.intro, coverPath = book.coverUrl,
                     customCoverPath = existing?.customCoverPath.takeUnless { book.deleted },
                     customTitle = existing?.customTitle.takeUnless { book.deleted },
+                    customAuthor = book.customAuthor, rating = book.rating.coerceIn(0, 10),
                     sourceId = book.sourceId, bookUrl = book.bookUrl, tocUrl = tocUrl,
                     totalChapters = book.totalChapters, readChapterIndex = book.readChapterIndex,
                     readCharOffset = book.readCharOffset, readAt = book.readAt, addedAt = book.addedAt,

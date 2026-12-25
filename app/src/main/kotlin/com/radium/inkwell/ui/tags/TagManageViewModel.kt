@@ -106,31 +106,28 @@ class TagManageViewModel(
         _selected.value = emptySet()
     }
 
-    fun createGroup(name: String, onSuccess: () -> Unit = {}) {
-        viewModelScope.launch {
-            try {
-                tagRepo.createGroup(name)
-                onSuccess()
-                messages.emit("已新建标签组「${name.trim()}」")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                messages.emit(e.message ?: "新建标签组失败")
-            }
-        }
-    }
+    fun createGroup(name: String, onResult: (String?) -> Unit) =
+        saveName("已新建标签组「${name.trim()}」", onResult) { tagRepo.createGroup(name) }
 
-    fun renameGroup(groupId: String, newName: String, onSuccess: () -> Unit = {}) {
+    fun renameGroup(groupId: String, newName: String, onResult: (String?) -> Unit) =
+        saveName("已重命名标签组", onResult) { tagRepo.renameGroup(groupId, newName) }
+
+    fun renameTag(tagId: String, newName: String, onResult: (String?) -> Unit) =
+        saveName("已重命名标签", onResult) { tagRepo.renameTag(tagId, newName) }
+
+    /** 失败原因在仍然打开的输入框下展示，成功后才让弹窗退场。 */
+    private fun saveName(success: String, onResult: (String?) -> Unit, save: suspend () -> Unit) {
         viewModelScope.launch {
             try {
-                tagRepo.renameGroup(groupId, newName)
-                onSuccess()
-                messages.emit("已重命名标签组")
+                save()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                messages.emit(e.message ?: "重命名失败")
+                onResult(e.message ?: "保存失败，请重试")
+                return@launch
             }
+            onResult(null)
+            messages.emit(success)
         }
     }
 
@@ -152,11 +149,11 @@ class TagManageViewModel(
         }
     }
 
-    fun deleteGroup(groupId: String, deleteTags: Boolean) {
+    fun deleteGroup(groupId: String, confirmedTagIds: Set<String> = emptySet()) {
         viewModelScope.launch {
             try {
-                tagRepo.deleteGroup(groupId, deleteTags)
-                messages.emit(if (deleteTags) "已删除标签组及组内标签" else "已删除标签组，组内标签已移至未分组")
+                tagRepo.deleteGroup(groupId, confirmedTagIds)
+                messages.emit(if (confirmedTagIds.isNotEmpty()) "已删除标签组及选定标签" else "已删除标签组，组内标签已移至未分组")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -189,20 +186,6 @@ class TagManageViewModel(
                 throw e
             } catch (e: Exception) {
                 messages.emit(e.message ?: "新建标签失败")
-            }
-        }
-    }
-
-    fun renameTag(tagId: String, newName: String, onSuccess: () -> Unit = {}) {
-        viewModelScope.launch {
-            try {
-                tagRepo.renameTag(tagId, newName)
-                onSuccess()
-                messages.emit("已重命名标签")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                messages.emit(e.message ?: "重命名失败")
             }
         }
     }
