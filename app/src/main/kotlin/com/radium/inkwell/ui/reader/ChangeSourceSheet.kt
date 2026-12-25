@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -63,18 +65,17 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  */
 @Composable
 fun ChangeSourceSheet(
-    overlay: ReaderOverlayUi,
+    overlayState: State<ReaderOverlayUi>,
     currentSourceName: String,
     bookTitle: String,
     bookAuthor: String,
-    candidates: List<SearchResult>,
     onApplySource: (SearchResult) -> Unit,
     onToggleCheckAuthor: (Boolean) -> Unit,
     onRefresh: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val searching = overlay.searchingSources
-    val changing = overlay.changingSource
+    // 玻璃面板由 PopupHost 组合。标题按钮和列表直接读同一份状态，避免搜索在入场期间完成后按钮仍然置灰。
+    val overlay by overlayState
     // 面板底取浮层色（ReaderThemeScope 里的 background，AppBottomSheet 默认就读它），卡片是卡片色 ——
     // 两者差一档，卡片才浮得起来（AppBottomSheet 经 CardLayer 给到下面的 groupedCardItem）。
     // 候选列表会滚到手势条下面：导航栏高度垫在列表末尾、也加进列表定高，不让面板在外面垫
@@ -84,11 +85,17 @@ fun ChangeSourceSheet(
         padNavigationBar = false,
         endAction = {
             // 会话内复用上次结果；书源有增删 / 站点恢复时用这个主动重搜。搜索中、换源中点了没意义，变灰
-            AppIconButton(onClick = onRefresh, enabled = !searching && !changing) {
+            AppIconButton(
+                onClick = onRefresh,
+                modifier = Modifier.padding(end = Dimens.gapM),
+                enabled = !overlay.searchingSources && !overlay.changingSource,
+                backgroundColor = Color.Transparent,
+            ) {
                 Icon(AppIcons.Refresh, contentDescription = "重新搜索")
             }
         },
     ) {
+        val candidates = overlay.sourceCandidates.orEmpty()
         val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
         // 候选区定高（不是 heightIn(max)）：结果边搜边出，上限式的高度会让面板随结果一格一格往上长，
         // 手正要点，那一行的位置还在变。按窗口比例取、大屏封顶，和阅读设置面板同一个算法
@@ -100,11 +107,11 @@ fun ChangeSourceSheet(
                 overlay = overlay,
                 found = candidates.size,
                 // 换源中拨开关会把正在换的那一行筛掉（转圈跟着没了）：吞掉
-                onToggleCheckAuthor = { if (!changing) onToggleCheckAuthor(it) },
+                onToggleCheckAuthor = { if (!overlay.changingSource) onToggleCheckAuthor(it) },
             )
             SearchProgress(overlay)
             Box(Modifier.fillMaxWidth().height(listHeight + bottomInset)) {
-                if (candidates.isEmpty() && !searching) {
+                if (candidates.isEmpty() && !overlay.searchingSources) {
                     NoCandidates(
                         overlay = overlay,
                         onShowMismatched = { onToggleCheckAuthor(false) },

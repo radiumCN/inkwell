@@ -235,7 +235,8 @@ private fun ReaderScreenContent(
     bookmarkAccent: Color,
 ) {
     val pageUi by viewModel.page.collectAsStateWithLifecycle()
-    val overlay by viewModel.overlay.collectAsStateWithLifecycle()
+    val overlayState = viewModel.overlay.collectAsStateWithLifecycle()
+    val overlay by overlayState
     val refreshChapter by viewModel.globalRuleRefreshChapter.collectAsStateWithLifecycle()
     val speech = viewModel.speech
     val speechState by speech.state.collectAsStateWithLifecycle()
@@ -1197,13 +1198,12 @@ private fun ReaderScreenContent(
             }
         }
 
-        overlay.sourceCandidates?.let { candidates ->
+        if (overlay.sourceCandidates != null) {
             ChangeSourceSheet(
-                overlay = overlay,
+                overlayState = overlayState,
                 currentSourceName = session.currentSourceName,
                 bookTitle = session.originalBookTitle,
                 bookAuthor = session.bookAuthor,
-                candidates = candidates,
                 onApplySource = { viewModel.applyChangeSource(it) },
                 onToggleCheckAuthor = { viewModel.setCheckAuthor(it) },
                 onRefresh = { viewModel.searchOtherSources(force = true) },
