@@ -11,7 +11,9 @@ import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.polls.ReaderPollHost
 import com.radium.inkwell.ui.polls.ReaderPollViewModel
 import org.koin.compose.viewmodel.koinViewModel
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onSizeChanged
+import com.radium.inkwell.data.db.entity.formatBookRating
 import com.radium.inkwell.ui.polls.ReaderPollToolbarButton
 import com.radium.inkwell.ui.components.BadgeDot
 import com.radium.inkwell.ui.components.AppScaffold
@@ -44,13 +46,11 @@ import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.InteractivePill
 import com.radium.inkwell.ui.components.FloatingGlassBar
 import com.radium.inkwell.ui.components.isDarkTheme
-import com.radium.inkwell.ui.components.squircleOverlayBorder
 import com.radium.inkwell.ui.tags.VisibleTagItem
 import com.radium.inkwell.ui.tags.VisibleTagSnapshot
-import com.radium.inkwell.ui.tags.resolveTagChipPalette
+import com.radium.inkwell.ui.tags.rememberTagChipPalette
 import top.yukonga.miuix.kmp.basic.VerticalDivider
 import top.yukonga.miuix.kmp.squircle.squircleClip
-import top.yukonga.miuix.kmp.squircle.squircleSurface
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -204,8 +204,15 @@ fun BookshelfScreen(
     val onboarded by viewModel.onboarded.collectAsStateWithLifecycle()
     val savedLayout by viewModel.layout.collectAsStateWithLifecycle()
     val savedColumns by viewModel.columns.collectAsStateWithLifecycle()
+    val savedListShowCover by viewModel.listShowCover.collectAsStateWithLifecycle()
+    val savedSort by viewModel.sort.collectAsStateWithLifecycle()
+    val savedSortAscending by viewModel.sortAscending.collectAsStateWithLifecycle()
     val layout = savedLayout ?: BookshelfLayout.GRID
     val columns = savedColumns ?: ShelfColumns.DEFAULT
+    val listShowCover = savedListShowCover ?: true
+    val shelfSort = savedSort ?: BookshelfSort.RECENT_READ
+    val shelfSortAscending = savedSortAscending ?: shelfSort.defaultAscending
+    var showSortMenu by remember { mutableStateOf(false) }
     val shelfReady = snapshot?.let {
         when {
             it.allBooks.isEmpty() -> onboarded != null
@@ -482,8 +489,43 @@ fun BookshelfScreen(
             } else {
                 "标签"
             }
+            val sortActive = shelfSort != BookshelfSort.RECENT_READ || shelfSortAscending != BookshelfSort.RECENT_READ.defaultAscending
+            val sortChipLabel = if (sortActive) {
+                "${shelfSort.shortLabel} ${if (shelfSortAscending) "↑" else "↓"}"
+            } else {
+                "排序"
+            }
+            val sortTrigger: @Composable () -> Unit = {
+                Box {
+                    AppFilterChip(
+                        selected = sortActive,
+                        onClick = { showSortMenu = true },
+                        label = sortChipLabel,
+                    )
+                    AppDropdownMenu(
+                        expanded = showSortMenu,
+                        onDismissRequest = { showSortMenu = false },
+                        items = BookshelfSort.entries.map { option ->
+                            val isCurrent = option == shelfSort
+                            AppMenuItem(
+                                text = option.label,
+                                summary = if (isCurrent) {
+                                    "${option.directionHint(shelfSortAscending)} · 再点切${if (shelfSortAscending) "降序" else "升序"}"
+                                } else {
+                                    null
+                                },
+                                selected = isCurrent,
+                                onClick = {
+                                    groupSwitchFrom = books
+                                    viewModel.selectSort(option)
+                                },
+                            )
+                        },
+                    )
+                }
+            }
             Column {
-                // 书架分组与多维标签筛选并存：有分组时共用同一条横滚筛选栏，无分组但有标签时显示标签筛选入口。
+                // 书架分组、多维标签筛选与排序共用同一条横滚筛选栏；无分组时也保留标签与排序入口。
                 if (groups.isNotEmpty()) {
                     val chipOptions = listOf("全部") + groups + listOf("未分组")
                     val selectedChip = when (group) {
@@ -505,23 +547,27 @@ fun BookshelfScreen(
                                 }
                             )
                         },
-                        trailing = if (showTagTrigger) {
-                            {
-                                AppFilterChip(
-                                    selected = tagFilter.isActive,
-                                    onClick = { showTagFilter = true },
-                                    label = tagChipLabel,
-                                )
+                        trailing = {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(Dimens.chipSpacing),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (showTagTrigger) {
+                                    AppFilterChip(
+                                        selected = tagFilter.isActive,
+                                        onClick = { showTagFilter = true },
+                                        label = tagChipLabel,
+                                    )
+                                }
+                                sortTrigger()
                             }
-                        } else {
-                            null
                         },
                         contentPadding = PaddingValues(
                             horizontal = Dimens.listHorizontal,
                             vertical = Dimens.gapXS,
                         ),
                     )
-                } else if (showTagTrigger) {
+                } else {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -530,11 +576,14 @@ fun BookshelfScreen(
                         horizontalArrangement = Arrangement.spacedBy(Dimens.chipSpacing),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        AppFilterChip(
-                            selected = tagFilter.isActive,
-                            onClick = { showTagFilter = true },
-                            label = tagChipLabel,
-                        )
+                        if (showTagTrigger) {
+                            AppFilterChip(
+                                selected = tagFilter.isActive,
+                                onClick = { showTagFilter = true },
+                                label = tagChipLabel,
+                            )
+                        }
+                        sortTrigger()
                     }
                 }
                 if (tagFilter.isActive) {
@@ -885,23 +934,27 @@ fun BookshelfScreen(
                 }
                 val topCoverPx = with(density) { topInset.toPx() }
                 val bottomCoverPx = with(density) { bottomInset.toPx() }
-                fun click(book: BookEntity, anchor: CoverAnchor, placeholderChars: Int = 14) {
+                fun click(book: BookEntity, anchor: CoverAnchor?, placeholderChars: Int = 14) {
                     if (selectionMode) viewModel.toggleSelect(book.id)
                     else {
                         // 先冻住书架顺序再进书：开书会把它顶到第一位，退出动画却要缩回这里
-                        viewModel.freezeShelfOrder(books)
+                        viewModel.freezeShelfOrder(books, continuingBookId = hero?.id)
                         onOpenBook(
                             book.id,
-                            BookLaunchSource.fromAnchor(
-                                anchor = anchor,
-                                windowSize = windowSize,
-                                title = book.displayTitle,
-                                cornerRadiusPx = coverCornerPx,
-                                placeholderChars = placeholderChars,
-                                isRtl = isRtl,
-                                topCoverPx = topCoverPx,
-                                bottomCoverPx = bottomCoverPx,
-                            ),
+                            if (anchor == null) {
+                                BookLaunchSource.Center
+                            } else {
+                                BookLaunchSource.fromAnchor(
+                                    anchor = anchor,
+                                    windowSize = windowSize,
+                                    title = book.displayTitle,
+                                    cornerRadiusPx = coverCornerPx,
+                                    placeholderChars = placeholderChars,
+                                    isRtl = isRtl,
+                                    topCoverPx = topCoverPx,
+                                    bottomCoverPx = bottomCoverPx,
+                                )
+                            },
                         )
                     }
                 }
@@ -1077,6 +1130,7 @@ fun BookshelfScreen(
                                     book = book,
                                     selected = book.id in selected,
                                     selectionMode = selectionMode,
+                                    showCover = listShowCover,
                                     position = groupPosition(index, shelfItems.size),
                                     tags = tagSnapshot.bookVisibleTags[book.id].orEmpty(),
                                     matchedTagIds = tagFilter.includedTagIds,
@@ -1224,12 +1278,8 @@ private fun ActiveTagFilterStrip(
 ) {
     val scheme = MiuixTheme.colorScheme
     val dark = isDarkTheme(scheme)
-    val includePalette = remember(scheme, dark) {
-        resolveTagChipPalette(scheme, dark, popupGlass = null, state = TagFilterState.INCLUDE)
-    }
-    val excludePalette = remember(scheme, dark) {
-        resolveTagChipPalette(scheme, dark, popupGlass = null, state = TagFilterState.EXCLUDE)
-    }
+    val includePalette = rememberTagChipPalette(TagFilterState.INCLUDE, dark = dark, usePopupGlass = false)
+    val excludePalette = rememberTagChipPalette(TagFilterState.EXCLUDE, dark = dark, usePopupGlass = false)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1248,10 +1298,19 @@ private fun ActiveTagFilterStrip(
                 onClick = onClearUntagged,
             )
         }
+        val includedCountsByGroup = remember(filter.includedTagIds, snapshot) {
+            val counts = HashMap<String, Int>()
+            for (tagId in filter.includedTagIds) {
+                val g = snapshot.tagToGroup[tagId] ?: continue
+                counts[g] = (counts[g] ?: 0) + 1
+            }
+            counts
+        }
         for (tagId in filter.includedTagIds) {
             val tag = snapshot.tagById[tagId] ?: continue
+            val groupAnd = tag.groupId in filter.andGroupIds && (includedCountsByGroup[tag.groupId] ?: 0) >= 2
             ActiveConditionPill(
-                text = "+ ${tag.name}",
+                text = if (groupAnd) "+ ${tag.name} (且)" else "+ ${tag.name}",
                 container = includePalette.container,
                 border = includePalette.border,
                 content = includePalette.content,
@@ -1299,7 +1358,7 @@ private fun ActiveConditionPill(
         containerColor = container,
         borderColor = border,
         cornerRadius = Dimens.chipHeight / 2,
-        minPillHeight = 28.dp,
+        minPillHeight = Dimens.compactChoiceHeight,
     ) {
         Text(
             text = text,
@@ -1323,83 +1382,76 @@ private fun BookShelfListRow(
     book: BookEntity,
     selected: Boolean,
     selectionMode: Boolean,
+    showCover: Boolean,
     position: SettingGroupPosition,
     tags: List<VisibleTagItem>,
     matchedTagIds: Set<String>,
-    onClick: (CoverAnchor) -> Unit,
+    onClick: (CoverAnchor?) -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
     hiddenAnchor: CoverAnchor? = null,
 ) {
     val cover = remember(book.id, book.displayCoverPath) { CoverAnchor() }
-    val leadingContent: @Composable () -> Unit = {
-        BookShelfListLeading(
-            book = book,
-            selectionMode = selectionMode,
-            anchor = cover,
-            hidden = hiddenAnchor === cover,
-        )
-    }
-    val trailingContent: (@Composable () -> Unit)? = if (selectionMode) {
+    val leadingContent: (@Composable () -> Unit)? = if (showCover) {
         {
-            // Miuix 的圆形勾选框（HyperOS 多选的样子）。纯展示：选中语义由整行的 Checkbox 角色给，
-            // 它自己再报一个「复选框」读屏就成了两个焦点
-            Checkbox(
-                state = ToggleableState(selected),
-                onClick = null,
-                modifier = Modifier.clearAndSetSemantics {},
+            BookShelfListLeading(
+                book = book,
+                selectionMode = selectionMode,
+                anchor = cover,
+                hidden = hiddenAnchor === cover,
             )
         }
     } else {
         null
     }
+    val trailingContent: (@Composable () -> Unit)? = when {
+        selectionMode -> {
+            {
+                // Miuix 的圆形勾选框（HyperOS 多选的样子）。纯展示：选中语义由整行的 Checkbox 角色给，
+                // 它自己再报一个「复选框」读屏就成了两个焦点
+                Checkbox(
+                    state = ToggleableState(selected),
+                    onClick = null,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
+            }
+        }
+        !showCover && book.newChapterCount > 0 -> {
+            {
+                Badge(
+                    modifier = Modifier.clearAndSetSemantics {
+                        contentDescription = "${book.newChapterCount} 章更新"
+                    },
+                    containerColor = MiuixTheme.colorScheme.error,
+                    contentColor = MiuixTheme.colorScheme.onError,
+                ) {
+                    Text(if (book.newChapterCount > 99) "99+" else "${book.newChapterCount}")
+                }
+            }
+        }
+        else -> null
+    }
     val latest = book.latestChapterTitle?.takeIf { book.newChapterCount > 0 && it.isNotBlank() }
-    val supportingContent: (@Composable () -> Unit)? = if (book.author.isNotBlank() || latest != null || tags.isNotEmpty()) {
+    val progressLabel = if (!showCover) book.readingProgress()?.let(::formatProgressPercent) else null
+    val ratingLabel = formatBookRating(book.rating).takeIf { it.isNotEmpty() }?.let { "★ $it" }
+    val metaLine = remember(book.displayAuthor, progressLabel, ratingLabel) {
+        listOfNotNull(
+            book.displayAuthor.takeIf { it.isNotBlank() },
+            progressLabel,
+            ratingLabel,
+        ).joinToString(" · ")
+    }
+    val supportingContent: (@Composable () -> Unit)? = if (metaLine.isNotEmpty() || latest != null || tags.isNotEmpty()) {
         {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                if (book.author.isNotBlank()) {
-                    Text(book.author, style = ContentListDefaults.supportingStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(verticalArrangement = Arrangement.spacedBy(Dimens.gapXS)) {
+                if (metaLine.isNotEmpty()) {
+                    Text(metaLine, style = ContentListDefaults.supportingStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (latest != null) {
                     Text("最新 · $latest", style = MiuixTheme.textStyles.footnote2, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (tags.isNotEmpty()) {
-                    val scheme = MiuixTheme.colorScheme
-                    val shown = tags.take(3)
-                    val overflow = tags.size - shown.size
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(Dimens.gapXS),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        for (tag in shown) {
-                            val matched = tag.id in matchedTagIds
-                            Box(
-                                modifier = Modifier
-                                    .squircleSurface(
-                                        if (matched) scheme.tertiaryContainer else scheme.secondaryVariant,
-                                        6.dp,
-                                    )
-                                    .padding(horizontal = 6.dp, vertical = 1.dp),
-                            ) {
-                                Text(
-                                    text = tag.name,
-                                    style = MiuixTheme.textStyles.footnote2,
-                                    color = if (matched) scheme.onTertiaryContainer else scheme.onSurfaceVariantSummary,
-                                    fontWeight = if (matched) FontWeight.Medium else FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        if (overflow > 0) {
-                            Text(
-                                text = "+$overflow",
-                                style = MiuixTheme.textStyles.footnote2,
-                                color = scheme.onSurfaceVariantSummary,
-                                maxLines = 1,
-                            )
-                        }
-                    }
+                    AdaptiveBookTags(tags = tags, matchedTagIds = matchedTagIds)
                 }
             }
         }
@@ -1407,37 +1459,173 @@ private fun BookShelfListRow(
         null
     }
     val headline: @Composable () -> Unit = {
-        Text(book.displayTitle, style = ContentListDefaults.titleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Dimens.gapXS),
+        ) {
+            if (!showCover && book.hidden) {
+                Icon(
+                    AppIcons.Hide,
+                    contentDescription = "已隐藏",
+                    modifier = Modifier.size(Dimens.iconSm),
+                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+            Text(
+                book.displayTitle,
+                style = ContentListDefaults.titleStyle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
     }
 
     val colors = ContentListDefaults.plainColors()
     val corners = settingGroupItemCorners(position)
+    val rowPadding = if (showCover) ContentListDefaults.MediaPadding else ContentListDefaults.DefaultPadding
+    val clickTarget: CoverAnchor? = if (showCover) cover else null
     if (selectionMode) {
         ContentListItem(
             checked = selected,
-            onCheckedChange = { onClick(cover) },
+            onCheckedChange = { onClick(clickTarget) },
             onLongClick = onLongClick,
             modifier = modifier,
             leadingContent = leadingContent,
             trailingContent = trailingContent,
             supportingContent = supportingContent,
-            contentPadding = ContentListDefaults.MediaPadding,
+            contentPadding = rowPadding,
             colors = colors,
             corners = corners,
             content = headline,
         )
     } else {
         ContentListItem(
-            onClick = { onClick(cover) },
+            onClick = { onClick(clickTarget) },
             onLongClick = onLongClick,
             modifier = modifier,
             leadingContent = leadingContent,
+            trailingContent = trailingContent,
             supportingContent = supportingContent,
-            contentPadding = ContentListDefaults.MediaPadding,
+            contentPadding = rowPadding,
             colors = colors,
             corners = corners,
             content = headline,
         )
+    }
+}
+
+/**
+ * 书架列表行内的自适应双行标签布局：
+ * - 命中当前筛选条件的标签排在前面；
+ * - 最多排 2 行，测量期按真实宽度逐个排布，放不下时在行尾完整放下 `+$overflow`，绝不把最后一个标签截半截。
+ */
+@Composable
+private fun AdaptiveBookTags(
+    tags: List<VisibleTagItem>,
+    matchedTagIds: Set<String>,
+    maxLines: Int = 2,
+) {
+    val ordered = remember(tags, matchedTagIds) {
+        if (matchedTagIds.isEmpty()) tags
+        else tags.sortedBy { if (it.id in matchedTagIds) 0 else 1 }
+    }
+    val scheme = MiuixTheme.colorScheme
+    val hGap = Dimens.gapXS
+    val vGap = Dimens.gapXS
+
+    SubcomposeLayout(modifier = Modifier.fillMaxWidth()) { constraints ->
+        val maxWidth = constraints.maxWidth
+        val hGapPx = hGap.roundToPx()
+        val vGapPx = vGap.roundToPx()
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+
+        val tagPlaceables = ordered.mapIndexed { index, tag ->
+            subcompose("tag_$index") {
+                val matched = tag.id in matchedTagIds
+                Box(
+                    modifier = Modifier
+                        // 4dp 小标签按规范走普通圆角，不给书架列表每枚标签单开 squircle 离屏层
+                        .background(
+                            if (matched) scheme.tertiaryContainer else scheme.secondaryVariant,
+                            AppShapes.extraSmall,
+                        )
+                        .padding(horizontal = Dimens.gapS, vertical = Dimens.strokeThin),
+                ) {
+                    Text(
+                        text = tag.name,
+                        style = MiuixTheme.textStyles.footnote2,
+                        color = if (matched) scheme.onTertiaryContainer else scheme.onSurfaceVariantSummary,
+                        fontWeight = if (matched) FontWeight.Medium else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }.first().measure(childConstraints)
+        }
+
+        // 先试排，看能否全部在 maxLines 行内放下
+        data class Placed(val placeable: androidx.compose.ui.layout.Placeable, val x: Int, val y: Int)
+
+        fun tryLayout(count: Int, overflowBadge: androidx.compose.ui.layout.Placeable?): Pair<List<Placed>, Int>? {
+            val placed = ArrayList<Placed>(count + 1)
+            var line = 0
+            var x = 0
+            var y = 0
+            var lineHeight = 0
+
+            fun placeOne(p: androidx.compose.ui.layout.Placeable): Boolean {
+                val gap = if (x == 0) 0 else hGapPx
+                if (x > 0 && x + gap + p.width > maxWidth) {
+                    line++
+                    if (line >= maxLines) return false
+                    y += lineHeight + vGapPx
+                    x = 0
+                    lineHeight = 0
+                }
+                val startX = if (x == 0) 0 else x + hGapPx
+                placed += Placed(p, startX, y)
+                x = startX + p.width
+                lineHeight = maxOf(lineHeight, p.height)
+                return true
+            }
+
+            for (i in 0 until count) {
+                if (!placeOne(tagPlaceables[i])) return null
+            }
+            if (overflowBadge != null && !placeOne(overflowBadge)) return null
+            return placed to (y + lineHeight)
+        }
+
+        val full = tryLayout(tagPlaceables.size, null)
+        val (finalPlaced, totalHeight) = if (full != null) {
+            full
+        } else {
+            var resolved: Pair<List<Placed>, Int>? = null
+            for (shown in (tagPlaceables.size - 1) downTo 0) {
+                val remaining = tagPlaceables.size - shown
+                val badge = subcompose("overflow_$remaining") {
+                    Text(
+                        text = "+$remaining",
+                        style = MiuixTheme.textStyles.footnote2,
+                        color = scheme.onSurfaceVariantSummary,
+                        maxLines = 1,
+                    )
+                }.first().measure(childConstraints)
+                val attempt = tryLayout(shown, badge)
+                if (attempt != null) {
+                    resolved = attempt
+                    break
+                }
+            }
+            resolved ?: (emptyList<Placed>() to 0)
+        }
+
+        layout(maxWidth, totalHeight) {
+            for (item in finalPlaced) {
+                item.placeable.placeRelative(item.x, item.y)
+            }
+        }
     }
 }
 

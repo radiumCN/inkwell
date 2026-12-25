@@ -254,7 +254,14 @@ fun AppAlertDialog(
             ) {
                 SyncDialogWindowEdgeToEdge()
                 if (preferGlass) DialogWindowBlur(visible = show)
-                CompositionLocalProvider(LocalPopupGlass provides null) {
+                val solidLayer = CardLayer(
+                    color = sheetCardColor(MiuixTheme.colorScheme, MiuixTheme.colorScheme.background),
+                    margin = 0.dp,
+                )
+                CompositionLocalProvider(
+                    LocalCardLayer provides solidLayer,
+                    LocalPopupGlass provides null,
+                ) {
                     DialogBodyContent(
                         show = show,
                         text = latestText,

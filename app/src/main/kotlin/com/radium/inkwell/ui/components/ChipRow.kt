@@ -1,6 +1,7 @@
 package com.radium.inkwell.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -262,6 +263,7 @@ private fun ChipPill(
  * 凡是视觉高度小于 48dp 的可点圆角胶囊/标签（分组选择、筛选条件、排除整组、书籍详情标签等）一律走这里，
  * 避免直接在 48dp 外框上挂 `clickable()` 把按压阴影画成超出圆角的一块矩形。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun InteractivePill(
     onClick: () -> Unit,
@@ -273,19 +275,33 @@ fun InteractivePill(
     contentPadding: PaddingValues = PaddingValues(horizontal = Dimens.gapS, vertical = Dimens.gapXS),
     horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(Dimens.gapXS),
     enabled: Boolean = true,
+    role: Role = Role.Button,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val clickModifier = if (onLongClick != null) {
+        Modifier.combinedClickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            role = role,
+            onClick = onClick,
+            onLongClick = onLongClick,
+        )
+    } else {
+        Modifier.clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            role = role,
+            onClick = onClick,
+        )
+    }
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = Dimens.touchTarget)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-                onClick = onClick,
-            ),
+            .then(clickModifier),
         contentAlignment = Alignment.Center,
     ) {
         Row(

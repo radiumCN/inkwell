@@ -1,19 +1,33 @@
 package com.radium.inkwell.ui.tags
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.radium.inkwell.core.model.BookTagFilter
 import com.radium.inkwell.core.model.TagFilterState
@@ -27,10 +41,16 @@ import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.InteractivePill
 import com.radium.inkwell.ui.components.LocalPopupGlass
 import com.radium.inkwell.ui.components.PopupGlassStyle
+import com.radium.inkwell.ui.components.expandEnter
+import com.radium.inkwell.ui.components.expandExit
 import com.radium.inkwell.ui.components.isDarkTheme
+import com.radium.inkwell.ui.components.squircleOverlayBorder
+import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppThemes
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.squircle.squircleClip
+import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.Colors
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -248,11 +268,170 @@ internal fun resolveTagChipPalette(
             TagChipPalette(container, border, content, floor)
         }
         TagFilterState.EXCLUDE -> {
-            val container = scheme.error.copy(alpha = if (dark) 0.26f else 0.14f)
-            val border = scheme.error.copy(alpha = if (dark) 0.56f else 0.44f)
+            // 玻璃弹层会把 scheme.error 推亮到近白以保正文对比度；胶囊底色与描边取 rawError 保留鲜明红调
+            val baseError = popupGlass?.rawError ?: scheme.error
+            val container = baseError.copy(alpha = if (dark) 0.28f else 0.14f)
+            val border = baseError.copy(alpha = if (dark) 0.58f else 0.44f)
             val floor = container.compositeOver(baseFloor)
-            val content = AppThemes.readableOn(scheme.error, floor, minRatio = 4.5f)
+            val content = AppThemes.readableOn(baseError, floor, minRatio = 4.5f)
             TagChipPalette(container, border, content, floor)
+        }
+    }
+}
+
+/**
+ * 统一的标签芯片配色记忆器：将 [MiuixTheme.colorScheme] 的具体槽位值作为 `remember` key，
+ * 从源头避免 Miuix 原地修改单个 `Colors` 实例导致的日夜切换配色残留。
+ */
+@Composable
+internal fun rememberTagChipPalette(
+    state: TagFilterState,
+    dark: Boolean = isDarkTheme(MiuixTheme.colorScheme),
+    usePopupGlass: Boolean = true,
+): TagChipPalette {
+    val scheme = MiuixTheme.colorScheme
+    val popupGlass = if (usePopupGlass) LocalPopupGlass.current else null
+    return remember(
+        scheme.primary,
+        scheme.background,
+        scheme.onSurface,
+        scheme.error,
+        scheme.tertiaryContainer,
+        scheme.onTertiaryContainer,
+        scheme.outline,
+        dark,
+        popupGlass,
+        state,
+    ) {
+        resolveTagChipPalette(scheme, dark, popupGlass, state)
+    }
+}
+
+/**
+ * 标签管理、设置标签、标签筛选三处共用的分组卡片壳：
+ * - 统一 squircle 轮廓与玻璃态细亮边；
+ * - 支持可选折叠标题行（保底 48dp 触控区 + 按压圆角裁切 + 旋转箭头 + 统一展开/收起动效）；
+ * - 标题行尾可通过 [trailing] 放置组内逻辑切换、排除整组或 `⋮` 菜单。
+ */
+@Composable
+internal fun TagGroupCard(
+    title: String,
+    cardColor: Color,
+    modifier: Modifier = Modifier,
+    cardBorder: Color = Color.Transparent,
+    cornerRadius: Dp = AppShapes.radiusMedium,
+    subtitle: String? = null,
+    collapsed: Boolean = false,
+    onToggleCollapse: (() -> Unit)? = null,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val scheme = MiuixTheme.colorScheme
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .squircleSurface(cardColor, cornerRadius)
+            .then(
+                if (cardBorder.alpha > 0f) {
+                    Modifier.squircleOverlayBorder(Dimens.strokeThin, cardBorder, cornerRadius)
+                } else {
+                    Modifier
+                },
+            )
+            .padding(horizontal = Dimens.gapL, vertical = Dimens.gapS),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            if (onToggleCollapse != null) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = Dimens.touchTarget)
+                        .squircleClip(AppShapes.radiusSmall)
+                        .clickable(role = Role.Button, onClick = onToggleCollapse),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = if (trailing == null) {
+                        Arrangement.SpaceBetween
+                    } else {
+                        Arrangement.spacedBy(Dimens.gapXS)
+                    },
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Dimens.gapXS),
+                        modifier = if (trailing == null) Modifier.weight(1f) else Modifier.weight(1f, fill = false),
+                    ) {
+                        Text(
+                            text = title,
+                            style = MiuixTheme.textStyles.headline2,
+                            color = scheme.onSurface,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (subtitle != null) {
+                            Text(
+                                text = subtitle,
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = scheme.onSurfaceVariantSummary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Icon(
+                        AppIcons.ArrowRight,
+                        contentDescription = if (collapsed) "展开$title" else "收起$title",
+                        tint = scheme.onSurfaceVariantSummary,
+                        modifier = Modifier
+                            .size(Dimens.iconSm)
+                            .rotate(if (collapsed) 90f else -90f),
+                    )
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Dimens.gapXS),
+                    modifier = Modifier.weight(1f, fill = false),
+                ) {
+                    Text(
+                        text = title,
+                        style = MiuixTheme.textStyles.headline2,
+                        color = scheme.onSurface,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (subtitle != null) {
+                        Text(
+                            text = subtitle,
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = scheme.onSurfaceVariantSummary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            if (trailing != null) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(Dimens.gapXS),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = trailing,
+                )
+            }
+        }
+        if (onToggleCollapse != null) {
+            AnimatedVisibility(
+                visible = !collapsed,
+                enter = expandEnter(),
+                exit = expandExit(),
+            ) {
+                Column(Modifier.fillMaxWidth(), content = content)
+            }
+        } else {
+            content()
         }
     }
 }
@@ -270,11 +449,7 @@ internal fun TagFilterChip(
     modifier: Modifier = Modifier,
     dark: Boolean = isDarkTheme(MiuixTheme.colorScheme),
 ) {
-    val scheme = MiuixTheme.colorScheme
-    val popupGlass = LocalPopupGlass.current
-    val palette = remember(scheme, dark, popupGlass, state) {
-        resolveTagChipPalette(scheme, dark, popupGlass, state)
-    }
+    val palette = rememberTagChipPalette(state = state, dark = dark)
     val stateLabel = when (state) {
         TagFilterState.NONE -> "未选"
         TagFilterState.INCLUDE -> "已包含"

@@ -80,6 +80,7 @@ fun AppearanceSettingsScreen(
     val duplicateHint = appPrefs.duplicateHintEnabledState.collectAsStateWithLifecycle().value ?: true
     val bookshelfLayout = appPrefs.bookshelfLayoutState.collectAsStateWithLifecycle().value ?: BookshelfLayout.GRID
     val bookshelfColumns = appPrefs.bookshelfColumnsState.collectAsStateWithLifecycle().value ?: ShelfColumns.DEFAULT
+    val bookshelfListShowCover = appPrefs.bookshelfListShowCoverState.collectAsStateWithLifecycle().value ?: true
     val popupStyle = appPrefs.popupStyleState.collectAsStateWithLifecycle().value ?: PopupStyle.GLASS
     var appIcon by remember(context) { mutableStateOf<AppIcon?>(null) }
     var showIconPicker by remember { mutableStateOf(false) }
@@ -191,6 +192,21 @@ fun AppearanceSettingsScreen(
                         selectedId = bookshelfColumns.toString(),
                         onSelect = { picked -> scope.launch { appPrefs.setBookshelfColumns(picked.id.toInt()) } },
                         position = SettingGroupPosition.Middle,
+                    )
+                }
+                // 无封面开关只对列表模式有意义：切回网格就收起
+                AnimatedVisibility(
+                    visible = bookshelfLayout == BookshelfLayout.LIST,
+                    enter = expandEnter(),
+                    exit = expandExit(),
+                ) {
+                    SwitchRow(
+                        title = "列表显示封面",
+                        subtitle = "关闭后隐藏左侧封面缩略图，释放空间展示更多书名与标签",
+                        checked = bookshelfListShowCover,
+                        onCheckedChange = { on -> scope.launch { appPrefs.setBookshelfListShowCover(on) } },
+                        position = SettingGroupPosition.Middle,
+                        compact = true,
                     )
                 }
                 // 关掉只是书架上不再出那张提示卡；「设置 → 同步与存储 → 整理重复的书」照样能进去

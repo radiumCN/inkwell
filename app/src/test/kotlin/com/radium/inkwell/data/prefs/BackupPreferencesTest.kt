@@ -361,4 +361,42 @@ class BackupPreferencesTest {
         assertTrue(AppPrefs.BackupImport.applyBackup(p, BackupSettings(400, mapOf("popup_style" to "SOFT_GLASS"))))
         assertEquals("SOFT_GLASS", p[keys.POPUP_STYLE])
     }
+
+    @Test fun `app backup restores bookshelf sort and list cover toggle while ignoring unknown values`() {
+        val keys = AppPrefs.Keys
+        val p = mutablePreferencesOf()
+        assertTrue(
+            AppPrefs.BackupImport.applyBackup(
+                p,
+                BackupSettings(
+                    100,
+                    mapOf(
+                        "bookshelf_list_show_cover" to "false",
+                        "bookshelf_sort" to "RATING",
+                        "bookshelf_sort_ascending" to "true",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(false, p[keys.BOOKSHELF_LIST_SHOW_COVER])
+        assertEquals("RATING", p[keys.BOOKSHELF_SORT])
+        assertEquals(true, p[keys.BOOKSHELF_SORT_ASC])
+
+        assertTrue(
+            AppPrefs.BackupImport.applyBackup(
+                p,
+                BackupSettings(
+                    200,
+                    mapOf(
+                        "bookshelf_list_show_cover" to "not_bool",
+                        "bookshelf_sort" to "UNKNOWN_SORT",
+                        "bookshelf_sort_ascending" to "invalid",
+                    ),
+                ),
+            ),
+        )
+        assertEquals(false, p[keys.BOOKSHELF_LIST_SHOW_COVER])
+        assertEquals("RATING", p[keys.BOOKSHELF_SORT])
+        assertEquals(true, p[keys.BOOKSHELF_SORT_ASC])
+    }
 }

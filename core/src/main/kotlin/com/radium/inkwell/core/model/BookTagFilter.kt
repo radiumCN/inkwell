@@ -25,9 +25,18 @@ enum class TagFilterState {
     EXCLUDE,
 }
 
+/** Match semantics for included tags belonging to the same tag group. */
+enum class TagGroupMatchMode {
+    /** Match books carrying ANY included tag in the group (OR, default). */
+    ANY,
+
+    /** Match books carrying ALL included tags in the group (AND). */
+    ALL,
+}
+
 /**
  * Multi-dimensional tag filter with orthogonal semantics:
- * - Within the same tag group: OR (matching any included tag in that group satisfies the group).
+ * - Within the same tag group: OR by default, or AND when the group ID is in [andGroupIds].
  * - Across different tag groups: AND (must satisfy every group that has >= 1 included tag).
  * - Excluded tags & excluded groups (NOT): highest precedence; matching any excluded tag or any tag
  *   inside an excluded group immediately excludes the book.
@@ -37,6 +46,7 @@ data class BookTagFilter(
     val includedTagIds: Set<String> = emptySet(),
     val excludedTagIds: Set<String> = emptySet(),
     val excludedGroupIds: Set<String> = emptySet(),
+    val andGroupIds: Set<String> = emptySet(),
     val untaggedOnly: Boolean = false,
 ) {
     val isActive: Boolean
@@ -56,6 +66,21 @@ data class BookTagFilter(
         in excludedTagIds -> TagFilterState.EXCLUDE
         else -> TagFilterState.NONE
     }
+
+    fun matchModeOf(groupId: String): TagGroupMatchMode =
+        if (groupId in andGroupIds) TagGroupMatchMode.ALL else TagGroupMatchMode.ANY
+
+    /** Toggles a group between intra-group ANY (OR) and ALL (AND) matching. */
+    fun toggleGroupMatchMode(groupId: String): BookTagFilter =
+        if (groupId in andGroupIds) {
+            copy(andGroupIds = andGroupIds - groupId)
+        } else {
+            copy(
+                andGroupIds = andGroupIds + groupId,
+                excludedGroupIds = excludedGroupIds - groupId,
+                untaggedOnly = false,
+            )
+        }
 
     /**
      * Cycles a tag's filter state: NONE -> INCLUDE -> EXCLUDE -> NONE.
@@ -113,6 +138,7 @@ data class BookTagFilter(
             copy(
                 includedTagIds = includedTagIds - groupTagIds,
                 excludedGroupIds = excludedGroupIds + groupId,
+                andGroupIds = andGroupIds - groupId,
                 untaggedOnly = false,
             )
         }
@@ -137,13 +163,15 @@ data class BookTagFilter(
      * after collapsing the hidden shelf).
      */
     fun prune(visibleTagIds: Set<String>, visibleGroupIds: Set<String>): BookTagFilter {
-        if (!isActive) return this
+        if (!isActive && andGroupIds.isEmpty()) return this
         val nextIncluded = includedTagIds.filterTo(LinkedHashSet()) { it in visibleTagIds }
         val nextExcluded = excludedTagIds.filterTo(LinkedHashSet()) { it in visibleTagIds }
         val nextExcludedGroups = excludedGroupIds.filterTo(LinkedHashSet()) { it in visibleGroupIds }
+        val nextAndGroups = andGroupIds.filterTo(LinkedHashSet()) { it in visibleGroupIds }
         if (nextIncluded == includedTagIds &&
             nextExcluded == excludedTagIds &&
-            nextExcludedGroups == excludedGroupIds
+            nextExcludedGroups == excludedGroupIds &&
+            nextAndGroups == andGroupIds
         ) {
             return this
         }
@@ -151,6 +179,7 @@ data class BookTagFilter(
             includedTagIds = nextIncluded,
             excludedTagIds = nextExcluded,
             excludedGroupIds = nextExcludedGroups,
+            andGroupIds = nextAndGroups,
         )
     }
 
@@ -173,7 +202,7 @@ class BookTagFilterMatcher(
     val filter: BookTagFilter,
     private val tagToGroup: Map<String, String>,
 ) {
-    private val includedByGroup: List<Set<String>> =
+    private val includedByGroup: List<Pair<String, Set<String>>> =
         if (filter.includedTagIds.isEmpty()) {
             emptyList()
         } else {
@@ -183,7 +212,7 @@ class BookTagFilterMatcher(
                 val groupId = tagToGroup[tagId] ?: UNGROUPED_TAG_GROUP_ID
                 grouped.getOrPut(groupId) { LinkedHashSet() }.add(tagId)
             }
-            grouped.values.toList()
+            grouped.entries.map { it.key to it.value }
         }
 
     private val hasStaleIncludedTag: Boolean =
@@ -216,18 +245,17 @@ class BookTagFilterMatcher(
             }
         }
 
-        // 2. Include: OR within each tag group, AND across tag groups.
+        // 2. Include: per-group OR (default) or AND (when groupId in andGroupIds); AND across groups.
         if (filter.includedTagIds.isEmpty()) return true
         // If every included tag was unknown/stale, no book can satisfy it unless pruned first.
         if (includedByGroup.isEmpty() && hasStaleIncludedTag) return false
 
-        for (groupTags in includedByGroup) {
-            var matchedGroup = false
-            for (tagId in groupTags) {
-                if (tagId in effectiveTags) {
-                    matchedGroup = true
-                    break
-                }
+        for ((groupId, groupTags) in includedByGroup) {
+            val requireAll = groupId in filter.andGroupIds
+            val matchedGroup = if (requireAll) {
+                groupTags.all { it in effectiveTags }
+            } else {
+                groupTags.any { it in effectiveTags }
             }
             if (!matchedGroup) return false
         }

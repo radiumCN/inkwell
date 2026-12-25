@@ -834,6 +834,7 @@ internal fun BookEntity.toBackupBook() = BackupBook(
     pendingChapterTitle = pendingChapterTitle.takeIf { type == BookType.NET },
     addedAt = addedAt, updatedAt = updatedAt, groupName = groupName, hidden = hidden,
     deleted = deleted, removedFromShelf = removedFromShelf,
+    customAuthor = customAuthor, rating = rating.coerceIn(0, 10),
 ).clearDeletedProgress()
 
 /**
@@ -854,6 +855,8 @@ internal fun BackupBook.toSyncedBook() = BookEntity(
     addedAt = if (addedAt > 0) addedAt else System.currentTimeMillis(), updatedAt = updatedAt,
     groupName = groupName, hidden = hidden,
     deleted = deleted, inShelf = !deleted && !removedFromShelf, removedFromShelf = removedFromShelf,
+    customAuthor = customAuthor.takeUnless { deleted },
+    rating = if (deleted) 0 else rating.coerceIn(0, 10),
 ).clearDeletedProgress()
 
 /** 同步来的一条书目落到本机已有书行上的结果 */
@@ -911,6 +914,8 @@ internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
             // 被远端一份活书盖过来时必须上架，否则书架上永远看不见。
             inShelf = !b.deleted && !b.removedFromShelf,
             removedFromShelf = b.removedFromShelf,
+            customAuthor = if (b.deleted) null else b.customAuthor,
+            rating = if (b.deleted) 0 else b.rating.coerceIn(0, 10),
         )
     } else {
         existing

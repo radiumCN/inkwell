@@ -97,11 +97,24 @@ data class BookEntity(
     val customCoverPath: String? = null,
     /** 本机显示书名。导入匹配、净化规则及换源仍使用 title。 */
     val customTitle: String? = null,
+    /** 自定义显示作者（含 TXT 启发式提取结果）。导入查重、原文件校验与换源仍使用 author。 */
+    val customAuthor: String? = null,
+    /** 个人评分：0 表示未评分，1..10 对应 0.5..5.0 星（步进 0.5 星）。 */
+    val rating: Int = 0,
     /** 迁入书架时还没有目录。第一次取回目录时用原章名对齐位置，随后清空。 */
     val pendingChapterTitle: String? = null,
 ) {
     val displayTitle: String get() = customTitle ?: title
+    val displayAuthor: String get() = customAuthor ?: author
     val displayCoverPath: String? get() = customCoverPath ?: coverPath
+}
+
+internal fun formatBookRating(rating: Int): String {
+    val clamped = rating.coerceIn(0, 10)
+    if (clamped == 0) return ""
+    val whole = clamped / 2
+    val half = if (clamped % 2 == 1) 5 else 0
+    return "$whole.$half"
 }
 
 internal fun BookEntity.hasSameReadingSource(other: BookEntity): Boolean =

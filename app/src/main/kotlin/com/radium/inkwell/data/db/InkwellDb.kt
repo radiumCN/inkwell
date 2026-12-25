@@ -44,7 +44,7 @@ import com.radium.inkwell.data.db.entity.TagGroupEntity
         TagEntity::class,
         BookTagEntity::class,
     ],
-    version = 31,
+    version = 32,
     exportSchema = true,
 )
 abstract class InkwellDb : RoomDatabase() {
@@ -59,6 +59,13 @@ abstract class InkwellDb : RoomDatabase() {
     abstract fun tagDao(): TagDao
 
     companion object {
+        val MIGRATION_31_32 = object : Migration(31, 32) {
+            override suspend fun migrate(connection: SQLiteConnection) {
+                connection.execSQL("ALTER TABLE book ADD COLUMN customAuthor TEXT")
+                connection.execSQL("ALTER TABLE book ADD COLUMN rating INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         val MIGRATION_30_31 = object : Migration(30, 31) {
             override suspend fun migrate(connection: SQLiteConnection) {
                 connection.execSQL(
@@ -520,6 +527,7 @@ abstract class InkwellDb : RoomDatabase() {
             MIGRATION_28_29,
             MIGRATION_29_30,
             MIGRATION_30_31,
+            MIGRATION_31_32,
         )
     }
 }

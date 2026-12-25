@@ -19,7 +19,7 @@ import kotlin.test.assertTrue
 
 /** v1 夹具取自 be399b89 的三个实体，再核对 Room 导出的最新结构。 */
 class MigrationChainTest {
-    private val currentVersion = 31
+    private val currentVersion = 32
 
     @Test fun `upgraded bookmarks deduplicate ranges independently per book and chapter`() = runBlocking {
         BundledSQLiteDriver().open(":memory:").use { db ->
@@ -103,7 +103,7 @@ class MigrationChainTest {
                 }
             }
             db.prepare("SELECT localPath, readChapterIndex, readCharOffset, readAt, inShelf, removedFromShelf, " +
-                "localFileHash, nativeChapterUrl, nativeTextHash, customCoverPath, customTitle, title FROM book WHERE id = 'local'").use {
+                "localFileHash, nativeChapterUrl, nativeTextHash, customCoverPath, customTitle, title, customAuthor, rating FROM book WHERE id = 'local'").use {
                 assertTrue(it.step())
                 assertEquals("/books/kept.txt", it.getText(0))
                 assertEquals(42L, it.getLong(1))
@@ -117,6 +117,8 @@ class MigrationChainTest {
                 assertTrue(it.isNull(9))
                 assertTrue(it.isNull(10))
                 assertEquals("旧书", it.getText(11))
+                assertTrue(it.isNull(12))
+                assertEquals(0L, it.getLong(13))
             }
             db.prepare("SELECT title, start, end, isCached FROM chapter WHERE bookId = 'local' AND `index` = 42").use {
                 assertTrue(it.step())

@@ -20,10 +20,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -284,7 +286,44 @@ fun ReplaceRuleScreen(
         }
     }
 
-    state.editing?.let { draft ->
+    state.editing?.let { initialDraft ->
+        // 编辑面板用同步 Compose Snapshot 状态托管表单输入（按 editorSessionId 隔离），
+        // 彻底切断击键经过 StateFlow 异步回环导致的 IME 组合失步与光标倒走问题。
+        val sessionId = state.editorSessionId
+        var name by remember(sessionId) { mutableStateOf(initialDraft.name) }
+        var pattern by remember(sessionId) { mutableStateOf(initialDraft.pattern) }
+        var replacement by remember(sessionId) { mutableStateOf(initialDraft.replacement) }
+        var isRegex by remember(sessionId) { mutableStateOf(initialDraft.isRegex) }
+        var scope by remember(sessionId) { mutableStateOf(initialDraft.scope) }
+        var sampleText by remember(sessionId) { mutableStateOf("") }
+
+        val currentDraft = initialDraft.copy(
+            name = name,
+            pattern = pattern,
+            replacement = replacement,
+            isRegex = isRegex,
+            scope = scope,
+        )
+        LaunchedEffect(sessionId) {
+            snapshotFlow {
+                RulePreviewInput(
+                    pattern = pattern,
+                    replacement = replacement,
+                    isRegex = isRegex,
+                    matchSimplified = initialDraft.matchSimplified,
+                    sample = sampleText,
+                )
+            }.collect { input ->
+                viewModel.recomputePreview(
+                    pattern = input.pattern,
+                    replacement = input.replacement,
+                    isRegex = input.isRegex,
+                    matchSimplified = input.matchSimplified,
+                    sample = input.sample,
+                )
+            }
+        }
+
         // 有没保存的改动时，下滑、按返回都不能一碰就关 —— 从前一碰就关，填了半天的正则说没就没。
         // Miuix 面板是先把面板动画移出屏幕、再回调关闭请求，回调里说不就晚了，所以分三路拦：
         // - 有改动时 allowDismiss = false：下滑、点遮罩一律弹回原位，不关；
@@ -292,13 +331,14 @@ fun ReplaceRuleScreen(
         //   有改动时弹「放弃编辑？」；
         // - 标题行左边的 ×（HyperOS 编辑面板的「取消」位）：有改动先问，没改动直接收。
         // 「放弃」之后自己收起面板，那一下要放行（discarding），否则又被这里拦回去。
-        var askDiscard by remember { mutableStateOf(false) }
-        var discarding by remember { mutableStateOf(false) }
-        val guarded = state.editorDirty && !discarding
+        var askDiscard by remember(sessionId) { mutableStateOf(false) }
+        var discarding by remember(sessionId) { mutableStateOf(false) }
+        val editorDirty = currentDraft != state.editingOriginal
+        val guarded = editorDirty && !discarding
         AppBottomSheet(
             // 动画播完才让 ViewModel 清掉草稿：先清的话面板当场从组合树摘掉，退场动画被掐断
             onDismissRequest = viewModel::dismissEditor,
-            title = if (draft.id.isEmpty()) "新建净化规则" else "编辑净化规则",
+            title = if (initialDraft.id.isEmpty()) "新建净化规则" else "编辑净化规则",
             startAction = {
                 AppIconButton(onClick = { if (guarded) askDiscard = true else dismiss() }) {
                     Icon(AppIcons.Close, contentDescription = "关闭")
@@ -312,7 +352,7 @@ fun ReplaceRuleScreen(
                         AppLoadingIndicator(size = Dimens.buttonSpinner)
                     }
                 } else {
-                    AppIconButton(onClick = viewModel::save, enabled = state.patternError == null) {
+                    AppIconButton(onClick = { viewModel.save(currentDraft) }, enabled = state.patternError == null) {
                         Icon(AppIcons.Ok, contentDescription = "保存")
                     }
                 }
@@ -328,12 +368,22 @@ fun ReplaceRuleScreen(
                 onBackCompleted = { askDiscard = true },
             )
             Editor(
-                draft = draft,
-                sampleText = state.sampleText,
+                name = name,
+                onNameChange = { name = it },
+                pattern = pattern,
+                onPatternChange = { pattern = it },
+                replacement = replacement,
+                onReplacementChange = { replacement = it },
+                isRegex = isRegex,
+                onIsRegexChange = { isRegex = it },
+                scope = scope,
+                onScopeChange = { scope = it },
+                bookId = initialDraft.bookId,
+                matchSimplified = initialDraft.matchSimplified,
+                sampleText = sampleText,
+                onSampleChange = { sampleText = it },
                 sampleResult = state.sampleResult,
                 patternError = state.patternError,
-                onChange = viewModel::updateDraft,
-                onSampleChange = viewModel::updateSample,
             )
             // 放在面板内容里，「放弃」才拿得到 dismiss()
             if (askDiscard) {
@@ -506,18 +556,36 @@ private fun ruleSummary(rule: ReplaceRuleEntity, query: String, accent: Color): 
     }
 }
 
+private data class RulePreviewInput(
+    val pattern: String,
+    val replacement: String,
+    val isRegex: Boolean,
+    val matchSimplified: Boolean,
+    val sample: String,
+)
+
 /**
  * 规则表单，照 Miuix 示例 App 的底部面板排：输入框直接放在面板上、离两边 [cardMargin]（24dp）；开关装进一张卡；
  * 「试一下」是一个分组小标题。保存在标题行右边的 ✓（见调用处）。
  */
 @Composable
 private fun Editor(
-    draft: ReplaceRuleEntity,
+    name: String,
+    onNameChange: (String) -> Unit,
+    pattern: String,
+    onPatternChange: (String) -> Unit,
+    replacement: String,
+    onReplacementChange: (String) -> Unit,
+    isRegex: Boolean,
+    onIsRegexChange: (Boolean) -> Unit,
+    scope: String,
+    onScopeChange: (String) -> Unit,
+    bookId: String,
+    matchSimplified: Boolean,
     sampleText: String,
+    onSampleChange: (String) -> Unit,
     sampleResult: String?,
     patternError: String?,
-    onChange: (ReplaceRuleEntity) -> Unit,
-    onSampleChange: (String) -> Unit,
 ) {
     // 输入框离面板边 cardMargin；卡外的字（试出来的结果）与输入框里的字、卡里的字对齐，再缩一档
     val field = Modifier.padding(horizontal = cardMargin())
@@ -534,16 +602,16 @@ private fun Editor(
     ) {
         // 标题在面板自带的标题行里（居中，左边 ×、右边 ✓），这里不再排一行
         AppFormField(
-            value = draft.name,
-            onValueChange = { onChange(draft.copy(name = it)) },
+            value = name,
+            onValueChange = onNameChange,
             label = "名称",
             modifier = field,
             placeholder = "留空则用规则内容代替",
             singleLine = true,
         )
         AppFormField(
-            value = draft.pattern,
-            onValueChange = { onChange(draft.copy(pattern = it)) },
+            value = pattern,
+            onValueChange = onPatternChange,
             label = "替换什么",
             modifier = field,
             singleLine = false,
@@ -551,8 +619,8 @@ private fun Editor(
             supportingText = patternError,
         )
         AppFormField(
-            value = draft.replacement,
-            onValueChange = { onChange(draft.copy(replacement = it)) },
+            value = replacement,
+            onValueChange = onReplacementChange,
             label = "替换成什么",
             modifier = field,
             placeholder = "留空即删除",
@@ -563,21 +631,21 @@ private fun Editor(
         SettingGroup {
             SwitchRow(
                 title = "使用正则表达式",
-                subtitle = if (draft.isRegex) "按正则匹配" else "按纯文本原样匹配",
-                checked = draft.isRegex,
-                onCheckedChange = { onChange(draft.copy(isRegex = it)) },
+                subtitle = if (isRegex) "按正则匹配" else "按纯文本原样匹配",
+                checked = isRegex,
+                onCheckedChange = onIsRegexChange,
                 position = SettingGroupPosition.Alone,
             )
         }
         AppFormField(
-            value = draft.scope,
-            onValueChange = { onChange(draft.copy(scope = it)) },
+            value = scope,
+            onValueChange = onScopeChange,
             label = "作用范围",
             modifier = field,
-            placeholder = if (draft.bookId.isEmpty()) "书名、来源名或域名，多个用逗号分隔" else "仅本书",
+            placeholder = if (bookId.isEmpty()) "书名、来源名或域名，多个用逗号分隔" else "仅本书",
             supportingText = buildString {
-                if (draft.matchSimplified) append("按简体显示文本匹配，替换对应的原文。")
-                if (draft.bookId.isEmpty()) {
+                if (matchSimplified) append("按简体显示文本匹配，替换对应的原文。")
+                if (bookId.isEmpty()) {
                     append("留空适用于所有书。EPUB 等本地书可填完整书名。网络书已缓存的章节需重新获取。")
                 } else {
                     append("本书专属规则会在阅读时应用，也对已缓存章节生效。")

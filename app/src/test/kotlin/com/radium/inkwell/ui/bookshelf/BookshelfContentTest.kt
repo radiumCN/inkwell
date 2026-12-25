@@ -110,11 +110,42 @@ class BookshelfContentTest {
         assertEquals(third.copy(openedAt = 30, title = "第三本·最新"), afterReturn.continuingBook)
     }
 
-    private fun book(title: String, group: String, openedAt: Long = 0, hidden: Boolean = false) = BookEntity(
+    @Test
+    fun `切换排序方式时继续阅读卡片仍保持最近活跃书籍且空值沉底`() {
+        val b1 = book("白鹭洲", "小说", openedAt = 100, author = "宋迟", rating = 6)
+        val b2 = book("海上手记", "小说", openedAt = 20, author = "沈舟", rating = 10)
+        val b3 = book("无名草稿", "小说", openedAt = 5, author = "", rating = 0)
+        val all = listOf(b1, b2, b3)
+
+        val byRating = bookshelfContent(
+            all, null, showHidden = false, frozen = null,
+            sort = BookshelfSort.RATING, sortAscending = false,
+        )
+        assertEquals(listOf(b2, b1, b3), byRating.books)
+        assertEquals(b1, byRating.continuingBook)
+
+        val byAuthor = bookshelfContent(
+            all, null, showHidden = false, frozen = null,
+            sort = BookshelfSort.AUTHOR, sortAscending = true,
+        )
+        // 空作者沉到末尾
+        assertEquals(b3, byAuthor.books.last())
+        assertEquals(b1, byAuthor.continuingBook)
+    }
+
+    private fun book(
+        title: String,
+        group: String,
+        openedAt: Long = 0,
+        hidden: Boolean = false,
+        author: String = "",
+        rating: Int = 0,
+    ) = BookEntity(
         id = title,
         type = BookType.LOCAL_TXT,
         title = title,
-        author = "",
+        author = author,
+        rating = rating,
         addedAt = 0,
         updatedAt = 0,
         groupName = group,

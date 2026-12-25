@@ -49,6 +49,8 @@ internal fun bookshelfContent(
     tags: List<TagEntity> = emptyList(),
     bookTags: List<BookTagEntity> = emptyList(),
     tagFilter: BookTagFilter = BookTagFilter.EMPTY,
+    sort: BookshelfSort = BookshelfSort.RECENT_READ,
+    sortAscending: Boolean = false,
 ): BookshelfContent {
     val accessible = if (showHidden) allBooks else allBooks.filterNot { it.hidden }
     val groups = accessible.asSequence()
@@ -76,11 +78,28 @@ internal fun bookshelfContent(
         inGroup.filter { book -> matcher.matches(tagSnapshot.bookTagIds[book.id].orEmpty()) }
     }
 
+    // 继续阅读卡片始终按「最近活跃」独立选出，不随书架排序（如按书名、按作者）漂移；
+    // 默认「最近阅读降序」下直接沿用数据库排序结果中的第一本在读书，与既有语义一致。
+    val latestActiveBook = if (activeGroup == null && !activeTagFilter.isActive) {
+        if (sort == BookshelfSort.RECENT_READ && !sortAscending) {
+            currentVisible.firstOrNull { it.lastActiveAt() > 0L }
+        } else {
+            currentVisible
+                .asSequence()
+                .filter { it.lastActiveAt() > 0L }
+                .maxWithOrNull(compareBy<BookEntity> { it.lastActiveAt() }.thenBy { it.addedAt })
+        }
+    } else {
+        null
+    }
+
+    val sortedCurrent = sortBookshelf(currentVisible, sort, sortAscending)
+
     // 返回动画期间只保留快照中仍然属于当前筛选范围的书。正常的数据更新留到动画结束后一次性提交。
     val visible = if (frozen == null) {
-        currentVisible
+        sortedCurrent
     } else {
-        val currentIds = currentVisible.asSequence().map { it.id }.toHashSet()
+        val currentIds = sortedCurrent.asSequence().map { it.id }.toHashSet()
         frozen.books.filter { it.id in currentIds }
     }
     val ordered = visible
@@ -95,7 +114,7 @@ internal fun bookshelfContent(
         allHidden = allBooks.isNotEmpty() && accessible.isEmpty(),
         // 冻结期间沿用快照中的卡片身份，避免顶部卡片和网格同时换位。
         continuingBook = if (activeGroup == null && !activeTagFilter.isActive) {
-            if (frozen == null) ordered.firstOrNull { it.lastActiveAt() > 0L }
+            if (frozen == null) latestActiveBook
             else frozen.continuingBookId?.let { id -> ordered.firstOrNull { it.id == id } }
         } else null,
     )

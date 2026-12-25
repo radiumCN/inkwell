@@ -1,33 +1,67 @@
 package com.radium.inkwell.ui.tags
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
+import com.radium.inkwell.core.model.TagFilterState
 import com.radium.inkwell.core.model.UNGROUPED_TAG_GROUP_ID
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppBottomSheet
@@ -37,40 +71,52 @@ import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppMenuItem
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.AppSnackbarHost
-import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppToolbar
 import com.radium.inkwell.ui.components.BackButton
 import com.radium.inkwell.ui.components.BatchAction
 import com.radium.inkwell.ui.components.BatchActionBar
 import com.radium.inkwell.ui.components.CardViewport
+import com.radium.inkwell.ui.components.CollectExportShares
 import com.radium.inkwell.ui.components.CollectMessages
 import com.radium.inkwell.ui.components.CompactTextField
 import com.radium.inkwell.ui.components.ContentListDefaults
 import com.radium.inkwell.ui.components.ContentListItem
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.EmptyState
+import com.radium.inkwell.ui.components.InteractivePill
+import com.radium.inkwell.ui.components.LocalPopupGlass
 import com.radium.inkwell.ui.components.PrimaryButton
 import com.radium.inkwell.ui.components.SearchField
 import com.radium.inkwell.ui.components.SecondaryButton
-import com.radium.inkwell.ui.components.SectionHeader
 import com.radium.inkwell.ui.components.SelectionToolbar
 import com.radium.inkwell.ui.components.SettingFootnote
+import com.radium.inkwell.ui.components.SettingGroup
+import com.radium.inkwell.ui.components.SettingGroupPosition
+import com.radium.inkwell.ui.components.SwitchRow
 import com.radium.inkwell.ui.components.ToolbarTitle
+import com.radium.inkwell.ui.components.animationsEnabled
 import com.radium.inkwell.ui.components.cardMargin
-import com.radium.inkwell.ui.components.groupPosition
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.horizontalOnly
-import com.radium.inkwell.ui.components.verticalPlus
+import com.radium.inkwell.ui.components.isDarkTheme
 import com.radium.inkwell.ui.components.pageScroll
+import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.rememberBarBlurDeferral
-import com.radium.inkwell.ui.components.settingGroupItemCorners
+import com.radium.inkwell.ui.components.settingsCardColor
 import com.radium.inkwell.ui.components.settingsPageColor
 import com.radium.inkwell.ui.components.sheetBottomInset
+import com.radium.inkwell.ui.components.verticalPlus
+import com.radium.inkwell.ui.theme.AppShapes
+import com.radium.inkwell.ui.theme.AppTheme
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.text.Collator
+import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TagManageScreen(
     onBack: () -> Unit,
@@ -79,12 +125,20 @@ fun TagManageScreen(
     val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
     val query by viewModel.query.collectAsStateWithLifecycle()
     val selected by viewModel.selected.collectAsStateWithLifecycle()
+    val importPreview by viewModel.importPreview.collectAsStateWithLifecycle()
     val selectionMode = selected.isNotEmpty()
     val snackbar = rememberAppSnackbarHostState()
     CollectMessages(viewModel.messages, snackbar)
+    CollectExportShares(viewModel.exportFile, chooserTitle = "导出标签")
+    val fileImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri -> uri?.let { viewModel.importFromFile(it) } }
+    fun launchFileImport() =
+        fileImportLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
     val haptic = LocalHapticFeedback.current
     val listState = rememberLazyListState()
     var floatingToolbarHeight by remember { mutableStateOf(0.dp) }
+    val collapsedGroups = remember { mutableStateMapOf<String, Boolean>() }
 
     BackHandler(selectionMode) { viewModel.clearSelection() }
 
@@ -108,10 +162,13 @@ fun TagManageScreen(
     val explicitGroups = remember(snapshot) { snapshot.allSections.filterNot { it.isUngrouped } }
 
     var showAddMenu by remember { mutableStateOf(false) }
+    var showTransferMenu by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
     var showCreateGroup by remember { mutableStateOf(false) }
     var createTagInitialGroup by remember { mutableStateOf<String?>(null) }
     var renameGroupTarget by remember { mutableStateOf<TagGroupSection?>(null) }
     var deleteGroupTarget by remember { mutableStateOf<TagGroupSection?>(null) }
+    var reorderGroupTarget by remember { mutableStateOf<TagGroupSection?>(null) }
     var groupMenuId by remember { mutableStateOf<String?>(null) }
 
     var tagMenuId by remember { mutableStateOf<String?>(null) }
@@ -158,6 +215,40 @@ fun TagManageScreen(
                     navigationIcon = { BackButton(onClick = onBack) },
                     title = { ToolbarTitle("标签管理") },
                     actions = {
+                        Box {
+                            AppIconButton(onClick = { showTransferMenu = true }) {
+                                Icon(AppIcons.Import, contentDescription = "导入与导出")
+                            }
+                            AppDropdownMenu(
+                                expanded = showTransferMenu,
+                                onDismissRequest = { showTransferMenu = false },
+                                items = buildList {
+                                    if (snapshot.allSections.isNotEmpty()) {
+                                        add(
+                                            AppMenuItem(
+                                                text = "导出标签",
+                                                summary = "导出明文 JSON，可选附带书籍关联",
+                                                onClick = { showExportDialog = true },
+                                            ),
+                                        )
+                                    }
+                                    add(
+                                        AppMenuItem(
+                                            text = "从文件导入",
+                                            summary = ".json / .txt，增量合并，不覆盖已有标签",
+                                            onClick = ::launchFileImport,
+                                        ),
+                                    )
+                                    add(
+                                        AppMenuItem(
+                                            text = "从剪贴板导入",
+                                            summary = "粘贴已复制的标签 JSON",
+                                            onClick = viewModel::importFromClipboard,
+                                        ),
+                                    )
+                                },
+                            )
+                        }
                         if (visibleTagIds.isNotEmpty()) {
                             AppIconButton(onClick = { viewModel.startSelection(visibleTagIds.first()) }) {
                                 Icon(AppIcons.SelectAll, contentDescription = "多选管理")
@@ -230,7 +321,7 @@ fun TagManageScreen(
             EmptyState(
                 icon = AppIcons.Bookmark,
                 title = "还没有标签",
-                hint = "按维度建好标签组（如题材、状态、节奏），筛选书架时组内任一、跨组且，支持多选批量管理",
+                hint = "按维度建好标签组（如题材、状态、节奏），筛选书架时组内可切任一/且、跨组且，支持多选批量管理",
                 actionLabel = "新建标签组",
                 onAction = { showCreateGroup = true },
                 modifier = Modifier.padding(padding),
@@ -245,6 +336,12 @@ fun TagManageScreen(
                 modifier = Modifier.padding(padding),
             )
         } else {
+            val scheme = MiuixTheme.colorScheme
+            val dark = isDarkTheme(scheme)
+            val cardColor = settingsCardColor()
+            val normalPalette = rememberTagChipPalette(TagFilterState.NONE, dark = dark, usePopupGlass = false)
+            val selectedPalette = rememberTagChipPalette(TagFilterState.INCLUDE, dark = dark, usePopupGlass = false)
+
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -252,31 +349,51 @@ fun TagManageScreen(
                     .pageScroll(),
                 state = listState,
                 contentPadding = padding.verticalPlus(
-                    top = Dimens.gapS,
+                    top = Dimens.gapM,
                     bottom = Dimens.gapL + if (selectionMode) floatingToolbarHeight else 0.dp,
                 ),
+                verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
                 overscrollEffect = null,
             ) {
-                for (section in displayedSections) {
+                items(displayedSections, key = { it.id }) { section ->
                     val explicitIndex = explicitGroups.indexOfFirst { it.id == section.id }
-                    item(key = "header_${section.id}") {
-                        SectionHeader(
-                            text = "${section.name} · ${section.tags.size}",
-                            trailing = if (!selectionMode && !section.isUngrouped) {
-                                {
-                                    Box {
-                                        AppIconButton(onClick = { groupMenuId = section.id }) {
-                                            Icon(AppIcons.More, contentDescription = "${section.name} 更多操作")
-                                        }
-                                        AppDropdownMenu(
-                                            expanded = groupMenuId == section.id,
-                                            onDismissRequest = { if (groupMenuId == section.id) groupMenuId = null },
-                                            items = buildList {
+                    val collapsed = trimmedQuery.isEmpty() && collapsedGroups[section.id] == true
+                    val canShowGroupMenu = !selectionMode && (!section.isUngrouped || section.tags.size >= 2)
+                    TagGroupCard(
+                        title = section.name,
+                        subtitle = if (collapsed) "· ${section.tags.size} · 已折叠" else "· ${section.tags.size}",
+                        cardColor = cardColor,
+                        cornerRadius = AppShapes.radiusLarge,
+                        collapsed = collapsed,
+                        onToggleCollapse = { collapsedGroups[section.id] = !collapsed },
+                        modifier = Modifier.padding(horizontal = Dimens.listHorizontal),
+                        trailing = if (canShowGroupMenu) {
+                            {
+                                Box {
+                                    AppIconButton(onClick = { groupMenuId = section.id }) {
+                                        Icon(AppIcons.More, contentDescription = "${section.name} 更多操作")
+                                    }
+                                    AppDropdownMenu(
+                                        expanded = groupMenuId == section.id,
+                                        onDismissRequest = { if (groupMenuId == section.id) groupMenuId = null },
+                                        items = buildList {
+                                            if (!section.isUngrouped) {
                                                 add(
                                                     AppMenuItem("新建标签到此组", onClick = {
                                                         createTagInitialGroup = section.id
                                                     }),
                                                 )
+                                            }
+                                            if (section.tags.size >= 2) {
+                                                add(
+                                                    AppMenuItem(
+                                                        "调整组内顺序",
+                                                        summary = "支持手动挪动或一键按名称、书本数重排",
+                                                        onClick = { reorderGroupTarget = section },
+                                                    ),
+                                                )
+                                            }
+                                            if (!section.isUngrouped) {
                                                 add(
                                                     AppMenuItem("重命名标签组", onClick = {
                                                         renameGroupTarget = section
@@ -303,109 +420,191 @@ fun TagManageScreen(
                                                         onClick = { deleteGroupTarget = section },
                                                     ),
                                                 )
-                                            },
-                                        )
-                                    }
+                                            }
+                                        },
+                                    )
                                 }
-                            } else {
-                                null
-                            },
-                        )
-                    }
-                    if (section.tags.isEmpty()) {
-                        item(key = "empty_${section.id}") {
-                            ContentListItem(
-                                onClick = { createTagInitialGroup = section.id },
-                                modifier = Modifier.groupedCardItem(0, 1),
-                                colors = ContentListDefaults.plainColors(),
-                                corners = settingGroupItemCorners(groupPosition(0, 1)),
+                            }
+                        } else {
+                            null
+                        },
+                    ) {
+                        if (section.tags.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = Dimens.touchTarget)
+                                    .squircleClip(AppShapes.radiusSmall)
+                                    .clickable(role = Role.Button) { createTagInitialGroup = section.id }
+                                    .padding(vertical = Dimens.gapXS),
+                                contentAlignment = Alignment.CenterStart,
                             ) {
                                 Text(
                                     "暂无标签，点击新建",
                                     style = ContentListDefaults.supportingStyle,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    color = scheme.onSurfaceVariantSummary,
                                 )
                             }
-                        }
-                    } else {
-                        itemsIndexed(section.tags, key = { _, tag -> tag.id }) { index, tag ->
-                            val isSelected = tag.id in selected
-                            val position = groupPosition(index, section.tags.size)
-                            val corners = settingGroupItemCorners(position)
-                            Box(Modifier.groupedCardItem(index, section.tags.size)) {
-                                if (selectionMode) {
-                                    ContentListItem(
-                                        checked = isSelected,
-                                        onCheckedChange = { viewModel.toggleSelect(tag.id) },
-                                        colors = ContentListDefaults.plainColors(),
-                                        corners = corners,
-                                        supportingContent = {
-                                            Text("${tag.visibleBookCount} 本书", style = ContentListDefaults.supportingStyle)
-                                        },
-                                        trailingContent = {
-                                            Checkbox(
-                                                state = ToggleableState(isSelected),
-                                                onClick = null,
-                                                modifier = Modifier.clearAndSetSemantics {},
-                                            )
-                                        },
-                                    ) {
-                                        Text(tag.name, style = ContentListDefaults.titleStyle)
-                                    }
-                                } else {
-                                    ContentListItem(
-                                        onClick = { tagMenuId = tag.id },
-                                        onLongClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            viewModel.startSelection(tag.id)
-                                        },
-                                        colors = ContentListDefaults.plainColors(),
-                                        corners = corners,
-                                        trailingContent = {
+                        } else {
+                            FlowRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = Dimens.gapXS),
+                                horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
+                                verticalArrangement = Arrangement.spacedBy(0.dp),
+                            ) {
+                                for (tag in section.tags) {
+                                    val isSelected = tag.id in selected
+                                    val palette = if (isSelected) selectedPalette else normalPalette
+                                    Box {
+                                        InteractivePill(
+                                            onClick = {
+                                                if (selectionMode) {
+                                                    viewModel.toggleSelect(tag.id)
+                                                } else {
+                                                    tagMenuId = tag.id
+                                                }
+                                            },
+                                            onLongClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                if (selectionMode) {
+                                                    viewModel.toggleSelect(tag.id)
+                                                } else {
+                                                    viewModel.startSelection(tag.id)
+                                                }
+                                            },
+                                            containerColor = palette.container,
+                                            borderColor = palette.border,
+                                            cornerRadius = Dimens.chipHeight / 2,
+                                            minPillHeight = Dimens.chipHeight,
+                                            contentPadding = PaddingValues(horizontal = Dimens.gapM, vertical = Dimens.gapXS),
+                                            role = if (selectionMode) Role.Checkbox else Role.Button,
+                                            modifier = Modifier.semantics {
+                                                contentDescription = "${tag.name}，${tag.visibleBookCount} 本"
+                                                if (selectionMode) {
+                                                    stateDescription = if (isSelected) "已选中" else "未选中"
+                                                }
+                                            },
+                                        ) {
+                                            if (selectionMode && isSelected) {
+                                                Icon(
+                                                    AppIcons.Ok,
+                                                    contentDescription = null,
+                                                    tint = palette.content,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                            }
                                             Text(
-                                                "${tag.visibleBookCount} 本",
-                                                style = MiuixTheme.textStyles.footnote1,
-                                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                                text = tag.name,
+                                                style = MiuixTheme.textStyles.body2,
+                                                color = palette.content,
+                                                fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
-                                        },
-                                    ) {
-                                        Text(tag.name, style = ContentListDefaults.titleStyle)
-                                    }
-                                }
-                                AppDropdownMenu(
-                                    expanded = tagMenuId == tag.id && !selectionMode,
-                                    onDismissRequest = { if (tagMenuId == tag.id) tagMenuId = null },
-                                    items = buildList {
-                                        add(AppMenuItem("重命名", onClick = { renameTagTarget = tag }))
-                                        add(
-                                            AppMenuItem("移至标签组", onClick = {
-                                                moveTagIds = listOf(tag.id)
-                                                moveFromBatch = false
-                                            }),
-                                        )
-                                        if (snapshot.allTags.size >= 2) {
-                                            add(
-                                                AppMenuItem("合并到其他标签", onClick = {
-                                                    mergeTagIds = listOf(tag.id)
-                                                    mergeFromBatch = false
-                                                }),
+                                            Text(
+                                                text = tag.visibleBookCount.toString(),
+                                                style = MiuixTheme.textStyles.footnote2,
+                                                color = palette.content.copy(alpha = 0.78f),
+                                                maxLines = 1,
                                             )
                                         }
-                                        add(AppMenuItem("多选", onClick = { viewModel.startSelection(tag.id) }))
-                                        add(
-                                            AppMenuItem("删除标签", onClick = {
-                                                deleteTagIds = listOf(tag.id)
-                                                deleteFromBatch = false
-                                            }),
+                                        AppDropdownMenu(
+                                            expanded = tagMenuId == tag.id && !selectionMode,
+                                            onDismissRequest = { if (tagMenuId == tag.id) tagMenuId = null },
+                                            items = buildList {
+                                                add(AppMenuItem("重命名", onClick = { renameTagTarget = tag }))
+                                                add(
+                                                    AppMenuItem("移至标签组", onClick = {
+                                                        moveTagIds = listOf(tag.id)
+                                                        moveFromBatch = false
+                                                    }),
+                                                )
+                                                if (snapshot.allTags.size >= 2) {
+                                                    add(
+                                                        AppMenuItem("合并到其他标签", onClick = {
+                                                            mergeTagIds = listOf(tag.id)
+                                                            mergeFromBatch = false
+                                                        }),
+                                                    )
+                                                }
+                                                add(AppMenuItem("多选", onClick = { viewModel.startSelection(tag.id) }))
+                                                add(
+                                                    AppMenuItem("删除标签", onClick = {
+                                                        deleteTagIds = listOf(tag.id)
+                                                        deleteFromBatch = false
+                                                    }),
+                                                )
+                                            },
                                         )
-                                    },
-                                )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    reorderGroupTarget?.let { section ->
+        ReorderTagsSheet(
+            section = section,
+            onDismiss = { reorderGroupTarget = null },
+            onSave = { orderedIds ->
+                viewModel.reorderTags(section.id, orderedIds)
+            },
+        )
+    }
+
+    if (showExportDialog) {
+        var includeBooks by remember { mutableStateOf(false) }
+        AppAlertDialog(
+            title = "导出标签",
+            text = "导出为可读 JSON 文件，便于分享分类结构或迁移书架标签。隐藏书籍及专属标签不会包含在内。",
+            confirmText = "导出",
+            dismissText = "取消",
+            closeOnConfirm = true,
+            onDismissRequest = { showExportDialog = false },
+            onConfirm = {
+                showExportDialog = false
+                viewModel.exportTags(includeBookAssignments = includeBooks)
+            },
+        ) {
+            SettingGroup {
+                SwitchRow(
+                    title = "包含书籍关联",
+                    subtitle = "附带可见书架的书名、作者与标签对应关系",
+                    checked = includeBooks,
+                    onCheckedChange = { includeBooks = it },
+                    position = SettingGroupPosition.Alone,
+                    compact = true,
+                )
+            }
+        }
+    }
+
+    importPreview?.let { preview ->
+        val summary = buildString {
+            append("将增量导入，不删除、不覆盖已有标签：\n")
+            append("· 新增分组：${preview.newGroupCount} 个\n")
+            append("· 新增标签：${preview.newTagCount} 个（已有复用 ${preview.existingTagCount} 个）")
+            if (preview.bundle.bookAssignments.isNotEmpty()) {
+                append("\n· 书籍关联：命中当前书架 ${preview.matchedBookCount} 本")
+                if (preview.unmatchedBookCount > 0) {
+                    append("（未找到 ${preview.unmatchedBookCount} 本）")
+                }
+            }
+        }
+        AppAlertDialog(
+            title = "导入标签",
+            text = summary,
+            confirmText = "导入",
+            dismissText = "取消",
+            closeOnConfirm = true,
+            onDismissRequest = viewModel::dismissImportPreview,
+            onConfirm = viewModel::confirmImport,
+        )
     }
 
     if (showCreateGroup) {
@@ -543,6 +742,332 @@ fun TagManageScreen(
                 deleteTagIds = null
             },
         )
+    }
+}
+
+@Composable
+private fun ReorderTagsSheet(
+    section: TagGroupSection,
+    onDismiss: () -> Unit,
+    onSave: (List<String>) -> Unit,
+) {
+    val initialIds = remember(section.id, section.tags) { section.tags.map { it.id } }
+    val items = remember(section.id) {
+        mutableStateListOf<VisibleTagItem>().apply { addAll(section.tags) }
+    }
+    var askDiscard by remember(section.id) { mutableStateOf(false) }
+    var discarding by remember(section.id) { mutableStateOf(false) }
+    var draggingId by remember(section.id) { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember(section.id) { mutableFloatStateOf(0f) }
+    val listState = rememberLazyListState()
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    var autoScrollJob by remember(section.id) { mutableStateOf<Job?>(null) }
+
+    val dirty = items.map { it.id } != initialIds
+    val guarded = dirty && !discarding
+    val motionOn = animationsEnabled()
+    val motion = AppTheme.motionScheme
+
+    fun stopDrag() {
+        autoScrollJob?.cancel()
+        autoScrollJob = null
+        draggingId = null
+        dragOffsetY = 0f
+    }
+
+    fun stepSwapIfNeeded(activeId: String) {
+        val currentIdx = items.indexOfFirst { it.id == activeId }
+        if (currentIdx < 0) return
+        val visible = listState.layoutInfo.visibleItemsInfo
+        val currentInfo = visible.firstOrNull { it.key == activeId } ?: return
+        val draggedCenter = currentInfo.offset + currentInfo.size / 2f + dragOffsetY
+
+        // 向下越过下一行中线 -> 交换并补偿偏移，让行紧贴手指不跳动
+        if (dragOffsetY > 0f && currentIdx < items.lastIndex) {
+            val nextInfo = visible.firstOrNull { it.index == currentIdx + 1 }
+            if (nextInfo != null && draggedCenter > nextInfo.offset + nextInfo.size / 2f) {
+                val moved = items.removeAt(currentIdx)
+                items.add(currentIdx + 1, moved)
+                dragOffsetY -= (nextInfo.offset - currentInfo.offset).toFloat()
+                haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                return
+            }
+        }
+        // 向上越过上一行中线 -> 交换并补偿偏移
+        if (dragOffsetY < 0f && currentIdx > 0) {
+            val prevInfo = visible.firstOrNull { it.index == currentIdx - 1 }
+            if (prevInfo != null && draggedCenter < prevInfo.offset + prevInfo.size / 2f) {
+                val moved = items.removeAt(currentIdx)
+                items.add(currentIdx - 1, moved)
+                dragOffsetY -= (prevInfo.offset - currentInfo.offset).toFloat()
+                haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+            }
+        }
+    }
+
+    fun updateAutoScroll(activeId: String) {
+        val layout = listState.layoutInfo
+        val info = layout.visibleItemsInfo.firstOrNull { it.key == activeId } ?: return
+        val top = info.offset + dragOffsetY
+        val bottom = top + info.size
+        val edgeZone = 96f
+        val velocity = when {
+            top < layout.viewportStartOffset + edgeZone && listState.canScrollBackward -> -14f
+            bottom > layout.viewportEndOffset - edgeZone && listState.canScrollForward -> 14f
+            else -> 0f
+        }
+        if (velocity == 0f) {
+            autoScrollJob?.cancel()
+            autoScrollJob = null
+        } else if (autoScrollJob?.isActive != true) {
+            autoScrollJob = scope.launch {
+                while (draggingId == activeId) {
+                    val consumed = listState.scrollBy(velocity)
+                    if (consumed == 0f) break
+                    dragOffsetY += consumed
+                    stepSwapIfNeeded(activeId)
+                    delay(16L)
+                }
+            }
+        }
+    }
+
+    AppBottomSheet(
+        title = "调整「${section.name}」顺序",
+        padNavigationBar = false,
+        // 拖动期间临时禁掉面板下滑关闭，避免拖动标签时把整个面板拽下去
+        allowDismiss = !guarded && draggingId == null,
+        onDismissRequest = onDismiss,
+        startAction = {
+            AppIconButton(onClick = { if (guarded) askDiscard = true else dismiss() }) {
+                Icon(AppIcons.Close, contentDescription = "关闭")
+            }
+        },
+        endAction = {
+            AppIconButton(
+                onClick = {
+                    val ordered = items.map { it.id }
+                    dismiss {
+                        if (ordered != initialIds) onSave(ordered)
+                    }
+                },
+            ) {
+                Icon(AppIcons.Ok, contentDescription = "保存顺序")
+            }
+        },
+    ) {
+        val backState = rememberNavigationEventState(currentInfo = NavigationEventInfo.None)
+        NavigationBackHandler(
+            state = backState,
+            isBackEnabled = guarded,
+            onBackCompleted = { askDiscard = true },
+        )
+        val scheme = MiuixTheme.colorScheme
+        val popupGlass = LocalPopupGlass.current
+        val pillBg = popupGlass?.pillButtonColor ?: scheme.secondaryVariant
+        val pillBorder = popupGlass?.pillButtonBorder ?: scheme.outline.copy(alpha = 0.2f)
+
+        Column(Modifier.fillMaxWidth()) {
+            SettingFootnote("按住右侧手柄上下拖动排序，也可点行微调或使用一键重排；点右上角 ✓ 保存。")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = cardMargin(), vertical = Dimens.gapXS),
+                horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                InteractivePill(
+                    onClick = {
+                        val sorted = items.sortedWith(
+                            compareByDescending<VisibleTagItem> { it.visibleBookCount }.thenBy { it.name },
+                        )
+                        items.clear()
+                        items.addAll(sorted)
+                    },
+                    containerColor = pillBg,
+                    borderColor = pillBorder,
+                    cornerRadius = Dimens.chipHeight / 2,
+                    minPillHeight = Dimens.chipHeight,
+                    contentPadding = PaddingValues(horizontal = Dimens.gapM, vertical = Dimens.gapXS),
+                ) {
+                    Text("按书本数", style = MiuixTheme.textStyles.footnote1, color = scheme.onSurface)
+                }
+                InteractivePill(
+                    onClick = {
+                        val collator = Collator.getInstance(Locale.CHINA)
+                        val sorted = items.sortedWith { a, b -> collator.compare(a.name, b.name) }
+                        items.clear()
+                        items.addAll(sorted)
+                    },
+                    containerColor = pillBg,
+                    borderColor = pillBorder,
+                    cornerRadius = Dimens.chipHeight / 2,
+                    minPillHeight = Dimens.chipHeight,
+                    contentPadding = PaddingValues(horizontal = Dimens.gapM, vertical = Dimens.gapXS),
+                ) {
+                    Text("按名称 A–Z", style = MiuixTheme.textStyles.footnote1, color = scheme.onSurface)
+                }
+            }
+            CardViewport(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .heightIn(max = Dimens.sheetListMaxHeight),
+                clipBottom = false,
+            ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.pageScroll(),
+                    contentPadding = PaddingValues(bottom = sheetBottomInset() + Dimens.gapM),
+                    overscrollEffect = null,
+                    userScrollEnabled = draggingId == null,
+                ) {
+                    itemsIndexed(items, key = { _, tag -> tag.id }) { index, tag ->
+                        var rowMenuOpen by remember(tag.id) { mutableStateOf(false) }
+                        val isDragging = draggingId == tag.id
+                        Box(
+                            modifier = Modifier
+                                .zIndex(if (isDragging) 1f else 0f)
+                                .graphicsLayer {
+                                    if (isDragging) {
+                                        translationY = dragOffsetY
+                                        scaleX = 1.015f
+                                        scaleY = 1.015f
+                                    }
+                                }
+                                .animateItem(
+                                    fadeInSpec = if (motionOn) motion.defaultEffectsSpec() else null,
+                                    // 正在被手指拖着的那一行直接跟手位移，不叠加布局插值，避免拖动手感发飘
+                                    placementSpec = if (motionOn && !isDragging) motion.defaultSpatialSpec() else null,
+                                    fadeOutSpec = if (motionOn) motion.fastEffectsSpec() else null,
+                                )
+                                .groupedCardItem(index, items.size),
+                        ) {
+                            ContentListItem(
+                                onClick = { if (draggingId == null) rowMenuOpen = true },
+                                selected = isDragging,
+                                contentPadding = ContentListDefaults.MediaPadding,
+                                colors = if (isDragging) ContentListDefaults.colors() else ContentListDefaults.plainColors(),
+                                leadingContent = {
+                                    Text(
+                                        text = "${index + 1}",
+                                        style = MiuixTheme.textStyles.footnote1,
+                                        color = scheme.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                },
+                                supportingContent = {
+                                    Text("${tag.visibleBookCount} 本", style = ContentListDefaults.supportingStyle)
+                                },
+                                trailingContent = {
+                                    DragGripHandle(
+                                        color = if (isDragging) scheme.primary else scheme.onSurfaceVariantSummary,
+                                        contentDescription = "拖动调整「${tag.name}」顺序",
+                                        modifier = Modifier.pointerInput(tag.id) {
+                                            detectDragGestures(
+                                                onDragStart = {
+                                                    draggingId = tag.id
+                                                    dragOffsetY = 0f
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                },
+                                                onDragEnd = { stopDrag() },
+                                                onDragCancel = { stopDrag() },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    dragOffsetY += dragAmount.y
+                                                    stepSwapIfNeeded(tag.id)
+                                                    updateAutoScroll(tag.id)
+                                                },
+                                            )
+                                        },
+                                    )
+                                },
+                            ) {
+                                Text(tag.name, style = ContentListDefaults.titleStyle)
+                            }
+                            AppDropdownMenu(
+                                expanded = rowMenuOpen,
+                                onDismissRequest = { rowMenuOpen = false },
+                                items = buildList {
+                                    if (index > 0) {
+                                        add(
+                                            AppMenuItem("上移一位", onClick = {
+                                                val moved = items.removeAt(index)
+                                                items.add(index - 1, moved)
+                                            }),
+                                        )
+                                        add(
+                                            AppMenuItem("移至最前", onClick = {
+                                                val moved = items.removeAt(index)
+                                                items.add(0, moved)
+                                            }),
+                                        )
+                                    }
+                                    if (index < items.lastIndex) {
+                                        add(
+                                            AppMenuItem("下移一位", onClick = {
+                                                val moved = items.removeAt(index)
+                                                items.add(index + 1, moved)
+                                            }),
+                                        )
+                                        add(
+                                            AppMenuItem("移至最后", onClick = {
+                                                val moved = items.removeAt(index)
+                                                items.add(moved)
+                                            }),
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            if (askDiscard) {
+                AppAlertDialog(
+                    onDismissRequest = { askDiscard = false },
+                    title = "放弃排序调整？",
+                    text = "组内顺序改动尚未保存。",
+                    confirmText = "放弃",
+                    dismissText = "继续调整",
+                    closeOnConfirm = true,
+                    onConfirm = {
+                        askDiscard = false
+                        discarding = true
+                        dismiss()
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** 48dp 触控区的三横线拖动手柄，供组内标签排序直接按住拖动。 */
+@Composable
+private fun DragGripHandle(
+    color: Color,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .size(Dimens.touchTarget)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(width = Dimens.iconSm, height = Dimens.gapM + Dimens.strokeThick)) {
+            val stroke = Dimens.strokeThick.toPx()
+            val ys = floatArrayOf(stroke / 2f, size.height / 2f, size.height - stroke / 2f)
+            for (y in ys) {
+                drawLine(
+                    color = color,
+                    start = Offset(stroke / 2f, y),
+                    end = Offset(size.width - stroke / 2f, y),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
     }
 }
 

@@ -230,6 +230,35 @@ class BookDetailViewModel(
         }
     }
 
+    fun updateBookInfo(customTitle: String?, customAuthor: String?) {
+        viewModelScope.launch {
+            try {
+                bookRepo.updateBookInfo(bookId, customTitle, customAuthor)
+                messages.emit("已保存书籍信息")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit(e.message ?: "无法保存书籍信息")
+            }
+        }
+    }
+
+    fun setRating(rating: Int) {
+        viewModelScope.launch {
+            try {
+                bookRepo.setRating(bookId, rating)
+                messages.emit(
+                    if (rating > 0) "已评 ${com.radium.inkwell.data.db.entity.formatBookRating(rating)} 分"
+                    else "已清除评分",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit(e.message ?: "无法保存评分")
+            }
+        }
+    }
+
     fun openCoverEditor() {
         val book = state.value.book?.takeUnless { it.deleted } ?: return
         if (_coverEditor.value == null) _coverEditor.value = CoverEditorState(query = book.title)

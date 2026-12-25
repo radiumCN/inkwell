@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.radium.inkwell.core.model.BookTagFilter
 import com.radium.inkwell.core.model.TagFilterState
+import com.radium.inkwell.core.model.TagGroupMatchMode
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.ui.components.AppBottomSheet
 import com.radium.inkwell.ui.components.AppIconButton
@@ -43,15 +44,13 @@ import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.isDarkTheme
 import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.settingsCardColor
-import com.radium.inkwell.ui.components.squircleOverlayBorder
 import com.radium.inkwell.ui.tags.TagFilterChip
+import com.radium.inkwell.ui.tags.TagGroupCard
 import com.radium.inkwell.ui.tags.TagGroupSection
 import com.radium.inkwell.ui.tags.VisibleTagSnapshot
-import com.radium.inkwell.ui.tags.resolveTagChipPalette
-import com.radium.inkwell.ui.theme.AppShapes
+import com.radium.inkwell.ui.tags.rememberTagChipPalette
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
@@ -111,7 +110,7 @@ internal fun ShelfTagFilterSheet(
                 )
             } else {
                 val scopeHint = if (activeGroupLabel != null) "当前在「$activeGroupLabel」分组内筛选 · " else ""
-                SettingFootnote("${scopeHint}点按循环：包含 ✓ → 排除 ✕ → 取消（组内任一，跨组且，排除优先）")
+                SettingFootnote("${scopeHint}点按循环：包含 ✓ → 排除 ✕ → 取消（组内可切任一/且，跨组且，排除优先）")
 
                 // Quick untagged-only toggle pill
                 Row(
@@ -153,6 +152,7 @@ internal fun ShelfTagFilterSheet(
                                 cardBorder = innerCardBorder,
                                 dark = dark,
                                 onCycleTag = { tagId -> draft = draft.cycleTag(tagId, section.id) },
+                                onToggleMatchMode = { draft = draft.toggleGroupMatchMode(section.id) },
                                 onToggleExcludeGroup = {
                                     val ids = section.tags.mapTo(HashSet()) { it.id }
                                     draft = draft.toggleExcludeGroup(section.id, ids)
@@ -196,50 +196,48 @@ private fun TagFilterGroupCard(
     cardBorder: Color,
     dark: Boolean,
     onCycleTag: (String) -> Unit,
+    onToggleMatchMode: () -> Unit,
     onToggleExcludeGroup: () -> Unit,
 ) {
     val scheme = MiuixTheme.colorScheme
-    val popupGlass = LocalPopupGlass.current
     val groupExcluded = section.id in draft.excludedGroupIds
-    val excludePalette = remember(scheme, dark, popupGlass, groupExcluded) {
-        resolveTagChipPalette(
-            scheme = scheme,
-            dark = dark,
-            popupGlass = popupGlass,
-            state = if (groupExcluded) TagFilterState.EXCLUDE else TagFilterState.NONE,
-        )
-    }
+    val matchAll = draft.matchModeOf(section.id) == TagGroupMatchMode.ALL
+    val modePalette = rememberTagChipPalette(
+        state = if (matchAll) TagFilterState.INCLUDE else TagFilterState.NONE,
+        dark = dark,
+    )
+    val excludePalette = rememberTagChipPalette(
+        state = if (groupExcluded) TagFilterState.EXCLUDE else TagFilterState.NONE,
+        dark = dark,
+    )
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .squircleSurface(cardColor, AppShapes.radiusMedium)
-            .then(
-                if (cardBorder.alpha > 0f) {
-                    Modifier.squircleOverlayBorder(Dimens.strokeThin, cardBorder, AppShapes.radiusMedium)
-                } else {
-                    Modifier
-                },
-            )
-            .padding(horizontal = Dimens.gapL, vertical = Dimens.gapM),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = section.name,
-                style = MiuixTheme.textStyles.headline2,
-                color = scheme.onSurface,
-                fontWeight = FontWeight.SemiBold,
-            )
+    TagGroupCard(
+        title = section.name,
+        cardColor = cardColor,
+        cardBorder = cardBorder,
+        trailing = {
+            if (!groupExcluded && section.tags.size >= 2) {
+                InteractivePill(
+                    onClick = onToggleMatchMode,
+                    containerColor = if (matchAll) modePalette.container else Color.Transparent,
+                    borderColor = if (matchAll) modePalette.border else scheme.outline.copy(alpha = 0.5f),
+                    cornerRadius = Dimens.chipHeight / 2,
+                    minPillHeight = Dimens.compactChoiceHeight,
+                ) {
+                    Text(
+                        text = if (matchAll) "组内·且" else "组内·任一",
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = if (matchAll) modePalette.content else scheme.onSurfaceVariantSummary,
+                        fontWeight = if (matchAll) FontWeight.Medium else FontWeight.Normal,
+                    )
+                }
+            }
             InteractivePill(
                 onClick = onToggleExcludeGroup,
                 containerColor = if (groupExcluded) excludePalette.container else Color.Transparent,
                 borderColor = if (groupExcluded) excludePalette.border else Color.Transparent,
                 cornerRadius = Dimens.chipHeight / 2,
-                minPillHeight = 28.dp,
+                minPillHeight = Dimens.compactChoiceHeight,
             ) {
                 Text(
                     text = if (groupExcluded) "已排除整组 ✕" else "排除整组",
@@ -249,9 +247,10 @@ private fun TagFilterGroupCard(
                     textDecoration = if (groupExcluded) TextDecoration.LineThrough else TextDecoration.None,
                 )
             }
-        }
-        Spacer(Modifier.height(Dimens.gapXS))
+        },
+    ) {
         FlowRow(
+            modifier = Modifier.padding(bottom = Dimens.gapXS),
             horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {

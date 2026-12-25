@@ -134,6 +134,8 @@ internal data class PopupGlassStyle(
     /** 弹层外底和内卡中最影响文字对比度的底色，供在其上继续叠色的组件使用。 */
     val hardestFloor: Color,
     val readablePrimary: Color,
+    /** 弹层调对比度前的原始 error 语义色，供红色标签胶囊等叠加底色/描边保留鲜明色相。 */
+    val rawError: Color,
     val innerCardColor: Color,
     val innerCardBorder: Color,
     val pillButtonColor: Color,
@@ -466,6 +468,7 @@ internal fun popupGlassStyle(
         dark = dark,
         hardestFloor = contrast.floor,
         readablePrimary = contrast.readable(scheme.primary),
+        rawError = scheme.error,
         innerCardColor = innerCard,
         innerCardBorder = Color.White.copy(
             alpha = when {

@@ -242,7 +242,8 @@ object NativeBackupMerge {
         val meta = when {
             a.updatedAt > b.updatedAt -> a
             a.updatedAt < b.updatedAt -> b
-            compareValuesBy(a, b, { it.title }, { it.author }, { it.groupName }, { it.hidden },
+            compareValuesBy(a, b, { it.title }, { it.author }, { it.customAuthor.orEmpty() },
+                { it.rating }, { it.groupName }, { it.hidden },
                 { it.intro.orEmpty() }, { it.coverUrl.orEmpty() }) >= 0 -> a
             else -> b
         }

@@ -275,4 +275,21 @@ class BackupMergerTest {
         val decoded = BackupCodec.decode(BackupCodec.encode(p))
         assertEquals(p, decoded)
     }
+
+    @Test
+    fun `customAuthor and rating merge by updatedAt and clear on tombstone`() {
+        val older = book("a", updatedAt = 100).copy(customAuthor = "旧作者", rating = 6)
+        val newer = book("a", updatedAt = 200).copy(customAuthor = "周往", rating = 9)
+        val merged = BackupMerger.merge(payload(older), payload(newer)).books.single()
+        assertEquals("周往", merged.customAuthor)
+        assertEquals(9, merged.rating)
+
+        val decoded = BackupCodec.decode(BackupCodec.encode(payload(merged)))
+        assertEquals("周往", decoded.books.single().customAuthor)
+        assertEquals(9, decoded.books.single().rating)
+
+        val tomb = newer.copy(deleted = true, updatedAt = 300).clearDeletedProgress()
+        assertEquals(null, tomb.customAuthor)
+        assertEquals(0, tomb.rating)
+    }
 }

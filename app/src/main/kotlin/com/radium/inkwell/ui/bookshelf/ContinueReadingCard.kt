@@ -84,7 +84,7 @@ internal fun ContinueReadingCard(
 ) {
     val cover = remember(book.id, book.displayCoverPath) { CoverAnchor() }
     val progress = book.readingProgress()
-    val author = book.author.compactWhitespace().replaceFirst(AUTHOR_PREFIX, "")
+    val author = book.displayAuthor.compactWhitespace().replaceFirst(AUTHOR_PREFIX, "")
     val latestChapter = book.latestChapterTitle
         ?.compactWhitespace()
         ?.takeIf { it.isNotEmpty() }

@@ -62,6 +62,8 @@ import com.radium.inkwell.ui.nav.SharedViewReaderBridge
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
+import com.radium.inkwell.data.db.entity.formatBookRating
+import com.radium.inkwell.ui.components.AppSlider
 import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.AppToolbar
@@ -92,10 +94,16 @@ import com.radium.inkwell.ui.components.SecondaryButton
 import com.radium.inkwell.ui.components.DeterminateProgressBar
 import com.radium.inkwell.data.repo.OfflineDownload
 import com.radium.inkwell.data.repo.OfflineRange
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipRect
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.bookshelf.SeriesEditorDialog
@@ -104,6 +112,7 @@ import com.radium.inkwell.ui.bookshelf.ShelfTagsSheet
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppFormField
 import com.radium.inkwell.ui.components.LocalDialogConfirm
+import com.radium.inkwell.ui.components.LocalPopupGlass
 import com.radium.inkwell.ui.tags.VisibleTagItem
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -139,6 +148,7 @@ fun BookDetailScreen(
     var showSeriesMenu by remember { mutableStateOf(false) }
     var confirmSplit by remember { mutableStateOf(false) }
     var showTagEditor by remember { mutableStateOf(false) }
+    var showRatingDialog by remember { mutableStateOf(false) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::recoverLocalFile)
     }
@@ -237,10 +247,24 @@ fun BookDetailScreen(
     // 整页换上封面的强调色（只换 primary 一族，底色不动），见 CoverTintedTheme
     CoverTintedTheme(book?.id, rememberCoverSeed(book?.displayCoverPath)) {
         if (renaming && book != null) {
-            RenameBookDialog(book, onDismiss = { renaming = false }) { name ->
-                viewModel.renameBook(name)
-                renaming = false
-            }
+            EditBookInfoDialog(
+                book = book,
+                onDismiss = { renaming = false },
+                onSave = { title, author ->
+                    viewModel.updateBookInfo(title, author)
+                    renaming = false
+                },
+            )
+        }
+        if (showRatingDialog && book != null) {
+            BookRatingDialog(
+                initialRating = book.rating,
+                onDismiss = { showRatingDialog = false },
+                onSave = { rating ->
+                    viewModel.setRating(rating)
+                    showRatingDialog = false
+                },
+            )
         }
         coverEditor?.let { editor ->
             BookCoverEditorSheet(
@@ -358,6 +382,7 @@ fun BookDetailScreen(
                         onCancelDownload = viewModel::cancelDownload,
                         onEditCover = viewModel::openCoverEditor,
                         onRename = { renaming = true },
+                        onEditRating = { showRatingDialog = true },
                         onEditTags = { showTagEditor = true },
                     )
                 }
@@ -480,15 +505,29 @@ fun BookDetailScreen(
 }
 
 @Composable
-private fun RenameBookDialog(book: BookEntity, onDismiss: () -> Unit, onSave: (String?) -> Unit) {
-    var draft by rememberSaveable(book.id) { mutableStateOf(book.displayTitle) }
+private fun EditBookInfoDialog(
+    book: BookEntity,
+    onDismiss: () -> Unit,
+    onSave: (customTitle: String?, customAuthor: String?) -> Unit,
+) {
+    var titleDraft by rememberSaveable(book.id) { mutableStateOf(book.displayTitle) }
+    var authorDraft by rememberSaveable(book.id) { mutableStateOf(book.displayAuthor) }
     AppAlertDialog(
-        title = "书名重命名",
+        title = "编辑书籍信息",
         confirmText = "保存",
-        confirmEnabled = draft.isNotBlank(),
+        confirmEnabled = titleDraft.isNotBlank(),
         closeOnConfirm = true,
         onDismissRequest = onDismiss,
-        onConfirm = { onSave(draft.trim().takeUnless { it == book.title }) },
+        onConfirm = {
+            val resolvedTitle = titleDraft.trim().takeUnless { it == book.title }
+            val trimmedAuthor = authorDraft.trim()
+            val resolvedAuthor = when {
+                trimmedAuthor.isEmpty() && book.author.isEmpty() -> null
+                trimmedAuthor == book.author -> null
+                else -> trimmedAuthor
+            }
+            onSave(resolvedTitle, resolvedAuthor)
+        },
     ) {
         val focus = remember { FocusRequester() }
         val confirm = LocalDialogConfirm.current
@@ -498,22 +537,185 @@ private fun RenameBookDialog(book: BookEntity, onDismiss: () -> Unit, onSave: (S
         }
         AppFormField(
             modifier = Modifier.focusRequester(focus),
-            value = draft,
-            onValueChange = { draft = it },
+            value = titleDraft,
+            onValueChange = { titleDraft = it },
             label = "显示书名",
             placeholder = "输入书名",
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { confirm() }),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
             trailingIcon = {
-                if (draft.isNotEmpty()) AppIconButton(onClick = { draft = "" }) {
+                if (titleDraft.isNotEmpty()) AppIconButton(onClick = { titleDraft = "" }) {
                     Icon(AppIcons.Clear, contentDescription = "清空书名")
                 }
             },
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("原书名　${book.title}", modifier = Modifier.weight(1f),
-                style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-            AppTextButton("恢复原书名", onClick = { draft = book.title }, enabled = draft != book.title)
+            Text(
+                "原书名　${book.title}",
+                modifier = Modifier.weight(1f),
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            AppTextButton("恢复原名", onClick = { titleDraft = book.title }, enabled = titleDraft != book.title)
+        }
+        Spacer(Modifier.height(Dimens.gapS))
+        AppFormField(
+            value = authorDraft,
+            onValueChange = { authorDraft = it },
+            label = "作者名称",
+            placeholder = "输入作者名（可选）",
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { confirm() }),
+            trailingIcon = {
+                if (authorDraft.isNotEmpty()) AppIconButton(onClick = { authorDraft = "" }) {
+                    Icon(AppIcons.Clear, contentDescription = "清空作者")
+                }
+            },
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (book.author.isNotBlank()) "原作者　${book.author}" else "仅修改显示名称与作者，不影响查重与换源",
+                modifier = Modifier.weight(1f),
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (book.author.isNotBlank()) {
+                AppTextButton("恢复原值", onClick = { authorDraft = book.author }, enabled = authorDraft != book.author)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BookRatingDialog(
+    initialRating: Int,
+    onDismiss: () -> Unit,
+    onSave: (Int) -> Unit,
+) {
+    var draft by rememberSaveable(initialRating) {
+        mutableStateOf(if (initialRating in 1..10) initialRating else 8)
+    }
+    val scheme = MiuixTheme.colorScheme
+    val ratingText = formatBookRating(draft)
+    val ratingHint = when (draft) {
+        0 -> "未评分"
+        in 1..2 -> "较差 · 不太推荐"
+        in 3..4 -> "一般 · 勉强可读"
+        in 5..6 -> "还行 · 值得一试"
+        in 7..8 -> "推荐 · 整体很不错"
+        else -> "力荐 · 值得收藏重读"
+    }
+    AppAlertDialog(
+        title = "为这本书评分",
+        confirmText = "保存",
+        dismissText = if (initialRating > 0) "清除评分" else "取消",
+        closeOnConfirm = true,
+        onDismissRequest = onDismiss,
+        onDismiss = if (initialRating > 0) ({ onSave(0) }) else onDismiss,
+        onConfirm = { onSave(draft) },
+    ) {
+        val popupGlass = LocalPopupGlass.current
+        val inactiveBg = popupGlass?.pillButtonColor ?: scheme.secondaryVariant
+        val inactiveBorder = popupGlass?.pillButtonBorder ?: Color.Transparent
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = if (draft > 0) "$ratingText / 5.0" else "未评分",
+                    style = MiuixTheme.textStyles.title2,
+                    color = scheme.primary,
+                )
+                Text(
+                    text = ratingHint,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = scheme.onSurfaceVariantSummary,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (star in 1..5) {
+                    val fullValue = star * 2
+                    val halfValue = fullValue - 1
+                    val fill = when {
+                        draft >= fullValue -> 1f
+                        draft == halfValue -> 0.5f
+                        else -> 0f
+                    }
+                    val lit = fill > 0f
+                    InteractivePill(
+                        onClick = {
+                            // 同一颗星再点一次在整星与半星间切换，单手即可点出任意 0.5 分档
+                            draft = if (draft == fullValue) halfValue else fullValue
+                        },
+                        containerColor = if (lit) scheme.tertiaryContainer else inactiveBg,
+                        borderColor = if (lit) Color.Transparent else inactiveBorder,
+                        cornerRadius = AppShapes.radiusMedium,
+                        minPillHeight = Dimens.buttonMinHeight,
+                        contentPadding = PaddingValues(horizontal = Dimens.gapM, vertical = Dimens.gapXS),
+                        modifier = Modifier.semantics {
+                            contentDescription = "$star 星"
+                        },
+                    ) {
+                        RatingStarGlyph(
+                            fill = fill,
+                            filledColor = scheme.onTertiaryContainer,
+                            emptyColor = scheme.onSurfaceVariantSummary.copy(alpha = 0.35f),
+                            modifier = Modifier.size(Dimens.iconMd),
+                        )
+                    }
+                }
+            }
+            AppSlider(
+                value = draft.toFloat(),
+                onValueChange = { draft = it.toInt().coerceIn(1, 10) },
+                valueRange = 1f..10f,
+                steps = 8,
+                label = "评分滑动条，当前 $ratingText 分",
+                height = Dimens.sliderCompact,
+            )
+        }
+    }
+}
+
+/** 自绘五角星（支持 0 / 0.5 / 1 填充），不依赖系统字库里的半星字符，避免部分 Android 字体缺字显示方框。 */
+@Composable
+private fun RatingStarGlyph(
+    fill: Float,
+    filledColor: Color,
+    emptyColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val outerR = size.minDimension * 0.48f
+        val innerR = outerR * 0.42f
+        val path = Path().apply {
+            for (i in 0 until 10) {
+                val r = if (i % 2 == 0) outerR else innerR
+                val angle = -PI / 2.0 + i * PI / 5.0
+                val x = cx + (r * cos(angle)).toFloat()
+                val y = cy + (r * sin(angle)).toFloat()
+                if (i == 0) moveTo(x, y) else lineTo(x, y)
+            }
+            close()
+        }
+        drawPath(path, color = emptyColor)
+        if (fill >= 1f) {
+            drawPath(path, color = filledColor)
+        } else if (fill > 0f) {
+            clipRect(right = size.width * fill) {
+                drawPath(path, color = filledColor)
+            }
         }
     }
 }
@@ -552,6 +754,7 @@ private fun Header(
     onCancelDownload: () -> Unit,
     onEditCover: () -> Unit,
     onRename: () -> Unit,
+    onEditRating: () -> Unit,
     onEditTags: () -> Unit,
 ) {
     var artwork by remember(book.id, book.displayCoverPath) { mutableStateOf<Painter?>(null) }
@@ -599,9 +802,9 @@ private fun Header(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (book.author.isNotBlank()) {
+                    if (book.displayAuthor.isNotBlank()) {
                         Text(
-                            book.author,
+                            book.displayAuthor,
                             style = MiuixTheme.textStyles.body2,
                             color = palette.summary,
                         )
@@ -617,7 +820,7 @@ private fun Header(
                         AppTextButton("换封面", onClick = onEditCover, contentColor = palette.action)
                         AppTextButton(onClick = onRename, contentColor = palette.action) {
                             Icon(AppIcons.Edit, contentDescription = null, modifier = Modifier.size(Dimens.iconSm))
-                            Text("重命名", modifier = Modifier.padding(start = Dimens.gapXS), style = MiuixTheme.textStyles.body2)
+                            Text("编辑信息", modifier = Modifier.padding(start = Dimens.gapXS), style = MiuixTheme.textStyles.body2)
                         }
                     }
                 }
@@ -660,16 +863,30 @@ private fun Header(
             }
             if (book.inShelf && !book.deleted) {
                 val scheme = MiuixTheme.colorScheme
+                val ratingText = formatBookRating(book.rating)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
                     verticalArrangement = Arrangement.spacedBy(0.dp),
                 ) {
+                    InteractivePill(
+                        onClick = onEditRating,
+                        containerColor = if (ratingText.isNotEmpty()) scheme.tertiaryContainer else scheme.secondaryVariant,
+                        cornerRadius = AppShapes.radiusMedium,
+                        minPillHeight = Dimens.compactChoiceHeight,
+                    ) {
+                        Text(
+                            text = if (ratingText.isNotEmpty()) "★ $ratingText 分" else "☆ 评分",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = if (ratingText.isNotEmpty()) scheme.onTertiaryContainer else palette.action,
+                            maxLines = 1,
+                        )
+                    }
                     for (tag in bookTags) {
                         InteractivePill(
                             onClick = onEditTags,
                             containerColor = scheme.tertiaryContainer,
                             cornerRadius = AppShapes.radiusMedium,
-                            minPillHeight = 28.dp,
+                            minPillHeight = Dimens.compactChoiceHeight,
                         ) {
                             Text(
                                 text = tag.name,
@@ -683,8 +900,8 @@ private fun Header(
                         onClick = onEditTags,
                         containerColor = scheme.secondaryVariant,
                         cornerRadius = AppShapes.radiusMedium,
-                        minPillHeight = 28.dp,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        minPillHeight = Dimens.compactChoiceHeight,
+                        horizontalArrangement = Arrangement.spacedBy(Dimens.strokeThick),
                     ) {
                         Icon(
                             AppIcons.Add,

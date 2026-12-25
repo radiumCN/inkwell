@@ -178,6 +178,11 @@ data class BackupBook(
     val deleted: Boolean = false,
     /** 主动移出书架；保留阅读记录，不触发远端文件删除。 */
     val removedFromShelf: Boolean = false,
+    /** 自定义显示作者；旧备份缺字段按 null 处理，不覆盖原始 author 查重键。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val customAuthor: String? = null,
+    /** 个人评分（0 = 未评分，1..10 = 0.5..5.0 星）；旧备份缺字段按 0 处理。 */
+    val rating: Int = 0,
     /** 迁入后尚未首刷目录。空串也需要补详情变量，旧备份缺字段按 null 处理。 */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val pendingChapterTitle: String? = null,
@@ -186,6 +191,7 @@ data class BackupBook(
 /** 兼容仍在墓碑中保留位置的旧备份。 */
 fun BackupBook.clearDeletedProgress(): BackupBook = if (!deleted) this else copy(
     readChapterIndex = 0, readCharOffset = 0, readAt = 0, pendingChapterTitle = null,
+    customAuthor = null, rating = 0,
 )
 
 /** 旧版书源软删除墓碑无需携带完整规则正文；保留合法空对象兼容老版本小说源校验。 */

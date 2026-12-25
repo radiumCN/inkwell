@@ -168,4 +168,44 @@ class BookTagFilterTest {
         assertEquals(setOf("t_dark"), pruned.excludedTagIds)
         assertEquals(setOf("g_tone"), pruned.excludedGroupIds)
     }
+
+    @Test
+    fun `within same group supports ALL (AND) semantics when enabled per group`() {
+        val filter = BookTagFilter(
+            includedTagIds = setOf("t_xuanhuan", "t_kehuan", "t_finished", "t_ongoing"),
+            andGroupIds = setOf("g_genre"),
+        )
+        val matcher = filter.compile(tagToGroup)
+
+        assertEquals(TagGroupMatchMode.ALL, filter.matchModeOf("g_genre"))
+        assertEquals(TagGroupMatchMode.ANY, filter.matchModeOf("g_status"))
+
+        // g_genre requires BOTH t_xuanhuan AND t_kehuan; g_status stays OR (finished OR ongoing).
+        assertTrue(matcher.matches(setOf("t_xuanhuan", "t_kehuan", "t_finished")))
+        assertTrue(matcher.matches(setOf("t_xuanhuan", "t_kehuan", "t_ongoing")))
+        assertFalse(matcher.matches(setOf("t_xuanhuan", "t_finished")))
+        assertFalse(matcher.matches(setOf("t_kehuan", "t_finished")))
+        assertFalse(matcher.matches(setOf("t_xuanhuan", "t_kehuan")))
+    }
+
+    @Test
+    fun `toggleGroupMatchMode, toggleExcludeGroup, and prune keep andGroupIds consistent`() {
+        var f = BookTagFilter(
+            includedTagIds = setOf("t_xuanhuan", "t_kehuan"),
+            excludedGroupIds = setOf("g_genre"),
+        )
+        f = f.toggleGroupMatchMode("g_genre")
+        assertTrue("g_genre" in f.andGroupIds)
+        assertFalse("g_genre" in f.excludedGroupIds)
+
+        val excluded = f.toggleExcludeGroup("g_genre", setOf("t_xuanhuan", "t_kehuan"))
+        assertFalse("g_genre" in excluded.andGroupIds)
+        assertTrue("g_genre" in excluded.excludedGroupIds)
+
+        val pruned = f.copy(andGroupIds = setOf("g_genre", "g_gone")).prune(
+            visibleTagIds = setOf("t_xuanhuan", "t_kehuan"),
+            visibleGroupIds = setOf("g_genre"),
+        )
+        assertEquals(setOf("g_genre"), pruned.andGroupIds)
+    }
 }

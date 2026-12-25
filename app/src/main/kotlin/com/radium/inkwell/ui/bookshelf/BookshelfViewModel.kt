@@ -211,10 +211,21 @@ class BookshelfViewModel(
     /** 和首批书一起就绪后再排内容，避免先出现一次默认网格。 */
     val layout = appPrefs.bookshelfLayoutState
     val columns = appPrefs.bookshelfColumnsState
+    val listShowCover = appPrefs.bookshelfListShowCoverState
+    val sort = appPrefs.bookshelfSortState
+    val sortAscending = appPrefs.bookshelfSortAscendingState
 
     /** 书架上捏合换了一档 */
     fun setColumns(columns: Int) {
         viewModelScope.launch { appPrefs.setBookshelfColumns(columns) }
+    }
+
+    /** 切换书架排序：点当前排序则反转升降序，点其他排序切至该维度的默认方向。 */
+    fun selectSort(picked: BookshelfSort) {
+        val currentSort = sort.value ?: BookshelfSort.RECENT_READ
+        val currentAsc = sortAscending.value ?: currentSort.defaultAscending
+        val nextAsc = if (picked == currentSort) !currentAsc else picked.defaultAscending
+        viewModelScope.launch { appPrefs.setBookshelfSort(picked, nextAsc) }
     }
 
     /** Room 送来的书架，null 表示首批数据正在读取。 */
@@ -401,12 +412,16 @@ class BookshelfViewModel(
      */
     private val frozenShelf = MutableStateFlow<ShelfVisualSnapshot?>(null)
 
-    fun freezeShelfOrder(visibleBooks: List<BookEntity>) {
+    fun freezeShelfOrder(visibleBooks: List<BookEntity>, continuingBookId: String? = null) {
         // 快速连续进出时沿用第一轮快照，避免每次点书都重新改变返回中的视觉状态。
         if (frozenShelf.value == null) {
             frozenShelf.value = ShelfVisualSnapshot(
                 books = visibleBooks.toList(),
-                continuingBookId = visibleBooks.firstOrNull { it.lastActiveAt() > 0L }?.id,
+                continuingBookId = continuingBookId
+                    ?: visibleBooks.asSequence()
+                        .filter { it.lastActiveAt() > 0L }
+                        .maxWithOrNull(compareBy<BookEntity> { it.lastActiveAt() }.thenBy { it.addedAt })
+                        ?.id,
             )
         }
     }
@@ -430,13 +445,22 @@ class BookshelfViewModel(
         val showHidden: Boolean,
         val frozen: ShelfVisualSnapshot?,
         val tagFilter: BookTagFilter,
+        val sort: BookshelfSort,
+        val sortAscending: Boolean,
     )
+
+    private val sortConfig = combine(sort, sortAscending) { s, asc ->
+        val resolvedSort = s ?: BookshelfSort.RECENT_READ
+        resolvedSort to (asc ?: resolvedSort.defaultAscending)
+    }
 
     internal val content: StateFlow<BookshelfContent?> =
         combine(
             shelf,
             tagDbState,
-            combine(_group, _showHidden, frozenShelf, _tagFilter, ::ShelfFilterInputs),
+            combine(_group, _showHidden, frozenShelf, _tagFilter, sortConfig) { g, hidden, frozen, tf, (s, asc) ->
+                ShelfFilterInputs(g, hidden, frozen, tf, s, asc)
+            },
         ) { list, tagDb, inputs ->
             list?.let {
                 bookshelfContent(
@@ -448,6 +472,8 @@ class BookshelfViewModel(
                     tags = tagDb.tags,
                     bookTags = tagDb.bookTags,
                     tagFilter = inputs.tagFilter,
+                    sort = inputs.sort,
+                    sortAscending = inputs.sortAscending,
                 )
             }
         }

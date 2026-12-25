@@ -79,6 +79,25 @@ class BookRepository(
         check(bookDao.rename(id, trimmed) == 1) { "书籍已删除" }
     }
 
+    /**
+     * 更新显示书名与自定义作者。不改动原始 [BookEntity.title] / [BookEntity.author]，
+     * 以保持本地查重、缺失文件找回与换源匹配稳定；更新 updatedAt 使自定义作者参与云端同步。
+     */
+    suspend fun updateBookInfo(id: String, customTitle: String?, customAuthor: String?) {
+        val trimmedTitle = customTitle?.trim()
+        require(trimmedTitle == null || trimmedTitle.isNotEmpty()) { "请输入显示书名" }
+        val trimmedAuthor = customAuthor?.trim()?.ifEmpty { null }
+        val now = System.currentTimeMillis()
+        check(bookDao.updateBookInfo(id, trimmedTitle, trimmedAuthor, now) == 1) { "书籍已删除" }
+    }
+
+    /** 设置书籍评分（0 = 未评分，1..10 = 0.5..5.0 星），同步更新 updatedAt 参与云端合并。 */
+    suspend fun setRating(id: String, rating: Int) {
+        require(rating in 0..10) { "评分范围无效" }
+        val now = System.currentTimeMillis()
+        check(bookDao.setRating(id, rating, now) == 1) { "书籍已删除" }
+    }
+
     suspend fun saveSourceCover(bookId: String, coverUrl: String) {
         val url = coverHttpUrl(coverUrl) ?: error("封面地址无效")
         saveCustomCover(bookId, url)
@@ -420,6 +439,23 @@ class BookRepository(
             val chapters = if (useExistingFile) emptyList() else book.chapters.map { ChapterEntity(id, it.index, it.title) }
             val toc = if (migration != null && !useExistingFile) chapters.map { TocRow(it.index, it.title, null, "", false) } else null
             val intro = book.metadata.description?.htmlToPlainText()
+            // TXT 本身不含作者元数据；保守提取文件名或首章开头显式标注的作者，写入 customAuthor 以免影响查重键。
+            val detectedTxtAuthor = if (type == BookType.LOCAL_TXT && author.isBlank()) {
+                val headLines = if (book.chapters.isNotEmpty()) {
+                    runCatching {
+                        book.loadChapter(0).elements
+                            .asSequence()
+                            .filterIsInstance<com.radium.inkwell.core.model.ContentElement.Paragraph>()
+                            .map { it.text }
+                            .take(25)
+                    }.getOrDefault(emptySequence())
+                } else {
+                    emptySequence()
+                }
+                com.radium.inkwell.core.parser.txt.TxtMetadataExtractor.extractAuthor(displayName, headLines)
+            } else {
+                null
+            }
             // 补文件、入架和合并迁移进度必须一起提交。失败时不能留下复活的隐藏书或半条占位。
             db.withWriteTransaction {
                 val fresh = existing?.let { checkNotNull(bookDao.getById(it.id)) }
@@ -446,12 +482,18 @@ class BookRepository(
                 val row = when {
                     fresh == null -> BookEntity(
                         id = id, type = type, title = title, author = author, intro = intro,
+                        customAuthor = detectedTxtAuthor,
                         groupName = ShelfGroups.encode(listOfNotNull(initialGroup)),
                         addedAt = now, updatedAt = now,
                     )
                     !fresh.inShelf -> {
                         check(fresh.removedFromShelf && migration == null)
-                        fresh.copy(inShelf = true, removedFromShelf = false, updatedAt = now)
+                        fresh.copy(
+                            inShelf = true,
+                            removedFromShelf = false,
+                            customAuthor = fresh.customAuthor ?: detectedTxtAuthor,
+                            updatedAt = now,
+                        )
                     }
                     // 首次迁入同一 TXT 的作者；保留该行已有的阅读进度、书签和本机设置。
                     migration != null && fresh.author.isBlank() && author.isNotBlank() ->
@@ -993,6 +1035,7 @@ internal suspend fun findMatchingRemovedLocalBook(
 internal fun BookEntity.clearDeletedProgress(): BookEntity = if (!deleted) this else copy(
     readChapterIndex = 0, readCharOffset = 0, readAt = 0, openedAt = 0,
     nativeChapterUrl = null, nativeTextHash = null, pendingChapterTitle = null,
+    customAuthor = null, rating = 0,
 )
 
 internal fun remapSeriesBookmarks(
