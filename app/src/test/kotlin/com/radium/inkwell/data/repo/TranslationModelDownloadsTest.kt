@@ -22,6 +22,9 @@ class TranslationModelDownloadsTest {
 
         assertNull(matchTranslationModelFileName("Hy-MT3-1.8B-Q4_K_M.gguf.part"))
         assertNull(matchTranslationModelFileName("unknown-model.gguf"))
+        assertNull(matchTranslationModelFileName("EuroLLM-1.7B-Instruct.Q4_K_M.gguf"))
+        assertNull(matchTranslationModelFileName("Seed-X-PPO-7B.Q4_K_M.gguf"))
+        assertTrue(TranslationModel.entries.all { it.source == TranslationDownloadSource.MODELSCOPE })
     }
 
     @Test

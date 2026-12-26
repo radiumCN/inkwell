@@ -64,7 +64,7 @@ internal class ReaderTranslator(context: Context, activity: ComponentActivity? =
         val states = downloads.read()
         listOf(
             TranslationModel.HY_MT3, TranslationModel.INDEX_TRANSLATE, TranslationModel.QWEN,
-            TranslationModel.EUROLLM, TranslationModel.SEED_X, TranslationModel.MIMO,
+            TranslationModel.MIMO,
         ).mapNotNull { model ->
             val download = states[model]?.takeIf { it.status == DownloadManager.STATUS_SUCCESSFUL }
             download?.let { InstalledTranslationModel(model, it) }
@@ -166,7 +166,7 @@ internal fun translationChunks(text: String): List<String> {
 }
 
 private fun translationPrompt(model: TranslationModel, language: TranslationLanguage, text: String): String = when (model) {
-    TranslationModel.HY_MT3, TranslationModel.INDEX_TRANSLATE, TranslationModel.SEED_X ->
+    TranslationModel.HY_MT3, TranslationModel.INDEX_TRANSLATE ->
         "Translate the following segment into ${language.promptName}, only output the translation.\n\n$text"
     else -> "Translate the passage below into ${language.promptName}. Preserve paragraph breaks, names and numbers. " +
         "Only output the translation.\n\n$text"
