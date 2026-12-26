@@ -118,6 +118,7 @@ fun BookPreviewScreen(
     val listState = rememberLazyListState()
     val reveal = rememberToolbarTitleReveal(listState)
     AppScaffold(
+        maxContentWidth = androidx.compose.ui.unit.Dp.Unspecified,
         topBar = {
             AppToolbar(modifier = reveal.bar, navigationIcon = { BackButton(onClick = onBack) }) {
                 ToolbarTitle(state.title, Modifier.graphicsLayer { alpha = reveal.titleAlpha })

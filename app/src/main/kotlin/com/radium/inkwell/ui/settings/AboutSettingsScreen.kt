@@ -164,6 +164,7 @@ fun AboutSettingsScreen(
     AppScaffold(
         containerColor = pageColor,
         deferBarBlur = rememberBarBlurDeferral(scroll),
+        maxContentWidth = androidx.compose.ui.unit.Dp.Unspecified,
         topBar = {
             AppToolbar(
                 modifier = Modifier.onSizeChanged { barHeight = it.height },

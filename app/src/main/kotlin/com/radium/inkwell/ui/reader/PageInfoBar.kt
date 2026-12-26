@@ -130,13 +130,26 @@ fun PageInfoBar(
         onDispose { context.unregisterReceiver(receiver) }
     }
 
-    val bookPercent = remember(pageUi.chapterIndex, pageUi.pageInChapter, pageUi.pageCount, session.chapterCount) {
+    val bookPercent = remember(
+        pageUi.chapterIndex,
+        pageUi.pageInChapter,
+        pageUi.rightPage,
+        pageUi.rightPageCount,
+        pageUi.pageCount,
+        session.chapterCount,
+    ) {
         bookProgressPercent(pageUi, session.chapterCount)
     }
+    val dual = spec.spread
+    val leftPageNum = pageUi.pageInChapter + 1
+    val rightPage = pageUi.rightPage
+    val rightPageNum = rightPage?.spec?.pageIndexInChapter?.plus(1)?.takeIf { dual != null }
+    val rightPageTotal = pageUi.rightPageCount.takeIf { it > 0 } ?: pageUi.pageCount
+    val crossChapter = dual != null && rightPage != null && rightPage.spec.chapterIndex != pageUi.chapterIndex
     val slotData = PageInfoSlotData(
         bookTitle = session.bookTitle,
         chapterTitle = pageUi.chapterTitle,
-        pageLabel = "${pageUi.pageInChapter + 1} / ${pageUi.pageCount}",
+        pageLabel = "$leftPageNum / ${pageUi.pageCount}",
         progressLabel = "${"%.1f".format(bookPercent)}%",
         time = time,
         battery = battery,
@@ -152,68 +165,150 @@ fun PageInfoBar(
     val footerBottom = with(density) { spec.marginBottomPx.toDp() }
 
     Box(Modifier.fillMaxSize()) {
-        if (showHeader) {
-            val top = with(density) { (raisedHeader?.topPx ?: spec.marginTopPx).toDp() }
-            val chapterFade = if (raisedHeader == null) Modifier else Modifier.graphicsLayer {
-                // 页眉先淡出，章名再在菜单栏里淡入。
-                alpha = (1f - 2f * menuProgress.value).coerceIn(0f, 1f)
+        if (dual != null) {
+            val leftColStart = with(density) { dual.leftColumnX.toDp() }
+            val leftColRightPad = with(density) { (spec.viewportWidthPx - dual.leftColumnX - dual.columnWidthPx).coerceAtLeast(0f).toDp() }
+            val rightColStart = with(density) { dual.rightColumnX.toDp() }
+            val rightColRightPad = with(density) { (spec.viewportWidthPx - dual.rightColumnX - dual.columnWidthPx).coerceAtLeast(0f).toDp() }
+            // 双栏默认槽位（左章名/右空）下：同章左书名右章名；跨章对开时左右各显示各自所属章节名。
+            val dualDefaultHeader = settings.headerLeft == PageInfoItem.CHAPTER_TITLE && settings.headerRight == PageInfoItem.NONE
+            val leftHeaderItem = when {
+                dualDefaultHeader && crossChapter -> PageInfoItem.CHAPTER_TITLE
+                dualDefaultHeader -> PageInfoItem.BOOK_TITLE
+                else -> settings.headerLeft
             }
-            val trailingSpan = raisedHeader?.trailingSpan
-            if (raisedHeader != null && trailingSpan != null) {
-                val startLeft = with(density) { raisedHeader.leftInsetPx.toDp() }
-                val startRight = with(density) { raisedHeader.rightInsetPx.toDp() }
-                val endLeft = with(density) { trailingSpan.leftInsetPx.toDp() }
-                val endRight = with(density) { trailingSpan.rightInsetPx.toDp() }
-                if (settings.headerLeft != PageInfoItem.NONE) {
+            val rightHeaderItem = if (dualDefaultHeader) PageInfoItem.CHAPTER_TITLE else settings.headerRight
+            val rightSlotData = if (rightPageNum != null) {
+                slotData.copy(
+                    chapterTitle = pageUi.rightChapterTitle.ifEmpty { pageUi.chapterTitle },
+                    pageLabel = "$rightPageNum / $rightPageTotal",
+                )
+            } else {
+                slotData.copy(pageLabel = "")
+            }
+
+            if (showHeader) {
+                val top = with(density) { (raisedHeader?.topPx ?: spec.marginTopPx).toDp() }
+                val chapterFade = if (raisedHeader == null) Modifier else Modifier.graphicsLayer {
+                    alpha = (1f - 2f * menuProgress.value).coerceIn(0f, 1f)
+                }
+                if (leftHeaderItem != PageInfoItem.NONE) {
                     Box(
                         Modifier
                             .align(Alignment.TopStart)
                             .fillMaxWidth()
-                            .absolutePadding(left = startLeft, right = startRight, top = top)
+                            .absolutePadding(left = leftColStart, right = leftColRightPad, top = top)
                             .then(chapterFade),
                         contentAlignment = Alignment.CenterStart,
                     ) {
-                        PageInfoSlotContent(settings.headerLeft, slotData, alignEnd = false)
+                        PageInfoSlotContent(leftHeaderItem, slotData, alignEnd = false)
                     }
                 }
-                if (settings.headerRight != PageInfoItem.NONE) {
+                if (rightHeaderItem != PageInfoItem.NONE && pageUi.rightPage != null) {
                     Box(
                         Modifier
                             .align(Alignment.TopEnd)
                             .fillMaxWidth()
-                            .absolutePadding(left = endLeft, right = endRight, top = top)
+                            .absolutePadding(left = rightColStart, right = rightColRightPad, top = top)
                             .then(chapterFade),
                         contentAlignment = Alignment.CenterEnd,
                     ) {
-                        PageInfoSlotContent(settings.headerRight, slotData, alignEnd = true)
+                        PageInfoSlotContent(rightHeaderItem, rightSlotData, alignEnd = true)
                     }
                 }
-            } else {
-                val left = with(density) { (raisedHeader?.leftInsetPx ?: spec.marginLeftPx).toDp() }
-                val right = with(density) { (raisedHeader?.rightInsetPx ?: spec.marginRightPx).toDp() }
+            }
+
+            if (showFooter) {
+                if (settings.footerLeft != PageInfoItem.NONE) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .absolutePadding(left = leftColStart, right = leftColRightPad, bottom = footerBottom),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        PageInfoSlotContent(settings.footerLeft, slotData, alignEnd = false)
+                    }
+                }
+                val rightFooterLeft = if (rightPageNum != null && settings.footerLeft == PageInfoItem.PAGE) {
+                    PageInfoItem.PAGE
+                } else {
+                    PageInfoItem.NONE
+                }
                 PageInfoSlotBar(
-                    leftItem = settings.headerLeft,
-                    rightItem = settings.headerRight,
-                    data = slotData,
+                    leftItem = rightFooterLeft,
+                    rightItem = settings.footerRight,
+                    data = rightSlotData,
                     modifier = Modifier
-                        .align(Alignment.TopStart)
+                        .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .absolutePadding(left = left, right = right, top = top)
-                        .then(chapterFade),
+                        .absolutePadding(left = rightColStart, right = rightColRightPad, bottom = footerBottom),
                 )
             }
-        }
+        } else {
+            if (showHeader) {
+                val top = with(density) { (raisedHeader?.topPx ?: spec.marginTopPx).toDp() }
+                val chapterFade = if (raisedHeader == null) Modifier else Modifier.graphicsLayer {
+                    // 页眉先淡出，章名再在菜单栏里淡入。
+                    alpha = (1f - 2f * menuProgress.value).coerceIn(0f, 1f)
+                }
+                val trailingSpan = raisedHeader?.trailingSpan
+                if (raisedHeader != null && trailingSpan != null) {
+                    val startLeft = with(density) { raisedHeader.leftInsetPx.toDp() }
+                    val startRight = with(density) { raisedHeader.rightInsetPx.toDp() }
+                    val endLeft = with(density) { trailingSpan.leftInsetPx.toDp() }
+                    val endRight = with(density) { trailingSpan.rightInsetPx.toDp() }
+                    if (settings.headerLeft != PageInfoItem.NONE) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopStart)
+                                .fillMaxWidth()
+                                .absolutePadding(left = startLeft, right = startRight, top = top)
+                                .then(chapterFade),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            PageInfoSlotContent(settings.headerLeft, slotData, alignEnd = false)
+                        }
+                    }
+                    if (settings.headerRight != PageInfoItem.NONE) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .fillMaxWidth()
+                                .absolutePadding(left = endLeft, right = endRight, top = top)
+                                .then(chapterFade),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) {
+                            PageInfoSlotContent(settings.headerRight, slotData, alignEnd = true)
+                        }
+                    }
+                } else {
+                    val left = with(density) { (raisedHeader?.leftInsetPx ?: spec.marginLeftPx).toDp() }
+                    val right = with(density) { (raisedHeader?.rightInsetPx ?: spec.marginRightPx).toDp() }
+                    PageInfoSlotBar(
+                        leftItem = settings.headerLeft,
+                        rightItem = settings.headerRight,
+                        data = slotData,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .fillMaxWidth()
+                            .absolutePadding(left = left, right = right, top = top)
+                            .then(chapterFade),
+                    )
+                }
+            }
 
-        if (showFooter) {
-            PageInfoSlotBar(
-                leftItem = settings.footerLeft,
-                rightItem = settings.footerRight,
-                data = slotData,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .absolutePadding(left = marginLeft, right = marginRight, bottom = footerBottom),
-            )
+            if (showFooter) {
+                PageInfoSlotBar(
+                    leftItem = settings.footerLeft,
+                    rightItem = settings.footerRight,
+                    data = slotData,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .absolutePadding(left = marginLeft, right = marginRight, bottom = footerBottom),
+                )
+            }
         }
     }
 }
@@ -559,6 +654,12 @@ private fun batteryPercent(intent: Intent?): Int? {
  */
 internal fun bookProgressPercent(page: ReaderPageUi, chapterCount: Int): Float {
     if (chapterCount <= 0) return 0f
-    val pageFraction = if (page.pageCount > 0) (page.pageInChapter + 1f) / page.pageCount else 0f
+    val right = page.rightPage
+    if (right != null) {
+        val rightTotal = page.rightPageCount.takeIf { it > 0 } ?: page.pageCount
+        val rightFraction = if (rightTotal > 0) ((right.spec.pageIndexInChapter + 1f) / rightTotal).coerceAtMost(1f) else 0f
+        return ((right.spec.chapterIndex + rightFraction) / chapterCount * 100f).coerceIn(0f, 100f)
+    }
+    val pageFraction = if (page.pageCount > 0) ((page.pageInChapter + 1f) / page.pageCount).coerceAtMost(1f) else 0f
     return ((page.chapterIndex + pageFraction) / chapterCount * 100f).coerceIn(0f, 100f)
 }

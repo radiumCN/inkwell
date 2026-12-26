@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -192,6 +193,7 @@ internal fun FloatingGlassBar(
             // 量的是连同外边距在内的整块：Scaffold 就按这一块的高度往导航栏上面摆。
             // 外边距挪到玻璃外面来（玻璃只铺胶囊本身），所以 Miuix 那份外边距给 0
             modifier = Modifier
+                .widthIn(max = Dimens.sheetMaxWidth)
                 .onFloatingToolbarHeightChanged(onHeightChange)
                 .padding(FloatingToolbarDefaults.OutSidePadding)
                 .then(glass)

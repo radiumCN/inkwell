@@ -168,9 +168,16 @@ data class ReaderUiState(
     val pageInChapter: Int = 0,
     val pageCount: Int = 0,
     val page: RenderablePage? = null,
-    /** 相邻页（翻页动画图层用）；邻章未分页完成时为 null（空白占位） */
+    /** 双栏对开时的右页（章末奇数页时可顺接下一章首页）；单栏或全书末页时为 null。 */
+    val rightPage: RenderablePage? = null,
+    /** 右栏所属章节标题与总页数（跨章对开时与左栏不同）。 */
+    val rightChapterTitle: String = "",
+    val rightPageCount: Int = 0,
+    /** 相邻页（翻页动画图层用）；双栏下 prevPage/prevRightPage 为上一对开，nextPage/nextRightPage 为下一对开。 */
     val prevPage: RenderablePage? = null,
+    val prevRightPage: RenderablePage? = null,
     val nextPage: RenderablePage? = null,
+    val nextRightPage: RenderablePage? = null,
     val afterNextPage: RenderablePage? = null,
     val hasPrev: Boolean = false,
     val hasNext: Boolean = false,
@@ -243,8 +250,13 @@ data class ReaderPageUi(
     val pageInChapter: Int = 0,
     val pageCount: Int = 0,
     val page: RenderablePage? = null,
+    val rightPage: RenderablePage? = null,
+    val rightChapterTitle: String = "",
+    val rightPageCount: Int = 0,
     val prevPage: RenderablePage? = null,
+    val prevRightPage: RenderablePage? = null,
     val nextPage: RenderablePage? = null,
+    val nextRightPage: RenderablePage? = null,
     val hasPrev: Boolean = false,
     val hasNext: Boolean = false,
     val loading: Boolean = true,
@@ -292,7 +304,8 @@ data class ReaderOverlayUi(
 
 private fun ReaderUiState.toPage() = ReaderPageUi(
     chapterTitle, chapterIndex, pageInChapter, pageCount,
-    page, prevPage, nextPage, hasPrev, hasNext, loading, scrollTransitionLoading, error, atBookEnd, pageLayout, tocPosition,
+    page, rightPage, rightChapterTitle, rightPageCount, prevPage, prevRightPage, nextPage, nextRightPage,
+    hasPrev, hasNext, loading, scrollTransitionLoading, error, atBookEnd, pageLayout, tocPosition,
     afterNextPage,
 )
 
@@ -540,6 +553,10 @@ class ReaderViewModel(
                     navigate(invalidate = true) { pendingTarget ?: position }
                 }
                 if (s.flipAnimation != previousSettings.flipAnimation) refreshNeighbors()
+                if (s.dualPageCrossChapter != previousSettings.dualPageCrossChapter && spec?.isDualPage == true) {
+                    val cur = _state.value
+                    showPage(cur.chapterIndex, cur.pageInChapter, keepOffset = position.charOffset)
+                }
                 if (previous != s.theme.id) {
                     trace("settings.paper_applied", "from_theme" to previous, "theme" to s.theme.id)
                 }
@@ -947,11 +964,49 @@ class ReaderViewModel(
             return
         }
         val chapter = result.chapter
+        val dualPage = spec?.isDualPage == true
+        if (dualPage) {
+            val spread = resolveDualSpread(
+                left = PageSlot(s.chapterIndex, s.pageInChapter),
+                chapterCount = s.chapterCount,
+                chapterMeta = ::chapterPageMeta,
+                crossChapter = s.settings.dualPageCrossChapter,
+            )
+            when (direction) {
+                FlipDirection.FORWARD -> when {
+                    spread.nextLeft != null -> {
+                        cancelNavigation()
+                        if (spread.nextLeft.chapterIndex != s.chapterIndex) stopLegacyImageUpgrade()
+                        showPage(spread.nextLeft.chapterIndex, spread.nextLeft.pageIndex)
+                    }
+                    !spread.hasNext -> {
+                        trace("flip.blocked", "reason" to "book_end")
+                        _state.value = s.copy(atBookEnd = true)
+                    }
+                    spread.nextLoadChapter != null -> flipAcrossChapter(spread.nextLoadChapter, forward = true)
+                    else -> {
+                        // 当前或右栏章节还在往后排，下一页马上就来；跳章会把人甩到下一章开头
+                        trace("flip.blocked", "reason" to "pagination_pending")
+                        return
+                    }
+                }
+                FlipDirection.BACKWARD -> when {
+                    spread.prevLeft != null -> {
+                        cancelNavigation()
+                        if (spread.prevLeft.chapterIndex != s.chapterIndex) stopLegacyImageUpgrade()
+                        showPage(spread.prevLeft.chapterIndex, spread.prevLeft.pageIndex)
+                    }
+                    spread.prevLoadChapter != null -> flipAcrossChapter(spread.prevLoadChapter, forward = false)
+                }
+            }
+            return
+        }
         when (direction) {
             FlipDirection.FORWARD -> {
-                if (s.pageInChapter + 1 < chapter.pages.size) {
+                val target = (s.pageInChapter + 1).takeIf { it < chapter.pages.size }
+                if (target != null) {
                     cancelNavigation()
-                    showPage(s.chapterIndex, s.pageInChapter + 1)
+                    showPage(s.chapterIndex, target)
                 } else if (!result.complete) {
                     // 本章还在往后排，下一页马上就来；跳章会把人甩到下一章开头
                     trace("flip.blocked", "reason" to "pagination_pending")
@@ -964,9 +1019,10 @@ class ReaderViewModel(
                 }
             }
             FlipDirection.BACKWARD -> {
-                if (s.pageInChapter > 0) {
+                val target = (s.pageInChapter - 1).takeIf { it >= 0 }
+                if (target != null) {
                     cancelNavigation()
-                    showPage(s.chapterIndex, s.pageInChapter - 1)
+                    showPage(s.chapterIndex, target)
                 } else if (s.chapterIndex > 0) {
                     flipAcrossChapter(s.chapterIndex - 1, forward = false)
                 }
@@ -979,7 +1035,13 @@ class ReaderViewModel(
         if (cached != null) {
             cancelNavigation()
             stopLegacyImageUpgrade()
-            showPage(index, if (forward) 0 else cached.chapter.pages.lastIndex)
+            val dualPage = spec?.isDualPage == true
+            val target = if (forward) 0 else lastSpreadStartIndex(
+                cached.chapter.pages.size,
+                dualPage,
+                crossChapter = _state.value.settings.dualPageCrossChapter,
+            )
+            showPage(index, target)
         } else {
             gotoChapter(index, if (forward) 0 else Int.MAX_VALUE, retainScrollPage = true)
         }
@@ -1878,8 +1940,11 @@ class ReaderViewModel(
         val s = _state.value
         val retained = when {
             s.page?.spec === page -> s.page
+            s.rightPage?.spec === page -> s.rightPage
             s.prevPage?.spec === page -> s.prevPage
+            s.prevRightPage?.spec === page -> s.prevRightPage
             s.nextPage?.spec === page -> s.nextPage
+            s.nextRightPage?.spec === page -> s.nextRightPage
             s.afterNextPage?.spec === page -> s.afterNextPage
             else -> null
         }
@@ -1922,8 +1987,11 @@ class ReaderViewModel(
         _state.update { s ->
             s.copy(
                 page = s.page?.withImage(key, bitmap, failed),
+                rightPage = s.rightPage?.withImage(key, bitmap, failed),
                 prevPage = s.prevPage?.withImage(key, bitmap, failed),
+                prevRightPage = s.prevRightPage?.withImage(key, bitmap, failed),
                 nextPage = s.nextPage?.withImage(key, bitmap, failed),
+                nextRightPage = s.nextRightPage?.withImage(key, bitmap, failed),
                 afterNextPage = s.afterNextPage?.withImage(key, bitmap, failed),
             )
         }
@@ -2454,7 +2522,11 @@ class ReaderViewModel(
         val offset = resolved?.charOffset ?: anchorOffset?.let(result.textOffsets::toOriginal) ?: target.charOffset
         val pageIdx = when {
             tocAnchor != null -> result.chapter.pageIndexForAnchor(tocAnchor) ?: 0
-            offset == Int.MAX_VALUE -> result.chapter.pages.lastIndex
+            offset == Int.MAX_VALUE -> lastSpreadStartIndex(
+                result.chapter.pages.size,
+                spec?.isDualPage == true,
+                crossChapter = _state.value.settings.dualPageCrossChapter,
+            )
             else -> result.chapter.pageIndexFor(result.textOffsets.toDisplay(offset))
         }
         if (tocAnchor != null) {
@@ -2512,21 +2584,29 @@ class ReaderViewModel(
         )
     }
 
+    private fun chapterPageMeta(index: Int): ChapterPageMeta? =
+        paginated[index]?.let { ChapterPageMeta(it.chapter.pages.size, it.complete) }
+
+    private fun renderableSlot(slot: PageSlot): RenderablePage? =
+        paginated[slot.chapterIndex]?.let { renderable(it, slot.pageIndex) }
+
     private data class NeighborPages(
         val prev: RenderablePage? = null,
+        val prevRight: RenderablePage? = null,
         val next: RenderablePage? = null,
+        val nextRight: RenderablePage? = null,
         val afterNext: RenderablePage? = null,
     )
 
     private fun neighborPages(chapterIndex: Int, pageIndex: Int): NeighborPages {
         val result = paginated[chapterIndex] ?: return NeighborPages()
+        val s = _state.value
         val prev = when {
             pageIndex > 0 -> renderable(result, pageIndex - 1)
             chapterIndex > 0 -> paginated[chapterIndex - 1]?.takeIf { it.complete }
                 ?.let { renderable(it, it.chapter.pages.lastIndex) }
             else -> null
         }
-        val s = _state.value
         fun after(chapter: Int, page: Int, pages: Paginator.Result): RenderablePage? = when {
             page + 1 < pages.chapter.pages.size -> renderable(pages, page + 1)
             pages.complete && chapter + 1 < s.chapterCount ->
@@ -2540,7 +2620,7 @@ class ReaderViewModel(
             val page = next.spec
             paginated[page.chapterIndex]?.let { after(page.chapterIndex, page.pageIndexInChapter, it) }
         } else null
-        return NeighborPages(prev, next, afterNext)
+        return NeighborPages(prev = prev, next = next, afterNext = afterNext)
     }
 
     /**
@@ -2555,7 +2635,10 @@ class ReaderViewModel(
     private fun showPage(chapterIndex: Int, pageIndex: Int, keepOffset: Int? = null, tocAnchor: String? = null) {
         val layout = spec ?: return
         val result = paginated[chapterIndex] ?: return
-        if (pageIndex !in result.chapter.pages.indices) return
+        val dualPage = layout.isDualPage
+        val crossChapter = _state.value.settings.dualPageCrossChapter
+        val displayIndex = if (dualPage && !crossChapter) pageIndex - (pageIndex % 2) else pageIndex
+        if (displayIndex !in result.chapter.pages.indices) return
         val oldPage = _state.value
         if (oldPage.chapterIndex != chapterIndex) {
             if (_globalRuleRefreshChapter.value != chapterIndex) dismissGlobalRuleRefresh()
@@ -2570,37 +2653,79 @@ class ReaderViewModel(
                 upgradedChapterUrl = null
             }
         }
-        if (oldPage.chapterIndex != chapterIndex || oldPage.pageInChapter != pageIndex) {
+        if (oldPage.chapterIndex != chapterIndex || oldPage.pageInChapter != displayIndex) {
             decodeJob?.cancel()
             pendingDecodes.clear()
         }
-        val page = renderable(result, pageIndex) ?: return
-        if (_bookmarkLanding.value?.page != page.spec) _bookmarkLanding.value = null
+        val page = renderable(result, displayIndex) ?: return
+        val dualSpread = if (dualPage) {
+            resolveDualSpread(
+                PageSlot(chapterIndex, displayIndex),
+                _state.value.chapterCount,
+                ::chapterPageMeta,
+                crossChapter = crossChapter,
+            )
+        } else null
+        val right = dualSpread?.right?.let(::renderableSlot)
+        val rightResult = dualSpread?.right?.let { paginated[it.chapterIndex] }
+        val rightChapterTitle = rightResult?.chapter?.title.orEmpty()
+        val rightPageCount = rightResult?.chapter?.pages?.size ?: 0
+        if (_bookmarkLanding.value?.page != page.spec && _bookmarkLanding.value?.page != right?.spec) {
+            _bookmarkLanding.value = null
+        }
+        // 同章双栏展开时保留落在右栏的字符偏移；跨章右栏属于下一章，不拿它的范围校验本章偏移。
+        val sameChapterRight = right?.takeIf { it.spec.chapterIndex == chapterIndex }
         val offset = keepOffset
-            ?.takeIf { result.textOffsets.toDisplay(it) in page.spec.startCharOffset until page.spec.endCharOffset }
+            ?.takeIf {
+                val displayOffset = result.textOffsets.toDisplay(it)
+                displayOffset in page.spec.startCharOffset until page.spec.endCharOffset ||
+                    (sameChapterRight != null && displayOffset in sameChapterRight.spec.startCharOffset until sameChapterRight.spec.endCharOffset)
+            }
             ?: result.textOffsets.toOriginal(page.spec.startCharOffset)
-        if (_state.value.chapterIndex != chapterIndex || _state.value.pageInChapter != pageIndex || _state.value.page?.spec !== page.spec) {
-            trace("page.shown", "chapter" to chapterIndex, "page" to pageIndex, "pages" to result.chapter.pages.size, "offset" to offset)
+        val tocPage = if (sameChapterRight != null && result.textOffsets.toDisplay(offset) >= sameChapterRight.spec.startCharOffset) {
+            sameChapterRight.spec
+        } else {
+            page.spec
+        }
+        if (_state.value.chapterIndex != chapterIndex || _state.value.pageInChapter != displayIndex ||
+            _state.value.page?.spec !== page.spec || _state.value.rightPage?.spec !== right?.spec
+        ) {
+            trace("page.shown", "chapter" to chapterIndex, "page" to displayIndex, "pages" to result.chapter.pages.size, "offset" to offset)
         }
         position = ReadPosition(chapterIndex, offset)
         pendingTarget = null
-        val (prev, next, afterNext) = neighborPages(chapterIndex, pageIndex)
+        val neighbors = if (dualSpread != null) {
+            NeighborPages(
+                prev = dualSpread.prevLeft?.let(::renderableSlot),
+                prevRight = dualSpread.prevRight?.let(::renderableSlot),
+                next = dualSpread.nextLeft?.let(::renderableSlot),
+                nextRight = dualSpread.nextRight?.let(::renderableSlot),
+                afterNext = null,
+            )
+        } else {
+            neighborPages(chapterIndex, displayIndex)
+        }
         _state.value = _state.value.copy(
             chapterIndex = chapterIndex,
             chapterTitle = result.chapter.title,
             chapterRefreshFailed = _state.value.chapterRefreshFailed && _state.value.chapterIndex == chapterIndex,
-            pageInChapter = pageIndex,
+            pageInChapter = displayIndex,
             pageCount = result.chapter.pages.size,
             page = page,
+            rightPage = right,
+            rightChapterTitle = rightChapterTitle,
+            rightPageCount = rightPageCount,
             pageLayout = layout,
-            tocPosition = result.tocReadingPosition(page.spec, offset, tocAnchor),
-            prevPage = prev,
-            nextPage = next,
-            afterNextPage = afterNext,
-            hasPrev = pageIndex > 0 || chapterIndex > 0,
-            hasNext = pageIndex + 1 < result.chapter.pages.size ||
+            tocPosition = result.tocReadingPosition(tocPage, offset, tocAnchor),
+            prevPage = neighbors.prev,
+            prevRightPage = neighbors.prevRight,
+            nextPage = neighbors.next,
+            nextRightPage = neighbors.nextRight,
+            afterNextPage = neighbors.afterNext,
+            hasPrev = dualSpread?.hasPrev ?: (displayIndex > 0 || chapterIndex > 0),
+            hasNext = dualSpread?.hasNext ?: (displayIndex + 1 < result.chapter.pages.size ||
                 !result.complete ||
-                chapterIndex + 1 < _state.value.chapterCount,
+                chapterIndex + 1 < _state.value.chapterCount),
             loading = false,
             scrollTransitionLoading = false,
             error = null,
@@ -2612,8 +2737,9 @@ class ReaderViewModel(
         if (readingClock.pendingMillis >= ReadingClock.FLUSH_EVERY_MS) flushReadingTime()
         notifyIfUnpurified(chapterIndex)
         scheduleLegacyImageUpgrade(chapterIndex)
-        // 滚动一次惯性就能甩过好几页，临近章末再预取会来不及，倒数第二页就开始排邻章。
-        if (pageIndex <= 1 || pageIndex >= result.chapter.pages.lastIndex - 1) {
+        // 滚动一次惯性就能甩过好几页，双栏步进为 2，临近章末提前预载邻章。
+        val preloadEdge = if (dualPage) 2 else 1
+        if (displayIndex <= preloadEdge || displayIndex >= result.chapter.pages.lastIndex - preloadEdge) {
             preloadNeighbors(chapterIndex)
         }
     }
@@ -2626,10 +2752,53 @@ class ReaderViewModel(
      */
     private fun refreshNeighbors() {
         val s = _state.value
-        if (paginated[s.chapterIndex] == null) return
-        val (prev, next, afterNext) = neighborPages(s.chapterIndex, s.pageInChapter)
-        if (samePage(prev, s.prevPage) && samePage(next, s.nextPage) && samePage(afterNext, s.afterNextPage)) return
-        _state.value = s.copy(prevPage = prev, nextPage = next, afterNextPage = afterNext)
+        val result = paginated[s.chapterIndex] ?: return
+        val dualPage = spec?.isDualPage == true
+        val dualSpread = if (dualPage) {
+            resolveDualSpread(
+                PageSlot(s.chapterIndex, s.pageInChapter),
+                s.chapterCount,
+                ::chapterPageMeta,
+                crossChapter = s.settings.dualPageCrossChapter,
+            )
+        } else null
+        val right = dualSpread?.right?.let(::renderableSlot)
+        val rightResult = dualSpread?.right?.let { paginated[it.chapterIndex] }
+        val rightChapterTitle = rightResult?.chapter?.title.orEmpty()
+        val rightPageCount = rightResult?.chapter?.pages?.size ?: 0
+        val neighbors = if (dualSpread != null) {
+            NeighborPages(
+                prev = dualSpread.prevLeft?.let(::renderableSlot),
+                prevRight = dualSpread.prevRight?.let(::renderableSlot),
+                next = dualSpread.nextLeft?.let(::renderableSlot),
+                nextRight = dualSpread.nextRight?.let(::renderableSlot),
+                afterNext = null,
+            )
+        } else {
+            neighborPages(s.chapterIndex, s.pageInChapter)
+        }
+        val hasPrev = dualSpread?.hasPrev ?: s.hasPrev
+        val hasNext = dualSpread?.hasNext ?: s.hasNext
+        if (samePage(right, s.rightPage) &&
+            rightChapterTitle == s.rightChapterTitle &&
+            rightPageCount == s.rightPageCount &&
+            samePage(neighbors.prev, s.prevPage) && samePage(neighbors.prevRight, s.prevRightPage) &&
+            samePage(neighbors.next, s.nextPage) && samePage(neighbors.nextRight, s.nextRightPage) &&
+            samePage(neighbors.afterNext, s.afterNextPage) &&
+            hasPrev == s.hasPrev && hasNext == s.hasNext
+        ) return
+        _state.value = s.copy(
+            rightPage = right,
+            rightChapterTitle = rightChapterTitle,
+            rightPageCount = rightPageCount,
+            prevPage = neighbors.prev,
+            prevRightPage = neighbors.prevRight,
+            nextPage = neighbors.next,
+            nextRightPage = neighbors.nextRight,
+            afterNextPage = neighbors.afterNext,
+            hasPrev = hasPrev,
+            hasNext = hasNext,
+        )
     }
 
     /**
@@ -2744,7 +2913,11 @@ class ReaderViewModel(
                                     paginated[chapterIndex] = partial
                                     if (userFacing) {
                                         val pageIdx = if (notifyAfterChar == Int.MAX_VALUE) {
-                                            partial.chapter.pages.lastIndex
+                                            lastSpreadStartIndex(
+                                                partial.chapter.pages.size,
+                                                spec?.isDualPage == true,
+                                                crossChapter = _state.value.settings.dualPageCrossChapter,
+                                            )
                                         } else {
                                             partial.chapter.pageIndexFor(displayTarget)
                                         }
@@ -2844,7 +3017,9 @@ class ReaderViewModel(
         val key = PreloadKey(src, center, spec, tocGeneration)
         // 两侧都排好了就不必再起：showPage 出页时已经按它们算过 prev/next。
         // 同一份条件的那轮还在跑，也别再叠一轮 —— 叠上去的那轮会在锁外把正文再读一遍、再净化一遍。
-        if ((needs(center + 1) || needs(center - 1)) &&
+        val dualPage = spec?.isDualPage == true
+        val needNextTwo = dualPage && (paginated[center + 1]?.chapter?.pages?.size ?: 0) <= 2 && needs(center + 2)
+        if ((needs(center + 1) || needs(center - 1) || needNextTwo) &&
             !(key == neighborKey && neighborJob?.isActive == true)
         ) {
             neighborKey = key
@@ -2853,6 +3028,10 @@ class ReaderViewModel(
                 // 测量仍走 measureMutex（facade 不能并发）。
                 ensurePaginated(center + 1)
                 refreshNeighbors()
+                if (dualPage && (paginated[center + 1]?.chapter?.pages?.size ?: 0) <= 2 && needs(center + 2)) {
+                    ensurePaginated(center + 2)
+                    refreshNeighbors()
+                }
                 ensurePaginated(center - 1)
                 refreshNeighbors()
             }

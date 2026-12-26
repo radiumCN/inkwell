@@ -159,6 +159,7 @@ private fun WebStep(state: SourceWizardUiState, viewModel: SourceWizardViewModel
     AppScaffold(
         avoidIme = true,
         blurBars = false,
+        maxContentWidth = androidx.compose.ui.unit.Dp.Unspecified,
         topBar = {
             AppToolbar(navigationIcon = { BackButton(onClick = goBack) }) {
                 ToolbarTitle(title)

@@ -136,6 +136,7 @@ internal fun SourceLoginBrowser(
     AppScaffold(
         avoidIme = true,
         blurBars = false,
+        maxContentWidth = androidx.compose.ui.unit.Dp.Unspecified,
         topBar = {
             AppToolbar(
                 navigationIcon = { BackButton(onBack) },

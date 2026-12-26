@@ -280,6 +280,7 @@ fun BookDetailScreen(
         }
         AppScaffold(
             deferBarBlur = rememberBarBlurDeferral(listState),
+            maxContentWidth = androidx.compose.ui.unit.Dp.Unspecified,
             topBar = {
                 // 双栏布局里详情页是右侧面板，没有返回键。
                 // 顶栏是页面底色的玻璃：停在顶部时它糊的就是头部最上面那截封面，从上往下渐渐变清、化进头部（见 barBlur）

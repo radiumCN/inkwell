@@ -242,7 +242,7 @@ class ToolbarTitleReveal internal constructor(private val listState: LazyListSta
 fun rememberToolbarTitleReveal(listState: LazyListState): ToolbarTitleReveal =
     remember(listState) { ToolbarTitleReveal(listState) }
 
-/** 多选态顶栏。各页保留自己的计数单位和列表筛选栏。 */
+/** 多选态顶栏。各页保留自己的计数单位和列表筛选栏。平板端可把筛选胶囊通过 [inlineContent] 并入标题同行。 */
 @Composable
 internal fun SelectionToolbar(
     title: String,
@@ -250,6 +250,7 @@ internal fun SelectionToolbar(
     onExit: () -> Unit,
     onSelectAll: () -> Unit,
     bottomContent: @Composable () -> Unit,
+    inlineContent: (@Composable () -> Unit)? = null,
 ) {
     AppToolbar(
         navigationIcon = {
@@ -265,6 +266,21 @@ internal fun SelectionToolbar(
         },
         bottomContent = bottomContent,
     ) {
-        ToolbarTitle(title)
+        if (inlineContent == null) {
+            ToolbarTitle(title)
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ToolbarTitle(title)
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .padding(start = Dimens.gapL),
+                ) {
+                    inlineContent()
+                }
+            }
+        }
     }
 }

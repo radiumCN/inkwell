@@ -1,22 +1,41 @@
 package com.radium.inkwell.ui.reader
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.verticalDrag
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -29,8 +48,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -45,9 +62,16 @@ import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -62,7 +86,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.data.prefs.AppPrefs
@@ -108,6 +132,9 @@ import com.radium.inkwell.ui.components.pageScroll
 import com.radium.inkwell.ui.components.popupGlassStyle
 import com.radium.inkwell.ui.components.popupPanelAlpha
 import com.radium.inkwell.ui.components.rememberAnimatorDurationScale
+import com.radium.inkwell.ui.components.rememberAppWindowLayout
+import com.radium.inkwell.ui.components.scrimEnter
+import com.radium.inkwell.ui.components.scrimExit
 import com.radium.inkwell.ui.components.settingsCardColor
 import com.radium.inkwell.ui.components.sheetBottomInset
 import com.radium.inkwell.ui.components.sheetCardColor
@@ -118,6 +145,7 @@ import com.radium.inkwell.ui.theme.AppTheme
 import com.radium.inkwell.ui.theme.AppThemes
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -126,7 +154,7 @@ import org.koin.compose.koinInject
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
-import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
+import top.yukonga.miuix.kmp.layout.BottomSheetDefaults
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.Colors
 import top.yukonga.miuix.kmp.theme.LocalContentColor
@@ -248,25 +276,26 @@ internal fun ReaderTocSheet(
         derivedStateOf { colors.readerTocMaterial(style, hasBackdrop) }
     }.value
     val header = material.scheme
+    val windowLayout = rememberAppWindowLayout()
+    val wideDrawer = windowLayout.usesTocSideDrawer
+    val constrainSheetWidth = !wideDrawer && windowLayout.isWide
     ReaderTocPanel(
         pageBackdrop = pageBackdrop,
         menuBackdrop = menuBackdrop,
         material = material,
+        wideDrawer = wideDrawer,
+        constrainSheetWidth = constrainSheetWidth,
         allowDismiss = !saving, onDismiss = onDismiss,
     ) {
         val focus = LocalFocusManager.current
         val keyboard = LocalSoftwareKeyboardController.current
-        val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
-        val panelHeight = (windowHeight * TOC_MAX_HEIGHT_FRACTION).coerceAtMost(
-            Dimens.sheetListMaxHeight + Dimens.touchTarget + Dimens.searchFieldHeight + Dimens.gapXL + sheetBottomInset(),
-        )
         SheetPages(
             page = editing,
             root = false,
             onBack = back,
             background = readerOverlayColor(),
-            // 两页同高，进出时窗口边缘固定，只滑里面的页面。
-            modifier = Modifier.fillMaxWidth().height(panelHeight),
+            // 宽屏侧边抽屉与直板机两档展开底板均由宿主决定高度，内部统一铺满即可平滑跟随展开。
+            modifier = Modifier.fillMaxSize(),
         ) { rulesPage ->
             if (rulesPage) {
                 val preview = remember(toc, volumes, draft, currentIndex, simplifiedTitles) {
@@ -437,19 +466,102 @@ internal fun Colors.readerTocMaterial(style: PopupStyle, hasBackdrop: Boolean): 
     return ReaderTocMaterial(style, controls, popupGlassStyle(controls, background, dark, soft, contrast))
 }
 
+/** 直板机目录底板的停靠档位：半屏 / 全屏 / 收起关闭。 */
+internal enum class TocSheetDetent { FULL, HALF, DISMISSED }
+
+/**
+ * 直板机目录手势松手后的吸附决策：
+ * - 半屏态：上拉或向上轻甩展开全屏；下拉过阈值或向下轻甩直接关闭；
+ * - 全屏态：向下轻甩或下拉过半屏 30% 还原回半屏；一口气拉过半屏下沿 25% 或大幅快速下甩直接关闭。
+ */
+internal fun resolveTocSheetTarget(
+    startDetent: TocSheetDetent,
+    currentTopPx: Float,
+    halfTopPx: Float,
+    totalHeightPx: Float,
+    velocityYPxPerSec: Float,
+    allowDismiss: Boolean,
+    canExpand: Boolean = true,
+): TocSheetDetent {
+    val halfHeight = (totalHeightPx - halfTopPx).coerceAtLeast(1f)
+    val dismissTriggerTop = halfTopPx + halfHeight * TOC_DISMISS_FRACTION
+    val expandTriggerTop = halfTopPx * 0.5f
+    val restoreTriggerTop = halfTopPx * 0.30f
+    val fastDismissMinTop = halfTopPx * 0.35f
+    val dismissOrHalf = if (allowDismiss) TocSheetDetent.DISMISSED else TocSheetDetent.HALF
+
+    return when (startDetent) {
+        TocSheetDetent.FULL -> when {
+            currentTopPx >= dismissTriggerTop -> dismissOrHalf
+            velocityYPxPerSec >= TOC_FAST_DISMISS_VELOCITY && currentTopPx >= fastDismissMinTop -> dismissOrHalf
+            !canExpand && (velocityYPxPerSec >= TOC_FLING_VELOCITY || currentTopPx >= restoreTriggerTop) -> dismissOrHalf
+            velocityYPxPerSec >= TOC_FLING_VELOCITY || currentTopPx >= restoreTriggerTop -> TocSheetDetent.HALF
+            else -> TocSheetDetent.FULL
+        }
+        TocSheetDetent.HALF -> when {
+            canExpand && (velocityYPxPerSec <= -TOC_FLING_VELOCITY || currentTopPx <= expandTriggerTop) -> TocSheetDetent.FULL
+            velocityYPxPerSec >= TOC_FLING_VELOCITY || currentTopPx >= dismissTriggerTop -> dismissOrHalf
+            else -> TocSheetDetent.HALF
+        }
+        TocSheetDetent.DISMISSED -> dismissOrHalf
+    }
+}
+
+private const val TOC_FLING_VELOCITY = 900f
+private const val TOC_FAST_DISMISS_VELOCITY = 2200f
+private const val TOC_DISMISS_FRACTION = 0.25f
+
 @Composable
 private fun ReaderTocPanel(
     pageBackdrop: LayerBackdrop?,
     menuBackdrop: LayerBackdrop?,
     material: ReaderTocMaterial,
+    wideDrawer: Boolean,
+    constrainSheetWidth: Boolean,
     allowDismiss: Boolean,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    var open by remember { mutableStateOf(true) }
-    var dismissRequested by remember { mutableStateOf(false) }
-    var retireBody by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    if (wideDrawer) {
+        ReaderTocSideDrawer(
+            pageBackdrop = pageBackdrop,
+            menuBackdrop = menuBackdrop,
+            material = material,
+            allowDismiss = allowDismiss,
+            onDismiss = onDismiss,
+            content = content,
+        )
+        return
+    }
+    ReaderTocExpandableSheet(
+        pageBackdrop = pageBackdrop,
+        menuBackdrop = menuBackdrop,
+        material = material,
+        constrainWidth = constrainSheetWidth,
+        allowDismiss = allowDismiss,
+        onDismiss = onDismiss,
+        content = content,
+    )
+}
+
+/**
+ * 竖持设备（直板机、阔折叠竖持、平板竖屏）两档展开目录底板：默认半屏打开，支持上拉展开至全屏，并在全屏态下拉还原半屏或直接关闭。
+ * 阔折叠竖持与平板竖屏下居中限宽 [Dimens.sheetMaxWidth]（560dp），保持与阅读设置、底部面板一致的视觉宽度。
+ *
+ * - 半屏以下（进退场 / 下拉关闭）仅做 translationY 位移不改变布局高度，避免列表逐帧重排；
+ * - 半屏到全屏区间连续增加容器高度、收起顶边圆角并渐进让开状态栏，与 Edge-to-Edge 规范一致；
+ * - 顶部手柄与标题栏区域可随时拖拉，目录列表滑到顶端后继续下拉也经 NestedScroll 无缝接管。
+ */
+@Composable
+private fun ReaderTocExpandableSheet(
+    pageBackdrop: LayerBackdrop?,
+    menuBackdrop: LayerBackdrop?,
+    material: ReaderTocMaterial,
+    constrainWidth: Boolean,
+    allowDismiss: Boolean,
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit,
+) {
     val scheme = material.scheme
     val textStyles = MiuixTheme.textStyles
     val background = scheme.background
@@ -459,85 +571,395 @@ private fun ReaderTocPanel(
     }
     val latestContent by rememberUpdatedState(content)
     val latestDismiss by rememberUpdatedState(onDismiss)
-    val dimColor = scheme.windowDimming
-    val scrim = remember { mutableStateOf<State<Color>?>(null) }
+    val latestAllowDismiss by rememberUpdatedState(allowDismiss)
     val motion = AppTheme.motionScheme
-    val fallbackOpacity = if (material.style.usesGlass && dimColor.alpha == 0f) {
-        animateFloatAsState(
-            targetValue = if (open) 1f else 0f,
-            animationSpec = if (open) motion.defaultEffectsSpec() else motion.fastEffectsSpec(),
-            label = "tocBackdrop",
-        )
-    } else null
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val dark = scheme.surface.luminance() <= 0.5f
+    val handleColor = if (material.style.usesGlass) {
+        if (dark) Color.White.copy(alpha = 0.28f) else scheme.onSurface.copy(alpha = 0.22f)
+    } else {
+        BottomSheetDefaults.dragHandleColor()
+    }
+    val bottomInset = sheetBottomInset()
+    val statusBarTopPx = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density).toFloat()
 
-    ReaderTocBackdrop(
-        opacity = {
-            if (dimColor.alpha > 0f) ((scrim.value?.value?.alpha ?: 0f) / dimColor.alpha).coerceIn(0f, 1f)
-            else fallbackOpacity?.value ?: 0f
-        },
-        pageBackdrop = pageBackdrop,
-        menuBackdrop = menuBackdrop,
-        style = material.style,
-    )
-    OverlayBottomSheet(
-        show = open,
-        modifier = Modifier.blockTouchesBelow(),
-        backgroundColor = sheetColor,
-        cornerRadius = AppShapes.radiusExtraLarge,
-        insideMargin = DpSize.Zero,
-        enableWindowDim = true,
-        dimColor = dimColor,
-        allowDismiss = allowDismiss,
-        renderInRootScaffold = false,
-        surface = {
-            val currentScrim = scrimColor
-            SideEffect { scrim.value = currentScrim }
-            val surface = Modifier.squircleSurface(
-                sheetColor, topStart = cornerRadius, topEnd = cornerRadius, bottomStart = 0.dp, bottomEnd = 0.dp,
-            )
-            // 取样在遮罩后单独合成，面板只画纸色与光学边，避免二次模糊。
-            if (material.style.isSoftGlass && !isOverscroll) {
-                surface.softGlassEdge(
-                    tint = background, radius = cornerRadius, dark = scheme.surface.luminance() <= 0.5f,
-                    bottomRadius = 0.dp, compact = false,
-                )
-            } else surface
-        },
-        onDismissRequest = {
-            if (!dismissRequested) {
-                dismissRequested = true
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val totalHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val defaultHalfHeightPx = with(density) {
+            minOf(
+                maxHeight * TOC_MAX_HEIGHT_FRACTION,
+                Dimens.sheetListMaxHeight + Dimens.touchTarget + Dimens.searchFieldHeight + Dimens.gapXL + bottomInset,
+            ).toPx()
+        }.coerceIn(1f, totalHeightPx)
+        val halfTopPx = (totalHeightPx - defaultHalfHeightPx).coerceAtLeast(0f)
+        val canExpand = halfTopPx >= with(density) { Dimens.touchTarget.toPx() }
+
+        val sheetTop = remember { Animatable(totalHeightPx) }
+        var detent by remember { mutableStateOf(if (canExpand) TocSheetDetent.HALF else TocSheetDetent.FULL) }
+        var dragStartDetent by remember { mutableStateOf(detent) }
+        var initialized by remember { mutableStateOf(false) }
+        var dragging by remember { mutableStateOf(false) }
+        var dismissing by remember { mutableStateOf(false) }
+
+        fun animateTo(target: TocSheetDetent) {
+            if (target == TocSheetDetent.DISMISSED) {
+                if (!latestAllowDismiss || dismissing) return
+                dismissing = true
                 keyboard?.hide()
                 focusManager.clearFocus(force = true)
-                if (dimColor.alpha > 0f && scrim.value?.value?.alpha == 0f) {
-                    // 返回和下滑已把面板送出屏幕。先卸列表，再拆浮层宿主，分开这两次释放。
-                    retireBody = true
-                    scope.launch {
-                        repeat(2) { withFrameNanos { } }
-                        latestDismiss()
-                    }
+            }
+            detent = target
+            val goal = when (target) {
+                TocSheetDetent.FULL -> 0f
+                TocSheetDetent.HALF -> halfTopPx
+                TocSheetDetent.DISMISSED -> totalHeightPx
+            }
+            scope.launch {
+                val spec = if (target == TocSheetDetent.DISMISSED) {
+                    motion.fastSpatialSpec<Float>()
                 } else {
-                    open = false
+                    motion.defaultSpatialSpec<Float>()
+                }
+                sheetTop.animateTo(goal, spec)
+                if (target == TocSheetDetent.DISMISSED) latestDismiss()
+            }
+        }
+
+        LaunchedEffect(Unit) {
+            sheetTop.snapTo(totalHeightPx)
+            sheetTop.animateTo(if (canExpand) halfTopPx else 0f, motion.defaultSpatialSpec<Float>())
+            initialized = true
+        }
+
+        // 软键盘弹出或分屏改变窗口高度时，将非拖拽态的底板对齐到新停靠点，避免停留在旧像素坐标。
+        LaunchedEffect(halfTopPx, totalHeightPx, canExpand) {
+            if (!initialized || dragging || dismissing) return@LaunchedEffect
+            if (!canExpand && detent == TocSheetDetent.HALF) detent = TocSheetDetent.FULL
+            val goal = when (detent) {
+                TocSheetDetent.FULL -> 0f
+                TocSheetDetent.HALF -> halfTopPx
+                TocSheetDetent.DISMISSED -> totalHeightPx
+            }
+            sheetTop.snapTo(goal)
+        }
+
+        BackHandler(enabled = allowDismiss) { animateTo(TocSheetDetent.DISMISSED) }
+
+        val currentTop = sheetTop.value
+        val expandFraction = if (halfTopPx > 0f) {
+            ((halfTopPx - currentTop) / halfTopPx).coerceIn(0f, 1f)
+        } else {
+            1f
+        }
+        val dismissFraction = if (totalHeightPx > halfTopPx) {
+            ((totalHeightPx - currentTop) / (totalHeightPx - halfTopPx)).coerceIn(0f, 1f)
+        } else {
+            ((totalHeightPx - currentTop) / totalHeightPx).coerceIn(0f, 1f)
+        }
+
+        fun applyDragDelta(deltaY: Float): Float {
+            if (dismissing) return 0f
+            val minTop = if (canExpand) 0f else halfTopPx
+            val maxTop = if (latestAllowDismiss) totalHeightPx else halfTopPx
+            val previous = sheetTop.value
+            val next = (previous + deltaY).coerceIn(minTop, maxTop)
+            val consumed = next - previous
+            if (consumed != 0f) {
+                // UNDISPATCHED 同步写入 snapTo，保证同一帧后续事件读到最新的 sheetTop.value。
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { sheetTop.snapTo(next) }
+            }
+            return consumed
+        }
+
+        fun settleDrag(velocityY: Float) {
+            if (dismissing) return
+            val target = resolveTocSheetTarget(
+                startDetent = dragStartDetent,
+                currentTopPx = sheetTop.value,
+                halfTopPx = halfTopPx,
+                totalHeightPx = totalHeightPx,
+                velocityYPxPerSec = velocityY,
+                allowDismiss = latestAllowDismiss,
+                canExpand = canExpand,
+            )
+            animateTo(target)
+        }
+
+        // 在屏幕坐标系（sheetTop + localY）下追踪位移与速度，避免节点自身高度/位移变化把拖拽增量折半。
+        val sheetDragModifier = Modifier.pointerInput(totalHeightPx, halfTopPx, canExpand) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val tracker = VelocityTracker()
+                var prevScreenY = sheetTop.value + down.position.y
+                tracker.addPosition(down.uptimeMillis, Offset(0f, prevScreenY))
+                val slop = awaitVerticalTouchSlopOrCancellation(down.id) { change, _ ->
+                    change.consume()
+                }
+                if (slop != null) {
+                    dragging = true
+                    dragStartDetent = detent
+                    try {
+                        val firstScreenY = sheetTop.value + slop.position.y
+                        val firstDelta = firstScreenY - prevScreenY
+                        prevScreenY = firstScreenY
+                        tracker.addPosition(slop.uptimeMillis, Offset(0f, firstScreenY))
+                        applyDragDelta(firstDelta)
+                        verticalDrag(slop.id) { change ->
+                            change.consume()
+                            val currScreenY = sheetTop.value + change.position.y
+                            val delta = currScreenY - prevScreenY
+                            prevScreenY = currScreenY
+                            tracker.addPosition(change.uptimeMillis, Offset(0f, currScreenY))
+                            applyDragDelta(delta)
+                        }
+                    } finally {
+                        dragging = false
+                    }
+                    settleDrag(tracker.calculateVelocity().y)
                 }
             }
-        },
-        onDismissFinished = { latestDismiss() },
-    ) {
-        if (!retireBody) {
-            MiuixTheme(colors = scheme, textStyles = textStyles) {
-                CompositionLocalProvider(
-                    LocalContentColor provides scheme.onSurface,
-                    LocalCardLayer provides layer,
-                    LocalPopupStyle provides material.style,
-                    LocalPopupGlass provides material.glass,
-                    LocalBarBackdrop provides null,
-                    LocalBarButtonGroup provides null,
-                    LocalOverlayBackdrop provides null,
-                    LocalOverlayBackdropRegistry provides null,
-                    LocalOverlayPageColor provides Color.Unspecified,
+        }
+        val sheetNestedScroll = remember(totalHeightPx, halfTopPx, canExpand) {
+            object : NestedScrollConnection {
+                private var draggingSheet = false
+
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (source != NestedScrollSource.UserInput || !draggingSheet) return Offset.Zero
+                    val consumed = applyDragDelta(available.y)
+                    return Offset(0f, consumed)
+                }
+
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    if (source != NestedScrollSource.UserInput) return Offset.Zero
+                    if (available.y > 0f) {
+                        if (!draggingSheet) {
+                            draggingSheet = true
+                            dragging = true
+                            dragStartDetent = detent
+                        }
+                        val taken = applyDragDelta(available.y)
+                        return Offset(0f, taken)
+                    }
+                    return Offset.Zero
+                }
+
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    if (!draggingSheet) return Velocity.Zero
+                    draggingSheet = false
+                    dragging = false
+                    settleDrag(available.y)
+                    return available
+                }
+            }
+        }
+
+        ReaderTocBackdrop(
+            opacity = { dismissFraction },
+            pageBackdrop = pageBackdrop,
+            menuBackdrop = menuBackdrop,
+            style = material.style,
+        )
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(scheme.windowDimming.copy(alpha = scheme.windowDimming.alpha * dismissFraction))
+                .clickable(
+                    enabled = allowDismiss && !dismissing,
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { animateTo(TocSheetDetent.DISMISSED) },
+                ),
+        )
+
+        val cornerRadius = AppShapes.radiusExtraLarge * (1f - expandFraction)
+        val topSafePadding = with(density) { (statusBarTopPx * expandFraction).toDp() }
+        // 半屏以下保持固定半屏高度并通过 translationY 滑入/滑出，避免进退场动画每帧重排长列表。
+        val sheetHeightDp = with(density) {
+            if (currentTop > halfTopPx) defaultHalfHeightPx.toDp()
+            else (totalHeightPx - currentTop).coerceAtLeast(defaultHalfHeightPx).toDp()
+        }
+        val slideOffsetPx = (currentTop - halfTopPx).coerceAtLeast(0f)
+
+        val baseSurface = Modifier
+            .align(Alignment.BottomCenter)
+            .then(if (constrainWidth) Modifier.widthIn(max = Dimens.sheetMaxWidth) else Modifier)
+            .fillMaxWidth()
+            .height(sheetHeightDp)
+            .graphicsLayer { translationY = slideOffsetPx }
+            .imePadding()
+            .blockTouchesBelow()
+            .nestedScroll(sheetNestedScroll)
+            .then(sheetDragModifier)
+            .squircleSurface(
+                sheetColor,
+                topStart = cornerRadius,
+                topEnd = cornerRadius,
+                bottomStart = 0.dp,
+                bottomEnd = 0.dp,
+            )
+        val decoratedSurface = if (material.style.isSoftGlass && expandFraction < 0.99f) {
+            baseSurface.softGlassEdge(
+                tint = background,
+                radius = cornerRadius,
+                dark = dark,
+                bottomRadius = 0.dp,
+                compact = false,
+            )
+        } else {
+            baseSurface
+        }
+
+        Column(decoratedSurface.padding(top = topSafePadding)) {
+            if (canExpand) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = Dimens.gapM, bottom = Dimens.gapS),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    latestContent()
+                    Box(
+                        Modifier
+                            .size(Dimens.sheetDragHandleWidth, Dimens.sheetDragHandleHeight)
+                            .background(handleColor, CircleShape),
+                    )
+                }
+            } else {
+                Spacer(Modifier.height(Dimens.gapM))
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                MiuixTheme(colors = scheme, textStyles = textStyles) {
+                    CompositionLocalProvider(
+                        LocalContentColor provides scheme.onSurface,
+                        LocalCardLayer provides layer,
+                        LocalPopupStyle provides material.style,
+                        LocalPopupGlass provides material.glass,
+                        LocalBarBackdrop provides null,
+                        LocalBarButtonGroup provides null,
+                        LocalOverlayBackdrop provides null,
+                        LocalOverlayBackdropRegistry provides null,
+                        LocalOverlayPageColor provides Color.Unspecified,
+                    ) {
+                        latestContent()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 宽屏（阔折叠 / 大折叠 / 平板）目录侧边玻璃抽屉：贴右侧弹出，左侧保留正文对照。
+ * 复用 [ReaderTocBackdrop] 烘焙玻璃与 [ReaderThemeScope] 纸色层级，返回键与遮罩点击先播退场动画再销毁。
+ */
+@Composable
+private fun ReaderTocSideDrawer(
+    pageBackdrop: LayerBackdrop?,
+    menuBackdrop: LayerBackdrop?,
+    material: ReaderTocMaterial,
+    allowDismiss: Boolean,
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val visibleState = remember { MutableTransitionState(false).apply { targetState = true } }
+    val latestDismiss by rememberUpdatedState(onDismiss)
+    val latestContent by rememberUpdatedState(content)
+    val scheme = material.scheme
+    val textStyles = MiuixTheme.textStyles
+    val background = scheme.background
+    val sheetColor = background.copy(alpha = popupPanelAlpha(material.style))
+    val layer = remember(material) {
+        CardLayer(material.glass?.innerCardColor ?: sheetCardColor(scheme, background), Dimens.gapL)
+    }
+    val motion = AppTheme.motionScheme
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val dismiss: () -> Unit = {
+        if (allowDismiss && visibleState.targetState) {
+            keyboard?.hide()
+            focusManager.clearFocus(force = true)
+            visibleState.targetState = false
+        }
+    }
+    BackHandler(enabled = allowDismiss) { dismiss() }
+    LaunchedEffect(visibleState.currentState, visibleState.targetState) {
+        if (!visibleState.targetState && !visibleState.currentState) latestDismiss()
+    }
+    val backdropAlpha by animateFloatAsState(
+        targetValue = if (visibleState.targetState) 1f else 0f,
+        animationSpec = if (visibleState.targetState) motion.defaultEffectsSpec() else motion.fastEffectsSpec(),
+        label = "tocSideDrawerBackdrop",
+    )
+
+    Box(Modifier.fillMaxSize()) {
+        ReaderTocBackdrop(
+            opacity = { backdropAlpha },
+            pageBackdrop = pageBackdrop,
+            menuBackdrop = menuBackdrop,
+            style = material.style,
+        )
+        AnimatedVisibility(
+            visibleState = visibleState,
+            enter = scrimEnter(),
+            exit = scrimExit(),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(scheme.windowDimming)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = dismiss,
+                    ),
+            )
+        }
+        AnimatedVisibility(
+            visibleState = visibleState,
+            enter = slideInHorizontally(motion.defaultSpatialSpec()) { it },
+            exit = slideOutHorizontally(motion.fastSpatialSpec()) { it },
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .systemBarsPadding()
+                .imePadding()
+                .padding(Dimens.gapS),
+        ) {
+            val corner = AppShapes.radiusExtraLarge
+            val baseSurface = Modifier
+                .widthIn(max = Dimens.tocDrawerWidth)
+                .width(Dimens.tocDrawerWidth)
+                .fillMaxHeight()
+                .blockTouchesBelow()
+                .squircleSurface(sheetColor, corner)
+            val drawerSurface = if (material.style.isSoftGlass) {
+                baseSurface.softGlassEdge(
+                    tint = background,
+                    radius = corner,
+                    dark = scheme.surface.luminance() <= 0.5f,
+                    bottomRadius = corner,
+                    compact = false,
+                )
+            } else {
+                baseSurface
+            }
+            Box(drawerSurface.padding(top = Dimens.gapM, bottom = Dimens.gapS)) {
+                MiuixTheme(colors = scheme, textStyles = textStyles) {
+                    CompositionLocalProvider(
+                        LocalContentColor provides scheme.onSurface,
+                        LocalCardLayer provides layer,
+                        LocalPopupStyle provides material.style,
+                        LocalPopupGlass provides material.glass,
+                        LocalBarBackdrop provides null,
+                        LocalBarButtonGroup provides null,
+                        LocalOverlayBackdrop provides null,
+                        LocalOverlayBackdropRegistry provides null,
+                        LocalOverlayPageColor provides Color.Unspecified,
+                    ) {
+                        latestContent()
+                    }
                 }
             }
         }
@@ -681,7 +1103,7 @@ private fun TocList(
     fun highlightIn(title: String): String =
         if (title.contains(matchQuery, ignoreCase = true)) matchQuery else simplifiedQuery
 
-    Column {
+    Column(Modifier.fillMaxSize()) {
         // SearchField 默认的底是 surfaceContainerHigh（「页面上的搜索栏」那一档）；浅色纸上浮层恰好也是这一档，
         // 框会整个隐身。这里换成面板里的卡片色 —— 搜索框与下面的目录卡同一层，浅纸深纸都浮得起来。
         // 左右与目录卡对齐（面板里的卡离两边 cardMargin）
@@ -706,7 +1128,7 @@ private fun TocList(
                 )
             }
         } else {
-            // 导航栏高度垫在列表末尾、也加进高度上限：列表一直铺到屏幕底、滚到手势条下面，看得见的条数不变。
+            // 导航栏高度垫在列表末尾：列表一直铺到屏幕底、滚到手势条下面；外层随半屏/全屏/侧栏自动铺满。
             // 章节拼成一张卡（同详情页的目录），不再一章一张小卡、行间留缝
             val bottomInset = sheetBottomInset()
             val canStage = stageOpening && shown.size > TOC_OPEN_NEXT_ROWS
@@ -730,9 +1152,10 @@ private fun TocList(
             val readDot = MiuixTheme.colorScheme.onSurfaceVariantSummary
             Box(
                 Modifier
-                    .heightIn(max = Dimens.sheetListMaxHeight + bottomInset)
+                    .weight(1f)
+                    .fillMaxWidth()
                     // 和搜索框之间的缝垫在视口外面：从前在列表的 contentPadding.top 里，一滚就跟着内容滚走，
-                    // 章名直接顶到搜索框底下。先限高再垫，整块的高度上限不变，面板不因此变高
+                    // 章名直接顶到搜索框底下。
                     .padding(top = Dimens.gapS),
             ) {
                 // 视口裁成卡的圆上角：一滚，顶上切过的是中间的行，不裁的话卡顶是一刀直线（见 CardViewport）。

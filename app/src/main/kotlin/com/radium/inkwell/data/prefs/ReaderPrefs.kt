@@ -21,6 +21,7 @@ import com.radium.inkwell.reader.api.PageInfoItem
 import com.radium.inkwell.reader.api.ReaderSettings
 import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.reader.api.TapZones
+import com.radium.inkwell.reader.api.WidePageMode
 import com.radium.inkwell.core.webdav.BackupSettings
 import com.radium.inkwell.core.webdav.BackupBookLayout
 import kotlinx.coroutines.CoroutineScope
@@ -148,6 +149,8 @@ class ReaderPrefs internal constructor(
         val LOCAL_SHOW_IMAGES = booleanPreferencesKey("local_show_images")
         /** 九宫格点击分区，见 [TapZones.encode] */
         val TAP_ZONES = stringPreferencesKey("tap_zones")
+        val WIDE_PAGE_MODE = stringPreferencesKey("wide_page_mode")
+        val DUAL_PAGE_CROSS_CHAPTER = booleanPreferencesKey("dual_page_cross_chapter")
         val PRELOAD_CHAPTERS = intPreferencesKey("preload_chapters")
         val FONT_ID = stringPreferencesKey("font_id")
         /** 应用界面字体。缺失时沿用旧版共享阅读字体，保证升级后无需重新选择。 */
@@ -257,6 +260,8 @@ class ReaderPrefs internal constructor(
             localShowImages = p[Keys.LOCAL_SHOW_IMAGES] ?: true,
             tapZones = TapZones.decode(p[Keys.TAP_ZONES]),
             preloadChapters = p[Keys.PRELOAD_CHAPTERS] ?: 3,
+            widePageMode = decodeWidePageMode(p[Keys.WIDE_PAGE_MODE]) ?: WidePageMode.AUTO,
+            dualPageCrossChapter = p[Keys.DUAL_PAGE_CROSS_CHAPTER] ?: true,
         )
     }
 
@@ -296,8 +301,15 @@ class ReaderPrefs internal constructor(
             else p[Keys.SHOW_IMAGES] = settings.showImages
             p[Keys.TAP_ZONES] = settings.tapZones.encode()
             p[Keys.PRELOAD_CHAPTERS] = settings.preloadChapters
-            // 轻量效果仅在本机生效，不参与 WebDAV 的通用设置合并。
-            if (readSettings(p, dark) != sharedBefore.copy(lightweightEffects = settings.lightweightEffects)) {
+            p[Keys.WIDE_PAGE_MODE] = settings.widePageMode.name
+            p[Keys.DUAL_PAGE_CROSS_CHAPTER] = settings.dualPageCrossChapter
+            // 轻量效果和宽屏排版仅在本机生效，不参与 WebDAV 的通用设置合并。
+            if (readSettings(p, dark) != sharedBefore.copy(
+                    lightweightEffects = settings.lightweightEffects,
+                    widePageMode = settings.widePageMode,
+                    dualPageCrossChapter = settings.dualPageCrossChapter,
+                )
+            ) {
                 p[Keys.UPDATED_AT] = maxOf(System.currentTimeMillis(), (p[Keys.UPDATED_AT] ?: 0L) + 1)
             }
         }
@@ -531,6 +543,9 @@ private fun decodePageInfoItem(value: String?): PageInfoItem? =
 
 private fun decodeDialogueHighlightStyle(value: String?): DialogueHighlightStyle? =
     DialogueHighlightStyle.entries.firstOrNull { it.name == value }
+
+private fun decodeWidePageMode(value: String?): WidePageMode? =
+    WidePageMode.entries.firstOrNull { it.name == value }
 
 private val OPAQUE_ARGB = 0xFF000000L..0xFFFFFFFFL
 

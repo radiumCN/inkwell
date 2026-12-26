@@ -60,6 +60,7 @@ import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.Motion
 import com.radium.inkwell.ui.components.ScreenOverlayHost
 import com.radium.inkwell.ui.components.animationsEnabled
+import com.radium.inkwell.ui.components.rememberAppWindowLayout
 import com.radium.inkwell.ui.detail.BookDetailScreen
 import com.radium.inkwell.ui.detail.BookDetailViewModel
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
@@ -203,9 +204,13 @@ fun InkwellNavDisplay(
         if (!launched) nav.openBook(bookId, source.origin)
     }
     val windowAdaptiveInfo = currentWindowAdaptiveInfoV2()
-    val directive = remember(windowAdaptiveInfo) {
-        calculatePaneScaffoldDirective(windowAdaptiveInfo)
-            .copy(horizontalPartitionSpacerSize = 0.dp)
+    val windowLayout = rememberAppWindowLayout()
+    val dualPane = windowLayout.prefersDualPane
+    val directive = remember(windowAdaptiveInfo, dualPane) {
+        calculatePaneScaffoldDirective(windowAdaptiveInfo).copy(
+            maxHorizontalPartitions = if (dualPane) 2 else 1,
+            horizontalPartitionSpacerSize = 0.dp,
+        )
     }
     val listDetailStrategy = rememberListDetailSceneStrategy<NavKey>(
         directive = directive,
@@ -214,9 +219,29 @@ fun InkwellNavDisplay(
         // 时布局又不变，所以仍然必须 PopLatest，不能靠布局变化来决定退几格。
         backNavigationBehavior = BackNavigationBehavior.PopLatest,
     )
-    val dualPane = directive.maxHorizontalPartitions > 1
-    // 进设置树时垫不垫设置列表看它（见 ensureSettingsList）：窄屏不垫，返回直接回到来的那页
+    // 书架未点开详情时铺满全宽多列展示，不把半块平板留给空占位；点开详情或进入设置树时再启用双栏。
+    val useListDetail = dualPane && (
+        backStack.any { it is BookDetailRoute } ||
+            backStack.any { it == SettingsRoute || it.settingsDetailDepth() != null }
+        )
+    // 进设置树时垫不垫设置列表与默认详情看它：窄屏不垫，返回直接回到来的那页
     LaunchedEffect(nav, dualPane) { nav.dualPane = dualPane }
+
+    // 宽屏设置页右侧默认直接展示「外观」，消除空占位且不向返回栈塞合成路由；按 nav 复用引用保持场景稳定。
+    val settingsListMeta = remember(nav) {
+        ListDetailSceneStrategy.listPane(
+            sceneKey = "settings",
+            detailPlaceholder = {
+                AppearanceSettingsScreen(
+                    onBack = { nav.back() },
+                    onOpenTheme = {
+                        nav.go(AppearanceSettingsRoute)
+                        nav.go(ThemeSettingsRoute)
+                    },
+                )
+            },
+        )
+    }
 
     // 整页横滑：NavDisplay 只拿到「没有内置效果」的转场，位移在页面装饰器里做（见 PageSlide.kt）。
     // 各个 transitionSpec 只负责记下这次是哪种转场。
@@ -270,8 +295,8 @@ fun InkwellNavDisplay(
             rememberPageSlideDecorator(pageSlide, gestures?.collectAsState()),
             remember { NavEntryDecorator<NavKey> { entry -> ScreenOverlayHost { entry.Content() } } },
         ),
-        // 窄屏的分栏策略最终也会回退到单页，直接用默认单页，省去构造预览时的分栏计算。
-        sceneStrategies = if (dualPane) listOf(listDetailStrategy) else emptyList(),
+        // 窄屏和书架未开详情时回退单页，既省去分栏计算，也让宽屏书架完整铺满多列封面。
+        sceneStrategies = if (useListDetail) listOf(listDetailStrategy) else emptyList(),
         // 前进未收尾就侧滑时，旧页仍在退场。NavDisplay 可能先取侧滑转场再取前进转场，
         // 后一次也要沿用手势方向，否则页面会反向滑动并停在半途。
         transitionSpec = {
@@ -405,7 +430,7 @@ fun InkwellNavDisplay(
                     viewModel = vm,
                 )
             }
-            entry<SettingsRoute>(metadata = NavPaneGroup.SETTINGS.list) {
+            entry<SettingsRoute>(metadata = settingsListMeta) {
                 SettingsScreen(
                     onBack = { nav.back() },
                     onOpenReadingStats = { nav.go(ReadingStatsRoute) },

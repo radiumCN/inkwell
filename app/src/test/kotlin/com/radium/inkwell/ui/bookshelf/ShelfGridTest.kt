@@ -1,6 +1,7 @@
 package com.radium.inkwell.ui.bookshelf
 
 import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.components.WindowTier
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -74,5 +75,23 @@ class ShelfGridTest {
         assertTrue(ShelfColumns.showsLatestChapter(3))
         assertTrue(ShelfColumns.showsLatestChapter(4))
         assertEquals(false, ShelfColumns.showsLatestChapter(5))
+    }
+
+    @Test
+    fun `阔折叠和平板按对应档位抬升最小格宽，避免封面过小`() {
+        // 阔折叠 600dp（扣除 24dp 边距 → 576dp，间距 12dp）：3/4/5 档排 4/5/6 列
+        assertEquals(4, shelfColumnCount(3, 576f, 12f, shelfMinCell(3, WindowTier.MEDIUM).value))
+        assertEquals(5, shelfColumnCount(4, 576f, 12f, shelfMinCell(4, WindowTier.MEDIUM).value))
+        assertEquals(6, shelfColumnCount(5, 576f, 12f, shelfMinCell(5, WindowTier.MEDIUM).value))
+
+        // 平板横屏 1120dp 方案 B 右侧画廊（扣除 48dp 边距、280dp 左焦点柱与 24dp 间距 → 768dp，格间 16dp）：3/4/5 档排 5/6/7 列
+        assertEquals(5, shelfColumnCount(3, 768f, 16f, shelfMinCell(3, WindowTier.EXPANDED).value))
+        assertEquals(6, shelfColumnCount(4, 768f, 16f, shelfMinCell(4, WindowTier.EXPANDED).value))
+        assertEquals(7, shelfColumnCount(5, 768f, 16f, shelfMinCell(5, WindowTier.EXPANDED).value))
+
+        // 平板横屏 1120dp 全宽态（多选/无焦点柱时，1072dp，格间 16dp）：3/4/5 档排 7/8/10 列，封面宽度与画廊态基本持平
+        assertEquals(7, shelfColumnCount(3, 1072f, 16f, shelfMinCell(3, WindowTier.EXPANDED).value))
+        assertEquals(8, shelfColumnCount(4, 1072f, 16f, shelfMinCell(4, WindowTier.EXPANDED).value))
+        assertEquals(10, shelfColumnCount(5, 1072f, 16f, shelfMinCell(5, WindowTier.EXPANDED).value))
     }
 }

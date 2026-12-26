@@ -38,6 +38,7 @@ import com.radium.inkwell.reader.paginate.IMAGE_FAILED_LABEL
 import com.radium.inkwell.reader.paginate.LayoutSpec
 import com.radium.inkwell.reader.paginate.PageItem
 import com.radium.inkwell.reader.paginate.PageSpec
+import com.radium.inkwell.reader.paginate.SpreadSide
 
 /**
  * 水合后的可渲染页：PageSpec + 各元素的测量句柄/图片。
@@ -82,6 +83,12 @@ class RenderablePage(
     }
 }
 
+/** 双栏对开的一幅页面对：单栏模式下仅 [left] 有效，双栏下 [right] 为空表示章末留白。 */
+data class SpreadPages(
+    val left: RenderablePage?,
+    val right: RenderablePage? = null,
+)
+
 /**
  * 自绘一页的内容。跨页段落的行子集用 translate + clipRect 露出属于本页的行，
  * 画的是分页时测量的同一个 TextLayoutResult，像素级一致。
@@ -101,6 +108,85 @@ fun DrawScope.drawPage(
     drawRect(bg)
     if (page == null) return
     drawPageContent(page, layout, theme, selection, dialogue, showBookTextColor)
+}
+
+/**
+ * 绘制双栏对开整幅画面（单栏时自动退化为 [drawPage]）。
+ * 选区只在 [selectionSide] 对应的一栏生效，朗读高亮按页内元素区间自动落到所属栏。
+ */
+fun DrawScope.drawSpread(
+    spread: SpreadPages,
+    layout: LayoutSpec,
+    theme: ReaderTheme,
+    selection: TextSelection? = null,
+    selectionSide: SpreadSide? = null,
+    highlight: TextSelection? = null,
+    highlightSide: SpreadSide? = null,
+    dialogue: DialogueHighlight? = null,
+    showBookTextColor: Boolean = true,
+) {
+    val bg = Color(theme.background)
+    drawRect(bg)
+    drawSpreadContent(
+        spread = spread,
+        layout = layout,
+        theme = theme,
+        selection = selection,
+        selectionSide = selectionSide,
+        highlight = highlight,
+        highlightSide = highlightSide,
+        dialogue = dialogue,
+        showBookTextColor = showBookTextColor,
+    )
+}
+
+internal fun DrawScope.drawSpreadContent(
+    spread: SpreadPages,
+    layout: LayoutSpec,
+    theme: ReaderTheme,
+    selection: TextSelection? = null,
+    selectionSide: SpreadSide? = null,
+    highlight: TextSelection? = null,
+    highlightSide: SpreadSide? = null,
+    dialogue: DialogueHighlight? = null,
+    showBookTextColor: Boolean = true,
+) {
+    val dual = layout.spread
+    if (dual == null) {
+        val page = spread.left ?: return
+        drawPageContent(page, layout, theme, selection ?: highlight, dialogue, showBookTextColor)
+        return
+    }
+    spread.left?.let { left ->
+        val painted = when {
+            selection != null && selectionSide == SpreadSide.LEFT -> selection
+            highlight != null && (highlightSide == null || highlightSide == SpreadSide.LEFT) -> highlight
+            else -> null
+        }
+        drawPageContent(left, layout.columnLayout(SpreadSide.LEFT), theme, painted, dialogue, showBookTextColor)
+    }
+    spread.right?.let { right ->
+        val painted = when {
+            selection != null && selectionSide == SpreadSide.RIGHT -> selection
+            highlight != null && (highlightSide == null || highlightSide == SpreadSide.RIGHT) -> highlight
+            else -> null
+        }
+        drawPageContent(right, layout.columnLayout(SpreadSide.RIGHT), theme, painted, dialogue, showBookTextColor)
+    }
+    drawSpreadSpineHairline(dual.spineX, layout, theme)
+}
+
+/** 双栏中缝极细书脊参考线，仅占正文区高度，不喧宾夺主。 */
+internal fun DrawScope.drawSpreadSpineHairline(spineX: Float, layout: LayoutSpec, theme: ReaderTheme) {
+    val top = layout.marginTopPx + layout.headerHeightPx
+    val bottom = (layout.viewportHeightPx - layout.marginBottomPx - layout.footerHeightPx).coerceAtLeast(top)
+    if (bottom <= top) return
+    drawLine(
+        color = Color(theme.textColor).copy(alpha = 0.08f),
+        start = Offset(spineX, top),
+        end = Offset(spineX, bottom),
+        strokeWidth = 1.dp.toPx(),
+    )
 }
 
 internal fun DrawScope.drawPageContent(
@@ -271,6 +357,36 @@ fun PageCanvas(
     showBookTextColor: Boolean = true,
 ) {
     Spacer(modifier.fillMaxSize().drawBehind { drawPage(page, layout, theme, selection, dialogue, showBookTextColor) })
+}
+
+@Composable
+fun SpreadCanvas(
+    spread: SpreadPages,
+    layout: LayoutSpec,
+    theme: ReaderTheme,
+    modifier: Modifier = Modifier,
+    selection: TextSelection? = null,
+    selectionSide: SpreadSide? = null,
+    highlight: TextSelection? = null,
+    highlightSide: SpreadSide? = null,
+    dialogue: DialogueHighlight? = null,
+    showBookTextColor: Boolean = true,
+) {
+    Spacer(
+        modifier.fillMaxSize().drawBehind {
+            drawSpread(
+                spread = spread,
+                layout = layout,
+                theme = theme,
+                selection = selection,
+                selectionSide = selectionSide,
+                highlight = highlight,
+                highlightSide = highlightSide,
+                dialogue = dialogue,
+                showBookTextColor = showBookTextColor,
+            )
+        },
+    )
 }
 
 /**

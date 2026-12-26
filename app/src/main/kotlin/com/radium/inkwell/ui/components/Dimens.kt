@@ -147,6 +147,22 @@ object Dimens {
     val bookshelfGridMin = 96.dp
     val bookshelfGridMin4 = 76.dp
     val bookshelfGridMin5 = 60.dp
+    /** 阔折叠 / 中屏（600–839dp）三档的最小格宽，封面更舒展。 */
+    val bookshelfGridMinMedium = 116.dp
+    val bookshelfGridMinMedium4 = 96.dp
+    val bookshelfGridMinMedium5 = 80.dp
+    /** 平板大屏（≥ 840dp）三档的最小格宽，配合左侧焦点柱时右侧刚好 5 / 6 / 7 列、全宽时 7 / 8 / 10 列。 */
+    val bookshelfGridMinExpanded = 136.dp
+    val bookshelfGridMinExpanded4 = 112.dp
+    val bookshelfGridMinExpanded5 = 92.dp
+    /** 平板宽幅「继续阅读」卡右侧进度区的固定列宽（用于未启用左侧焦点柱的场景）。 */
+    val continueReadingProgressWidth = 240.dp
+    /** 平板方案 B 左侧「在读焦点柱」的固定宽度与高度上限。 */
+    val shelfHeroPillarWidth = 280.dp
+    val shelfHeroPillarMaxHeight = 560.dp
+    /** 平板方案 B 左侧「在读焦点柱」大封面尺寸（3:4，明显大于右侧书架网格封面）。 */
+    val shelfHeroCoverWidth = 168.dp
+    val shelfHeroCoverHeight = 224.dp
     /** 书架浮动播放条的最大宽度，较窄的书架栏按可用空间缩放。 */
     val shelfSpeechPlayerMaxWidth = 288.dp
     /** 进书 splash 居中显示的书封。3:4，比列表缩略图大一档，但**远不到铺满**（铺满会被拉糊） */
@@ -190,4 +206,19 @@ object Dimens {
     val selectionHandleWidth = 12.dp
     /** 阅读纸面译文卡在横屏和平板上的宽度上限。 */
     val selectionTranslationMaxWidth = 440.dp
+
+    // ---- 宽屏版心与浮层 ----
+    /** 中屏单栏内容页（设置/搜索/详情/卡片流）的最大内容宽，避免卡片和开关拉得过散。 */
+    val contentMaxWidth = 640.dp
+    /** 宽屏底部面板、阅读设置面板与悬浮底栏的最大宽，居中停靠。 */
+    val sheetMaxWidth = 560.dp
+    /** 底部面板顶部拖动手柄胶囊尺寸（4dp 栅格，对齐 Miuix 底部面板）。 */
+    val sheetDragHandleWidth = 40.dp
+    val sheetDragHandleHeight = 4.dp
+    /** 宽屏阅读目录侧边玻璃抽屉的固定宽度。 */
+    val tocDrawerWidth = 380.dp
+    /** 宽屏单栏阅读（阔折叠、平板竖屏、宽屏滚动）正文可读宽度上限，保持约 28~34 字/行。 */
+    val readerSingleMaxContentWidth = 600.dp
+    /** 无折痕平板双栏对开的最小中缝宽度。 */
+    val readerDualGutter = 40.dp
 }

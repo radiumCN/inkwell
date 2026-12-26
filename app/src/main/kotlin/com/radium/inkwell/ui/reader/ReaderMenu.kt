@@ -148,6 +148,9 @@ import com.radium.inkwell.reader.api.ReaderSettings
 import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.reader.api.TapAction
 import com.radium.inkwell.reader.api.TapZones
+import com.radium.inkwell.reader.api.WidePageMode
+import com.radium.inkwell.ui.components.rememberAppWindowLayout
+import com.radium.inkwell.ui.components.squircleOverlayBorder
 import com.radium.inkwell.reader.flip.FLIP_SLOP_DP
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ColumnScope
@@ -276,6 +279,11 @@ internal fun ReaderMenu(
         rememberGlassBackdrop()
     } else null
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val windowLayout = rememberAppWindowLayout()
+    val wideScreen = windowLayout.isWide
+    val floatingBottomShape = remember(bottomBarCorner) {
+        com.radium.inkwell.ui.components.squircleShape(bottomBarCorner)
+    }
 
     // 菜单从前是硬出硬消（直接 if (visible) 组合/移除）。现在顶栏从上滑入、底栏从下滑入、
     // 整层淡入 —— 让人看得出这是「盖上来的一层」，而不是页面突然换了个样子。
@@ -306,7 +314,30 @@ internal fun ReaderMenu(
             }
         }
         val topBarBackground = barBackground(topBarShape, topBarCorner, topDocked = true)
-        val bottomBarBackground = barBackground(bottomBarShape, bottomBarCorner, topDocked = false)
+        val bottomBarBackground = if (wideScreen) {
+            val base = Modifier.background(barColor, floatingBottomShape)
+            if (glass == null) base
+            else {
+                val blurred = base.readerGlass(pageBackdrop, floatingBottomShape, barColor)
+                if (menuPopupStyle.isSoftGlass) {
+                    blurred.clip(floatingBottomShape).softGlassEdge(
+                        tint = barColor,
+                        radius = bottomBarCorner,
+                        bottomRadius = bottomBarCorner,
+                        dark = barDark,
+                        compact = false,
+                    )
+                } else {
+                    blurred.squircleOverlayBorder(
+                        width = Dimens.strokeThin,
+                        color = (if (barDark) Color.White else paperInk).copy(alpha = if (barDark) 0.14f else 0.10f),
+                        cornerRadius = bottomBarCorner,
+                    )
+                }
+            }
+        } else {
+            barBackground(bottomBarShape, bottomBarCorner, topDocked = false)
+        }
         val surfaceColor = Color.Transparent
         // 目录关闭后菜单还在，录制节点随菜单释放，同一轮再开目录时可直接复用。
         Box(Modifier.fillMaxSize().recordGlassBackdrop(tocMenuBackdrop)) {
@@ -448,36 +479,52 @@ internal fun ReaderMenu(
                     }
                 }
 
-                // 底栏：贴边圆角抽屉（顶角 28dp 与阅读设置/目录同心衔接）+ 0.5dp 微墨界线
-                Surface(
-                    color = surfaceColor,
-                    contentColor = bars.onSurface,
+                // 底栏：手机贴边圆角抽屉；宽屏（阔折叠/大折叠/平板）收拢为居中悬浮玻璃控制条（限宽 560dp）。
+                Box(
                     modifier = Modifier
-                        .animateEnterExit(bottomBarEnter(), bottomBarExit())
                         .fillMaxWidth()
-                        .blockTouchesBelow()
-                        .then(bottomBarBackground),
+                        .then(
+                            if (wideScreen) {
+                                Modifier
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = Dimens.gapL, vertical = Dimens.gapS)
+                            } else Modifier,
+                        ),
+                    contentAlignment = Alignment.BottomCenter,
                 ) {
-                    Column(
-                        Modifier
-                            .navigationBarsPadding()
-                            .padding(horizontal = Dimens.gapS, vertical = Dimens.gapXS),
+                    Surface(
+                        color = surfaceColor,
+                        contentColor = bars.onSurface,
+                        modifier = Modifier
+                            .animateEnterExit(bottomBarEnter(), bottomBarExit())
+                            .then(
+                                if (wideScreen) Modifier.widthIn(max = Dimens.sheetMaxWidth).fillMaxWidth()
+                                else Modifier.fillMaxWidth(),
+                            )
+                            .blockTouchesBelow()
+                            .then(bottomBarBackground),
                     ) {
-                        ChapterProgress(
-                            scheme = bars,
-                            pageUi = pageUi,
-                            chapterCount = session.chapterCount,
-                            onGotoChapter = onGotoChapter,
-                            onSeekPercent = onSeekPercent,
-                        )
-                        MenuActions(
-                            session = session,
-                            readAloudEnabled = speechActive || (!pageUi.loading && pageUi.page != null),
-                            onShowToc = { openToc(false) },
-                            onSearchSources = onSearchSources,
-                            onReadAloud = onReadAloud,
-                            onShowSettings = { showSettings = true },
-                        )
+                        Column(
+                            Modifier
+                                .then(if (wideScreen) Modifier else Modifier.navigationBarsPadding())
+                                .padding(horizontal = Dimens.gapS, vertical = Dimens.gapXS),
+                        ) {
+                            ChapterProgress(
+                                scheme = bars,
+                                pageUi = pageUi,
+                                chapterCount = session.chapterCount,
+                                onGotoChapter = onGotoChapter,
+                                onSeekPercent = onSeekPercent,
+                            )
+                            MenuActions(
+                                session = session,
+                                readAloudEnabled = speechActive || (!pageUi.loading && pageUi.page != null),
+                                onShowToc = { openToc(false) },
+                                onSearchSources = onSearchSources,
+                                onReadAloud = onReadAloud,
+                                onShowSettings = { showSettings = true },
+                            )
+                        }
                     }
                 }
             }
@@ -555,7 +602,7 @@ internal fun ReaderMenu(
         }
         OverlayBottomSheet(
             show = sheetOpen,
-            modifier = Modifier.blockTouchesBelow(),
+            modifier = (if (wideScreen) Modifier.widthIn(max = Dimens.sheetMaxWidth) else Modifier).blockTouchesBelow(),
             onDismissRequest = { sheetOpen = false },
             onDismissFinished = {
                 showSettings = false
@@ -1746,9 +1793,35 @@ private fun FlipTab(
             options = FlipAnimation.entries.map { PickerOption(it.name, it.label) },
             selectedId = settings.flipAnimation.name,
             onSelect = { option -> onUpdate(settings.copy(flipAnimation = FlipAnimation.valueOf(option.id))) },
-            position = SettingGroupPosition.Alone,
+            position = SettingGroupPosition.First,
             enablePopupBackdrop = false,
         )
+        ReaderRow("宽屏排版", slots = WidePageMode.entries.size) {
+            SegmentedChoice(
+                compact = true,
+                options = WidePageMode.entries.map { it.label },
+                selectedIndex = WidePageMode.entries.indexOf(settings.widePageMode),
+                onSelect = { idx -> onUpdate(settings.copy(widePageMode = WidePageMode.entries[idx])) },
+            )
+        }
+        if (!scrollMode && settings.widePageMode != WidePageMode.SINGLE) {
+            SwitchRow(
+                compact = true,
+                title = "双栏章末续接",
+                subtitle = "章末单页时，右栏直接显示下一章开头",
+                checked = settings.dualPageCrossChapter,
+                onCheckedChange = { onUpdate(settings.copy(dualPageCrossChapter = it)) },
+                position = SettingGroupPosition.Last,
+            )
+        }
+        if (scrollMode) {
+            Text(
+                "滚动翻页在宽屏下始终保持单栏居中版心",
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(horizontal = Dimens.listHorizontal, vertical = Dimens.gapXS),
+            )
+        }
     }
 
     ReaderGroup("操作方式") {

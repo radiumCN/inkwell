@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -112,6 +113,13 @@ fun AppBottomSheet(
         preferGlass && overlayBackdrop != null && enableWindowDim && backgroundColor.alpha == 1f
     }
 
+    val windowLayout = rememberAppWindowLayout()
+    val sheetModifier = if (windowLayout.isWide) {
+        modifier.widthIn(max = Dimens.sheetMaxWidth)
+    } else {
+        modifier
+    }
+
     // 弹层在自己的窗口或宿主里，清掉顶栏玻璃组标记；进门也清掉取样图层，避免面板内再弹层时递归或叠层错位。
     CompositionLocalProvider(
         LocalBarButtonGroup provides null,
@@ -165,7 +173,7 @@ fun AppBottomSheet(
 
             OverlayBottomSheet(
                 show = show,
-                modifier = modifier.blockTouchesBelow(),
+                modifier = sheetModifier.blockTouchesBelow(),
                 title = title,
                 cornerRadius = AppShapes.radiusExtraLarge,
                 startAction = latestStartAction?.let {
@@ -229,7 +237,7 @@ fun AppBottomSheet(
         } else {
             WindowBottomSheet(
                 show = show,
-                modifier = modifier,
+                modifier = sheetModifier,
                 title = title,
                 cornerRadius = AppShapes.radiusExtraLarge,
                 startAction = startAction?.let { action -> { scope.action() } },

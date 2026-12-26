@@ -96,6 +96,10 @@ data class ReaderSettings(
     val dialogueHighlightColor: Int? = null,
     /** 是否启用电子书 CSS 原书文字颜色（绘制期自适应纸色对比度，不触发重排）。 */
     val showBookTextColor: Boolean = true,
+    /** 宽屏排版栏数（本机偏好，不参与 WebDAV 同步）。滚动和双语模式下强制单栏居中。 */
+    val widePageMode: WidePageMode = WidePageMode.AUTO,
+    /** 双栏对开时，章末落在奇数页是否直接在右栏顺接下一章开头（本机偏好，不参与 WebDAV 同步）。 */
+    val dualPageCrossChapter: Boolean = true,
 ) {
     fun paperPreset(preset: ReaderTheme): ReaderTheme = paperPresets[preset.id] ?: preset
 
@@ -204,6 +208,13 @@ enum class FlipAnimation(val label: String) {
      * 页与页按正文实际高度相接，不按视口叠，避免每屏底部一道空白。
      */
     SCROLL("滚动"),
+}
+
+/** 宽屏阅读排版模式：自动在大屏/大折叠竖折痕下启用双栏，阔折叠与平板竖屏保持单栏居中版心。 */
+enum class WidePageMode(val label: String) {
+    AUTO("自动"),
+    SINGLE("单栏"),
+    DUAL("双栏"),
 }
 
 /**
