@@ -20,6 +20,8 @@ import java.io.File
  */
 class MobiParser : BookParser {
 
+    override val extensions = setOf("mobi", "azw", "azw3")
+
     override fun sniff(file: File): Boolean {
         if (!file.isFile || file.length() < 78) return false
         val head = ByteArray(68)

@@ -50,11 +50,28 @@ class BookRepository(
     private val replaceRuleDao: ReplaceRuleDao,
     private val parserRegistry: BookParserRegistry,
     private val cache: ChapterContentCache,
+    private val updateRules: ReplaceRuleRepository? = null,
 ) {
 
     // 前台选文件与目录自动扫描可能同时导入，元数据去重与插入必须串行。
     private val localImportMutex = Mutex()
     private val seriesFiles = LocalSeriesFiles(context.filesDir, context.cacheDir)
+    internal val localUpdates by lazy {
+        LocalBookUpdates(context, db, parserRegistry, this, updateRules ?: ReplaceRuleRepository(replaceRuleDao))
+    }
+
+    /** 与保存卷序、删除、补文件共用同一把锁，防止检查关联后又被新合订本引用。 */
+    internal suspend fun replaceLocalBook(update: LocalBookUpdate, chapter: Int) = withContext(Dispatchers.IO) {
+        localImportMutex.withLock {
+            val id = update.book.id
+            for (path in bookDao.localSeriesPaths()) {
+                check(seriesFiles.read(path).none { it.bookId == id }) {
+                    "此书是合订本分卷，请先移除该卷或拆分合订本"
+                }
+            }
+            LocalRevisionSessions.replacing(id) { localUpdates.commit(update, chapter) }
+        }
+    }
 
     suspend fun migrateSeriesManifests() = withContext(Dispatchers.IO) { seriesFiles.migrateLegacy() }
 
@@ -209,11 +226,14 @@ class BookRepository(
         uri: Uri,
         initialGroup: String? = null,
         selectedDisplayName: String? = null,
+        checkUpdates: Boolean = false,
+        folder: String = "",
     ): Result<LocalImportResult> = withContext(Dispatchers.IO) {
         try {
             val displayName = selectedDisplayName ?: context.contentResolver.queryDisplayName(uri)
                 ?: "book_${System.currentTimeMillis()}.txt"
-            Result.success(importUri(uri, displayName, initialGroup))
+            val review = if (checkUpdates) UpdateFile(uri, displayName, folder) else null
+            Result.success(importUri(uri, displayName, initialGroup, review = review))
         } catch (e: CancellationException) {
             // 用户离开导入页 —— 这是取消，不是「导入失败」
             throw e
@@ -229,7 +249,8 @@ class BookRepository(
 
     private suspend fun importUri(
         uri: Uri, displayName: String, initialGroup: String? = null, migration: ShelfImportItem? = null,
-    ) = importCopy(displayName, initialGroup, migration) { dest ->
+        review: UpdateFile? = null,
+    ) = importCopy(displayName, initialGroup, migration, review) { dest ->
         context.contentResolver.openInputStream(uri)?.use { input ->
             dest.outputStream().use { input.copyTo(it) }
         } ?: error("无法读取所选文件")
@@ -257,6 +278,7 @@ class BookRepository(
         displayName: String,
         initialGroup: String? = null,
         migration: ShelfImportItem? = null,
+        review: UpdateFile? = null,
         copy: (File) -> Unit,
     ): LocalImportResult = localImportMutex.withLock {
         val bookId = UUID.randomUUID().toString()
@@ -264,7 +286,7 @@ class BookRepository(
         val dest = File(booksDir(), "$bookId.$ext")
         try {
             copy(dest)
-            insertCopiedLocal(dest, displayName, bookId, ext, initialGroup, migration = migration)
+            insertCopiedLocal(dest, displayName, bookId, ext, initialGroup, migration = migration, review = review)
         } catch (e: Exception) {
             // 回滚本身要写库，取消之后的挂起调用会直接抛 —— 不顶住的话一样什么都没清
             withContext(NonCancellable) { rollbackImport(dest, bookId) }
@@ -287,11 +309,28 @@ class BookRepository(
         chapterDao.deleteByBook(bookId)
     }
 
+    /** 只有没有任何本地位置的空占位才能直接恢复异版备份。 */
+    internal suspend fun canRestoreOtherVersion(book: BookEntity): Boolean =
+        book.readAt == 0L && book.readChapterIndex == 0 && book.readCharOffset == 0 &&
+            !book.hasLocalFile() && bookDao.hasNoChaptersOrBookmarks(book.id)
+
+    /** 老版本导入的原件可能没有指纹。只补本次核对过的那份，不能在哈希计算期间跨版本写入。 */
+    internal suspend fun recordBackupHash(snapshot: BookEntity, hash: String) {
+        db.withWriteTransaction {
+            val book = bookDao.getById(snapshot.id)
+            check(book != null && book.canBackUpFile() && book.hasSameReadingSource(snapshot) &&
+                (book.localFileHash == null || book.localFileHash == hash)
+            ) { "本机文件已变更，请重新打开备份列表" }
+            if (book.localFileHash == null) bookDao.update(book.copy(localFileHash = hash))
+        }
+    }
+
     internal suspend fun restoreLocalBook(
         bookId: String,
         extension: String,
+        expected: BookEntity? = null,
         receive: suspend (File) -> Unit,
-    ): Unit = restoreLocalFile(bookId, extension, originalName = null, receive)
+    ): Unit = restoreLocalFile(bookId, extension, originalName = null, expected, receive)
 
     suspend fun recoverLocalBook(bookId: String, uri: Uri) {
         val file = context.contentResolver.resolveExternalFile(uri, mimeType = null)
@@ -309,8 +348,11 @@ class BookRepository(
         bookId: String,
         extension: String,
         originalName: String?,
+        expected: BookEntity? = null,
         receive: suspend (File) -> Unit,
     ): Unit = withContext(Dispatchers.IO) {
+        val snapshot = checkNotNull(expected ?: bookDao.getById(bookId)) { "书架条目已变更，请同步书架后重试" }
+        check(snapshot.id == bookId)
         val fileId = UUID.randomUUID().toString()
         val dest = File(booksDir(), "$fileId.$extension")
         // 先下进缓存目录、下完校验过了再挪进 books/：下到一半进程被杀，回滚那段根本轮不到跑，
@@ -320,7 +362,7 @@ class BookRepository(
             receive(part)
             check(part.renameTo(dest)) { "无法写入书籍文件" }
             localImportMutex.withLock {
-                insertCopiedLocal(dest, originalName ?: dest.name, fileId, extension, restoreId = bookId, verifyMetadata = originalName != null)
+                insertCopiedLocal(dest, originalName ?: dest.name, fileId, extension, restore = snapshot, verifyMetadata = originalName != null)
             }
         } catch (e: Exception) {
             withContext(NonCancellable) {
@@ -341,20 +383,16 @@ class BookRepository(
         bookId: String,
         ext: String,
         initialGroup: String? = null,
-        restoreId: String? = null,
+        restore: BookEntity? = null,
         verifyMetadata: Boolean = false,
         migration: ShelfImportItem? = null,
+        review: UpdateFile? = null,
     ): LocalImportResult {
-        val handle = parserRegistry.open(dest)
+        val handle = if (restore != null) parserRegistry.openForReplacement(dest) else parserRegistry.open(dest)
         return handle.use { book ->
             val now = System.currentTimeMillis()
             val type = localBookTypeForExtension(ext) ?: BookType.LOCAL_TXT
-            val fallbackTitle = displayName.substringBeforeLast('.').trim()
-            val title = if (type == BookType.LOCAL_TXT) {
-                fallbackTitle
-            } else {
-                book.metadata.title.takeIf { it.isNotBlank() && it != "未命名" } ?: fallbackTitle
-            }.ifBlank { "未命名" }
+            val title = localImportTitle(type, displayName, book)
             // TXT 不含作者元数据。仅在迁移已唯一匹配文件时沿用备份作者，仍须核对文件名中的书名。
             val expectedBookKey = migration?.book?.let { bookKey(it.title, it.author) }
             val author = book.metadata.author.orEmpty().ifBlank {
@@ -371,24 +409,38 @@ class BookRepository(
                 coverFile = f
                 f.absolutePath
             }
-            if (restoreId != null) {
+            if (restore != null) {
+                val restoreId = restore.id
                 val hash = dest.sha256()
                 val chapters = book.chapters.map { ChapterEntity(restoreId, it.index, it.title) }
+                val restoredIntro = book.metadata.description?.htmlToPlainText()
                 db.withWriteTransaction {
                     val existing = bookDao.getById(restoreId)
                     if (existing?.hidden == true && !verifyMetadata) throw HiddenBookFileException()
                     val eligible = if (verifyMetadata) existing?.isLocalOriginal() == true else existing?.canBackUpFile() == true
-                    check(existing != null && eligible && existing.type == type) {
+                    check(existing != null && eligible && existing.type == type && existing.hasSameReadingSource(restore) &&
+                        existing.localFileHash == restore.localFileHash && existing.localFileUpdatedAt == restore.localFileUpdatedAt
+                    ) {
                         "书架条目已变更，请同步书架后重试"
                     }
                     check(!existing.hasLocalFile()) { "本机已有原文件" }
-                    // 云端文件已按用户选中的备份版本校验；手动补原文件才与书架记录比对。
-                    if (verifyMetadata) verifyOriginal(existing, title, author, hash, chapters)
+                    // 下载时书架仍可同步，写入前再核对版本与本地记录。
+                    if (verifyMetadata || existing.localFileHash == null) {
+                        // 云端文件名只有 ID 与校验和，不能用缓存文件的随机文件名核对 TXT 书名。
+                        val name = if (!verifyMetadata && type == BookType.LOCAL_TXT) existing.title else title
+                        verifyOriginal(existing, name, author, hash, chapters, fromBackup = !verifyMetadata)
+                    }
+                    val switched = existing.localFileHash != null && existing.localFileHash != hash
+                    check(!switched || canRestoreOtherVersion(existing)) { "此备份与阅读记录版本不同，请选择原文件" }
                     bookDao.update(existing.copy(
                         localPath = dest.absolutePath,
                         localFileHash = hash,
+                        localFileUpdatedAt = if (switched) existing.nextFileUpdate(System.currentTimeMillis()) else existing.localFileUpdatedAt,
                         coverPath = coverPath,
                         totalChapters = chapters.size,
+                        latestChapterTitle = chapters.lastOrNull()?.title,
+                        intro = if (switched) restoredIntro else existing.intro,
+                        nativeChapterUrl = null, nativeTextHash = null, pendingChapterTitle = null,
                     ))
                     chapterDao.deleteByBook(restoreId)
                     chapterDao.upsertAll(chapters)
@@ -409,8 +461,7 @@ class BookRepository(
                 dest.delete()
                 coverFile?.delete()
             }
-            // 目录扫描重复命中，且没有需要验哈希的跨作者候选时，沿用原来的快速路径。
-            if (migration == null && matches.size == exact.size && onShelf?.hasLocalFile() == true) {
+            if (review == null && migration == null && matches.size == exact.size && onShelf?.hasLocalFile() == true) {
                 discardCopy()
                 return@use LocalImportResult.AlreadyOnShelf(onShelf.id)
             }
@@ -429,8 +480,21 @@ class BookRepository(
                 check(sameFile.size <= 1) { "多本同名 TXT 的文件内容一致，请先整理重复书籍" }
                 sameFile.singleOrNull()
             } else null
+            // 先识别已有原件，避免把补占位或重新加入的 TXT 当成另一位作者的更新。
+            val original = txtMatch ?: if (review != null) {
+                val identical = exact.filter { it.type == type && it.localFileHash == hash }
+                identical.firstOrNull { it.inShelf && it.hasLocalFile() } ?: identical.singleOrNull()
+            } else null
+            if (review != null && original == null) {
+                val targets = matches.filter { it.isLocalOriginal() && !it.hidden && it.type == type && it.hasLocalFile() }
+                if (targets.isNotEmpty()) {
+                    val result = localUpdates.compare(review, dest, book, title, author, targets, hash)
+                    discardCopy()
+                    return@use result
+                }
+            }
             // 已移出的同名修订版（哈希不同）仍按新书导入。
-            val existing = txtMatch ?: onShelf ?: findMatchingRemovedLocalBook(exact, hash, ::oldHash)
+            val existing = original ?: onShelf ?: findMatchingRemovedLocalBook(exact, hash, ::oldHash)
             val id = existing?.id ?: bookId
             val useExistingFile = existing?.hasLocalFile() == true
             if (migration == null && existing?.inShelf == true && useExistingFile) {
@@ -503,6 +567,10 @@ class BookRepository(
                 }
                 val linked = if (useExistingFile) row else {
                     check(row.localFileHash == null || row.localFileHash == hash) { "文件内容与书架上的原书不同" }
+                    if (fresh != null && migration == null) {
+                        check(row.type == type) { "文件格式与书架上的原书不同" }
+                        verifyOriginal(row, title, author, hash, chapters)
+                    }
                     row.copy(
                         type = type, localPath = dest.absolutePath, localFileHash = hash, coverPath = coverPath,
                         intro = row.intro ?: intro, totalChapters = chapters.size,
@@ -526,15 +594,20 @@ class BookRepository(
     /** 补回原文件时优先按哈希校验，旧版无哈希记录仍核对书名、作者和目录。 */
     private suspend fun verifyOriginal(
         existing: BookEntity, title: String, author: String, hash: String, chapters: List<ChapterEntity>,
+        fromBackup: Boolean = false,
     ) {
         if (existing.localFileHash != null) {
             check(hash == existing.localFileHash) { "文件内容与原书不同，请选择原文件" }
             return
         }
         val previous = chapterDao.getByBook(existing.id)
+        if (fromBackup && previous.isEmpty() && existing.totalChapters == 0) {
+            check(canRestoreOtherVersion(existing)) { "旧书架缺少版本和目录信息，请从书籍详情选择原文件" }
+        }
         val originalAuthor = if (existing.type == BookType.LOCAL_TXT) existing.author else author
         check(
             bookKey(title, originalAuthor) == bookKey(existing.title, existing.author) &&
+                existing.readChapterIndex in chapters.indices &&
                 (existing.totalChapters == 0 || existing.totalChapters == chapters.size) &&
                 (previous.isEmpty() || previous.map { it.title } == chapters.map { it.title }),
         ) { "书名、作者或目录与原书不同，请检查所选文件" }
@@ -805,6 +878,7 @@ class BookRepository(
         chapterIndex: Int,
         charOffset: Int,
         readAt: Long = ProgressWriteOrder.next(id),
+        expectedLocalPath: String? = null,
     ) {
         if (!ProgressWriteOrder.isLatest(id, readAt)) return
         val persisted = bookDao.getById(id) ?: return
@@ -814,7 +888,8 @@ class BookRepository(
         if (!ProgressWriteOrder.isLatest(id, readAt)) return
         val effectiveReadAt = ProgressWriteOrder.after(id, readAt, persisted.readAt, System.currentTimeMillis())
         if (effectiveReadAt == Long.MIN_VALUE) return
-        bookDao.updateProgress(id, chapterIndex, charOffset, effectiveReadAt)
+        // 文件替换与退出阅读的最后一次落盘可能交错。直接用 UPDATE 条件原子地拦住旧文件的位置。
+        bookDao.updateProgress(id, chapterIndex, charOffset, effectiveReadAt, expectedLocalPath)
     }
 
     internal suspend fun readSpeechToc(book: BookEntity): List<ChapterEntity>? = db.withReadTransaction {
@@ -1061,7 +1136,10 @@ fun bookKey(title: String, author: String?): Pair<String, String> =
 sealed interface LocalImportResult {
     val bookId: String
     data class Added(override val bookId: String) : LocalImportResult
-    data class AlreadyOnShelf(override val bookId: String) : LocalImportResult
+    data class AlreadyOnShelf(
+        override val bookId: String,
+        val updates: List<LocalBookUpdate> = emptyList(),
+    ) : LocalImportResult
 }
 
 /** SQLite 默认 trim 只认普通空格；这里与 bookKey 的 Kotlin Char.isWhitespace 保持完全相同。 */

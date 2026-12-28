@@ -59,6 +59,7 @@ import com.radium.inkwell.ui.nav.CoverAnchor
 import com.radium.inkwell.ui.nav.CoverSlot
 import com.radium.inkwell.ui.nav.rememberCoverAnchor
 import com.radium.inkwell.ui.nav.SharedViewReaderBridge
+import com.radium.inkwell.ui.reader.EpubTocTarget
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
@@ -107,6 +108,8 @@ import kotlin.math.sin
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.bookshelf.SeriesEditorDialog
+import com.radium.inkwell.ui.bookshelf.LocalUpdateSheet
+import com.radium.inkwell.data.repo.localBookMimeTypes
 import com.radium.inkwell.ui.bookshelf.SeriesEditorVolume
 import com.radium.inkwell.ui.bookshelf.ShelfTagsSheet
 import com.radium.inkwell.ui.components.AppAlertDialog
@@ -129,7 +132,7 @@ internal fun bookDetailBarColor(listState: LazyListState): Color =
 
 @Composable
 fun BookDetailScreen(
-    onRead: (BookLaunchSource, Int?) -> Unit,
+    onRead: (BookLaunchSource, EpubTocTarget?) -> Unit,
     onBack: () -> Unit,
     onOpenTagManage: () -> Unit = {},
     /** 宽屏 list-detail 并排时隐藏返回；窄屏仍显示 */
@@ -146,11 +149,15 @@ fun BookDetailScreen(
     val savingSeries by viewModel.savingSeries.collectAsStateWithLifecycle()
     val coverEditor by viewModel.coverEditor.collectAsStateWithLifecycle()
     var showSeriesMenu by remember { mutableStateOf(false) }
+    var showLocalMenu by remember { mutableStateOf(false) }
     var confirmSplit by remember { mutableStateOf(false) }
     var showTagEditor by remember { mutableStateOf(false) }
     var showRatingDialog by remember { mutableStateOf(false) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::recoverLocalFile)
+    }
+    val replacementPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(viewModel::checkReplacement)
     }
     val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let(viewModel::selectLocalCover)
@@ -166,7 +173,7 @@ fun BookDetailScreen(
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val barCoverPx = remember { floatArrayOf(0f, 0f) }
     var autoReadConsumed by rememberSaveable(autoRead, book?.id) { mutableStateOf(false) }
-    val launchRead: (Int?) -> Unit = { epubTocIndex ->
+    val launchRead: (EpubTocTarget?) -> Unit = { target ->
         if (autoRead) autoReadConsumed = true
         val current = state.book
         val source = if (current != null) {
@@ -183,7 +190,7 @@ fun BookDetailScreen(
         } else {
             BookLaunchSource.Center
         }
-        onRead(source, epubTocIndex)
+        onRead(source, target)
     }
     val latestLaunchRead by rememberUpdatedState(launchRead)
     // 普通章节先写进度再打开。EPUB 直接交给阅读器按原始目录项解析锚点。
@@ -280,6 +287,7 @@ fun BookDetailScreen(
                 onDismiss = viewModel::closeCoverEditor,
             )
         }
+        LocalUpdateSheet(viewModel.localUpdates)
         AppScaffold(
             deferBarBlur = rememberBarBlurDeferral(listState),
             maxContentWidth = androidx.compose.ui.unit.Dp.Unspecified,
@@ -295,6 +303,19 @@ fun BookDetailScreen(
                         null
                     },
                     actions = {
+                        if (book != null && book.inShelf && !book.deleted && !book.hidden &&
+                            book.type in BookType.LOCAL_TXT..BookType.LOCAL_MOBI && !state.missingLocalFile) {
+                            Box {
+                                AppIconButton(onClick = { showLocalMenu = true }) {
+                                    Icon(AppIcons.More, contentDescription = "本地书籍操作")
+                                }
+                                AppDropdownMenu(
+                                    expanded = showLocalMenu,
+                                    onDismissRequest = { showLocalMenu = false },
+                                    items = listOf(AppMenuItem("替换本地文件", onClick = { replacementPicker.launch(localBookMimeTypes()) })),
+                                )
+                            }
+                        }
                         if (book?.type == BookType.LOCAL_SERIES) {
                             Box {
                                 AppIconButton(onClick = { showSeriesMenu = true }, enabled = !savingSeries) {
@@ -492,8 +513,9 @@ fun BookDetailScreen(
                                 read = if (entry != null) index < state.currentChapterPos
                                     else b.readAt > 0 && chapters[index].index < b.readChapterIndex,
                                 onClick = {
-                                    if (entry != null) launchRead(index)
-                                    else viewModel.openChapter(chapters[index].index)
+                                    // 用渲染这一项时的书行。点击回调执行时，最新状态可能已经换了文件。
+                                    if (entry != null) launchRead(EpubTocTarget(index, b.localPath?.substringAfterLast('/')))
+                                    else viewModel.openChapter(chapters[index].index, b.localPath)
                                 },
                                 modifier = Modifier.groupedCardItem(i, chapterCount),
                             )

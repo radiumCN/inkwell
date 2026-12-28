@@ -39,6 +39,9 @@ interface BookDao {
     @Query("SELECT * FROM book WHERE id = :id")
     suspend fun getById(id: String): BookEntity?
 
+    @Query("SELECT localPath FROM book WHERE type = ${BookType.LOCAL_SERIES} AND inShelf = 1 AND deleted = 0 AND localPath IS NOT NULL")
+    suspend fun localSeriesPaths(): List<String>
+
     @Query("SELECT DISTINCT sourceId FROM book WHERE sourceId IS NOT NULL")
     suspend fun referencedSourceIds(): List<String>
 
@@ -112,11 +115,12 @@ interface BookDao {
             readChapterIndex = :chapterIndex,
             readCharOffset = :charOffset
         WHERE id = :id
+          AND (:expectedLocalPath IS NULL OR localPath = :expectedLocalPath)
           AND :readAt > readAt
           AND (deleted = 0 OR EXISTS (SELECT 1 FROM chapter WHERE bookId = :id))
         """,
     )
-    suspend fun updateProgress(id: String, chapterIndex: Int, charOffset: Int, readAt: Long)
+    suspend fun updateProgress(id: String, chapterIndex: Int, charOffset: Int, readAt: Long, expectedLocalPath: String? = null)
 
     /** 含墓碑，**只给 WebDAV 备份用** —— 合并要靠 deleted 行表达「这本书被删过」。
      *  面向用户的书架查询需排除墓碑及未上架条目，否则删掉的书会以「已在书架」的身份复活。 */
@@ -159,8 +163,13 @@ interface BookDao {
     @Query("UPDATE book SET newChapterCount = 0, openedAt = :now WHERE id = :id AND (deleted = 0 OR EXISTS (SELECT 1 FROM chapter WHERE bookId = :id))")
     suspend fun markOpened(id: String, now: Long)
 
-    /** 书架最近一次改动（元数据或进度）的时间；空表为 0。同步「两边都没动就跳过」的本地一侧（见 WebDavRepository.syncLocked） */
-    @Query("SELECT MAX(COALESCE(MAX(updatedAt), 0), COALESCE(MAX(readAt), 0)) FROM book")
+    /** 书架的远端占位没有本机目录和书签，才允许随同步切换对应的文件版本。 */
+    @Query("""SELECT NOT EXISTS(SELECT 1 FROM chapter WHERE bookId = :id)
+        AND NOT EXISTS(SELECT 1 FROM bookmark WHERE bookId = :id)""")
+    suspend fun hasNoChaptersOrBookmarks(id: String): Boolean
+
+    /** 自动映射阅读进度时只改文件版本时间，仍需触发书架同步。 */
+    @Query("SELECT MAX(COALESCE(MAX(updatedAt), 0), COALESCE(MAX(readAt), 0), COALESCE(MAX(localFileUpdatedAt), 0)) FROM book")
     suspend fun lastChangeAt(): Long
 }
 

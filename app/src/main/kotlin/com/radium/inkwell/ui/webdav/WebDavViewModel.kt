@@ -10,6 +10,7 @@ import com.radium.inkwell.data.prefs.WebDavPrefs
 import com.radium.inkwell.data.prefs.WebDavProvider
 import com.radium.inkwell.data.repo.BookFileBackupItem
 import com.radium.inkwell.data.repo.LocalBookBackupRepository
+import com.radium.inkwell.data.repo.RestoreVersion
 import com.radium.inkwell.core.webdav.WebDavClient
 import com.radium.inkwell.core.webdav.WebDavCertificatePin
 import com.radium.inkwell.core.webdav.WebDavQuota
@@ -566,7 +567,8 @@ class WebDavViewModel(
     }
 
     fun selectBookFile(item: BookFileBackupItem) = updateBookFiles { page ->
-        if (page.transferring || item.key in page.results && page.results[item.key] == null) {
+        if (page.transferring || item.version == RestoreVersion.BLOCKED ||
+            item.key in page.results && page.results[item.key] == null) {
             return@updateBookFiles page
         }
         val selection = if (item.key in page.selected) {
@@ -582,7 +584,9 @@ class WebDavViewModel(
         if (page.transferring) return@updateBookFiles page
         val keys = page.items.filter { it.key !in page.results || page.results[it.key] != null }
             .groupBy { it.bookId }
-            .values.mapNotNull { versions -> versions.firstOrNull { it.key in page.selected } ?: versions.singleOrNull() }
+            .values.mapNotNull { versions ->
+                versions.firstOrNull { it.key in page.selected } ?: versions.singleOrNull()?.takeIf { it.canSelectAll }
+            }
             .map { it.key }.toSet()
         page.copy(selected = if (keys == page.selected) emptySet() else keys)
     }
@@ -617,7 +621,7 @@ class WebDavViewModel(
                 updateBookFiles { it.copy(transferring = false) }
                 if (!page.restore) refreshQuota()
             }
-            if (!page.restore) updateSyncStatus()
+            updateSyncStatus()
         }
     }
 

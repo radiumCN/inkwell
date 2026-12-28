@@ -141,6 +141,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.data.repo.localBookMimeTypes
 import com.radium.inkwell.ui.components.BatchAction
 import com.radium.inkwell.ui.components.BatchActionBar
 import com.radium.inkwell.ui.components.BookCover
@@ -314,6 +315,7 @@ fun BookshelfScreen(
     val watchedFolders by viewModel.watchedFolders.collectAsStateWithLifecycle()
     val scanningFolders by viewModel.scanningFolders.collectAsStateWithLifecycle()
     var showWatchedFolders by remember { mutableStateOf(false) }
+    var showUpdateSources by remember { mutableStateOf(false) }
     val snackbar = rememberAppSnackbarHostState()
     CollectMessages(viewModel.messages, snackbar)
     val requireAuth by viewModel.hiddenRequireAuth.collectAsStateWithLifecycle()
@@ -431,6 +433,13 @@ fun BookshelfScreen(
     val folderLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri -> uri?.let(viewModel::scanFolder) }
+    val updates = viewModel.localUpdates
+    val updateFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) updates.checkFiles(uris)
+    }
+    val updateFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri?.let(updates::checkFolder)
+    }
 
     val migration = viewModel.migration
     val migrationState by migration.state.collectAsStateWithLifecycle()
@@ -442,12 +451,7 @@ fun BookshelfScreen(
     }
 
     fun launchImport() {
-        importLauncher.launch(
-            arrayOf(
-                "text/plain", "application/epub+zip",
-                "application/octet-stream", "application/x-mobipocket-ebook",
-            )
-        )
+        importLauncher.launch(localBookMimeTypes())
     }
 
     // 「导入本地书」弹出的「选文件 / 选文件夹」挂在哪个按钮上：顶栏「＋」、空书架的按钮、欢迎页那一行。
@@ -460,6 +464,7 @@ fun BookshelfScreen(
         onDismiss = { importMenuAt = null },
         onPickFiles = ::launchImport,
         onManageFolders = { showWatchedFolders = true },
+        onCheckUpdates = { showUpdateSources = true },
         onPickFolder = { folderLauncher.launch(null) },
         onPickBackup = { backupLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
     )
@@ -1319,6 +1324,17 @@ fun BookshelfScreen(
     migrationState?.let { state ->
         ShelfMigrationSheet(state, migration, pickFolder = { originalBooks.launch(null) })
     }
+
+    if (showUpdateSources) {
+        LocalUpdateSourcesSheet(
+            folders = watchedFolders,
+            onPickFiles = { updateFiles.launch(localBookMimeTypes()) },
+            onPickFolder = { updateFolder.launch(null) },
+            onCheckFolder = updates::checkFolder,
+            onDismiss = { showUpdateSources = false },
+        )
+    }
+    LocalUpdateSheet(updates)
 
     if (showWatchedFolders) {
         WatchedFoldersSheet(watchedFolders, viewModel::setWatchedFolderEnabled, viewModel::removeWatchedFolder,

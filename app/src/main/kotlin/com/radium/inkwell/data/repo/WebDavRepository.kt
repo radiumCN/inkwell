@@ -665,6 +665,12 @@ class WebDavRepository(
         }
 
     private fun validateLegacyBackup(remote: BackupPayload) {
+        require(remote.books.all { book ->
+            book.localFileUpdatedAt == 0L ||
+                (book.localFileUpdatedAt in 1 until Long.MAX_VALUE &&
+                    book.type in BookType.LOCAL_TXT..BookType.LOCAL_MOBI &&
+                    LOCAL_FILE_HASH.matches(book.localFileHash.orEmpty()))
+        }) { "本地书文件版本信息无效" }
         require(remote.sources.none { source ->
             source.id.startsWith(NATIVE_SOURCE_ID_PREFIX) ||
                 runCatching {
@@ -779,7 +785,11 @@ class WebDavRepository(
             val existing = bookDao.getById(b.id)
             if (existing != null) {
                 // 拿事务里的最新行裁决：本地在拍快照之后又改过（时间戳已经比合并结果新），那一块就保留本地的
-                val synced = applySyncedBook(existing, b)
+                // 占位也可能带有同步来的进度。只要没有本机正文、目录和书签，便可整体接收新版。
+                val emptyPlaceholder = existing.localPath.isNullOrBlank() &&
+                    b.hasDifferentLocalFile(existing.localFileHash, existing.localFileUpdatedAt) &&
+                    bookDao.hasNoChaptersOrBookmarks(b.id)
+                val synced = applySyncedBook(existing, b, emptyPlaceholder)
                 if (synced.deletedRemotely) {
                     remotelyDeleted += existing
                     db.bookmarkDao().deleteByBook(b.id)
@@ -839,6 +849,7 @@ internal fun BookEntity.toBackupBook() = BackupBook(
     id = id, type = type, title = title, author = author, intro = intro,
     coverUrl = coverPath?.takeIf { type == BookType.NET },
     localFileHash = localFileHash?.takeIf { type != BookType.NET },
+    localFileUpdatedAt = if (type != BookType.NET) localFileUpdatedAt else 0,
     sourceId = sourceId, bookUrl = bookUrl, tocUrl = tocUrl, totalChapters = totalChapters,
     readChapterIndex = readChapterIndex, readCharOffset = readCharOffset, readAt = readAt,
     pendingChapterTitle = pendingChapterTitle.takeIf { type == BookType.NET },
@@ -859,6 +870,7 @@ internal fun BackupBook.toSyncedBook() = BookEntity(
     id = id, type = type, title = title, author = author,
     intro = intro, coverPath = remoteCover(this),
     localFileHash = localFileHash?.takeIf { type != BookType.NET },
+    localFileUpdatedAt = if (type != BookType.NET) localFileUpdatedAt else 0,
     sourceId = sourceId, bookUrl = bookUrl, tocUrl = tocUrl, totalChapters = totalChapters,
     readChapterIndex = readChapterIndex, readCharOffset = readCharOffset, readAt = readAt,
     pendingChapterTitle = pendingChapterTitle.takeIf { type == BookType.NET },
@@ -881,13 +893,12 @@ internal data class SyncedBook(
 /**
  * 合并结果里的一条书目怎么落到本机**最新**的那一行上（调用方在写事务里重读后传进来）。
  *
- * 规则与 BackupMerger.mergeBook 一致，只是对面换成了事务里的最新行：合并只在远端时间戳**严格更大**时
- * 才取远端那一份（相等算本地），本地在拍快照之后又改过（时间戳已经比合并结果新），那一块就保留本地的 ——
- * 否则用户刚做的修改被合并结果里的旧值盖回去，还会随下一次上传扩散到所有设备。
+ * 与 BackupMerger.mergeBook 一致，分别裁决元数据、文件版本与进度，保留拍快照之后的本机修改。
+ * 本地书只有空占位能跟随远端换文件，有实体内容的书需留给用户确认替换并迁移书签。
  *
  * 抽成纯函数是为了能脱离 Room 单测。
  */
-internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
+internal fun applySyncedBook(existing: BookEntity, b: BackupBook, emptyPlaceholder: Boolean = false): SyncedBook {
     // readAt is an epoch-millisecond LWW value. Long.MAX_VALUE has no
     // representable successor, so accepting it would make every later local
     // progress save fail. Reject malformed/imported input before the caller's
@@ -900,10 +911,22 @@ internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
     val previewOnly = !existing.inShelf && !existing.deleted && !existing.removedFromShelf && !b.deleted
     val takeMeta = previewOnly || b.updatedAt > existing.updatedAt
     val sameSource = existing.sourceId == b.sourceId && existing.bookUrl == b.bookUrl
+    // 彻底删除及再次加入时，文件身份和墓碑一同按 updatedAt 裁决。
+    val file = when {
+        existing.type !in BookType.LOCAL_TXT..BookType.LOCAL_MOBI ||
+            b.type !in BookType.LOCAL_TXT..BookType.LOCAL_MOBI -> null
+        existing.deleted || b.deleted -> if (takeMeta) b else existing.toBackupBook()
+        !emptyPlaceholder && b.hasDifferentLocalFile(existing.localFileHash, existing.localFileUpdatedAt) ->
+            existing.toBackupBook()
+        else -> BackupMerger.mergeLocalFile(existing.toBackupBook(), b)
+    }
     // 书源身份跟进度绑在一起裁：章号只在记下它的那个源的目录里有意义，不能拿 A 源的章号配 B 源的目录。
     // 两边源不同时 readAt 新的一边整体胜出，打平随元数据（理由见 BackupMerger.mergeBook）
     val takePosition = if (existing.deleted || b.deleted) {
         takeMeta
+    } else if (file != null) {
+        file.readAt != existing.readAt || file.readChapterIndex != existing.readChapterIndex ||
+            file.readCharOffset != existing.readCharOffset
     } else if (sameSource) {
         b.readAt > existing.readAt
     } else {
@@ -916,7 +939,6 @@ internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
 
     val meta = if (takeMeta) {
         existing.clearDeletedProgress().copy(
-            title = b.title, author = b.author, intro = b.intro,
             updatedAt = b.updatedAt,
             groupName = b.groupName, hidden = b.hidden,
             deleted = b.deleted,
@@ -930,26 +952,46 @@ internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
     } else {
         existing
     }
+    val content = file ?: b.takeIf { takeMeta }
+    val progress = file ?: b.takeIf { takePosition }
+    // 删除后原文件会在事务外清理。旧墓碑也可能留着路径，重新上架时不能当作本机仍有文件。
+    val clearPaths = file != null && takeMeta && (existing.deleted || b.deleted)
     val entity = meta.copy(
+        type = file?.type ?: meta.type,
+        title = content?.title ?: meta.title,
+        author = content?.author ?: meta.author,
+        intro = if (content != null) content.intro else meta.intro,
         sourceId = if (identityFromRemote) b.sourceId else existing.sourceId,
         bookUrl = if (identityFromRemote) b.bookUrl else existing.bookUrl,
         tocUrl = if (identityFromRemote) b.tocUrl else existing.tocUrl,
         // 只补空，不覆盖：本地书这一列是有效的本机文件路径，
         // 而远端对本地书永远给 null —— 拿 null 盖上去等于把封面弄丢。
-        coverPath = existing.coverPath ?: remoteCover(b),
+        localPath = existing.localPath.takeUnless { clearPaths },
+        coverPath = existing.coverPath.takeUnless { clearPaths } ?: remoteCover(b),
+        latestChapterTitle = existing.latestChapterTitle.takeUnless { clearPaths || emptyPlaceholder },
         customCoverPath = existing.customCoverPath.takeUnless { meta.deleted },
         customTitle = existing.customTitle.takeUnless { meta.deleted },
-        localFileHash = existing.localFileHash ?: b.localFileHash?.takeIf { existing.type != BookType.NET },
+        localFileHash = when {
+            file != null -> file.localFileHash
+            existing.type == BookType.NET -> existing.localFileHash
+            else -> existing.localFileHash ?: b.localFileHash
+        },
+        localFileUpdatedAt = when {
+            file != null -> file.localFileUpdatedAt
+            existing.type == BookType.NET -> existing.localFileUpdatedAt
+            else -> maxOf(existing.localFileUpdatedAt, b.localFileUpdatedAt)
+        },
         totalChapters = when {
+            file != null -> file.totalChapters
             sameSource -> maxOf(existing.totalChapters, b.totalChapters)
             // 换了源就按新源的章节数来，旧源的更大值对新目录没有意义
             takePosition -> b.totalChapters
             // 反过来也一样：留在本机这个源上，就别拿另一个源的章数来比大小
             else -> existing.totalChapters
         },
-        readChapterIndex = if (takePosition) b.readChapterIndex else existing.readChapterIndex,
-        readCharOffset = if (takePosition) b.readCharOffset else existing.readCharOffset,
-        readAt = if (takePosition) b.readAt else existing.readAt,
+        readChapterIndex = progress?.readChapterIndex ?: existing.readChapterIndex,
+        readCharOffset = progress?.readCharOffset ?: existing.readCharOffset,
+        readAt = progress?.readAt ?: existing.readAt,
         nativeChapterUrl = existing.nativeChapterUrl.takeUnless { takePosition },
         pendingChapterTitle = if (takePosition) b.pendingChapterTitle.takeIf { b.type == BookType.NET }
             else existing.pendingChapterTitle,

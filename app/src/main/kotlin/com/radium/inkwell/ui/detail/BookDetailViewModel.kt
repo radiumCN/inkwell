@@ -32,7 +32,9 @@ import com.radium.inkwell.ui.reader.epubCurrentTocIndex
 import com.radium.inkwell.ui.tags.VisibleTagSnapshot
 import com.radium.inkwell.ui.tags.buildVisibleTagSnapshot
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -43,6 +45,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
@@ -53,6 +56,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class BookDetailUiState(
     val book: BookEntity? = null,
@@ -141,6 +145,17 @@ class BookDetailViewModel(
     private val _savingSeries = MutableStateFlow(false)
     val savingSeries = _savingSeries.asStateFlow()
 
+    private data class Catalog(val path: String?, val chapters: List<DetailChapter>)
+
+    // 网络目录要跟随缓存变化。本地副本和合订本每次替换都换路径，同一路径只需读取一次。
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val catalogs: Flow<Catalog?> = chapterDao.observeDetailPath(bookId).distinctUntilChanged()
+        .flatMapLatest { path ->
+            if (path == null) chapterDao.observeDetailChapters(bookId).map { Catalog(null, it) }
+            else flow { emit(Catalog(path, chapterDao.localDetailChapters(bookId, path))) }
+        }
+        .onStart<Catalog?> { emit(null) }
+
     /**
      * 书行 + 章节表 + 追更中，**只在页面看得见时**订阅（WhileSubscribed）。
      *
@@ -152,9 +167,11 @@ class BookDetailViewModel(
     val state: StateFlow<BookDetailUiState> = combine(
         // 追更会改 totalChapters / coverPath / intro —— 订阅书行，刷新后 UI 自动跟上
         bookRepo.observeBook(bookId).withPlainIntro(),
-        chapterDao.observeDetailChapters(bookId).map<List<DetailChapter>, List<DetailChapter>?> { it }.onStart { emit(null) },
+        catalogs,
         refreshing,
-    ) { (book, plainIntro), chapters, refreshing ->
+    ) { (book, plainIntro), catalog, refreshing ->
+        // 两条 Flow 的回调顺序不固定，不能在新书行上展示上一版的章号，反过来也一样。
+        val chapters = catalog?.takeIf { it.path == book?.localPath }?.chapters
         val chapterList = chapters.orEmpty()
         val missingLocal = if (book != null && book.type != BookType.NET && book.type != BookType.LOCAL_SERIES) {
             bookRepo.needsLocalFile(book)
@@ -227,6 +244,9 @@ class BookDetailViewModel(
     }.flowOn(Dispatchers.IO)
 
     val messages = MessageBus()
+    internal val localUpdates = com.radium.inkwell.ui.bookshelf.LocalUpdateController(viewModelScope, bookRepo, messages)
+
+    fun checkReplacement(uri: Uri) = localUpdates.checkFiles(listOf(uri), targetId = bookId)
 
     val tagSnapshot: StateFlow<VisibleTagSnapshot> = combine(
         bookRepo.books,
@@ -598,11 +618,19 @@ class BookDetailViewModel(
      * 写进度用 [NonCancellable]：点完立刻返回、或宽屏上马上换了一本书，这一格的 ViewModel 跟着清掉，
      * 这一笔也不能写丢（下次进书就不是你点的那章了）。
      */
-    fun openChapter(chapterIndex: Int) {
-        if (state.value.missingLocalFile) return
+    fun openChapter(chapterIndex: Int, originalPath: String?) {
+        val current = state.value
+        if (current.missingLocalFile || current.book == null) return
+        // 旧列表的点击晚到时按现有进度打开。写库前再由 UPDATE 条件挡住点击期间发生的替换。
+        if (current.book.localPath != originalPath) {
+            _openReader.tryEmit(Unit)
+            return
+        }
         val readAt = ProgressWriteOrder.next(bookId)
-        viewModelScope.launch(NonCancellable) {
-            bookRepo.saveProgress(bookId, chapterIndex, 0, readAt)
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) {
+                bookRepo.saveProgress(bookId, chapterIndex, 0, readAt, expectedLocalPath = originalPath)
+            }
             _openReader.emit(Unit)
         }
     }

@@ -12,6 +12,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
+/** 详情页点选的逻辑目录序号只属于当时的 EPUB。每次替换都会分配新的私有副本文件名。 */
+data class EpubTocTarget(val index: Int, val fileName: String?) {
+    fun matches(book: BookEntity): Boolean = if (fileName == null) {
+        // 兼容旧的导航栈。没有版本标记时，只允许从未换过文件的书沿用序号。
+        book.localFileUpdatedAt == 0L
+    } else book.localPath?.substringAfterLast('/') == fileName
+}
+
 /** 仅供展示和目录导航。翻页引擎、书签、朗读及进度仍使用文件序号与原文字符偏移。 */
 data class EpubSection(
     val entry: TocItem,

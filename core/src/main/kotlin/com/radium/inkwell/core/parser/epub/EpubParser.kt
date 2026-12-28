@@ -35,6 +35,8 @@ import java.util.Base64
  */
 class EpubParser : BookParser {
 
+    override val extensions = setOf("epub")
+
     override fun sniff(file: File): Boolean {
         if (!file.isFile || file.length() < 4) return false
         val magic = ByteArray(4)
@@ -47,14 +49,23 @@ class EpubParser : BookParser {
             }.getOrDefault(false)
     }
 
-    override fun open(file: File): BookHandle {
+    override fun open(file: File): BookHandle = open(file, validateSpine = false)
+
+    override fun openForReplacement(file: File): BookHandle = open(file, validateSpine = true)
+
+    private fun open(file: File, validateSpine: Boolean): BookHandle {
         val zip = try {
             ZipFile(file)
         } catch (e: Exception) {
             throw BookParseException.Corrupted("无法打开 EPUB: ${file.name}", e)
         }
         try {
-            return EpubBookHandle.create(zip)
+            val book = EpubBookHandle.create(zip, validateSpine)
+            // 封面和分卷页可以为空，只需找到一份有内容的正文，不逐章解压整本书。
+            if (validateSpine && book.chapters.none { book.loadChapter(it.index).elements.isNotEmpty() }) {
+                throw BookParseException.Corrupted("EPUB 没有可读正文，请检查文件是否完整")
+            }
+            return book
         } catch (e: BookParseException) {
             zip.close()
             throw e
@@ -444,7 +455,7 @@ private class EpubBookHandle(
         private val FOOTNOTE_MARKER = Regex("""^(?:\[\d{1,3}]|\(\d{1,3}\)|（\d{1,3}）|【\d{1,3}】|[①-⑳㉑-㉟]|[*†‡]+|注\d{0,3}|\d{1,3})$""")
         private val BACKLINK_LABELS = setOf("↩", "↩︎", "↑", "⇑", "返回", "[返回]", "【返回】", "back", "[back]")
 
-        fun create(zip: ZipFile): EpubBookHandle {
+        fun create(zip: ZipFile, validateSpine: Boolean): EpubBookHandle {
             // 大小写不敏感的 entry 索引（真实 EPUB 常见 href 大小写不匹配）
             val entryIndex = buildMap {
                 zip.entries().asSequence().forEach { put(it.name.lowercase(), it.name) }
@@ -504,6 +515,14 @@ private class EpubBookHandle(
             val spineIds = opf.select("spine > itemref").map { it.attr("idref") }
             val spinePaths = spineIds.mapNotNull { id -> manifest[id]?.let { itemPath(it) } }
             if (spinePaths.isEmpty()) throw BookParseException.Corrupted("EPUB spine 为空")
+            if (validateSpine) {
+                // 旧书阅读容忍缺章，但新文件缺章时不能删掉原副本。只看 ZIP 目录，沿用大小写容错。
+                val complete = spineIds.size == spinePaths.size && spinePaths.all { path ->
+                    val entry = entryIndex[path.lowercase()]?.let(zip::getEntry)
+                    entry != null && !entry.isDirectory && entry.size != 0L
+                }
+                if (!complete) throw BookParseException.Corrupted("EPUB 正文文件缺失，请检查文件是否完整")
+            }
 
             // 封面：EPUB3 properties → EPUB2 meta → 猜测
             val coverItem = manifest.values.firstOrNull { it.properties.contains("cover-image") }

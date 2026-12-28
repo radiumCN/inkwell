@@ -32,7 +32,10 @@ internal object FolderLibraryState {
     fun encode(folders: List<WatchedFolder>): String = json.encodeToString(folders)
 }
 
-data class FolderImportSummary(val added: Int, val skipped: Int, val failed: Int) {
+data class FolderImportSummary(
+    val added: Int, val skipped: Int, val failed: Int,
+    val updates: List<LocalBookUpdate> = emptyList(),
+) {
     val message: String get() = "新增 $added 本，跳过 $skipped 本，失败 $failed 本"
 }
 
@@ -84,7 +87,7 @@ class LocalFolderLibrary(
             } else if (old != null && !truncated) {
                 save(_folders.value.map { if (it.uri == old.uri) it.copy(enabled = false) else it })
             }
-            val (summary, processed) = importBatch(name, selected, groupByFolder)
+            val (summary, processed) = importBatch(name, selected, groupByFolder, checkUpdates = true)
             if (watch || old != null) save(_folders.value.map {
                 if (it.uri == tree.toString()) it.copy(seen = it.seen + processed, status = summary.message) else it
             })
@@ -92,24 +95,27 @@ class LocalFolderLibrary(
         }
     }
 
-    private suspend fun importBatch(name: String, entries: List<FolderBook>, grouped: Boolean): Pair<FolderImportSummary, Set<String>> {
+    private suspend fun importBatch(
+        name: String, entries: List<FolderBook>, grouped: Boolean, checkUpdates: Boolean = false,
+    ): Pair<FolderImportSummary, Set<String>> {
         var added = 0
         var skipped = 0
         var failed = 0
         val processed = HashSet<String>()
+        val updates = mutableListOf<LocalBookUpdate>()
         for (entry in entries) {
             try {
                 val initialGroup = if (grouped) FolderBooks.groupName(name, entry.folder) else null
-                val result = books.importLocalBook(entry.uri, initialGroup).getOrThrow()
+                val result = books.importLocalBook(entry.uri, initialGroup, entry.name, checkUpdates, entry.folder).getOrThrow()
                 when (result) {
                     is LocalImportResult.Added -> added++
-                    is LocalImportResult.AlreadyOnShelf -> skipped++
+                    is LocalImportResult.AlreadyOnShelf -> if (result.updates.isEmpty()) skipped++ else updates += result.updates
                 }
                 processed += entry.uri.toString()
             } catch (e: CancellationException) { throw e
             } catch (_: Exception) { failed++ }
         }
-        return FolderImportSummary(added, skipped, failed) to processed
+        return FolderImportSummary(added, skipped, failed, updates) to processed
     }
 
     /** 每次回到前台扫描；同一时刻只允许一轮，失败文件下次重试。 */

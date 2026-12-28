@@ -63,12 +63,13 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
      * 本地书没有来源：作用范围空着的、或者写的就是这本书书名的才算（写来源的那些管的是网上抓的正文）。
      */
     fun purifyForLocalBook(bookTitle: String): List<PurifyRule> =
-        currentRules
-            .filter {
-                it.enabled && it.pattern.isNotEmpty() && it.bookId.isEmpty() &&
-                    PurifyScope.matches(it.scope, sourceId = null, sourceName = null, bookTitle = bookTitle)
-            }
-            .map { it.toPurify() }
+        currentRules.localRules(bookTitle)
+
+    private fun List<ReplaceRuleEntity>.localRules(bookTitle: String) =
+        filter {
+            it.enabled && it.pattern.isNotEmpty() && it.bookId.isEmpty() &&
+                PurifyScope.matches(it.scope, sourceId = null, sourceName = null, bookTitle = bookTitle)
+        }.map { it.toPurify() }
 
     /**
      * 某本书专属的净化规则（**渲染时**应用）。
@@ -77,10 +78,16 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
      * 长按选中一句话建规则，指望的是眼前这一页立刻干净 —— 而这一页早就缓存好了，
      * 抓取时的净化再也不会跑到它头上。渲染时应用则对已缓存的章节同样立刻生效。
      */
-    fun purifyForBook(bookId: String): List<PurifyRule> =
-        currentRules
-            .filter { it.enabled && it.pattern.isNotEmpty() && it.bookId == bookId }
-            .map { it.toPurify() }
+    fun purifyForBook(bookId: String): List<PurifyRule> = currentRules.bookRules(bookId)
+
+    private fun List<ReplaceRuleEntity>.bookRules(bookId: String) =
+        filter { it.enabled && it.pattern.isNotEmpty() && it.bookId == bookId }.map { it.toPurify() }
+
+    /** 新旧两份正文必须用同一组规则定位。直接读库，避免冷启动时流还没有第一份快照。 */
+    internal suspend fun localRuleSnapshot(title: String, bookId: String): List<PurifyRule> {
+        val rules = dao.getAll().filterNot { it.deleted }
+        return rules.localRules(title) + rules.bookRules(bookId)
+    }
 
     /** 某本书的规则变了就重新分页；只关心影响这本书的那些 */
     fun observeForBook(bookId: String): Flow<List<ReplaceRuleEntity>> =

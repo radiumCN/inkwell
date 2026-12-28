@@ -38,6 +38,7 @@ import com.radium.inkwell.data.repo.BookSourceRepository
 import com.radium.inkwell.data.repo.ChapterContentCache
 import com.radium.inkwell.data.repo.TEXT_ONLY_UPGRADE_INTERVAL_MS
 import com.radium.inkwell.data.repo.LocalReaderBookSource
+import com.radium.inkwell.data.repo.LocalRevisionSessions
 import com.radium.inkwell.data.repo.NetBookRepository
 import com.radium.inkwell.data.repo.NetReaderBookSource
 import com.radium.inkwell.data.repo.OfflineDownloader
@@ -383,7 +384,7 @@ class ReaderViewModel(
     private val webDavRepo: com.radium.inkwell.data.repo.WebDavRepository,
     private val chineseConverter: IcuChineseConverter,
     bookmarkDao: BookmarkDao,
-    private var startTocIndex: Int? = null,
+    private var startToc: EpubTocTarget? = null,
 ) : ViewModel() {
 
     // 用已预热的真实设置播种首帧，避免进书先闪一帧浅色默认主题再切深色
@@ -430,6 +431,7 @@ class ReaderViewModel(
     val messages: Flow<String> = messageBus.messages
 
     private var book: BookEntity? = null
+    private var readingSession: AutoCloseable? = null
     private var source: ReaderBookSource? = null
     private var position = ReadPosition(0, 0)
     private var speechPosition: ReadPosition? = null
@@ -719,8 +721,12 @@ class ReaderViewModel(
             upgradedChapterUrl = null
             decodeJob?.cancel()
             (source as? AutoCloseable)?.close()
+            // 必须先登记再读书行，否则替换可能在拿到旧路径后、首次打开文件前完成。
+            if (readingSession == null) readingSession = LocalRevisionSessions.reading(bookId)
             var b = bookRepo.getBook(bookId) ?: error("书籍不存在")
             book = b
+            // markOpened 会挂起。此时退出也必须按这一份书的原位置刷盘。
+            position = ReadPosition(b.readChapterIndex, b.readCharOffset)
             if (speech.book?.updateBook(b) == false) {
                 speech.stop(savePosition = false)
                 speechPosition = null
@@ -728,7 +734,6 @@ class ReaderViewModel(
             // 打开即已知晓：书架上那个"有 N 章新的"红点该灭了；打开时间也记下来，书架按它排「最近阅读」
             bookRepo.markOpened(bookId)
             recentChapterCrossing = null
-            position = ReadPosition(b.readChapterIndex, b.readCharOffset)
             // 新会话以库里的进度为准。上一会话（换源前）没落地的目标是旧目录的序号，留着会被
             // 随后的重排（onLayoutReady 取 pendingTarget ?: position）拿去，在新目录里打开一个不相干的章
             pendingTarget = null
@@ -844,7 +849,7 @@ class ReaderViewModel(
             if (b.type == BookType.LOCAL_EPUB) {
                 epubNavigation = EpubReaderNavigation(entries).takeIf { it.hasSharedFiles }
                 // 详情和阅读都使用原始目录序号。等分页完成拿到锚点偏移再落进度，退出或失败时保留原位置。
-                val start = startTocIndex?.let(entries::getOrNull)
+                val start = startToc?.takeIf { it.matches(b) }?.let { entries.getOrNull(it.index) }
                 if (start != null && start.index in 0 until src.chapterCount) {
                     pendingTarget = ReadPosition(start.index, 0)
                     pendingTocAnchor = start.anchor
@@ -852,7 +857,7 @@ class ReaderViewModel(
                     if (start.anchor == null && speech.state.value.active) speech.seek(start.index, 0)
                 }
             }
-            startTocIndex = null
+            startToc = null
             _state.value = _state.value.copy(
                 settings = initialSettingsForBook(),
                 bookTitle = b.displayTitle,
@@ -3210,7 +3215,7 @@ class ReaderViewModel(
     suspend fun commitToShelf() = withContext(NonCancellable) {
         val p = speechPosition ?: position
         val readAt = ProgressWriteOrder.next(bookId)
-        bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset, readAt)
+        bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset, readAt, expectedLocalPath = book?.localPath)
         bookRepo.commitToShelf(bookId)
         book = book?.copy(inShelf = true, deleted = false, removedFromShelf = false)
         _state.value = _state.value.copy(inShelf = true)
@@ -3237,20 +3242,26 @@ class ReaderViewModel(
 
     private suspend fun persistProgress(readAt: Long) {
         if (skipProgressFlush || progressHeld || speechPosition != null) return
+        val current = book ?: return
         val p = position
         withContext(Dispatchers.IO + NonCancellable) {
-            bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset, readAt)
+            bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset, readAt, expectedLocalPath = current.localPath)
         }
     }
 
     /** 离开阅读页 / 进后台时立刻刷盘，避免防抖窗口里进程被杀丢进度 */
     fun flushProgress() {
-        if (skipProgressFlush || progressHeld || speechPosition != null) return
+        flushProgressJob()
+    }
+
+    private fun flushProgressJob(): Job? {
+        if (skipProgressFlush || progressHeld || speechPosition != null) return null
+        val current = book ?: return null
         val readAt = ProgressWriteOrder.next(bookId)
         saveProgressJob?.cancel()
         val p = position
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO + NonCancellable).launch {
-            bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset, readAt)
+        return CoroutineScope(Dispatchers.IO + NonCancellable).launch {
+            bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset, readAt, expectedLocalPath = current.localPath)
         }
     }
 
@@ -3288,8 +3299,16 @@ class ReaderViewModel(
         trace("closed")
         speech.detach(speechListener)
         onReaderStopped()
-        flushProgress()
-        (source as? AutoCloseable)?.close()
+        val finalWrite = flushProgressJob()
+        // 退场的 onDispose 也会刷盘，不能在释放阅读登记后再排进一笔旧版本的位置。
+        skipProgressFlush = true
+        val session = readingSession
+        try {
+            (source as? AutoCloseable)?.close()
+        } finally {
+            if (finalWrite == null) session?.close()
+            else finalWrite.invokeOnCompletion { session?.close() }
+        }
     }
 
     private companion object {

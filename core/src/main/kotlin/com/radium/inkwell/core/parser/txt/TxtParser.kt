@@ -29,9 +29,22 @@ class TxtParser(
     private val cacheDir: File? = null,
 ) : BookParser {
 
+    override val extensions = setOf("txt")
+
     override fun sniff(file: File): Boolean {
         if (!file.extension.equals("txt", ignoreCase = true)) return false
         return file.isFile && file.length() > 0
+    }
+
+    override fun openForReplacement(file: File): BookHandle {
+        // 普通打开允许 TXT 兜底。损坏的 EPUB 可能已经读不到 container.xml，不能再当成正文覆盖旧书。
+        val head = ByteArray(68)
+        val count = file.inputStream().use { it.read(head) }
+        val header = String(head, 0, count.coerceAtLeast(0), Charsets.ISO_8859_1)
+        if (header.startsWith("PK\u0003\u0004") || header.startsWith("%PDF-") || header.startsWith("BOOKMOBI", 60)) {
+            throw BookParseException.Corrupted("所选文件不是 TXT 文本，请检查文件格式")
+        }
+        return open(file)
     }
 
     /**

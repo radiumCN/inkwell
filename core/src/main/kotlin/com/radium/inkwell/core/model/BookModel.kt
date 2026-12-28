@@ -217,10 +217,16 @@ interface BookHandle : Closeable {
 }
 
 interface BookParser {
+    /** 允许按该格式替换本地文件的扩展名。普通打开仍以 sniff 为准。 */
+    val extensions: Set<String> get() = emptySet()
+
     /** 通过魔数/结构判断（不只靠扩展名） */
     fun sniff(file: File): Boolean
     @Throws(BookParseException::class)
     fun open(file: File): BookHandle
+
+    /** 替换旧副本前可做额外的完整性检查，普通阅读不承担这部分开销。 */
+    fun openForReplacement(file: File): BookHandle = open(file)
 
     /** 删掉这个文件留下的解析缓存（删书时调）。没有缓存的解析器不必实现 */
     fun evictCache(file: File) {}

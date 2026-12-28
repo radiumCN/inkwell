@@ -75,6 +75,7 @@ import com.radium.inkwell.ui.feedback.FeedbackHistoryScreen
 import com.radium.inkwell.ui.feedback.FeedbackViewModel
 import com.radium.inkwell.ui.preview.BookPreviewScreen
 import com.radium.inkwell.ui.preview.BookPreviewViewModel
+import com.radium.inkwell.ui.reader.EpubTocTarget
 import com.radium.inkwell.ui.reader.ReaderScreen
 import com.radium.inkwell.ui.reader.ReaderSpeechService
 import com.radium.inkwell.ui.reader.ReaderViewModel
@@ -105,7 +106,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 internal fun ReaderRoute.readerViewModel(): ReaderViewModel {
     var consumed by rememberSaveable { mutableStateOf(false) }
-    val target = startTocIndex.takeUnless { consumed }
+    val target = startTocIndex?.takeUnless { consumed }?.let { EpubTocTarget(it, startTocFile) }
     val vm = koinViewModel<ReaderViewModel> { parametersOf(bookId, target) }
     if (target != null) SideEffect { consumed = true }
     return vm
@@ -209,7 +210,7 @@ fun InkwellNavDisplay(
     val hostView = LocalView.current
     val surfaceArgb = MiuixTheme.colorScheme.surface.toArgb()
     val sharedViewReaderOpen by SharedViewReaderBridge.readerOpen.collectAsStateWithLifecycle()
-    fun openBookWithTransition(bookId: String, source: BookLaunchSource, startTocIndex: Int? = null) {
+    fun openBookWithTransition(bookId: String, source: BookLaunchSource, startToc: EpubTocTarget? = null) {
         if (backStack.lastOrNull() is ReaderRoute || covers.active != null) return
         val launched = activity != null && SharedViewReaderBridge.tryLaunchReader(
             activity = activity,
@@ -218,11 +219,11 @@ fun InkwellNavDisplay(
             source = source,
             surfaceArgb = surfaceArgb,
             animate = animate,
-            startTocIndex = startTocIndex,
+            startToc = startToc,
         )
         if (!launched) {
             covers.reader = if (animate) covers.capture(bookId, source, containerSize, toReader = true) else null
-            nav.openBook(bookId, source.origin, startTocIndex)
+            nav.openBook(bookId, source.origin, startToc)
         }
     }
     val windowAdaptiveInfo = currentWindowAdaptiveInfoV2()
@@ -423,7 +424,7 @@ fun InkwellNavDisplay(
                     BookDetailScreen(
                         showBack = !dualPane,
                         autoRead = route.autoRead,
-                        onRead = { source, tocIndex -> openBookWithTransition(route.bookId, source, tocIndex) },
+                        onRead = { source, target -> openBookWithTransition(route.bookId, source, target) },
                         onBack = { nav.back() },
                         onOpenTagManage = { nav.go(TagManageRoute) },
                         viewModel = vm,

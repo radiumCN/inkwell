@@ -7,6 +7,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal fun localBookMimeTypes() = arrayOf(
+    "text/plain", "application/epub+zip", "application/octet-stream",
+    "application/x-mobipocket-ebook", "application/vnd.amazon.ebook", "application/x-mobi",
+)
+
 internal sealed interface ExternalFile {
     data object Source : ExternalFile
     data class Book(val displayName: String) : ExternalFile

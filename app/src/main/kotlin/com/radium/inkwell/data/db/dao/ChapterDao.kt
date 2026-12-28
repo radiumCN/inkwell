@@ -31,6 +31,16 @@ interface ChapterDao {
     @Query("SELECT `index`, title, isCached FROM chapter WHERE bookId = :bookId ORDER BY `index`")
     fun observeDetailChapters(bookId: String): Flow<List<DetailChapter>>
 
+    @Query("SELECT localPath FROM book WHERE id = :bookId")
+    fun observeDetailPath(bookId: String): Flow<String?>
+
+    /** 本地目录跟随私有副本切换。订阅路径和读目录之间也可能发生替换，查询本身必须核对路径。 */
+    @Query(
+        "SELECT `index`, title, isCached FROM chapter WHERE bookId = :bookId " +
+            "AND (SELECT localPath FROM book WHERE id = :bookId) = :path ORDER BY `index`"
+    )
+    suspend fun localDetailChapters(bookId: String, path: String): List<DetailChapter>
+
     /** 目录的轻量投影（见 [TocRow]）：阅读页每次 chapter 表有写入后读它，而不是整行 */
     @Query("SELECT `index`, title, url, variable, isCached FROM chapter WHERE bookId = :bookId ORDER BY `index`")
     suspend fun getTocRows(bookId: String): List<TocRow>

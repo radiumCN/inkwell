@@ -45,6 +45,7 @@ import com.radium.inkwell.ui.components.COVER_PALETTE
 import com.radium.inkwell.ui.components.COVER_TITLE_INK
 import com.radium.inkwell.ui.components.colorIndex
 import com.radium.inkwell.ui.components.defaultCoverLabel
+import com.radium.inkwell.ui.reader.EpubTocTarget
 import com.radium.inkwell.util.UsageLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -266,7 +267,7 @@ internal object SharedViewReaderBridge {
         source: BookLaunchSource,
         surfaceArgb: Int,
         animate: Boolean,
-        startTocIndex: Int? = null,
+        startToc: EpubTocTarget? = null,
     ): Boolean {
         if (!animate || !isSupported()) return false
         val anchor = source.anchor ?: return false
@@ -411,7 +412,7 @@ internal object SharedViewReaderBridge {
             mutableHiddenAnchor.value = anchor
         }
 
-        val intent = ReaderActivity.createIntent(activity, bookId, sessionId, startTocIndex)
+        val intent = ReaderActivity.createIntent(activity, bookId, sessionId, startToc)
         val started = runCatching {
             activity.startActivity(intent, options.toBundle())
             true

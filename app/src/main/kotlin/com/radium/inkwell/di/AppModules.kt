@@ -21,6 +21,7 @@ import com.radium.inkwell.data.repo.WebDavRepository
 import com.radium.inkwell.data.source.IcuChineseConverter
 import com.radium.inkwell.data.source.SourceLoginSessions
 import com.radium.inkwell.ui.bookshelf.BookshelfViewModel
+import com.radium.inkwell.ui.reader.EpubTocTarget
 import com.radium.inkwell.ui.reader.ReaderViewModel
 import com.radium.inkwell.ui.reader.projectSimplifiedText
 import com.radium.inkwell.ui.search.SearchViewModel
@@ -152,7 +153,7 @@ val appModule = module {
     // 启动时查更新、书架齿轮与设置页的红点读它（见 UpdateNotifier）
     single { com.radium.inkwell.update.UpdateNotifier(androidContext(), get(), get()) }
 
-    single { BookRepository(androidContext(), get(), get(), get(), get(), get(), get(), get()) }
+    single { BookRepository(androidContext(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { SourceReadHealth(get<InkwellDb>().sourceReadHealthDao()) }
     single { BookSourceRepository(get(), get(), get(), get()) }
     single { ReplaceRuleRepository(get()) }
@@ -172,7 +173,7 @@ val appModule = module {
         ReaderViewModel(
             params.get<String>(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
             get(), get(), get(), get(), get(), bookmarkDao = get(),
-            startTocIndex = params.getOrNull<Int>(),
+            startToc = params.getOrNull<EpubTocTarget>(),
         )
     }
     viewModel { SearchViewModel(get(), get(), get(), get()) }

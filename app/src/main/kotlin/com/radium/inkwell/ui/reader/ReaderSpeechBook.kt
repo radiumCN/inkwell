@@ -11,6 +11,7 @@ import com.radium.inkwell.data.db.entity.hasSameReadingSource
 import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.data.repo.ProgressWriteOrder
 import com.radium.inkwell.data.repo.LocalReaderBookSource
+import com.radium.inkwell.data.repo.LocalRevisionSessions
 import com.radium.inkwell.data.repo.NetReaderBookSource
 import com.radium.inkwell.data.repo.ReplaceRuleRepository
 import com.radium.inkwell.data.source.IcuChineseConverter
@@ -45,6 +46,7 @@ internal class ReaderSpeechBook(
 
     init {
         // 单个写入者按顺序落库；关闭时让队列写完最后一个位置。
+        val session = if (source is LocalReaderBookSource) LocalRevisionSessions.reading(book.id) else null
         CoroutineScope(Dispatchers.IO).launch {
             for ((position, sourceChapter, readAt) in progress) {
                 try {
@@ -55,7 +57,7 @@ internal class ReaderSpeechBook(
                     android.util.Log.w("ReaderSpeech", "Could not save reading progress (${e.javaClass.simpleName})")
                 }
             }
-        }
+        }.invokeOnCompletion { session?.close() }
     }
 
     fun observeBook() = bookRepo.observeBook(book.id)

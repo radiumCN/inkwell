@@ -65,6 +65,7 @@ internal fun ImportBooksMenu(
     onPickFolder: () -> Unit,
     onPickBackup: () -> Unit,
     onManageFolders: () -> Unit,
+    onCheckUpdates: () -> Unit,
 ) {
     AppDropdownMenu(
         expanded = expanded,
@@ -86,6 +87,11 @@ internal fun ImportBooksMenu(
                 },
                 summary = "把文件夹里的书都找出来（含子文件夹）",
             ),
+            AppMenuItem(
+                "检查本地更新",
+                onClick = { onDismiss(); onCheckUpdates() },
+                summary = "对照文件，替换书架上的本地书",
+            ),
             AppMenuItem("自动扫描目录", onClick = { onDismiss(); onManageFolders() }, summary = "管理授权目录、暂停或立即扫描"),
             AppMenuItem(
                 "从「阅读」迁移",
@@ -100,7 +106,7 @@ internal fun ImportBooksMenu(
  * 选文件夹导入：找到的书先列出来勾，再一起导（同整理重复的书：一张定高的卡，主按钮写清数量）。
  *
  * - 还在找：转圈 +「已找到 N 本」；一本没有就说清这个文件夹里没有认得的格式；
- * - 概况行显示找到的数量，提供全选 / 全不选；重复书籍在实际导入时按元数据跳过；
+ * - 概况行显示找到的数量，提供全选 / 全不选；在实际导入时核对已有书籍；
  * - 按子文件夹展示，可保留完整路径作为书架分组，并开启此目录的自动扫描；
  * - 「导入 N 本」：取好勾选再收面板（面板收起时先回调 [onDismiss] 清掉状态），收起后走和多选文件同一条导入。
  */
@@ -218,7 +224,7 @@ private fun FolderBookList(
                         } else if (state.truncated) {
                             "扫描未完成（最多 ${LocalFolderScanner.MAX_BOOKS} 本、${LocalFolderScanner.MAX_DEPTH} 层子目录）。可选择更小的子目录。"
                         } else {
-                            "书会复制一份到应用里，原文件不动。同一本已在书架的会自动跳过。"
+                            "书会复制到应用里，原文件不动。相同文件会跳过，同名书有变化时可对照后替换。"
                         },
                         Modifier.padding(top = Dimens.gapS, bottom = Dimens.gapM),
                     )
