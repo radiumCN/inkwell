@@ -11,7 +11,7 @@ import android.os.IBinder
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.radium.inkwell.MainActivity
-import com.radium.inkwell.R
+import com.radium.inkwell.util.AppIcon
 import com.radium.inkwell.util.UsageLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -109,7 +109,7 @@ class UpdateDownloadService : Service() {
         )
         val pct = (state.progress * 100).toInt().coerceIn(0, 100)
         return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_inkwell_mark)
+            .setSmallIcon(AppIcon.DEFAULT.shape.notificationIcon)
             .setContentTitle("正在下载 Inkwell v${state.info.latestVersion}")
             .setContentText("已下载 $pct%")
             .setProgress(100, pct, pct == 0)
@@ -127,7 +127,7 @@ class UpdateDownloadService : Service() {
             PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_inkwell_mark)
+            .setSmallIcon(AppIcon.DEFAULT.shape.notificationIcon)
             .setContentTitle("Inkwell v${info.latestVersion} 已下载完成")
             .setContentText("点按返回应用继续安装")
             .setContentIntent(open)

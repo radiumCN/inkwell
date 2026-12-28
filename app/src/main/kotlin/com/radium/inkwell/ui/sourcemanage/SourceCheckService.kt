@@ -10,7 +10,7 @@ import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.os.SystemClock
 import com.radium.inkwell.MainActivity
-import com.radium.inkwell.R
+import com.radium.inkwell.util.AppIcon
 import com.radium.inkwell.util.UsageLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,7 +98,7 @@ class SourceCheckService : Service() {
             PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_inkwell_mark)
+            .setSmallIcon(AppIcon.DEFAULT.shape.notificationIcon)
             .setContentTitle("正在校验来源")
             .setContentText("已校验 ${progress.done} / ${progress.total} · 失效 ${progress.failed}")
             .setProgress(progress.total, progress.done, false)

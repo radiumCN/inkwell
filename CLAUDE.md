@@ -197,8 +197,8 @@ Miuix 没有主题级 Shapes，组件按 Dp 收圆角。刻度：`extraSmall`(4)
 
 ## 桌面图标
 
-- 4 种图形（书签 / 翻页 / 叠页 / 段落）× 5 种纸色（取阅读器的纸张）= 20 个自适应图标，背景 / 前景 / 单色三层**全是矢量**，由 `tools/gen_launcher_icons.py` 生成（`--preview` 另出一张同几何的 SVG 预览）。改图形改脚本再跑，别手改生成的 XML。
-- 桌面入口是一个组合一个 `activity-alias`（Android 运行时改不了 `android:icon`），对应表在 `util/AppIcon.kt`。**alias 名一旦发布就不能改、不能删**：它写在用户桌面的快捷方式里，删掉的话换过那一款的人升级后桌面图标凭空消失。0.5.2 之前那五款的名字（`.IconClassic` 等）接着分给五个新组合；`.IconClassic` 永远是默认。表和清单对不对得上由 `AppIconManifestTest` 钉着。
+- 4 种图形（叠页 / 展页 / 卷角 / 墨池）× 5 种纸色（取阅读器的纸张）= 20 个自适应图标，背景 / 前景 / 单色三层**全是矢量**，由 `tools/gen_launcher_icons.py` 生成（`--preview` 另出一张同几何的 SVG 预览）。四种图形共用纸张背景，纸色色板的圆点另取 `ic_launcher_accent_*`。改图形改脚本再跑，别手改生成的 XML。
+- 桌面入口是一个组合一个 `activity-alias`（Android 运行时改不了 `android:icon`），对应表在 `util/AppIcon.kt`。**alias 名一旦发布就不能改、不能删**：它写在用户桌面的快捷方式里，删掉的话换过那一款的人升级后桌面图标凭空消失。沿用全部 20 个入口名和对应纸色，`.IconClassic` 永远是默认（叠页 · 暖纸）。表和清单对不对得上由 `AppIconManifestTest` 钉着。
 - Android 13 起用 `setComponentEnabledSettings` 批量切换图标。Android 12 先启用新入口，再停用其余已启用的入口，避免启动器暂时找不到应用。
 - 应用里画图标一律 `AppIconImage`（`ui/settings/AppIconSheet.kt`，背景、前景两层叠起来只露中间 72）：Compose 读不了 adaptive-icon 的 XML，别再另备一套位图预览。
 
