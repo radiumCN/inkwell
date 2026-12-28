@@ -38,6 +38,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.DpSize
 import coil3.compose.AsyncImagePainter
 import com.radium.inkwell.ui.nav.CoverAnchor
+import com.radium.inkwell.ui.nav.CoverSlot
+import com.radium.inkwell.ui.nav.rememberCoverAnchor
 import com.radium.inkwell.util.UsageLog
 import com.radium.inkwell.ui.theme.AppTheme
 import androidx.compose.ui.layout.onPlaced
@@ -87,11 +89,11 @@ internal fun ContinueReadingCard(
     book: BookEntity,
     loadChapterTitle: suspend (String, Int) -> String?,
     onClick: (CoverAnchor) -> Unit,
-    onLongClick: () -> Unit,
+    onLongClick: (CoverAnchor) -> Unit,
     modifier: Modifier = Modifier,
     hiddenAnchor: CoverAnchor? = null,
 ) {
-    val cover = remember(book.id, book.displayCoverPath) { CoverAnchor() }
+    val cover = rememberCoverAnchor(book.id, book.displayCoverPath, CoverSlot.Shelf)
     val progress = book.readingProgress()
     val author = book.displayAuthor.compactWhitespace().replaceFirst(AUTHOR_PREFIX, "")
     val latestChapter = book.latestChapterTitle
@@ -145,7 +147,7 @@ internal fun ContinueReadingCard(
                         indication = LocalIndication.current,
                         role = Role.Button,
                         onClick = { onClick(cover) },
-                        onLongClick = onLongClick,
+                        onLongClick = { onLongClick(cover) },
                     )
                     .padding(horizontal = if (wideHero) Dimens.gapXL else Dimens.gapL, vertical = Dimens.gapL),
                 horizontalArrangement = Arrangement.spacedBy(if (wideHero) Dimens.gapXL else Dimens.gapL),
@@ -154,7 +156,7 @@ internal fun ContinueReadingCard(
                 Box(
                     Modifier
                         .size(Dimens.coverDetailWidth, Dimens.coverDetailHeight)
-                        .graphicsLayer { alpha = if (hiddenAnchor === cover) 0f else 1f },
+                        .graphicsLayer { alpha = if (hiddenAnchor === cover || cover.inFlight) 0f else 1f },
                 ) {
                     BookCover(
                         title = book.displayTitle,
@@ -319,11 +321,11 @@ internal fun ContinueReadingPillar(
     book: BookEntity,
     loadChapterTitle: suspend (String, Int) -> String?,
     onClick: (CoverAnchor) -> Unit,
-    onLongClick: () -> Unit,
+    onLongClick: (CoverAnchor) -> Unit,
     modifier: Modifier = Modifier,
     hiddenAnchor: CoverAnchor? = null,
 ) {
-    val cover = remember(book.id, book.displayCoverPath) { CoverAnchor() }
+    val cover = rememberCoverAnchor(book.id, book.displayCoverPath, CoverSlot.Shelf)
     val progress = book.readingProgress()
     val author = book.displayAuthor.compactWhitespace().replaceFirst(AUTHOR_PREFIX, "")
     val latestChapter = book.latestChapterTitle
@@ -373,7 +375,7 @@ internal fun ContinueReadingPillar(
                         indication = LocalIndication.current,
                         role = Role.Button,
                         onClick = { onClick(cover) },
-                        onLongClick = onLongClick,
+                        onLongClick = { onLongClick(cover) },
                     )
                     .padding(Dimens.gapL),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -400,7 +402,7 @@ internal fun ContinueReadingPillar(
                     Modifier
                         .padding(vertical = Dimens.gapL)
                         .size(Dimens.shelfHeroCoverWidth, Dimens.shelfHeroCoverHeight)
-                        .graphicsLayer { alpha = if (hiddenAnchor === cover) 0f else 1f },
+                        .graphicsLayer { alpha = if (hiddenAnchor === cover || cover.inFlight) 0f else 1f },
                 ) {
                     BookCover(
                         title = book.displayTitle,

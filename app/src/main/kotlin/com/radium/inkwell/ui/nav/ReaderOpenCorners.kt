@@ -42,9 +42,9 @@ import top.yukonga.miuix.kmp.squircle.squircleClip
  * **只在转场进行中裁**：squircle 遮罩每帧要多画一遍，平时阅读、翻页没必要付这一层；落定（Visible）就整个摘掉。
  */
 @Composable
-internal fun ReaderOpenCorners(content: @Composable () -> Unit) {
+internal fun ReaderOpenCorners(shared: Boolean = false, content: @Composable () -> Unit) {
     val transition = LocalNavAnimatedContentScope.current.transition
-    val animate = animationsEnabled()
+    val animate = animationsEnabled() && !shared
     val screenCorner = rememberScreenCornerRadius()
     val radius by transition.animateDp(
         transitionSpec = {
@@ -65,7 +65,7 @@ internal fun ReaderOpenCorners(content: @Composable () -> Unit) {
     }
     val moving = transition.currentState != transition.targetState
     Box(
-        if (moving) Modifier.squircleClip(radius) else Modifier,
+        if (moving && animate) Modifier.squircleClip(radius) else Modifier,
         propagateMinConstraints = true,
     ) {
         content()
@@ -79,7 +79,7 @@ internal fun ReaderOpenCorners(content: @Composable () -> Unit) {
  * （`rootWindowInsets`）—— 从书架点进来时 insets 早就派发过，进书第一帧就有。
  */
 @Composable
-private fun rememberScreenCornerRadius(): Dp {
+internal fun rememberScreenCornerRadius(): Dp {
     val view = LocalView.current
     val density = LocalDensity.current
     val windowSize = LocalWindowInfo.current.containerSize

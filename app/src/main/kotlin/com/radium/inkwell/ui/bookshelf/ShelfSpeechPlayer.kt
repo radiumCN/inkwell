@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +33,8 @@ import com.radium.inkwell.ui.components.BookCover
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.FloatingGlassBar
 import com.radium.inkwell.ui.nav.CoverAnchor
+import com.radium.inkwell.ui.nav.CoverSlot
+import com.radium.inkwell.ui.nav.rememberCoverAnchor
 import com.radium.inkwell.ui.reader.ReaderSpeech
 import com.radium.inkwell.ui.reader.SpeechStatus
 import com.radium.inkwell.ui.reader.description
@@ -55,7 +56,7 @@ internal fun ShelfSpeechPlayer(
 ) {
     val state by speech.state.collectAsStateWithLifecycle()
     val progress by speech.chapterProgress.collectAsStateWithLifecycle()
-    val cover = remember(book.id, book.displayCoverPath) { CoverAnchor() }
+    val cover = rememberCoverAnchor(book.id, book.displayCoverPath, CoverSlot.Speech)
     val show = visible && state.active && state.status != SpeechStatus.COMPLETE
     FloatingGlassBar(visible = show) { contrast ->
         val scheme = MiuixTheme.colorScheme
@@ -84,7 +85,7 @@ internal fun ShelfSpeechPlayer(
                     coverModel = book.displayCoverPath,
                     modifier = Modifier
                         .size(Dimens.barButton)
-                        .graphicsLayer { alpha = if (hiddenAnchor === cover) 0f else 1f }
+                        .graphicsLayer { alpha = if (hiddenAnchor === cover || cover.inFlight) 0f else 1f }
                         .clip(CircleShape)
                         .onGloballyPositioned { cover.coordinates = it },
                     placeholderChars = 1,

@@ -23,6 +23,8 @@ internal data class BookshelfContent(
     val continuingBook: BookEntity?,
 ) {
     val booksBelowContinueCard = if (continuingBook == null) books else books.filter { it.id != continuingBook.id }
+    // 在生成快照的后台线程检查一次，避免书架每次重组都遍历列表。
+    val containsHiddenBooks = books.any { it.hidden }
 
     /** 收起隐藏区时，后台筛选的新快照和收窄的选中集合都可能还没到。 */
     fun selectedBooks(selected: Set<String>, showHidden: Boolean): List<BookEntity> =

@@ -56,6 +56,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImagePainter
 import com.radium.inkwell.ui.nav.BookLaunchSource
 import com.radium.inkwell.ui.nav.CoverAnchor
+import com.radium.inkwell.ui.nav.CoverSlot
+import com.radium.inkwell.ui.nav.rememberCoverAnchor
 import com.radium.inkwell.ui.nav.SharedViewReaderBridge
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.data.db.entity.BookEntity
@@ -156,7 +158,7 @@ fun BookDetailScreen(
     val snackbar = rememberAppSnackbarHostState()
     CollectMessages(viewModel.messages, snackbar)
     val book = state.book
-    val coverAnchor = remember(book?.id, book?.displayCoverPath) { CoverAnchor() }
+    val coverAnchor = rememberCoverAnchor(book?.id, book?.displayCoverPath, CoverSlot.Detail)
     val hiddenAnchor by SharedViewReaderBridge.hiddenAnchor.collectAsStateWithLifecycle()
     val windowSize = LocalWindowInfo.current.containerSize
     val density = LocalDensity.current
@@ -770,7 +772,7 @@ private fun Header(
                             width = Dimens.coverDetailWidth,
                             height = Dimens.coverDetailHeight,
                         )
-                        .graphicsLayer { alpha = if (hideCover) 0f else 1f }
+                        .graphicsLayer { alpha = if (hideCover || coverAnchor.inFlight) 0f else 1f }
                         .onPlaced { coverAnchor.coordinates = it },
                     placeholderChars = 8,
                     fixedSize = DpSize(Dimens.coverDetailWidth, Dimens.coverDetailHeight),

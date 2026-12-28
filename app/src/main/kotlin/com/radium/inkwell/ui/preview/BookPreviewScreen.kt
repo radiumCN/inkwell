@@ -63,6 +63,8 @@ import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.SecondaryButton
 import com.radium.inkwell.ui.nav.BookLaunchSource
 import com.radium.inkwell.ui.nav.CoverAnchor
+import com.radium.inkwell.ui.nav.CoverSlot
+import com.radium.inkwell.ui.nav.rememberCoverAnchor
 import com.radium.inkwell.ui.nav.SharedViewReaderBridge
 import com.radium.inkwell.ui.theme.AppShapes
 import coil3.compose.AsyncImagePainter
@@ -78,7 +80,7 @@ fun BookPreviewScreen(
     viewModel: BookPreviewViewModel,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val coverAnchor = remember(state.title, state.coverUrl) { CoverAnchor() }
+    val coverAnchor = rememberCoverAnchor(state.title, state.coverUrl, CoverSlot.Preview)
     val hiddenAnchor by SharedViewReaderBridge.hiddenAnchor.collectAsStateWithLifecycle()
     val windowSize = LocalWindowInfo.current.containerSize
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -297,7 +299,7 @@ private fun Header(
                 modifier = Modifier.size(
                     width = Dimens.coverDetailWidth,
                     height = Dimens.coverDetailHeight,
-                ).graphicsLayer { alpha = if (hiddenAnchor === coverAnchor) 0f else 1f }
+                ).graphicsLayer { alpha = if (hiddenAnchor === coverAnchor || coverAnchor.inFlight) 0f else 1f }
                     .onPlaced { coverAnchor.coordinates = it },
                 placeholderChars = 8,
                 // 书名就在右边，封面不再进读屏

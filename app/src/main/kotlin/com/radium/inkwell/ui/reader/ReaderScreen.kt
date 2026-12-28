@@ -73,6 +73,7 @@ import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.FloatingGlassBar
 import top.yukonga.miuix.kmp.basic.Icon
 import com.radium.inkwell.ui.components.LocalBarBackdrop
+import com.radium.inkwell.ui.components.LocalPageSettled
 import com.radium.inkwell.ui.components.LocalOverlayBackdrop
 import com.radium.inkwell.ui.components.LocalOverlayBackdropRegistry
 import com.radium.inkwell.ui.components.LocalOverlayPageColor
@@ -710,11 +711,14 @@ private fun ReaderScreenContent(
          */
         var firstContentShown by remember { mutableStateOf(false) }
         var splashVisible by remember { mutableStateOf(false) }
+        val pageSettled = rememberUpdatedState(LocalPageSettled.current)
         LaunchedEffect(pageUi.loading, layout) {
             if (!pageUi.loading && layout != null) firstContentShown = true
         }
         LaunchedEffect(Unit) {
             delay(Motion.READER_SPLASH_DELAY_MS)
+            // 共享封面尚在展开时不要在它下面再显示一张加载封面。
+            snapshotFlow { pageSettled.value || firstContentShown }.first { it }
             if (firstContentShown) return@LaunchedEffect // 热开书：这段窗口内已就绪，不出场
             splashVisible = true
             delay(Motion.READER_SPLASH_MIN_MS)           // 露了面就待满，杜绝一闪

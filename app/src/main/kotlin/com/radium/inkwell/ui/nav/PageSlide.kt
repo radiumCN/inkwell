@@ -73,6 +73,25 @@ internal enum class PageSlideMode {
  */
 internal class PageSlideState {
     var mode: PageSlideMode = PageSlideMode.Push
+        set(value) {
+            field = value
+            cover = null
+        }
+    var cover: CoverFlight? = null
+        private set
+    var seekingCover = false
+        private set
+
+    fun shareCover(flight: CoverFlight, predictive: Boolean = false): ContentTransform {
+        mode = PageSlideMode.None
+        cover = flight
+        seekingCover = predictive
+        return PageSlideTransform
+    }
+
+    fun releaseCover(flight: CoverFlight?) {
+        if (cover === flight) cover = null
+    }
 }
 
 /** 交给 NavDisplay 的转场：不带任何内置效果，位移由 [rememberPageSlideDecorator] 负责 */

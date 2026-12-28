@@ -32,6 +32,8 @@ import com.radium.inkwell.data.prefs.FeedbackReceipt
 import com.radium.inkwell.data.repo.FeedbackRepository
 import com.radium.inkwell.ui.components.AppAlertDialog
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -41,6 +43,7 @@ import androidx.compose.runtime.snapshotFlow
 import com.radium.inkwell.util.UsageLog
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
@@ -133,6 +136,7 @@ fun InkwellNavDisplay(
     // 分栏场景和各页的保存状态，避免反射加载已不存在的类；同版本重建仍按原栈恢复。
     val backStack = rememberNavBackStack(BookshelfRoute)
     val nav = remember(backStack) { InkwellNavigator(backStack) }
+    val covers = remember(nav) { CoverMotion() }
     val readerOrientation = rememberReaderOrientation(reading = backStack.lastOrNull() is ReaderRoute)
     // 来源文件沿用分享链接的等待逻辑。管理页接手前，原始请求仍在 Activity 队列里。
     var sourceFile by remember(externalFile) { mutableStateOf<Uri?>(null) }
@@ -167,6 +171,7 @@ fun InkwellNavDisplay(
             if (book != null && book.inShelf && !book.deleted && !book.hidden &&
                 ReaderSpeechService.playingBookId() == book.id && (backStack.lastOrNull() as? ReaderRoute)?.bookId != book.id
             ) {
+                covers.detail = null
                 nav.go(BookDetailRoute(book.id, autoRead = true))
             }
             onPlayingBookOpened()
@@ -189,6 +194,7 @@ fun InkwellNavDisplay(
             onSource = { sourceFile = it },
             onDismiss = { onExternalFileHandled(externalFile) },
             onOpen = { id ->
+                covers.detail = null
                 nav.go(BookDetailRoute(id, autoRead = true))
                 onExternalFileHandled(externalFile)
             },
@@ -204,6 +210,7 @@ fun InkwellNavDisplay(
     val surfaceArgb = MiuixTheme.colorScheme.surface.toArgb()
     val sharedViewReaderOpen by SharedViewReaderBridge.readerOpen.collectAsStateWithLifecycle()
     fun openBookWithTransition(bookId: String, source: BookLaunchSource, startTocIndex: Int? = null) {
+        if (backStack.lastOrNull() is ReaderRoute || covers.active != null) return
         val launched = activity != null && SharedViewReaderBridge.tryLaunchReader(
             activity = activity,
             hostView = hostView,
@@ -213,7 +220,10 @@ fun InkwellNavDisplay(
             animate = animate,
             startTocIndex = startTocIndex,
         )
-        if (!launched) nav.openBook(bookId, source.origin, startTocIndex)
+        if (!launched) {
+            covers.reader = if (animate) covers.capture(bookId, source, containerSize, toReader = true) else null
+            nav.openBook(bookId, source.origin, startTocIndex)
+        }
     }
     val windowAdaptiveInfo = currentWindowAdaptiveInfoV2()
     val windowLayout = rememberAppWindowLayout()
@@ -261,14 +271,17 @@ fun InkwellNavDisplay(
     // 侧滑手势是否正在进行。只读 dispatcher 的状态流，不注册处理者，不改变手势归谁。
     val gestures = LocalNavigationEventDispatcherOwner.current?.navigationEventDispatcher?.transitionState
 
-    val readerMeta = remember(animate, nav) {
-        val shrinkBack = {
+    val readerMeta = remember(animate, nav, containerSize) {
+        val shrinkBack = { predictive: Boolean ->
             pageSlide.mode = PageSlideMode.None
+            val flight = covers.reader?.takeIf { it.window == containerSize }
             if (!animate) {
                 ContentTransform(
                     fadeIn(Motion.instantSpec()),
                     fadeOut(Motion.instantSpec()),
                 )
+            } else if (flight != null) {
+                pageSlide.shareCover(flight, predictive)
             } else {
                 EnterTransition.None togetherWith scaleOut(
                     Motion.readerExitSpec(),
@@ -279,11 +292,14 @@ fun InkwellNavDisplay(
         }
         NavDisplay.transitionSpec {
             pageSlide.mode = PageSlideMode.None
+            val flight = covers.reader?.takeIf { it.window == containerSize }
             if (!animate) {
                 ContentTransform(
                     fadeIn(Motion.instantSpec()),
                     fadeOut(Motion.instantSpec()),
                 )
+            } else if (flight != null) {
+                pageSlide.shareCover(flight)
             } else {
                 scaleIn(
                     Motion.readerEnterSpec(),
@@ -292,10 +308,27 @@ fun InkwellNavDisplay(
                 ) togetherWith ExitTransition.None
             }
         } +
-            NavDisplay.popTransitionSpec { shrinkBack() } +
+            NavDisplay.popTransitionSpec { shrinkBack(false) } +
             // 预测性返回也得缩回书位：不显式给，NavDisplay 会退回全局的横向滑动 spec，
             // 于是同一个「关书」动作在按返回键和拖手势下长得不一样。
-            NavDisplay.predictivePopTransitionSpec { shrinkBack() }
+            NavDisplay.predictivePopTransitionSpec { shrinkBack(true) }
+    }
+
+    // 双栏下两端同时可见，书架还会随分栏重排，保持原有列表详情布局。
+    val detailMeta = remember(animate, dualPane, containerSize) {
+        val panes = NavPaneGroup.BOOKSHELF.detail
+        if (!animate || dualPane) return@remember panes
+        fun transition(mode: PageSlideMode): ContentTransform {
+            val flight = covers.detail?.takeIf {
+                it.window == containerSize && (mode == PageSlideMode.Push || it.canReturnFromDetail(covers))
+            }
+            if (flight != null) return pageSlide.shareCover(flight, mode == PageSlideMode.Predictive)
+            pageSlide.mode = mode
+            return PageSlideTransform
+        }
+        panes + NavDisplay.transitionSpec { transition(PageSlideMode.Push) } +
+            NavDisplay.popTransitionSpec { transition(PageSlideMode.Pop) } +
+            NavDisplay.predictivePopTransitionSpec { transition(PageSlideMode.Predictive) }
     }
 
     NavDisplay(
@@ -305,7 +338,13 @@ fun InkwellNavDisplay(
             rememberSaveableStateHolderNavEntryDecorator(),
             rememberViewModelStoreNavEntryDecorator(),
             rememberPageSlideDecorator(pageSlide, gestures?.collectAsState()),
-            remember { NavEntryDecorator<NavKey> { entry -> ScreenOverlayHost { entry.Content() } } },
+            remember(covers) {
+                NavEntryDecorator<NavKey> { entry ->
+                    CompositionLocalProvider(LocalCoverMotion provides covers) {
+                        ScreenOverlayHost { entry.Content() }
+                    }
+                }
+            },
         ),
         // 窄屏和书架未开详情时回退单页，既省去分栏计算，也让宽屏书架完整铺满多列封面。
         sceneStrategies = if (useListDetail) listOf(listDetailStrategy) else emptyList(),
@@ -334,7 +373,14 @@ fun InkwellNavDisplay(
                 }
                 BookshelfScreen(
                     onOpenBook = { id, source -> openBookWithTransition(id, source) },
-                    onOpenDetail = { nav.go(BookDetailRoute(it)) },
+                    onOpenDetail = { id, source ->
+                        if (covers.active == null) {
+                            covers.detail = if (animate && !dualPane) {
+                                covers.capture(id, source, containerSize, toReader = false)
+                            } else null
+                            nav.go(BookDetailRoute(id))
+                        }
+                    },
                     onOpenSearch = { nav.go(SearchRoute()) },
                     onOpenSettings = { nav.go(SettingsRoute) },
                     onOpenTagManage = { nav.go(TagManageRoute) },
@@ -344,7 +390,8 @@ fun InkwellNavDisplay(
                     // 窄屏的详情是整页盖在书架上的，和从隐藏区点开的阅读页一样，读完自己回来
                     onHiddenCollapsed = { ids -> if (dualPane) nav.closeBookDetail(ids) },
                     viewModel = vm,
-                    readerOpen = backStack.any { it is ReaderRoute },
+                    readerOpen = backStack.any { it is ReaderRoute } || covers.active?.toReader == true,
+                    detailOpen = backStack.any { it is BookDetailRoute } || covers.active?.toReader == false,
                     sharedViewReaderOpen = sharedViewReaderOpen,
                     openedForPreview = openedForPreview,
                 )
@@ -361,28 +408,49 @@ fun InkwellNavDisplay(
                     )
                 }
             }
-            entry<BookDetailRoute>(metadata = NavPaneGroup.BOOKSHELF.detail) { route ->
+            entry<BookDetailRoute>(metadata = detailMeta) { route ->
                 val vm = koinViewModel<BookDetailViewModel> { parametersOf(route.bookId) }
-                BookDetailScreen(
-                    showBack = !dualPane,
-                    autoRead = route.autoRead,
-                    onRead = { source, tocIndex -> openBookWithTransition(route.bookId, source, tocIndex) },
-                    onBack = { nav.back() },
-                    onOpenTagManage = { nav.go(TagManageRoute) },
-                    viewModel = vm,
-                )
+                val flight = covers.detail?.takeIf { it.bookId == route.bookId && !dualPane }
+                DisposableEffect(route) {
+                    onDispose {
+                        if (route !in backStack && covers.detail === flight) {
+                            covers.detail = null
+                            pageSlide.releaseCover(flight)
+                        }
+                    }
+                }
+                CoverTransition(covers, pageSlide, flight) {
+                    BookDetailScreen(
+                        showBack = !dualPane,
+                        autoRead = route.autoRead,
+                        onRead = { source, tocIndex -> openBookWithTransition(route.bookId, source, tocIndex) },
+                        onBack = { nav.back() },
+                        onOpenTagManage = { nav.go(TagManageRoute) },
+                        viewModel = vm,
+                    )
+                }
             }
             entry<ReaderRoute>(metadata = readerMeta) { route ->
                 val vm = route.readerViewModel()
-                // 开合缩放时整页裁成屏幕的圆角，不然缩着的那一下是个直角矩形
-                ReaderOpenCorners {
-                    ReaderScreen(
-                        bookId = route.bookId,
-                        orientation = readerOrientation,
-                        onExit = { nav.back() },
-                        onOpenTranslationModels = { nav.go(ReaderTranslationModelsRoute) },
-                        viewModel = vm,
-                    )
+                val flight = covers.reader?.takeIf { it.bookId == route.bookId }
+                DisposableEffect(route) {
+                    onDispose {
+                        if (route !in backStack && covers.reader === flight) {
+                            covers.reader = null
+                            pageSlide.releaseCover(flight)
+                        }
+                    }
+                }
+                CoverTransition(covers, pageSlide, flight, paper = { Color(vm.session.value.settings.theme.background) }) {
+                    ReaderOpenCorners(shared = flight != null && pageSlide.cover === flight && flight.window == containerSize) {
+                        ReaderScreen(
+                            bookId = route.bookId,
+                            orientation = readerOrientation,
+                            onExit = { nav.back() },
+                            onOpenTranslationModels = { nav.go(ReaderTranslationModelsRoute) },
+                            viewModel = vm,
+                        )
+                    }
                 }
             }
             entry<ReaderTranslationModelsRoute> {
