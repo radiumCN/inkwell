@@ -168,10 +168,11 @@ val appModule = module {
     single { com.radium.inkwell.data.repo.OfficialWebDavRepository(get(), get()) }
 
     viewModel { BookshelfViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-    viewModel { (bookId: String) ->
+    viewModel { params ->
         ReaderViewModel(
-            bookId, get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
+            params.get<String>(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
             get(), get(), get(), get(), get(), bookmarkDao = get(),
+            startTocIndex = params.getOrNull<Int>(),
         )
     }
     viewModel { SearchViewModel(get(), get(), get(), get()) }
@@ -179,7 +180,11 @@ val appModule = module {
         com.radium.inkwell.ui.preview.BookPreviewViewModel(results, get(), get(), get())
     }
     viewModel { com.radium.inkwell.ui.explore.ExploreViewModel(get(), get(), get(), get()) }
-    viewModel { (bookId: String) -> com.radium.inkwell.ui.detail.BookDetailViewModel(bookId, get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { (bookId: String) ->
+        com.radium.inkwell.ui.detail.BookDetailViewModel(
+            bookId, get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
+        )
+    }
     viewModel { com.radium.inkwell.ui.tags.TagManageViewModel(androidContext(), get(), get()) }
     // 校验挂在应用级单例上，离开书源管理页也照跑（见 SourceChecker）
     single { com.radium.inkwell.ui.sourcemanage.SourceChecker(androidContext(), get(), get(), get()) }

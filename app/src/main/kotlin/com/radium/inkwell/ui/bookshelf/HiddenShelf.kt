@@ -70,9 +70,11 @@ private fun hiddenSearchTerms(books: List<BookEntity>) = sequence {
         if (!book.hidden) continue
         yield(normalizeSearchMatch(book.title))
         book.customTitle?.let { yield(normalizeSearchMatch(it)) }
-        if (book.author.isNotBlank()) {
-            yield(normalizeSearchAuthor(book.author))
-            if (book.author.trimStart().startsWith("作者")) yield(normalizeSearchMatch(book.author))
+        // 书架能按原作者和显示作者两条线索查找，锁定后两者也都不能留在可见历史里。
+        for (author in listOfNotNull(book.author, book.customAuthor)) {
+            if (author.isBlank()) continue
+            yield(normalizeSearchAuthor(author))
+            if (author.trimStart().startsWith("作者")) yield(normalizeSearchMatch(author))
         }
     }
 }.filter { it.isNotEmpty() }

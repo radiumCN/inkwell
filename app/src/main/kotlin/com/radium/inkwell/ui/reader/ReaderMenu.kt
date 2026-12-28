@@ -398,7 +398,7 @@ internal fun ReaderMenu(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                pageUi.chapterTitle,
+                                if (pageUi.epubSection != pageUi.leftEpubSection) pageUi.rightChapterTitle else pageUi.chapterTitle,
                                 modifier = if (chapterHandoff == null) Modifier else Modifier.graphicsLayer {
                                     alpha = (2f * chapterHandoff.value - 1f).coerceIn(0f, 1f)
                                 },
@@ -539,7 +539,8 @@ internal fun ReaderMenu(
             openBookmarks = openBookmarks,
             rule = rule,
             toc = tocItems,
-            chapterCount = session.chapterCount,
+            chapterCount = pageUi.epubSection?.count ?: session.chapterCount,
+            epubIndex = pageUi.epubSection?.entry?.key,
             simplifyChinese = session.settings.simplifyChinese,
             current = pageUi.chapterIndex,
             position = pageUi.tocPosition,
@@ -714,15 +715,19 @@ private fun ChapterProgress(
     onSeekPercent: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val section = pageUi.epubSection
+    val previous = if (section != null) section.previousKey else (pageUi.chapterIndex - 1).takeIf { it >= 0 }
+    val next = if (section != null) section.nextKey else (pageUi.chapterIndex + 1).takeIf { it < chapterCount }
+    val pages = pageUi.displayPageCount
     Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             ChapterTextAction(
                 label = "上一章",
-                enabled = pageUi.chapterIndex > 0,
+                enabled = previous != null,
                 color = scheme.onSurface,
-                onClick = { onGotoChapter(pageUi.chapterIndex - 1) },
+                onClick = { previous?.let(onGotoChapter) },
             )
-            if (pageUi.pageCount == 1) {
+            if (pages == 1) {
                 Text(
                     "本章 1 页",
                     style = MiuixTheme.textStyles.body2,
@@ -732,10 +737,10 @@ private fun ChapterProgress(
                 )
             } else {
                 AppSlider(
-                    value = if (pageUi.pageCount > 1) pageUi.pageInChapter.toFloat() / (pageUi.pageCount - 1) else 0f,
+                    value = if (pages > 1) pageUi.displayPageIndex.toFloat() / (pages - 1) else 0f,
                     onValueChange = onSeekPercent,
                     label = "章内进度",
-                    enabled = pageUi.pageCount > 1,
+                    enabled = pages > 1,
                     activeColor = scheme.primary,
                     height = Dimens.sliderCompact,
                     modifier = Modifier.weight(1f).padding(horizontal = Dimens.gapS),
@@ -743,9 +748,9 @@ private fun ChapterProgress(
             }
             ChapterTextAction(
                 label = "下一章",
-                enabled = pageUi.chapterIndex + 1 < chapterCount,
+                enabled = next != null,
                 color = scheme.onSurface,
-                onClick = { onGotoChapter(pageUi.chapterIndex + 1) },
+                onClick = { next?.let(onGotoChapter) },
             )
         }
         Text(
@@ -761,7 +766,7 @@ private fun ChapterProgress(
 }
 
 private fun progressLabel(page: ReaderPageUi, chapterCount: Int): String = buildString {
-    if (page.pageCount > 1) append("本章 ${page.pageInChapter + 1} / ${page.pageCount} 页 · ")
+    if (page.displayPageCount > 1) append("本章 ${page.displayPageIndex + 1} / ${page.displayPageCount} 页 · ")
     append("全书 ${"%.1f".format(bookProgressPercent(page, chapterCount))}%")
 }
 

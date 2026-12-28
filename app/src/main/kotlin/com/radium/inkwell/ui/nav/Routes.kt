@@ -53,7 +53,7 @@ private fun decodeArg(s: String): String =
     String(Base64.getUrlDecoder().decode(s), Charsets.UTF_8)
 
 @Serializable
-data class ReaderRoute(val bookId: String) : NavKey
+data class ReaderRoute(val bookId: String, val startTocIndex: Int? = null) : NavKey
 
 /** 从书内打开模型管理时，返回栈保持在阅读器里。 */
 @Serializable

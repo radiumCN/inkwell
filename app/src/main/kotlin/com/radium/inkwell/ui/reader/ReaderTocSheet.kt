@@ -165,6 +165,7 @@ internal fun ReaderTocSheet(
     rule: BookTocRule,
     toc: List<TocItem>,
     chapterCount: Int,
+    epubIndex: Int?,
     simplifyChinese: Boolean,
     current: Int,
     position: TocReadingPosition?,
@@ -212,7 +213,9 @@ internal fun ReaderTocSheet(
     val titles = simplifiedTitles ?: rawTitles
     val volumes = remember(titles, parseVolumes) { if (parseVolumes) tocVolumes(titles) else emptyList() }
     val hasVolumes = remember(volumes) { volumes.any { it != null } }
-    val currentIndex = remember(entries, current, position) { currentTocIndex(entries, current, position) }
+    val currentIndex = remember(entries, current, position, epubIndex) {
+        epubIndex?.takeIf { it in entries.indices } ?: currentTocIndex(entries, current, position)
+    }
     val currentKey = entries.getOrNull(currentIndex)?.key
 
     // SheetPages 会卸下被盖住的一级页，搜索和滚动状态留在面板上。
@@ -412,7 +415,8 @@ internal fun ReaderTocSheet(
                                 matchQuery = matchQuery,
                                 simplifiedQuery = simplifiedQuery,
                                 onQueryChange = { query = it },
-                                current = current,
+                                current = epubIndex ?: current,
+                                useTocOrder = epubIndex != null,
                                 currentKey = currentKey,
                                 currentPos = currentPos,
                                 openingRows = openingRows,
@@ -1089,6 +1093,7 @@ private fun TocList(
     simplifiedQuery: String,
     onQueryChange: (String) -> Unit,
     current: Int,
+    useTocOrder: Boolean,
     currentKey: Int?,
     currentPos: Int,
     openingRows: IntState,
@@ -1173,7 +1178,7 @@ private fun TocList(
                     ) {
                         itemsIndexed(shown, key = { _, row -> row.item.key }) { i, row ->
                             val item = row.item
-                            val read = item.index < current
+                            val read = (if (useTocOrder) item.key else item.index) < current
                             // 卷标题附在首章的同一个列表项里，定位和快滚仍使用真实章节的位置。
                             val heading = row.volumeHeading
                             TocChapterGroup(
@@ -1211,7 +1216,7 @@ private fun TocList(
                     itemCount = shown.size,
                     label = { shown.getOrNull(it)?.title.orEmpty() },
                     detail = { row ->
-                        val index = shown.getOrNull(row)?.item?.index ?: -1
+                        val index = shown.getOrNull(row)?.item?.let { if (useTocOrder) it.key else it.index } ?: -1
                         "全书 ${tocChapterPercent(index, chapterCount)}%"
                     },
                     contentPadding = PaddingValues(bottom = bottomInset),

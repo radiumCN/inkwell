@@ -238,6 +238,10 @@ data class ReaderUiState(
     val chapterRefreshFailed: Boolean = false,
     val pageLayout: LayoutSpec? = null,
     val tocPosition: TocReadingPosition? = null,
+    // 目录和菜单跟随目标，页眉和页脚分别跟随左右页。双栏跳转时目标可能落在右页。
+    val epubSection: EpubSection? = null,
+    val leftEpubSection: EpubSection? = null,
+    val rightEpubSection: EpubSection? = null,
 )
 
 /**
@@ -266,6 +270,9 @@ data class ReaderPageUi(
     val layout: LayoutSpec? = null,
     val tocPosition: TocReadingPosition? = null,
     val afterNextPage: RenderablePage? = null,
+    val epubSection: EpubSection? = null,
+    val leftEpubSection: EpubSection? = null,
+    val rightEpubSection: EpubSection? = null,
 )
 
 data class ReaderSessionUi(
@@ -306,7 +313,7 @@ private fun ReaderUiState.toPage() = ReaderPageUi(
     chapterTitle, chapterIndex, pageInChapter, pageCount,
     page, rightPage, rightChapterTitle, rightPageCount, prevPage, prevRightPage, nextPage, nextRightPage,
     hasPrev, hasNext, loading, scrollTransitionLoading, error, atBookEnd, pageLayout, tocPosition,
-    afterNextPage,
+    afterNextPage, epubSection, leftEpubSection, rightEpubSection,
 )
 
 private fun ReaderUiState.toSession() = ReaderSessionUi(
@@ -376,6 +383,7 @@ class ReaderViewModel(
     private val webDavRepo: com.radium.inkwell.data.repo.WebDavRepository,
     private val chineseConverter: IcuChineseConverter,
     bookmarkDao: BookmarkDao,
+    private var startTocIndex: Int? = null,
 ) : ViewModel() {
 
     // 用已预热的真实设置播种首帧，避免进书先闪一帧浅色默认主题再切深色
@@ -445,6 +453,8 @@ class ReaderViewModel(
      * 换完再按 N 对齐，把人送回刚读完那章的开头，还白白用掉本次会话唯一一次自动换源。
      */
     private var pendingTarget: ReadPosition? = null
+    private var pendingTocAnchor: String? = null
+    private var epubNavigation: EpubReaderNavigation? = null
     /**
      * [loadSession] 是否走完。为 false 时 [source] 可能是 null、是换源前已关闭的旧源、或是零章的源，
      * 都不能拿来重排 —— [retry] 据此决定从进书重来还是只重排当前章。
@@ -722,6 +732,8 @@ class ReaderViewModel(
             // 新会话以库里的进度为准。上一会话（换源前）没落地的目标是旧目录的序号，留着会被
             // 随后的重排（onLayoutReady 取 pendingTarget ?: position）拿去，在新目录里打开一个不相干的章
             pendingTarget = null
+            pendingTocAnchor = null
+            epubNavigation = null
             // splash 的书名/封面第一时间交出去：下面 WebDAV 无目录的冷路径要先抓一次目录
             // （网络往返），而那正是 splash 必然出场的场景 —— 拖到目录回来才随全量 state 写入，
             // 出场的就是一块无名素色块，起不到「交代在开哪本书」的作用。
@@ -824,6 +836,23 @@ class ReaderViewModel(
                 position = it
                 progressHeld = false
             }
+            val entries = (src as? LocalReaderBookSource)?.toc?.takeIf { it.isNotEmpty() }
+                ?.mapIndexed { key, entry -> TocItem(entry.chapterIndex, entry.title, anchor = entry.anchor, depth = entry.level, key = key) }
+                ?: chapters.map {
+                    TocItem(it.index, it.title, it.isCached, chapterUrl = it.url, chapterVariable = it.variable)
+                }
+            if (b.type == BookType.LOCAL_EPUB) {
+                epubNavigation = EpubReaderNavigation(entries).takeIf { it.hasSharedFiles }
+                // 详情和阅读都使用原始目录序号。等分页完成拿到锚点偏移再落进度，退出或失败时保留原位置。
+                val start = startTocIndex?.let(entries::getOrNull)
+                if (start != null && start.index in 0 until src.chapterCount) {
+                    pendingTarget = ReadPosition(start.index, 0)
+                    pendingTocAnchor = start.anchor
+                    releaseSpeechPosition()
+                    if (start.anchor == null && speech.state.value.active) speech.seek(start.index, 0)
+                }
+            }
+            startTocIndex = null
             _state.value = _state.value.copy(
                 settings = initialSettingsForBook(),
                 bookTitle = b.displayTitle,
@@ -832,11 +861,7 @@ class ReaderViewModel(
                 coverPath = b.displayCoverPath,
                 chapterCount = src.chapterCount,
                 chapterIndex = position.chapterIndex,
-                toc = (src as? LocalReaderBookSource)?.toc?.takeIf { it.isNotEmpty() }
-                    ?.mapIndexed { key, entry -> TocItem(entry.chapterIndex, entry.title, anchor = entry.anchor, depth = entry.level, key = key) }
-                    ?: chapters.map {
-                        TocItem(it.index, it.title, it.isCached, chapterUrl = it.url, chapterVariable = it.variable)
-                    },
+                toc = entries,
                 currentSourceName = currentSourceName,
                 inShelf = b.inShelf && !b.deleted,
                 error = null,
@@ -858,7 +883,7 @@ class ReaderViewModel(
             // 排版环境已就绪（换源重载场景）→ 立即重新分页。分页缓存在这里清（navigate 同步清一次、
             // 拿到锁再清一次）—— 在换源处清会与在飞的预加载抢
             if (facade != null && spec != null) {
-                navigate(invalidate = true) { position }
+                navigate(invalidate = true) { pendingTarget ?: position }
             }
         } catch (e: CancellationException) {
             // 退出阅读/换源取消了这次进书，不是"打开失败"。吞掉会误触发自动换源、改掉用户的源。
@@ -916,7 +941,9 @@ class ReaderViewModel(
                 if (invalidate) paginated.clear()
                 val destination = target()
                 if (destination.chapterIndex != position.chapterIndex) stopLegacyImageUpgrade()
-                showPosition(destination, tocAnchor, bookmark)
+                // 旋转、切换字号或重试可能中断文件排版，重排同一目标时连同原锚点一起恢复。
+                val anchor = if (invalidate && destination == pendingTarget) pendingTocAnchor else tocAnchor
+                showPosition(destination, anchor, bookmark)
             }
         }
     }
@@ -1100,6 +1127,7 @@ class ReaderViewModel(
     }
 
     private fun followSpeech(anchor: ReadPosition) {
+        if (pendingTocAnchor != null) return
         val state = _state.value
         val currentPage = state.page?.spec
         val displayedOffset = paginated[anchor.chapterIndex]?.textOffsets?.toDisplay(anchor.charOffset)
@@ -1112,6 +1140,15 @@ class ReaderViewModel(
     }
 
     internal fun jumpFromReaderMenu(index: Int) {
+        val state = _state.value
+        if (state.epubSection != null) {
+            state.toc.getOrNull(index)?.let(::jumpFromToc)
+            return
+        }
+        jumpToChapterStart(index)
+    }
+
+    private fun jumpToChapterStart(index: Int) {
         if (speech.state.value.active && index in 0 until _state.value.chapterCount) {
             speechPosition = null
             speech.seek(index, 0)
@@ -1120,10 +1157,13 @@ class ReaderViewModel(
     }
 
     internal fun jumpFromToc(item: TocItem) {
-        val anchor = item.anchor ?: return jumpFromReaderMenu(item.index)
+        val anchor = item.anchor ?: return jumpToChapterStart(item.index)
         progressHeld = false
         releaseSpeechPosition()
-        navigate(tocAnchor = anchor) { ReadPosition(item.index, 0) }
+        val target = ReadPosition(item.index, 0)
+        pendingTarget = target
+        pendingTocAnchor = anchor
+        navigate(tocAnchor = anchor) { target }
     }
 
     /** 正文内目录页或交叉引用超链接跳转：记下跳转前位置供底部「返回原处」胶囊一键回跳。 */
@@ -1255,13 +1295,26 @@ class ReaderViewModel(
 
     fun seekToPercent(percent: Float) {
         trace("seek", "percent" to (percent.coerceIn(0f, 1f) * 100).toInt())
-        progressHeld = false
         val s = _state.value
-        val chapter = paginated[s.chapterIndex]?.chapter ?: return
-        val offset = (percent.coerceIn(0f, 1f) * chapter.totalChars).toInt()
+        val result = paginated[s.chapterIndex] ?: return
+        val chapter = result.chapter
+        // 重排中的旧页码不适用于新的分页结果。
+        if (!result.complete || s.page?.spec !== chapter.pages.getOrNull(s.pageInChapter)) return
+        progressHeld = false
+        val fraction = percent.coerceIn(0f, 1f)
         // 进度条拖的是眼前这一章：还在路上的跳章（慢源上刚点的下一章）作废，否则它一落地就把人拽走
         cancelNavigation()
-        showPage(s.chapterIndex, chapter.pageIndexFor(offset))
+        val section = s.epubSection
+        val offset: Int
+        if (section != null) {
+            // 同一页可同时有上一章的尾巴和本章标题，拖回第一格时仍落在本章标题。
+            val page = section.firstPage + (fraction * (section.pageCount - 1) + 0.5f).toInt()
+            offset = maxOf(chapter.pages[page].startCharOffset, section.startOffset)
+            showPage(s.chapterIndex, page, keepOffset = result.textOffsets.toOriginal(offset))
+        } else {
+            offset = (fraction * chapter.totalChars).toInt()
+            showPage(s.chapterIndex, chapter.pageIndexFor(offset))
+        }
         if (speech.state.value.active) {
             speechPosition = null
             speech.seek(s.chapterIndex, offset)
@@ -2485,6 +2538,7 @@ class ReaderViewModel(
     ) {
         // 这条永远是"用户在等的那一章"（进书、翻章、跳目录、重试都走这里），预取不走这里
         pendingTarget = target
+        pendingTocAnchor = tocAnchor
         val src = source
         val startSpec = spec
         val startGen = tocGeneration
@@ -2623,6 +2677,17 @@ class ReaderViewModel(
         return NeighborPages(prev = prev, next = next, afterNext = afterNext)
     }
 
+    private fun EpubSection?.displayTitle(fallback: String): String {
+        if (this == null || entry.title.isBlank()) return fallback
+        val title = if (_state.value.settings.simplifyChinese) chineseConverter.toSimplified(entry.title) else entry.title
+        return if (shortenChapterTitle(source)) VolumeChapterTitle.parse(title)?.chapter ?: title else title
+    }
+
+    private fun pageSection(page: RenderablePage?, result: Paginator.Result?): EpubSection? {
+        if (page == null || result == null || !result.complete) return null
+        return epubNavigation?.section(result.chapter, page.spec.pageIndexInChapter, page.spec.startCharOffset)
+    }
+
     /**
      * [keepOffset] 定位时保留的原始字符偏移。
      *
@@ -2687,6 +2752,11 @@ class ReaderViewModel(
         } else {
             page.spec
         }
+        val section = if (result.complete) epubNavigation?.section(
+            result.chapter, tocPage.pageIndexInChapter, result.textOffsets.toDisplay(offset), tocAnchor,
+        ) else null
+        val leftSection = if (page.spec === tocPage) section else pageSection(page, result)
+        val rightSection = if (right?.spec === tocPage) section else pageSection(right, rightResult)
         if (_state.value.chapterIndex != chapterIndex || _state.value.pageInChapter != displayIndex ||
             _state.value.page?.spec !== page.spec || _state.value.rightPage?.spec !== right?.spec
         ) {
@@ -2694,6 +2764,7 @@ class ReaderViewModel(
         }
         position = ReadPosition(chapterIndex, offset)
         pendingTarget = null
+        pendingTocAnchor = null
         val neighbors = if (dualSpread != null) {
             NeighborPages(
                 prev = dualSpread.prevLeft?.let(::renderableSlot),
@@ -2707,16 +2778,19 @@ class ReaderViewModel(
         }
         _state.value = _state.value.copy(
             chapterIndex = chapterIndex,
-            chapterTitle = result.chapter.title,
+            chapterTitle = leftSection.displayTitle(result.chapter.title),
             chapterRefreshFailed = _state.value.chapterRefreshFailed && _state.value.chapterIndex == chapterIndex,
             pageInChapter = displayIndex,
             pageCount = result.chapter.pages.size,
             page = page,
             rightPage = right,
-            rightChapterTitle = rightChapterTitle,
+            rightChapterTitle = rightSection.displayTitle(rightChapterTitle),
             rightPageCount = rightPageCount,
             pageLayout = layout,
             tocPosition = result.tocReadingPosition(tocPage, offset, tocAnchor),
+            epubSection = section,
+            leftEpubSection = leftSection,
+            rightEpubSection = rightSection,
             prevPage = neighbors.prev,
             prevRightPage = neighbors.prevRight,
             nextPage = neighbors.next,
@@ -2764,7 +2838,8 @@ class ReaderViewModel(
         } else null
         val right = dualSpread?.right?.let(::renderableSlot)
         val rightResult = dualSpread?.right?.let { paginated[it.chapterIndex] }
-        val rightChapterTitle = rightResult?.chapter?.title.orEmpty()
+        val rightSection = if (right?.spec === s.rightPage?.spec) s.rightEpubSection else pageSection(right, rightResult)
+        val rightChapterTitle = rightSection.displayTitle(rightResult?.chapter?.title.orEmpty())
         val rightPageCount = rightResult?.chapter?.pages?.size ?: 0
         val neighbors = if (dualSpread != null) {
             NeighborPages(
@@ -2791,6 +2866,7 @@ class ReaderViewModel(
             rightPage = right,
             rightChapterTitle = rightChapterTitle,
             rightPageCount = rightPageCount,
+            rightEpubSection = rightSection,
             prevPage = neighbors.prev,
             prevRightPage = neighbors.prevRight,
             nextPage = neighbors.next,

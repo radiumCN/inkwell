@@ -136,20 +136,24 @@ fun PageInfoBar(
         pageUi.rightPage,
         pageUi.rightPageCount,
         pageUi.pageCount,
+        pageUi.epubSection,
+        pageUi.rightEpubSection,
         session.chapterCount,
     ) {
         bookProgressPercent(pageUi, session.chapterCount)
     }
     val dual = spec.spread
-    val leftPageNum = pageUi.pageInChapter + 1
+    val leftPageNum = (pageUi.leftEpubSection?.pageInSection ?: pageUi.pageInChapter) + 1
+    val leftPageTotal = pageUi.leftEpubSection?.pageCount ?: pageUi.pageCount
     val rightPage = pageUi.rightPage
-    val rightPageNum = rightPage?.spec?.pageIndexInChapter?.plus(1)?.takeIf { dual != null }
-    val rightPageTotal = pageUi.rightPageCount.takeIf { it > 0 } ?: pageUi.pageCount
-    val crossChapter = dual != null && rightPage != null && rightPage.spec.chapterIndex != pageUi.chapterIndex
+    val rightPageNum = (pageUi.rightEpubSection?.pageInSection ?: rightPage?.spec?.pageIndexInChapter)?.plus(1)?.takeIf { dual != null }
+    val rightPageTotal = pageUi.rightEpubSection?.pageCount ?: pageUi.rightPageCount.takeIf { it > 0 } ?: pageUi.pageCount
+    val crossChapter = dual != null && rightPage != null && (rightPage.spec.chapterIndex != pageUi.chapterIndex ||
+        pageUi.rightEpubSection?.entry?.key != pageUi.leftEpubSection?.entry?.key)
     val slotData = PageInfoSlotData(
         bookTitle = session.bookTitle,
         chapterTitle = pageUi.chapterTitle,
-        pageLabel = "$leftPageNum / ${pageUi.pageCount}",
+        pageLabel = "$leftPageNum / $leftPageTotal",
         progressLabel = "${"%.1f".format(bookPercent)}%",
         time = time,
         battery = battery,
@@ -653,6 +657,10 @@ private fun batteryPercent(intent: Intent?): Int? {
  * 菜单里写着 32.0%、底下页脚写着 32.1%。
  */
 internal fun bookProgressPercent(page: ReaderPageUi, chapterCount: Int): Float {
+    (page.rightEpubSection ?: page.epubSection)?.let { section ->
+        val fraction = (section.pageInSection + 1f) / section.pageCount.coerceAtLeast(1)
+        return ((section.entry.key + fraction) / section.count * 100f).coerceIn(0f, 100f)
+    }
     if (chapterCount <= 0) return 0f
     val right = page.rightPage
     if (right != null) {

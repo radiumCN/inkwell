@@ -92,6 +92,7 @@ class AppPrefs(private val context: Context) {
         val SEARCH_HISTORY_ENABLED = booleanPreferencesKey("search_history_enabled")
         /** 搜索历史，新的在前，换行分隔（关键词入库前已把换行压成空格，见 [pushSearchHistory]） */
         val SEARCH_HISTORY = stringPreferencesKey("search_history")
+        val RECENT_AUTHORS = stringPreferencesKey("recent_authors")
         val FEEDBACK_RECEIPTS = stringPreferencesKey("feedback_receipts")
         /** 发现页选择器「最近」用过的书源 id，新的在前，换行分隔（id 是单行的网址，不会自带换行） */
         val RECENT_EXPLORE_SOURCES = stringPreferencesKey("recent_explore_sources")
@@ -471,6 +472,33 @@ class AppPrefs(private val context: Context) {
         context.appDataStore.edit { it.remove(Keys.SEARCH_HISTORY) }
     }
 
+    /** 只记本机保存过的作者，不进同步和搜书历史。展示时还要和可见书架取交集。 */
+    internal val recentAuthors: Flow<List<String>> = context.appDataStore.data
+        .map { it[Keys.RECENT_AUTHORS] }
+        .distinctUntilChanged()
+        .map(::decodeRecentAuthors)
+        .catch { error ->
+            if (error is IOException) emit(emptyList()) else throw error
+        }
+
+    internal suspend fun rememberAuthor(name: String) {
+        val author = name.trim()
+        if (author.isEmpty()) return
+        context.appDataStore.edit { p ->
+            val previous = decodeRecentAuthors(p[Keys.RECENT_AUTHORS])
+            val next = listOf(author) + previous.filterNot { it == author }
+            p[Keys.RECENT_AUTHORS] = Json.encodeToString(next.take(RECENT_AUTHORS_MAX))
+        }
+    }
+
+    internal suspend fun removeRecentAuthor(name: String) {
+        context.appDataStore.edit { p ->
+            val next = decodeRecentAuthors(p[Keys.RECENT_AUTHORS]) - name
+            if (next.isEmpty()) p.remove(Keys.RECENT_AUTHORS)
+            else p[Keys.RECENT_AUTHORS] = Json.encodeToString(next)
+        }
+    }
+
     /**
      * 发现页书源选择器「最近」用过的书源 id，新的在前；最多 [RECENT_EXPLORE_SOURCES_MAX] 个。
      * 逛过哪些源是这台设备上的事，同搜索历史一样不进备份、不刷时间戳（见 [pushSearchHistory] 的注释）。
@@ -743,6 +771,7 @@ class AppPrefs(private val context: Context) {
         const val DEFAULT_CACHE_AUTO_PRUNE_DAYS = 14
         /** 再多就得在搜索页里滚着找了，那还不如重新输 */
         const val SEARCH_HISTORY_MAX = 20
+        private const val RECENT_AUTHORS_MAX = 20
         /** 发现页「最近」区就 3 个位置，再多人一眼扫不过来 */
         const val RECENT_EXPLORE_SOURCES_MAX = 3
         /** 关闭 / 7 / 14 / 30 天 */
@@ -756,6 +785,10 @@ private fun decodeFeedbackReceipts(raw: String?): List<FeedbackReceipt> = raw?.l
 
 private fun decodeSearchHistory(raw: String?): List<String> =
     raw?.split('\n')?.filter { it.isNotBlank() }.orEmpty()
+
+private fun decodeRecentAuthors(raw: String?): List<String> = raw?.let {
+    runCatching { Json.decodeFromString<List<String>>(it) }.getOrNull()
+}.orEmpty()
 
 /** 换行分隔的一串书 id（书的 id 是 UUID 或书源地址的摘要，不会自带换行） */
 private fun decodeIdSet(raw: String?): Set<String> =

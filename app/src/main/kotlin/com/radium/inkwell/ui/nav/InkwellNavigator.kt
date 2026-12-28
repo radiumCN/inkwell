@@ -47,7 +47,7 @@ class InkwellNavigator(private val backStack: NavBackStack<NavKey>) {
         return true
     }
 
-    fun openBook(bookId: String, origin: TransformOrigin) {
+    fun openBook(bookId: String, origin: TransformOrigin, startTocIndex: Int? = null) {
         // 阅读页已在栈顶时整个忽略：入场动画那 200ms 里四周还露着书架，能点中第二本。
         // 放行的话会改写 origin 却不换书 —— 看着 A 进来、返回却缩向 B。
         if (backStack.lastOrNull() is ReaderRoute) {
@@ -56,7 +56,7 @@ class InkwellNavigator(private val backStack: NavBackStack<NavKey>) {
         }
         UsageLog.event("book.open", "book" to UsageLog.reference(bookId))
         openOrigin.value = origin
-        go(ReaderRoute(bookId))
+        go(ReaderRoute(bookId, startTocIndex))
     }
 
     /** 栈顶是 [bookIds] 里某本书的详情就关掉它（隐藏区收起时用，见 BookshelfScreen） */

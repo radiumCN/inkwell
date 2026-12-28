@@ -21,6 +21,10 @@ interface BookDao {
     @Query("SELECT * FROM book WHERE deleted = 0 AND inShelf = 1 ORDER BY MAX(readAt, openedAt) DESC, addedAt DESC")
     fun observeAll(): Flow<List<BookEntity>>
 
+    /** 作者补全只需显示名。直接排除隐藏书，避免最近使用、作品数泄露隐藏区。 */
+    @Query("SELECT COALESCE(customAuthor, author) FROM book WHERE deleted = 0 AND inShelf = 1 AND hidden = 0")
+    fun observeVisibleAuthors(): Flow<List<String>>
+
     /**
      * 最近在读、**没藏起来**的那一本：设置页概览卡、阅读记录「今天」卡拿它的封面铺底。
      * 隐藏的书不算 —— 这两页一个字都不提隐藏区，藏起来的那本的封面铺在页面最显眼的位置，等于把它说出来。

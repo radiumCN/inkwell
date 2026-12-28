@@ -192,6 +192,8 @@ fun ContentListItem(
     colors: ContentListColors = ContentListDefaults.colors(),
     corners: SquircleCorners = SquircleCorners.Square,
     interactionSource: MutableInteractionSource? = null,
+    /** 对话框内的单行补全候选可用 [Dimens.touchTarget]，大字号仍需按内容撑高。 */
+    minHeight: Dp = Dimens.listItemMinHeight,
     content: @Composable () -> Unit,
 ) {
     ListRow(
@@ -212,6 +214,7 @@ fun ContentListItem(
         contentPadding = contentPadding,
         colors = colors,
         corners = corners,
+        minHeight = minHeight,
         content = content,
     )
 }

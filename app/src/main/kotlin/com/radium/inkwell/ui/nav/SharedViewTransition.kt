@@ -264,6 +264,7 @@ internal object SharedViewReaderBridge {
         source: BookLaunchSource,
         surfaceArgb: Int,
         animate: Boolean,
+        startTocIndex: Int? = null,
     ): Boolean {
         if (!animate || !isSupported()) return false
         val anchor = source.anchor ?: return false
@@ -408,7 +409,7 @@ internal object SharedViewReaderBridge {
             mutableHiddenAnchor.value = anchor
         }
 
-        val intent = ReaderActivity.createIntent(activity, bookId, sessionId)
+        val intent = ReaderActivity.createIntent(activity, bookId, sessionId, startTocIndex)
         val started = runCatching {
             activity.startActivity(intent, options.toBundle())
             true

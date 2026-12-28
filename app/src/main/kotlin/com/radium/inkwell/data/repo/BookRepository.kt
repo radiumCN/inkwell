@@ -59,6 +59,7 @@ class BookRepository(
     suspend fun migrateSeriesManifests() = withContext(Dispatchers.IO) { seriesFiles.migrateLegacy() }
 
     val books: Flow<List<BookEntity>> = bookDao.observeAll()
+    internal val visibleAuthors: Flow<List<String>> = bookDao.observeVisibleAuthors()
 
     /**
      * chapter 表每被写一次（哪本书都算）就来一声，不带数据、也不查表；订阅时先来一声。

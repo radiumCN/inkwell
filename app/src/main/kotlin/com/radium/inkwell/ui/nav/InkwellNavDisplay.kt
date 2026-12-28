@@ -34,6 +34,7 @@ import com.radium.inkwell.ui.components.AppAlertDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
@@ -97,6 +98,16 @@ import org.koin.core.parameter.parametersOf
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+/** 详情点选只用于首次开书。进程重建时按最新阅读进度恢复，不能再次跳回最初点的目录项。 */
+@Composable
+internal fun ReaderRoute.readerViewModel(): ReaderViewModel {
+    var consumed by rememberSaveable { mutableStateOf(false) }
+    val target = startTocIndex.takeUnless { consumed }
+    val vm = koinViewModel<ReaderViewModel> { parametersOf(bookId, target) }
+    if (target != null) SideEffect { consumed = true }
+    return vm
+}
+
 /**
  * Navigation 3 + Material 3 Adaptive 入口。
  *
@@ -154,7 +165,7 @@ fun InkwellNavDisplay(
             val bookId = ReaderSpeechService.playingBookId()
             val book = bookId?.let { bookRepo.getBook(it) }
             if (book != null && book.inShelf && !book.deleted && !book.hidden &&
-                ReaderSpeechService.playingBookId() == book.id && backStack.lastOrNull() != ReaderRoute(book.id)
+                ReaderSpeechService.playingBookId() == book.id && (backStack.lastOrNull() as? ReaderRoute)?.bookId != book.id
             ) {
                 nav.go(BookDetailRoute(book.id, autoRead = true))
             }
@@ -192,7 +203,7 @@ fun InkwellNavDisplay(
     val hostView = LocalView.current
     val surfaceArgb = MiuixTheme.colorScheme.surface.toArgb()
     val sharedViewReaderOpen by SharedViewReaderBridge.readerOpen.collectAsStateWithLifecycle()
-    val openBookWithTransition: (String, BookLaunchSource) -> Unit = { bookId, source ->
+    fun openBookWithTransition(bookId: String, source: BookLaunchSource, startTocIndex: Int? = null) {
         val launched = activity != null && SharedViewReaderBridge.tryLaunchReader(
             activity = activity,
             hostView = hostView,
@@ -200,8 +211,9 @@ fun InkwellNavDisplay(
             source = source,
             surfaceArgb = surfaceArgb,
             animate = animate,
+            startTocIndex = startTocIndex,
         )
-        if (!launched) nav.openBook(bookId, source.origin)
+        if (!launched) nav.openBook(bookId, source.origin, startTocIndex)
     }
     val windowAdaptiveInfo = currentWindowAdaptiveInfoV2()
     val windowLayout = rememberAppWindowLayout()
@@ -321,7 +333,7 @@ fun InkwellNavDisplay(
                     animate && !dualPane && pageSlide.mode == PageSlideMode.Predictive
                 }
                 BookshelfScreen(
-                    onOpenBook = openBookWithTransition,
+                    onOpenBook = { id, source -> openBookWithTransition(id, source) },
                     onOpenDetail = { nav.go(BookDetailRoute(it)) },
                     onOpenSearch = { nav.go(SearchRoute()) },
                     onOpenSettings = { nav.go(SettingsRoute) },
@@ -354,14 +366,14 @@ fun InkwellNavDisplay(
                 BookDetailScreen(
                     showBack = !dualPane,
                     autoRead = route.autoRead,
-                    onRead = { source -> openBookWithTransition(route.bookId, source) },
+                    onRead = { source, tocIndex -> openBookWithTransition(route.bookId, source, tocIndex) },
                     onBack = { nav.back() },
                     onOpenTagManage = { nav.go(TagManageRoute) },
                     viewModel = vm,
                 )
             }
             entry<ReaderRoute>(metadata = readerMeta) { route ->
-                val vm = koinViewModel<ReaderViewModel> { parametersOf(route.bookId) }
+                val vm = route.readerViewModel()
                 // 开合缩放时整页裁成屏幕的圆角，不然缩着的那一下是个直角矩形
                 ReaderOpenCorners {
                     ReaderScreen(

@@ -348,8 +348,11 @@ fun SearchScreen(
                             val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                             BookListRow(
                                 title = book.displayTitle,
-                                subtitle = book.author,
-                                caption = book.title.takeIf { it != book.displayTitle }?.let { "原名 $it" },
+                                subtitle = book.displayAuthor,
+                                caption = listOfNotNull(
+                                    book.author.takeIf { it.isNotBlank() && it != book.displayAuthor }?.let { "原作者 $it" },
+                                    book.title.takeIf { it != book.displayTitle }?.let { "原名 $it" },
+                                ).joinToString(" · "),
                                 coverModel = book.displayCoverPath,
                                 onClick = {
                                     if (state.searching || state.loadingMore) viewModel.pauseSearch()
