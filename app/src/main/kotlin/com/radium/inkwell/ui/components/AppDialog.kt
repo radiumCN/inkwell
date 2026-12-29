@@ -71,8 +71,8 @@ internal fun requestDialogDismissal(
  * [AppDropdownMenu]），不走对话框。
  *
  * @param title null 时不画 Miuix 自带的居中标题行，由 [content] 自己画头部（更新弹窗：图标 + 标题 + 版本）
- * @param scrollable false 时内容区不替调用方滚动、也不限高 —— 内容里自己有滚动区时传（更新弹窗的更新说明要自己的
- *   边缘渐隐）。外面再套一层滚动的话，里面那层会量出无限高直接崩
+ * @param scrollable false 时内容区在页脚上方自行布局，不额外滚动或施加 [bodyMaxHeight] 上限。
+ *   用于需要整体可见的图片，或已有滚动区的内容（如更新说明），避免嵌套滚动。
  * @param closeOnConfirm 点确认先把弹窗收下去（键盘一起落），退场动画播完才回调 [onConfirm]（选字替换）。
  *   调用方在 [onConfirm] 里把弹窗摘掉的话，不开它就是「弹窗一下没了、键盘后脚才落」
  * @param onDismissWhileLoading 允许加载时通过返回键或遮罩收起，在退场开始时通知后台任务。
@@ -324,11 +324,11 @@ private fun DialogBodyContent(
             Column(
                 Modifier
                     .fillMaxWidth()
+                    // 先给页脚留足高度，短屏上的图片和自带滚动区也要拿到实际可用的空间。
+                    .weight(1f, fill = false)
                     .then(
                         if (scrollable) {
-                            // 键盘展开或字号较大时，先给页脚留足高度，余下的正文在弹窗内滚动。
-                            Modifier.weight(1f, fill = false)
-                                .heightIn(max = bodyMaxHeight)
+                            Modifier.heightIn(max = bodyMaxHeight)
                                 .pageScroll()
                                 .verticalScroll(bodyScroll, overscrollEffect = null)
                         } else {

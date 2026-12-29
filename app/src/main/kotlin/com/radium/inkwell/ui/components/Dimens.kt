@@ -98,6 +98,10 @@ object Dimens {
     val dialogHeroIcon = 64.dp
     /** 88dp。关于页头部的应用图标：整页的主角，照 HyperOS「关于手机」与 Miuix 示例关于页的尺寸 */
     val aboutHeroIcon = 88.dp
+    /** 赞赏码连同白边的最大边长，短屏还要给弹窗标题和按钮留出空间。 */
+    val rewardCodeSize = 224.dp
+    /** 标准字号下，赞赏弹窗双按钮能放下「保存到相册」的最小窗口宽度。 */
+    val rewardCodeMinWidth = 320.dp
     /** 整页加载态的转圈（[AppLoadingIndicator] 默认尺寸）。与 Miuix 圆形进度的 30dp 默认值相近、落在栅格上 */
     val loadingIndicator = 32.dp
 
