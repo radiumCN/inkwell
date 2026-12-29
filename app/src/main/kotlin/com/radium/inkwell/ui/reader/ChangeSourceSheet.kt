@@ -2,7 +2,7 @@ package com.radium.inkwell.ui.reader
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -10,20 +10,27 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import com.radium.inkwell.core.source.SearchResult
 import com.radium.inkwell.core.util.ChapterOrdinal
 import com.radium.inkwell.data.repo.TitleMatch
@@ -42,9 +49,11 @@ import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.LocalPopupGlass
 import com.radium.inkwell.ui.components.compactWhitespace
 import com.radium.inkwell.ui.components.EmptyState
+import com.radium.inkwell.ui.components.SearchField
 import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.pageScroll
+import com.radium.inkwell.ui.components.settingsCardColor
 import com.radium.inkwell.ui.components.sheetBottomInset
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.theme.AppTheme
@@ -59,7 +68,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  * 独立于阅读菜单存在 —— 从前它画在 ReaderMenu 里，而正文加载失败时整个翻页容器都不渲染，
  * 菜单根本呼不出来，于是「章节加载失败」这个最需要换源的场景反而换不了源，只能退出去。
  *
- * 从上到下：标题行（「换源」+ ⟳ 重新搜索）→ 当前源一张卡 → 概况行（进度 / 找到几个 +「只看同作者」）→ 候选卡。
+ * 来源名称搜索只筛选已返回的候选。右上角「重新搜索」独立控制网络请求，不清空关键词。
  * 被指出「需要调整」时的样子：每行最大的字是同一个书名（三行「校花的贴身高手」），真正要比的书源名是最小那行灰字；
  * 最新章被截成「04-18…」；「匹配作者」一整张开关卡；面板随结果往上长；当前源只在标题下一行小字，没法拿来比。
  */
@@ -74,8 +83,16 @@ fun ChangeSourceSheet(
     onRefresh: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    // 玻璃面板由 PopupHost 组合。标题按钮和列表直接读同一份状态，避免搜索在入场期间完成后按钮仍然置灰。
-    val overlay by overlayState
+    val listState = rememberLazyListState()
+    var query by rememberSaveable { mutableStateOf("") }
+    var refreshCount by remember { mutableIntStateOf(0) }
+    val refresh: () -> Unit = {
+        if (!overlayState.value.changingSource) {
+            refreshCount++
+            listState.requestScrollToItem(0)
+            onRefresh()
+        }
+    }
     // 面板底取浮层色（ReaderThemeScope 里的 background，AppBottomSheet 默认就读它），卡片是卡片色 ——
     // 两者差一档，卡片才浮得起来（AppBottomSheet 经 CardLayer 给到下面的 groupedCardItem）。
     // 候选列表会滚到手势条下面：导航栏高度垫在列表末尾、也加进列表定高，不让面板在外面垫
@@ -84,50 +101,123 @@ fun ChangeSourceSheet(
         title = "换源",
         padNavigationBar = false,
         endAction = {
-            // 正常打开会复用已完成的结果。手动刷新可重新核对最新章和站点状态。
+            // 慢来源还在请求时也能重搜。即使很快搜完且列表相同，点击仍有反馈。
+            val rotation by animateFloatAsState(
+                targetValue = refreshCount * 360f,
+                animationSpec = AppTheme.motionScheme.slowEffectsSpec(),
+                label = "sourceRefresh",
+            )
             AppIconButton(
-                onClick = onRefresh,
+                onClick = refresh,
                 modifier = Modifier.padding(end = Dimens.gapM),
-                enabled = !overlay.searchingSources && !overlay.changingSource,
+                enabled = !overlayState.value.changingSource,
                 backgroundColor = Color.Transparent,
             ) {
-                Icon(AppIcons.Refresh, contentDescription = "重新搜索")
+                Icon(
+                    AppIcons.Refresh,
+                    contentDescription = "重新搜索",
+                    modifier = Modifier.graphicsLayer { rotationZ = rotation },
+                )
             }
         },
     ) {
-        val candidates = overlay.sourceCandidates.orEmpty()
-        val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
-        // 候选区定高（不是 heightIn(max)）：结果边搜边出，上限式的高度会让面板随结果一格一格往上长，
-        // 手正要点，那一行的位置还在变。按窗口比例取、大屏封顶，和阅读设置面板同一个算法
-        val listHeight = (windowHeight * LIST_HEIGHT_FRACTION).coerceAtMost(Dimens.sheetListMaxHeight)
-        val bottomInset = sheetBottomInset()
-        Column(Modifier.fillMaxWidth()) {
+        val overlay = overlayState.value
+        val all = overlay.sourceCandidates.orEmpty()
+        val keyword = query.trim()
+        val candidates = remember(all, keyword) {
+            if (keyword.isEmpty()) all else all.filter {
+                it.sourceName.contains(keyword, ignoreCase = true) || it.sourceId.contains(keyword, ignoreCase = true)
+            }
+        }
+        val focus = LocalFocusManager.current
+        val updateQuery: (String) -> Unit = {
+            if (!overlay.changingSource) {
+                query = it
+                listState.requestScrollToItem(0)
+            }
+        }
+        val toggleAuthor: (Boolean) -> Unit = {
+            if (!overlay.changingSource) {
+                listState.requestScrollToItem(0)
+                onToggleCheckAuthor(it)
+            }
+        }
+        val header: @Composable () -> Unit = {
             CurrentSourceCard(currentSourceName, overlay.currentLatestChapter)
             StatusRow(
                 overlay = overlay,
                 found = candidates.size,
-                // 换源中拨开关会把正在换的那一行筛掉（转圈跟着没了）：吞掉
-                onToggleCheckAuthor = { if (!overlay.changingSource) onToggleCheckAuthor(it) },
+                filtering = keyword.isNotEmpty(),
+                onToggleCheckAuthor = toggleAuthor,
             )
             SearchProgress(overlay)
-            Box(Modifier.fillMaxWidth().height(listHeight + bottomInset)) {
+        }
+        Column(Modifier.fillMaxWidth()) {
+            SearchField(
+                value = query,
+                onValueChange = updateQuery,
+                placeholder = "搜索来源名称或网址",
+                containerColor = settingsCardColor(),
+                modifier = Modifier.padding(horizontal = cardMargin(), vertical = Dimens.gapS),
+            )
+            CandidateViewport(listState, header) {
                 if (candidates.isEmpty() && !overlay.searchingSources) {
-                    NoCandidates(
-                        overlay = overlay,
-                        onShowMismatched = { onToggleCheckAuthor(false) },
-                        onRefresh = onRefresh,
-                        modifier = Modifier.padding(bottom = bottomInset),
-                    )
+                    // 空态也在滚动区内，避免矮屏或大字号下清空和重搜按钮被挤出屏幕。
+                    item(key = "empty") {
+                        NoCandidates(
+                            overlay = overlay,
+                            filteredOut = keyword.isNotEmpty() && all.isNotEmpty(),
+                            onClearSearch = { updateQuery("") },
+                            onShowMismatched = { toggleAuthor(false) },
+                            onRefresh = refresh,
+                        )
+                    }
                 } else {
-                    CandidateList(
+                    candidateRows(
                         overlay = overlay,
                         candidates = candidates,
+                        filtering = keyword.isNotEmpty(),
                         bookTitle = bookTitle,
                         bookAuthor = bookAuthor,
-                        bottomInset = bottomInset,
-                        onApplySource = onApplySource,
-                        onShowMismatched = { onToggleCheckAuthor(false) },
+                        onApplySource = {
+                            focus.clearFocus()
+                            onApplySource(it)
+                        },
+                        onShowMismatched = { toggleAuthor(false) },
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CandidateViewport(
+    listState: LazyListState,
+    header: @Composable () -> Unit,
+    content: LazyListScope.() -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val windowHeight = LocalWindowInfo.current.containerDpSize.height
+        // 候选区定高（不是 heightIn(max)）：结果边搜边出，上限式的高度会让面板随结果一格一格往上长，
+        // 手正要点，那一行的位置还在变。按窗口比例取、大屏封顶，和阅读设置面板同一个算法
+        val listHeight = (windowHeight * LIST_HEIGHT_FRACTION).coerceAtMost(Dimens.sheetListMaxHeight)
+        val bottomInset = sheetBottomInset()
+        // 键盘弹出、横屏或大字时，留不下至少一条候选就把当前来源和筛选项一起滚走。
+        val em = with(LocalDensity.current) { MiuixTheme.textStyles.body2.fontSize.toDp() }
+        val compact = maxHeight < bottomInset + Dimens.listItemMinHeight * 2 + Dimens.touchTarget + em * 6
+        val height = if (compact) maxHeight else listHeight + bottomInset
+        Column {
+            if (!compact) header()
+            CardViewport(modifier = Modifier.height(height)) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.pageScroll(),
+                    contentPadding = PaddingValues(bottom = Dimens.gapXL + bottomInset),
+                    overscrollEffect = null,
+                ) {
+                    if (compact) item(key = "source-header") { header() }
+                    content()
                 }
             }
         }
@@ -181,36 +271,58 @@ private fun CurrentSourceCard(name: String, latestChapter: String?) {
  * 卡外的字左边与卡里的字对齐（卡离面板边 cardMargin，卡里的行再缩 listHorizontal）。
  */
 @Composable
-private fun StatusRow(overlay: ReaderOverlayUi, found: Int, onToggleCheckAuthor: (Boolean) -> Unit) {
+private fun StatusRow(overlay: ReaderOverlayUi, found: Int, filtering: Boolean, onToggleCheckAuthor: (Boolean) -> Unit) {
     val done = overlay.sourcesDone
     val total = overlay.sourcesTotal
+    val count = if (filtering) "匹配 $found 个" else "找到 $found 个"
     val text = when {
         overlay.searchingSources && total == 0 -> "正在读取来源…"
-        overlay.searchingSources -> "正在搜索 $done / $total · 找到 $found 个"
+        overlay.searchingSources && filtering -> "$count · 正在搜索 $done / $total"
+        overlay.searchingSources -> "正在搜索 $done / $total · $count"
         total == 0 -> "没有其他启用的来源"
-        done < total -> "上次搜到 $done / $total 就停了 · 找到 $found 个"
-        else -> "共 $total 个来源 · 找到 $found 个"
+        done < total -> "上次搜到 $done / $total 就停了 · $count"
+        else -> "$count · 共 $total 个来源"
     }
-    Row(
+    BoxWithConstraints(
         Modifier
             .fillMaxWidth()
             .padding(start = cardMargin() + Dimens.listHorizontal, end = cardMargin())
             .padding(top = Dimens.gapS),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text,
-            Modifier.weight(1f).padding(end = Dimens.gapS),
-            style = MiuixTheme.textStyles.footnote1,
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        AppFilterChip(
-            selected = overlay.checkAuthor,
-            onClick = { onToggleCheckAuthor(!overlay.checkAuthor) },
-            label = "只看同作者",
-        )
+        val styles = MiuixTheme.textStyles
+        val chipLabel = "只看同作者"
+        // 按字号预留开关和最短进度文案的位置，避免大字号下只剩省略号。
+        val minWidth = with(LocalDensity.current) {
+            styles.body2.fontSize.toDp() * chipLabel.length + styles.footnote1.fontSize.toDp() * 9
+        } + Dimens.gapM * 2 + Dimens.gapS
+        val status: @Composable (Modifier) -> Unit = { modifier ->
+            Text(
+                text,
+                modifier,
+                style = styles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        val chip: @Composable () -> Unit = {
+            AppFilterChip(
+                selected = overlay.checkAuthor,
+                onClick = { onToggleCheckAuthor(!overlay.checkAuthor) },
+                label = chipLabel,
+            )
+        }
+        if (maxWidth < minWidth) {
+            Column {
+                status(Modifier)
+                chip()
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                status(Modifier.weight(1f).padding(end = Dimens.gapS))
+                chip()
+            }
+        }
     }
 }
 
@@ -236,78 +348,67 @@ private fun SearchProgress(overlay: ReaderOverlayUi) {
     )
 }
 
-@Composable
-private fun CandidateList(
+private fun LazyListScope.candidateRows(
     overlay: ReaderOverlayUi,
     candidates: List<SearchResult>,
+    filtering: Boolean,
     bookTitle: String,
     bookAuthor: String,
-    bottomInset: Dp,
     onApplySource: (SearchResult) -> Unit,
     onShowMismatched: () -> Unit,
 ) {
     val searching = overlay.searchingSources
     // 搜索中卡的末尾多一行「还在找」：它和候选在同一张卡里，算进分组的行数
     val rows = candidates.size + if (searching) 1 else 0
-    val hidden = if (overlay.checkAuthor) overlay.authorMismatched else 0
-    // 视口裁成卡的圆上角：一滚，顶上切过的是中间的行，不裁的话卡顶是一刀直线（见 CardViewport）。
-    // 和概况行之间的缝是上面进度条那一档的留白，本来就在列表外面、不跟着滚
-    CardViewport {
-        LazyColumn(
-            // HyperOS 的回弹 + 到头轻震；主题自带的那份关掉，免得叠成双倍（见 pageScroll）
-            modifier = Modifier.pageScroll(),
-            contentPadding = PaddingValues(bottom = Dimens.gapXL + bottomInset),
-            overscrollEffect = null,
-        ) {
-            // 排列照返回先后，不在手指底下重排；先搜哪些源（以前有这本书的、校验通过的、快的）由 ViewModel 定
-            itemsIndexed(candidates, key = { _, it -> "${it.sourceId}|${it.bookUrl}" }) { i, c ->
-                ChangeSourceCandidateRow(
-                    candidate = c,
-                    bookTitle = bookTitle,
-                    bookAuthor = bookAuthor,
-                    // 开着「只看同作者」时列出来的都对得上，不必再标
-                    markAuthor = !overlay.checkAuthor,
-                    currentLatest = overlay.currentLatestChapter,
-                    applying = overlay.changingSource && overlay.changingTo == c.sourceId,
-                    enabled = !overlay.changingSource,
-                    onClick = { onApplySource(c) },
-                    modifier = Modifier.groupedCardItem(i, rows),
+    // 隐藏数是全部同名书的统计，不能算进来源名筛选后的结果。
+    val hidden = if (overlay.checkAuthor && !filtering) overlay.authorMismatched else 0
+    // 排列照返回先后，不在手指底下重排；先搜哪些源（以前有这本书的、校验通过的、快的）由 ViewModel 定
+    itemsIndexed(candidates, key = { _, it -> "${it.sourceId}|${it.bookUrl}" }) { i, c ->
+        ChangeSourceCandidateRow(
+            candidate = c,
+            bookTitle = bookTitle,
+            bookAuthor = bookAuthor,
+            // 开着「只看同作者」时列出来的都对得上，不必再标
+            markAuthor = !overlay.checkAuthor,
+            currentLatest = overlay.currentLatestChapter,
+            applying = overlay.changingSource && overlay.changingTo == c.sourceId,
+            enabled = !overlay.changingSource,
+            onClick = { onApplySource(c) },
+            modifier = Modifier.groupedCardItem(i, rows),
+        )
+    }
+    if (searching) {
+        item(key = "searching") {
+            ContentListItem(
+                modifier = Modifier.groupedCardItem(rows - 1, rows),
+                leadingContent = { AppLoadingIndicator(size = Dimens.buttonSpinner) },
+            ) {
+                Text(
+                    if (filtering && candidates.isEmpty()) "还在查找匹配的来源…" else "还在找其他来源…",
+                    style = ContentListDefaults.supportingStyle,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
             }
-            if (searching) {
-                item(key = "searching") {
-                    ContentListItem(
-                        modifier = Modifier.groupedCardItem(rows - 1, rows),
-                        leadingContent = { AppLoadingIndicator(size = Dimens.buttonSpinner) },
-                    ) {
-                        Text(
-                            "还在找其他来源…",
-                            style = ContentListDefaults.supportingStyle,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                    }
-                }
-            }
-            // 作者对不上被筛掉的，说出来、给一个出口：从前它们悄悄消失，用户只看到「没找到」，想不到是开关卡掉的
-            if (hidden > 0) {
-                item(key = "author-hidden") {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(top = Dimens.gapS)
-                            // 行尾文字按钮自带 gapM 的内边距：扣掉它，按钮的字右边才对得上卡里的字
-                            .padding(start = cardMargin() + Dimens.listHorizontal, end = cardMargin() + Dimens.listHorizontal - Dimens.gapM),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "另有 $hidden 个来源找到同名书，作者对不上",
-                            Modifier.weight(1f),
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                        AppTextButton("显示", onClick = onShowMismatched, enabled = !overlay.changingSource)
-                    }
-                }
+        }
+    }
+    // 作者对不上被筛掉的，说出来、给一个出口：从前它们悄悄消失，用户只看到「没找到」，想不到是开关卡掉的
+    if (hidden > 0) {
+        item(key = "author-hidden") {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = Dimens.gapS)
+                    // 行尾文字按钮自带 gapM 的内边距：扣掉它，按钮的字右边才对得上卡里的字
+                    .padding(start = cardMargin() + Dimens.listHorizontal, end = cardMargin() + Dimens.listHorizontal - Dimens.gapM),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "另有 $hidden 个来源找到同名书，作者对不上",
+                    Modifier.weight(1f),
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                AppTextButton("显示", onClick = onShowMismatched, enabled = !overlay.changingSource)
             }
         }
     }
@@ -317,14 +418,22 @@ private fun CandidateList(
 @Composable
 private fun NoCandidates(
     overlay: ReaderOverlayUi,
+    filteredOut: Boolean,
+    onClearSearch: () -> Unit,
     onShowMismatched: () -> Unit,
     onRefresh: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val done = overlay.sourcesDone
     val total = overlay.sourcesTotal
     val hidden = if (overlay.checkAuthor) overlay.authorMismatched else 0
     when {
+        filteredOut -> EmptyState(
+            icon = AppIcons.Search,
+            title = "没有匹配的来源",
+            hint = if (hidden > 0) "试试其他关键词，或关闭「只看同作者」" else null,
+            actionLabel = "清除搜索",
+            onAction = onClearSearch,
+        )
         // 作者对不上的放前面：结果其实有，只是被开关挡着 —— 「显示」一下比「重新搜索」近得多
         hidden > 0 -> EmptyState(
             icon = AppIcons.Search,
@@ -332,7 +441,6 @@ private fun NoCandidates(
             hint = "另有 $hidden 个来源找到了同名的书，但作者对不上。不少来源的作者字段是空的，或者带了前缀",
             actionLabel = "显示这 $hidden 个",
             onAction = onShowMismatched,
-            modifier = modifier,
         )
         // 中途关掉再开：半截且一个都没命中，别说成「都没有」
         total > 0 && done < total -> EmptyState(
@@ -341,13 +449,11 @@ private fun NoCandidates(
             hint = "查了 $done / $total 个来源，还没找到这本书",
             actionLabel = "重新搜索",
             onAction = onRefresh,
-            modifier = modifier,
         )
         total == 0 -> EmptyState(
             icon = AppIcons.Search,
             title = "没有其他启用的来源",
             hint = "在来源管理里导入或启用来源后再来换",
-            modifier = modifier,
         )
         else -> EmptyState(
             icon = AppIcons.Search,
@@ -355,7 +461,6 @@ private fun NoCandidates(
             hint = "其他 $total 个来源都没有找到这本书",
             actionLabel = "重新搜索",
             onAction = onRefresh,
-            modifier = modifier,
         )
     }
 }

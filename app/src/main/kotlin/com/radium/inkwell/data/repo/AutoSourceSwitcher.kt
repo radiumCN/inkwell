@@ -1,18 +1,26 @@
 package com.radium.inkwell.data.repo
 
+import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.textOrNull
 import com.radium.inkwell.data.db.entity.CheckStatus
 import com.radium.inkwell.core.source.BookSourceEngine
 import com.radium.inkwell.core.source.BookSourceRule
+import com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX
+import com.radium.inkwell.core.source.RemoteBookDetail
+import com.radium.inkwell.core.source.RemoteChapter
 import com.radium.inkwell.core.source.SearchResult
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
 
 /**
  * 自动换源：在其他书源里找一个**真的能把当前这一章读出来**的。
@@ -30,7 +38,16 @@ class AutoSourceSwitcher(
     private val engine: BookSourceEngine,
 ) {
 
-    data class Probe(val result: SearchResult, val rule: BookSourceRule)
+    /** 已经取到的目录和正文只交给胜出的这一次换源，避免再跑一遍相同的网络请求。 */
+    data class Probe(
+        val result: SearchResult,
+        val rule: BookSourceRule,
+        val revision: Long,
+        val detail: RemoteBookDetail,
+        val toc: List<RemoteChapter>,
+        val chapterUrl: String,
+        val content: ChapterContent,
+    )
 
     /** 要找的那一章。带上标题是为了在新源的目录里按标题对齐，而不是傻按序号 —— 各源章节数常有出入 */
     data class Target(val chapterIndex: Int, val chapterTitle: String?)
@@ -48,57 +65,46 @@ class AutoSourceSwitcher(
         checkAuthor: Boolean,
         bookHits: Map<String, Boolean> = emptyMap(),
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
-    ): Probe? = coroutineScope {
-        val candidates = rankedCandidates(exclude, bookHits)
-        if (candidates.isEmpty()) return@coroutineScope null
-
-        val limiter = Semaphore(CONCURRENCY)
-        val inbox = Channel<Probe?>(Channel.UNLIMITED)
-
-        val jobs = candidates.map { rule ->
-            launch {
-                val probe = try {
-                    limiter.withPermit {
-                        withTimeout(PROBE_TIMEOUT_MS) {
-                            probe(rule, title, author, target, checkAuthor)
-                        }
-                    }
-                } catch (e: TimeoutCancellationException) {
-                    null // 这一个源超时 = 这个源不行，不是整轮被取消
-                } catch (e: CancellationException) {
-                    // 别的源已先跑通、或整轮被调用方取消：照常收尾，别装成「这个源不行」再往 inbox 里报
-                    throw e
-                } catch (e: Exception) {
-                    null
-                }
-                inbox.send(probe)
-            }
+    ): Probe? {
+        val native = exclude?.startsWith(NATIVE_SOURCE_ID_PREFIX) == true
+        val (candidates, revisions) = withContext(Dispatchers.Default) {
+            // 与手动候选、最终入库的来源类型约束相同，不能让不允许切换的来源抢先胜出。
+            val enabled = sourceRepo.getEnabledForSwitch().filter { (it.rule.nativeRevision != null) == native }
+            rank(enabled, exclude, bookHits) to enabled.associate { it.rule.id to it.revision }
         }
-
+        onProgress(0, candidates.size)
+        if (candidates.isEmpty()) return null
+        val next = AtomicInteger()
         var done = 0
-        var winner: Probe? = null
-        while (done < candidates.size) {
-            val probe = inbox.receive()
-            done++
-            onProgress(done, candidates.size)
-            if (probe != null) {
-                winner = probe
-                break // 先到先得：剩下的不必再等
+        // 只开固定数量的探测任务。首个成功即取消其余请求，个别任务退出也不会一直等待缺少的回报。
+        return channelFlow<Probe?> {
+            repeat(minOf(CONCURRENCY, candidates.size)) {
+                launch(Dispatchers.Default) {
+                    while (isActive) {
+                        val rule = candidates.getOrNull(next.getAndIncrement()) ?: break
+                        val hit = try {
+                            probe(rule, revisions.getValue(rule.id), title, author, target, checkAuthor)
+                        } catch (_: TimeoutCancellationException) {
+                            // 单条规则的内部请求超时，继续试下一个。整轮超时或转手动则立即退出。
+                            ensureActive()
+                            null
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                        send(hit)
+                        if (hit != null) break
+                    }
+                }
             }
-        }
-        jobs.forEach { it.cancel() }
-        inbox.close()
-        winner
+        }.onEach { onProgress(++done, candidates.size) }.filterNotNull().firstOrNull()
     }
-
-    private suspend fun rankedCandidates(
-        exclude: String?,
-        bookHits: Map<String, Boolean>,
-    ): List<BookSourceRule> = rank(sourceRepo.getEnabledForSwitch(), exclude, bookHits)
 
     /** 端到端跑一遍。任何一环没过就返回 null —— 抛异常也一样，调用方按「这个源不行」吞掉（取消除外）。 */
     private suspend fun probe(
         rule: BookSourceRule,
+        revision: Long,
         title: String,
         author: String,
         target: Target,
@@ -112,13 +118,17 @@ class AutoSourceSwitcher(
             ?: return null
 
         // 搜索那步存下的变量（签名用的请求头之类）交回去，同手动换源
-        val detail = engine.getDetail(rule, hit.bookUrl, hit.variables)
-        val toc = engine.getToc(
-            rule, detail.tocUrl.ifBlank { hit.bookUrl },
-            bookUrl = hit.bookUrl, bookTitle = detail.title.ifBlank { hit.title },
-            bookAuthor = detail.author ?: hit.author.orEmpty(),
-            variables = detail.variables,
-        )
+        val (detail, toc) = if (rule.nativeRevision != null) {
+            engine.getNativeDetailAndToc(rule, hit.bookUrl)
+        } else {
+            val info = engine.getDetail(rule, hit.bookUrl, hit.variables)
+            info to engine.getToc(
+                rule, info.tocUrl.ifBlank { hit.bookUrl },
+                bookUrl = hit.bookUrl, bookTitle = info.title.ifBlank { hit.title },
+                bookAuthor = info.author ?: hit.author.orEmpty(),
+                variables = info.variables,
+            )
+        }
         if (toc.isEmpty()) return null
 
         // 在新源的目录里定位"同一章"：剥标点后按标题对齐（与手动换源同一套），对不上再按序号夹取
@@ -147,8 +157,10 @@ class AutoSourceSwitcher(
         )
         // 只有图没有字的不算抓到（正文里的图照收以后，拿图片当正文防抓取的站会只交回一串图）
         if (content.elements.none { it.textOrNull != null }) return null
+        // 探测期间被编辑或停用的来源不能抢先结束整轮，继续等待其他可用来源。
+        if (sourceRepo.candidateRule(rule.id, revision) == null) return null
 
-        return Probe(result = hit.copy(bookUrl = hit.bookUrl), rule = rule)
+        return Probe(hit, rule, revision, detail, toc, chapter.url, ChapterContent(content.elements))
     }
 
     companion object {
@@ -240,8 +252,7 @@ class AutoSourceSwitcher(
         const val CONCURRENCY = 8
 
         /**
-         * 单个源跑完整条链路的上限。比正文加载的 15s 宽 —— 这里要跑 4 个请求（搜索/详情/目录/正文），
-         * 卡得太死会把本来能用的源判死。
+         * 整轮探测共用一个等待上限，避免上百个来源按每批 40 秒累加。手动换源不受此限制。
          */
         const val PROBE_TIMEOUT_MS = 40_000L
     }

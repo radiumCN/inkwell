@@ -10,6 +10,8 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
@@ -782,25 +784,31 @@ private fun ReaderScreenContent(
             when {
                 // 排在 error 前面：自动换源正是由报错触发的，底下那条 error 还挂着。
                 // 让用户对着"章节加载失败"干等，却不知道 App 其实正在替他找源 —— 那叫失联。
-                overlay.autoChanging -> Column(
-                    Modifier.align(Alignment.Center).padding(Dimens.gapXXL),
+                overlay.autoChanging || (overlay.changingSource && pageUi.error != null) -> Column(
+                    Modifier.align(Alignment.Center)
+                        .verticalScroll(rememberScrollState())
+                        .padding(Dimens.gapXXL),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     AppLoadingIndicator(color = Color(session.settings.theme.textColor))
                     Spacer(Modifier.height(Dimens.gapXL))
                     Text(
-                        "正在自动换源…",
+                        if (overlay.changingSource) "正在切换来源…" else "正在自动换源…",
                         color = Color(session.settings.theme.textColor),
                         style = MiuixTheme.textStyles.body1,
                         textAlign = TextAlign.Center,
                     )
-                    if (overlay.autoChangeTotal > 0) {
+                    if (!overlay.changingSource && overlay.autoChangeTotal > 0) {
                         Spacer(Modifier.height(Dimens.gapS))
                         Text(
                             "已试 ${overlay.autoChangeDone}/${overlay.autoChangeTotal} 个来源",
                             color = Color(session.settings.theme.footerColor),
                             style = MiuixTheme.textStyles.footnote1,
                         )
+                    }
+                    if (!overlay.changingSource) {
+                        Spacer(Modifier.height(Dimens.gapS))
+                        AppTextButton("手动换源", onClick = { viewModel.searchOtherSources() })
                     }
                 }
 

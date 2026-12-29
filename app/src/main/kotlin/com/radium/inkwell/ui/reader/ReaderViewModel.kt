@@ -78,6 +78,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -95,6 +96,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import java.util.concurrent.atomic.AtomicInteger
@@ -707,7 +709,7 @@ class ReaderViewModel(
             footnotes = footnotes,
         )
 
-    private suspend fun loadSession() {
+    private suspend fun loadSession(verified: AutoSourceSwitcher.Probe? = null) {
         trace("session.load.start")
         try {
             sessionReady = false
@@ -792,6 +794,18 @@ class ReaderViewModel(
                 withContext(Dispatchers.IO) { LocalReaderBookSource(bookRepo.openLocal(b)) }
             }
             source = src
+            // 自动探测已经取到这一章。等新目录提交后再交给新来源缓存，绝不能写到旧来源。
+            if (verified != null && src is NetReaderBookSource && b.sourceId == verified.rule.id &&
+                b.bookUrl == verified.result.bookUrl && chapters.getOrNull(position.chapterIndex)?.url == verified.chapterUrl
+            ) {
+                try {
+                    src.cacheFreshChapter(verified.chapterUrl, verified.content, src.cacheEpoch())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // 缓存不可写时仍可走正常章节加载。
+                }
+            }
             // 上个会话（换源前）没取到的图不再记着：新会话里它们该有机会重新取；排着队等解码的是旧源的图，作废
             readerImages.forgetFailures()
             pendingDecodes.clear()
@@ -1501,6 +1515,8 @@ class ReaderViewModel(
 
     /** 正文加载失败后重试：清掉分页缓存重来一遍（站点抽风、临时封 IP 都可能只是一次性的） */
     fun retry() {
+        // 用户能在手动换源时收起面板，此时不能再为旧来源启动一次加载。
+        if (sourceChanging || _state.value.autoChanging || _state.value.error == null) return
         trace("retry")
         // 手动重试 = 用户想再给一次机会（可能网络恢复了）；自动换源的额度跟着复位
         autoChangeUsed = false
@@ -2061,11 +2077,18 @@ class ReaderViewModel(
     fun searchOtherSources(force: Boolean = false) {
         trace("source.search", "force" to force)
         val b = book ?: return
-        if (_state.value.changingSource) return
+        if (sourceChanging || _state.value.changingSource) return
+        // 点开手动面板即接管。保留原错误和手动搜索会话，收起时仍可重试，不重启自动探测。
+        if (autoChangeJob?.isActive == true) {
+            autoChangeUsed = true
+            autoChangeJob?.cancel()
+        }
         candidateObserver?.cancel()
+        candidateSession = null
         rawCandidates = emptyList()
         _state.update {
             it.copy(
+                autoChanging = false, autoChangeDone = 0, autoChangeTotal = 0,
                 sourceCandidates = emptyList(), searchingSources = true, authorMismatched = 0,
                 sourcesDone = 0, sourcesTotal = 0, currentLatestChapter = currentLatestChapter(b),
                 checkAuthor = appPrefs.changeSourceCheckAuthorState.value ?: it.checkAuthor,
@@ -2075,10 +2098,13 @@ class ReaderViewModel(
             try {
                 val name = _state.value.currentSourceName.takeIf { sessionReady }
                 val search = sourceRepo.candidateSearch.open(engine, b, name, force)
+                ensureActive()
                 candidateSession = search
                 val checkAuthor = appPrefs.changeSourceCheckAuthor.first()
+                ensureActive()
                 _state.update { it.copy(checkAuthor = checkAuthor) }
                 search.progress.collect { result ->
+                    ensureActive()
                     // 原来源也随结果保留。换过去后重新打开，排除的是新来源。
                     rawCandidates = result.results.filter { it.sourceId != b.sourceId }
                     val current = result.results.size - rawCandidates.size
@@ -2094,6 +2120,7 @@ class ReaderViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                ensureActive()
                 _state.update { it.copy(searchingSources = false) }
                 messageBus.emit("读取来源失败，请重新搜索")
             }
@@ -2156,6 +2183,7 @@ class ReaderViewModel(
                 }
                 netBookRepo.changeSource(b, candidate, rule)
                     .onSuccess {
+                        dismissAutoChanged()
                         dismissSourcePanel()
                         _state.value = _state.value.copy(
                             changingSource = false,
@@ -2237,47 +2265,69 @@ class ReaderViewModel(
     private fun maybeAutoChangeSource(cause: String, target: ReadPosition) {
         val b = book ?: return
         if (b.type != BookType.NET) return // 本地书没有"源"可换
-        if (autoChangeUsed || autoChangeJob?.isActive == true) return
+        if (autoChangeUsed || autoChangeJob?.isActive == true || _state.value.changingSource ||
+            _state.value.sourceCandidates != null) return
 
         autoChangeJob = viewModelScope.launch {
             if (!appPrefs.autoChangeSource.first()) return@launch
+            ensureActive()
+            if (_state.value.error != cause || _state.value.sourceCandidates != null) return@launch
             autoChangeUsed = true
 
-            // 探测**失败的那一章**：拿上一章（position）去探，任何能读的源都会"通过"
-            val chapterTitle = chapterDao.get(bookId, target.chapterIndex)?.title
             _state.value = _state.value.copy(
                 autoChanging = true,
                 autoChangeDone = 0,
                 autoChangeTotal = 0,
             )
-
-            val probe = autoSwitcher.findWorkingSource(
-                title = b.title,
-                author = b.author.orEmpty(),
-                exclude = b.sourceId,
-                target = AutoSourceSwitcher.Target(target.chapterIndex, chapterTitle),
-                checkAuthor = appPrefs.changeSourceCheckAuthor.first(),
-                bookHits = bookHits(),
-                onProgress = { done, total ->
-                    _state.value = _state.value.copy(autoChangeDone = done, autoChangeTotal = total)
-                },
-            )
-
-            if (probe == null) {
-                _state.value = _state.value.copy(
-                    autoChanging = false,
-                    loading = false,
-                    error = "$cause\n自动换源失败：其他来源也读不出这一章",
-                )
+            fun failed(reason: String) {
+                ensureActive()
+                _state.update {
+                    if (it.error != cause) it.copy(autoChanging = false)
+                    else it.copy(autoChanging = false, loading = false, error = "$cause\n自动换源失败：$reason")
+                }
+            }
+            val probe = try {
+                withTimeout(AutoSourceSwitcher.PROBE_TIMEOUT_MS) {
+                    // 探测失败的那一章，不能拿上一个已读章节代替。
+                    val chapterTitle = chapterDao.get(bookId, target.chapterIndex)?.title
+                        ?: b.pendingChapterTitle?.takeIf { it.isNotBlank() }
+                    autoSwitcher.findWorkingSource(
+                        title = b.title,
+                        author = b.author.orEmpty(),
+                        exclude = b.sourceId,
+                        target = AutoSourceSwitcher.Target(target.chapterIndex, chapterTitle),
+                        checkAuthor = appPrefs.changeSourceCheckAuthor.first(),
+                        bookHits = bookHits(),
+                        onProgress = { done, total ->
+                            ensureActive()
+                            _state.update { it.copy(autoChangeDone = done, autoChangeTotal = total) }
+                        },
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                return@launch failed("搜索超时，请手动选择来源")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@launch failed("读取来源失败，请手动选择来源")
+            } ?: return@launch failed("未找到能读这一章的其他来源")
+            ensureActive()
+            // 探测期间始终可转手动。只有正式切换的本地写入阶段锁住入口，防止两次换源交错提交。
+            if (_state.value.error != cause || _state.value.sourceCandidates != null) {
+                _state.update { it.copy(autoChanging = false) }
                 return@launch
             }
-
+            _state.update { it.copy(changingSource = true) }
             // 旧源的预取还在天上飞。必须等它停，否则 changeSource 清完缓存之后它们才回来，
             // 会把**旧源的正文**写进新源的缓存目录，并给新目录的同序号章节打上"已缓存"。
             // 换源期间也不许再起新的（见 beginSourceChange）。
             try {
                 beginSourceChange()
 
+                // 停旧来源的预取可能挂起，提交前再次确认规则仍有效。
+                if (sourceRepo.candidateRule(probe.rule.id, probe.revision) == null) {
+                    return@launch failed("来源已变更，请重新搜索")
+                }
                 // 撤销退回的是「原来读到的那个字」—— 最后真正显示出来的 position，而不是没读出来的目标章
                 val snapshot = b.sourceId?.let { sid ->
                     b.bookUrl?.let { url ->
@@ -2289,6 +2339,7 @@ class ReaderViewModel(
                     b, probe.result, probe.rule,
                     // 库里存的进度还是上一章；按它对齐，换完源就落回刚读完那章 —— 要按目标章对齐
                     alignFrom = NetBookRepository.ReadAnchor(target.chapterIndex, 0),
+                    verified = probe,
                 )
                     .onSuccess {
                         undoSnapshot = snapshot
@@ -2298,17 +2349,12 @@ class ReaderViewModel(
                             error = null,
                             autoChangedTo = probe.rule.name,
                         )
-                        loadSession()
+                        loadSession(verified = probe)
                     }
-                    .onFailure {
-                        _state.value = _state.value.copy(
-                            autoChanging = false,
-                            loading = false,
-                            error = "$cause\n自动换源失败: ${it.message}",
-                        )
-                    }
+                    .onFailure { failed(it.message ?: "无法切换来源") }
             } finally {
                 endSourceChange()
+                _state.update { it.copy(changingSource = false) }
             }
         }
     }
@@ -2643,7 +2689,11 @@ class ReaderViewModel(
         } else {
             neighborPages(chapterIndex, displayIndex)
         }
+        // 自动探测时旋转或重新排版，原来源可能已恢复。不要让迟到的探测结果覆盖已显示的正文。
+        val recovered = _state.value.autoChanging && !_state.value.changingSource
+        if (recovered) autoChangeJob?.cancel()
         _state.value = _state.value.copy(
+            autoChanging = _state.value.autoChanging && !recovered,
             chapterIndex = chapterIndex,
             chapterTitle = leftSection.displayTitle(result.chapter.title),
             chapterRefreshFailed = _state.value.chapterRefreshFailed && _state.value.chapterIndex == chapterIndex,

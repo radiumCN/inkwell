@@ -447,12 +447,22 @@ class NetBookRepository(
          * 刚读完那章的开头。
          */
         alignFrom: ReadAnchor? = null,
+        /** 自动换源已真实读取目标章，沿用同一次请求的详情变量和目录。 */
+        verified: AutoSourceSwitcher.Probe? = null,
     ): Result<Unit> = try {
         val newNative = newRule.nativeRevision != null
         require((book.sourceId?.startsWith(NATIVE_SOURCE_ID_PREFIX) == true) == newNative) {
             "当前书籍不能跨原生与 Legado 来源换源"
         }
-        val (detail, toc) = fetchDetailAndToc(newRule, newResult.bookUrl, newResult.variables)
+        val (detail, toc) = if (verified == null) {
+            fetchDetailAndToc(newRule, newResult.bookUrl, newResult.variables)
+        } else {
+            require(verified.rule === newRule && verified.result === newResult)
+            readHealth.record(newRule, ReadStage.DETAIL, true)
+            readHealth.record(newRule, ReadStage.TOC, true)
+            readHealth.record(newRule, ReadStage.CONTENT, true)
+            verified.detail to verified.toc
+        }
         check(toc.isNotEmpty()) { "新来源目录为空" }
 
         withContext(Dispatchers.IO) { cache.clear(book.id) } // 旧源的正文缓存整本作废（成千个文件）

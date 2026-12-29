@@ -81,11 +81,11 @@ data class BookSourceRule(
 
     val name: String get() = bookSourceName.ifBlank { bookSourceUrl }
 
-    /**
-     * 相对链接解析基准。剥掉 Legado 的 `#后缀`（常含 emoji，用于区分同站重复书源），
-     * 它不是真实地址；留着会污染相对链接、还会随 `Referer:{{baseUrl}}` 发出去被 OkHttp 拒收。
-     */
-    val baseUrl: String get() = publicNative?.baseUrl ?: bookSourceUrl.substringBefore('#').trimEnd('/')
+    /** 相对地址按来源的原始目录解析。去掉同站来源的 #后缀，但保留尾斜杠，否则 /books/ 会被当作文件。 */
+    internal val relativeBaseUrl: String get() = publicNative?.baseUrl ?: bookSourceUrl.substringBefore('#')
+
+    /** 兼容已有 Legado 脚本和请求头中用 `{{baseUrl}}/…` 拼接地址的写法。 */
+    val baseUrl: String get() = publicNative?.baseUrl ?: relativeBaseUrl.trimEnd('/')
 
     val group: String get() = bookSourceGroup
 

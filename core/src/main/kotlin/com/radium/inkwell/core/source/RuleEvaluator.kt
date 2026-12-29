@@ -689,8 +689,16 @@ class RuleEvaluator(
                 if (head.isNotEmpty()) result = head.replace("@result", result)
             }
             val script = m.groupValues[1].ifEmpty { m.groupValues[2] }
-            val evaluated = if (onKey == null) runJs(script, ctx, result) else runScript(ctx, result) { runtime, bindings ->
-                runtime.evalSearchUrl(script, bindings, ctx.js.jsLib, onKey)
+            val evaluated = runScript(ctx, result) { runtime, bindings ->
+                val value = if (onKey == null) runtime.eval(script, bindings, ctx.js.jsLib)
+                    else runtime.evalSearchUrl(script, bindings, ctx.js.jsLib, onKey)
+                // 有些地址以仅在第一页清空变量的脚本开头。翻页时脚本正常返回 undefined，
+                // 后面的独立地址仍然生效。脚本抛错或地址依赖 @result 时不能当成成功。
+                value ?: "".takeIf {
+                    val tail = url.substring(m.range.last + 1).trim()
+                    m.range.first == 0 && tail.isNotEmpty() && !tail.startsWith(',') &&
+                        "@result" !in tail && !URL_JS.containsMatchIn(tail)
+                }
             }
             result = evaluated ?: throw SourceException("地址脚本执行失败")
             start = m.range.last + 1

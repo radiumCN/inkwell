@@ -76,6 +76,8 @@ data class BatchAction(
     val destructive: Boolean = false,
     /** 空间不足时使用短标签，读屏仍使用完整的 [label]。 */
     val shortLabel: String = label,
+    /** 不经确认就会删除内容的动作只允许直接点按。 */
+    val allowSlide: Boolean = true,
 )
 
 /**

@@ -400,7 +400,7 @@ class BookSourceEngine(
     ): RemoteBookDetail =
         engineIo(source) {
             if (source.publicNative != null) return@engineIo publicNative.detail(source, bookUrl).detail
-            val url = resolveUrl(source.baseUrl, bookUrl)
+            val url = resolveUrl(source.relativeBaseUrl, bookUrl)
             // 详情页解析不出来也不判死：书名/作者在搜索结果里早就拿到了，详情页只是「有就覆盖」。
             // 真正决定这本书能不能读的是目录 —— 让下一步去报错，那才是有信息量的错误。
             // Legado 里 ruleBookInfo 可缺省（详情页即目录页），缺省时直接用详情页地址当目录地址。
@@ -545,7 +545,7 @@ class BookSourceEngine(
         val urlless = mutableListOf<Triple<String, String, String>>()
         val seenChap = HashSet<String>()
         val pending = ArrayDeque<String>()
-        resolveUrl(source.baseUrl, tocUrl).takeIf { it.isNotBlank() }?.let { pending.add(it) }
+        resolveUrl(source.relativeBaseUrl, tocUrl).takeIf { it.isNotBlank() }?.let { pending.add(it) }
         val visited = HashSet<String>()
         var pages = 0
         // 目录级变量表：书级变量打底，chapterList / nextTocUrl 上的 java.put、@put 也写在这里。
@@ -726,7 +726,7 @@ class BookSourceEngine(
      */
     suspend fun getImage(source: BookSourceRule, imageUrl: String): ByteArray = engineIo(source) {
         val split = splitUrlOptions(imageUrl)
-        val url = resolveUrl(source.baseUrl, split?.first ?: imageUrl)
+        val url = resolveUrl(source.relativeBaseUrl, split?.first ?: imageUrl)
         val headers = requestHeaders(source, url, split?.second?.headers.orEmpty(), urlContext(source, varsOf(source)))
         try {
             http.fetchBytes(url, headers.all, sourceId = source.loginSessionId, credentialHeaders = headers.credentials.keys)
@@ -763,7 +763,7 @@ class BookSourceEngine(
             ?: Purifier.legado(parseReplaceRegex(rule.replaceRegex))
         val userPurifier = Purifier.lenient(globalPurify(source, bookTitle))
         val elements = mutableListOf<ContentElement>()
-        val firstUrl = resolveUrl(source.baseUrl, chapterUrl)
+        val firstUrl = resolveUrl(source.relativeBaseUrl, chapterUrl)
         // 用到才建：绝大多数章节只有一页，根本走不到「下一页是不是别的章」那一步。从前每章（含每次预取）
         // 都把整本几千章的地址过一遍 pageKey，pageKey(firstUrl) 还在循环里重算
         val stopAt by lazy(LazyThreadSafetyMode.NONE) {
@@ -986,7 +986,7 @@ class BookSourceEngine(
         // `100%` 是个坏转义；非 UTF-8 站还只认字面的 {{key}}，{{keyword}} 照样按 UTF-8 发。
         val expanded = evaluator.expandTemplate(markKeyword(urlPart), urlCtx)
             .replace(KEYWORD_MARK, encodeUrlComponent(keyword, charset))
-        val url = resolveUrl(source.baseUrl, encodeNonAsciiQuery(expanded, charset))
+        val url = resolveUrl(source.relativeBaseUrl, encodeNonAsciiQuery(expanded, charset))
         timing?.enter(SearchPageTiming.Stage.FETCH)
         if (stage == "search") http.awaitSearchConnection(url)
         val page = doFetch(source, stage, url, method, body, headers, charset, urlCtx, opt.webView || forceRender)

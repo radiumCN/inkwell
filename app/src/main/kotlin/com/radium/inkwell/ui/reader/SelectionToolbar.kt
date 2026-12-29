@@ -1,9 +1,8 @@
 package com.radium.inkwell.ui.reader
 
 import com.radium.inkwell.ui.components.AppIcons
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,6 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import com.radium.inkwell.ui.components.AppDropdownMenu
 import com.radium.inkwell.ui.components.AppMenuItem
+import com.radium.inkwell.ui.components.BatchAction
+import com.radium.inkwell.ui.components.slideActions
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -56,7 +57,6 @@ import top.yukonga.miuix.kmp.glass.GlassFloatingToolbarDefaults
  * @param replacePreview 原文 → 本章的命中数与预览，见 [ReplaceTextDialog]
  * @param onReplace (原文, 换成, 是否适用于全部书籍)；换成为空就是删掉
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SelectionToolbar(
     selectedText: String,
@@ -80,55 +80,66 @@ internal fun SelectionToolbar(
         val available = maxWidth - Dimens.gapXS * 2
         val normalWidth = maxOf(Dimens.touchTarget, labelWidth + Dimens.gapM * 2 + Dimens.gapXS)
         val compact = canPurify && available < normalWidth * 5
-        val count = if (!canPurify) 3 else if (compact) 4 else 5
-        val tight = compact || available < normalWidth * count
+        var expanded by remember(compact) { mutableStateOf(false) }
+        val copy = BatchAction(AppIcons.Copy, "复制", onCopy)
+        val more = BatchAction(AppIcons.More, "更多", { expanded = true })
+        val actions = buildList {
+            add(copy)
+            add(BatchAction(AppIcons.Translate, "翻译", onTranslate))
+            add(BatchAction(AppIcons.AddBookmark, "书签", onBookmark))
+            if (compact) {
+                add(more)
+            } else if (canPurify) {
+                // 删除会直接生效，不能因为拖过它就修改正文。
+                add(BatchAction(AppIcons.Clear, "删除", onPurify, allowSlide = false))
+                add(BatchAction(AppIcons.Replace, "替换", { replacing = true }))
+            }
+        }
+
+        val tight = compact || available < normalWidth * actions.size
         val padding = PaddingValues(horizontal = if (tight) Dimens.gapXS else Dimens.gapM, vertical = Dimens.gapXS)
         val width = if (tight) maxOf(Dimens.touchTarget, labelWidth + Dimens.gapM) else normalWidth
-        val wrap = available < width * count
+        val columns = when {
+            available >= width * actions.size -> actions.size
+            available >= width * 2 -> 2
+            else -> 1
+        }
+        val radius = if (columns < actions.size) AppShapes.radiusExtraLarge else GlassFloatingToolbarDefaults.CornerRadius
         val slot = Modifier.width(width)
-        val radius = if (wrap) AppShapes.radiusExtraLarge else GlassFloatingToolbarDefaults.CornerRadius
+        // 保持在原有焦点上，读屏可浏览选区并从操作菜单调整两端。
+        val copySlot = slot.semantics {
+            stateDescription = "已选择：$selectedText"
+            customActions = listOf(
+                CustomAccessibilityAction("起点向前移动一个字符") { onStepBoundary(SelectionEnd.START, false) },
+                CustomAccessibilityAction("起点向后移动一个字符") { onStepBoundary(SelectionEnd.START, true) },
+                CustomAccessibilityAction("终点向前移动一个字符") { onStepBoundary(SelectionEnd.END, false) },
+                CustomAccessibilityAction("终点向后移动一个字符") { onStepBoundary(SelectionEnd.END, true) },
+            )
+        }
         ReaderGlassToolbar(pageBackdrop, radius) { colors ->
-            FlowRow(
-                modifier = Modifier.padding(horizontal = Dimens.gapXS),
-                horizontalArrangement = Arrangement.Center,
-                maxItemsInEachRow = if (wrap) 2 else count,
-            ) {
-                IconLabelButton(
-                    AppIcons.Copy,
-                    "复制",
-                    onCopy,
-                    contentColor = colors.content,
-                    contentPadding = padding,
-                    // 保持在现有按钮焦点上，读屏可浏览选区并从操作菜单调整两端。
-                    modifier = slot.semantics {
-                        stateDescription = "已选择：$selectedText"
-                        customActions = listOf(
-                            CustomAccessibilityAction("起点向前移动一个字符") { onStepBoundary(SelectionEnd.START, false) },
-                            CustomAccessibilityAction("起点向后移动一个字符") { onStepBoundary(SelectionEnd.START, true) },
-                            CustomAccessibilityAction("终点向前移动一个字符") { onStepBoundary(SelectionEnd.END, false) },
-                            CustomAccessibilityAction("终点向后移动一个字符") { onStepBoundary(SelectionEnd.END, true) },
-                        )
-                    },
-                )
-                IconLabelButton(AppIcons.Translate, "翻译", onTranslate, slot, contentColor = colors.content, contentPadding = padding)
-                IconLabelButton(AppIcons.AddBookmark, "书签", onBookmark, slot, contentColor = colors.content, contentPadding = padding)
-                // 最常用的动作：把这句话从本书里删掉
-                if (compact) {
-                    var expanded by remember { mutableStateOf(false) }
-                    Box {
-                        IconLabelButton(AppIcons.More, "更多", { expanded = true }, slot, contentColor = colors.content, contentPadding = padding)
-                        AppDropdownMenu(
-                            expanded = expanded,
-                            onDismissRequest = { expanded = false },
-                            items = listOf(
-                                AppMenuItem("删除", onClick = onPurify),
-                                AppMenuItem("替换", onClick = { replacing = true }),
-                            ),
-                        )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                actions.chunked(columns).forEach { row ->
+                    Row(Modifier.slideActions(row, Dimens.gapXS).padding(horizontal = Dimens.gapXS)) {
+                        row.forEach { action ->
+                            Box {
+                                IconLabelButton(
+                                    action.icon, action.label, action.onClick,
+                                    modifier = if (action === copy) copySlot else slot,
+                                    contentColor = colors.content, contentPadding = padding,
+                                )
+                                if (action === more) {
+                                    AppDropdownMenu(
+                                        expanded = expanded,
+                                        onDismissRequest = { expanded = false },
+                                        items = listOf(
+                                            AppMenuItem("删除", onClick = onPurify),
+                                            AppMenuItem("替换", onClick = { replacing = true }),
+                                        ),
+                                    )
+                                }
+                            }
+                        }
                     }
-                } else if (canPurify) {
-                    IconLabelButton(AppIcons.Clear, "删除", onPurify, slot, contentColor = colors.content)
-                    IconLabelButton(AppIcons.Replace, "替换", { replacing = true }, slot, contentColor = colors.content)
                 }
             }
         }
