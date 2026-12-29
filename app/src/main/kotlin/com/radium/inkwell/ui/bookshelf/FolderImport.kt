@@ -328,8 +328,8 @@ internal fun WatchedFoldersSheet(
                             )
                         }
                     }
-                    item {
-                        SettingFootnote("回到应用时只扫描授权目录。点「立即扫描」可重试导入失败的文件。暂停或移除目录会保留书籍与阅读进度。")
+                    if (folders.isNotEmpty()) item {
+                        SettingFootnote("回到应用时只扫描已开启的目录。点「立即扫描」可重新检查目录。暂停或移除目录会保留书籍与阅读进度。")
                     }
                 }
             }

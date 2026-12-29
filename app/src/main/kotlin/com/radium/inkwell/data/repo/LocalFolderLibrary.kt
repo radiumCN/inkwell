@@ -3,6 +3,7 @@ package com.radium.inkwell.data.repo
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.radium.inkwell.util.UsageLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,7 +48,7 @@ data class FolderImportSummary(
     val added: Int, val skipped: Int, val failed: Int,
     val updates: List<LocalBookUpdate> = emptyList(),
 ) {
-    val message: String get() = "新增 $added 本，跳过 $skipped 本，失败 $failed 本"
+    val message: String get() = "新增 $added 本，跳过 $skipped 本" + if (failed > 0) "，失败 $failed 本" else ""
 }
 
 class LocalFolderLibrary(
@@ -102,7 +103,12 @@ class LocalFolderLibrary(
             } else if (old != null && !truncated) {
                 save(_folders.value.map { if (it.uri == old.uri) it.copy(enabled = false) else it })
             }
-            val (summary, processed, failed) = importBatch(name, selected, groupByFolder, checkUpdates = true)
+            val (summary, processed, failed, categories) = importBatch(name, selected, groupByFolder, checkUpdates = true)
+            if (failed.isNotEmpty()) UsageLog.event(
+                "bookshelf.folder_import.result", "folder_ref" to UsageLog.reference(tree.toString()),
+                "watch" to watch, "added" to summary.added, "skipped" to summary.skipped,
+                "failed" to summary.failed, "failure_categories" to categories.joinToString(","),
+            )
             if (watch || old != null) save(_folders.value.map {
                 if (it.uri != tree.toString()) return@map it
                 // 开启自动扫描后会马上再扫一次，手动导入已提示过的失败也要记住。
@@ -121,6 +127,7 @@ class LocalFolderLibrary(
         val summary: FolderImportSummary,
         val processed: Set<String>,
         val failures: Map<String, FolderImportFailure>,
+        val failureCategories: Set<String>,
     )
 
     private suspend fun importBatch(
@@ -129,6 +136,7 @@ class LocalFolderLibrary(
         var added = 0
         var skipped = 0
         val failed = mutableMapOf<String, FolderImportFailure>()
+        val failureCategories = mutableSetOf<String>()
         val processed = HashSet<String>()
         val updates = mutableListOf<LocalBookUpdate>()
         for (entry in entries) {
@@ -141,11 +149,18 @@ class LocalFolderLibrary(
                 }
                 processed += entry.uri.toString()
             } catch (e: CancellationException) { throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                failureCategories += when (e) {
+                    is AmbiguousTxtImportException -> "ambiguous_txt"
+                    is SecurityException -> "permission"
+                    is java.io.FileNotFoundException -> "not_found"
+                    is java.io.IOException -> "io"
+                    else -> "other"
+                }
                 failed[entry.uri.toString()] = FolderImportFailure(entry.size, entry.lastModified, System.currentTimeMillis())
             }
         }
-        return Batch(FolderImportSummary(added, skipped, failed.size, updates), processed, failed)
+        return Batch(FolderImportSummary(added, skipped, failed.size, updates), processed, failed, failureCategories)
     }
 
     /** 回到前台只提示新失败。「立即扫描」跳过等待期，并报告本轮的全部失败。 */
@@ -154,10 +169,16 @@ class LocalFolderLibrary(
         try {
             val messages = ArrayList<String>()
             for (folder in _folders.value.filter { it.enabled }) {
+                // 只记录本次操作的统计和进程内匿名引用，不写文件名、文档 URI 或异常原文。
+                fun logResult(outcome: String, notify: Boolean, vararg fields: Pair<String, Any?>) {
+                    UsageLog.event(
+                        "bookshelf.folder_scan.result", "folder_ref" to UsageLog.reference(folder.uri),
+                        "manual" to manual, "outcome" to outcome, "notify" to notify, *fields,
+                    )
+                }
                 try {
                     val scan = scanner.scan(Uri.parse(folder.uri), maxBooks = 10000, maxDepth = 32)
-                    // 完整扫描只保留还在目录里的失败文件。扫描被截断时，不能把没走到的文件当成已删除。
-                    val failures = if (scan.truncated) folder.failures.toMutableMap() else mutableMapOf()
+                    val failures = mutableMapOf<String, FolderImportFailure>()
                     val now = System.currentTimeMillis()
                     val pending = scan.books.filter { entry ->
                         val uri = entry.uri.toString()
@@ -167,27 +188,44 @@ class LocalFolderLibrary(
                         failures[uri] = previous
                         false
                     }
-                    val (summary, processed, failed) = importBatch(folder.name, pending, folder.groupByFolder)
-                    failures.keys.removeAll(processed)
+                    val (summary, processed, failed, categories) = importBatch(folder.name, pending, folder.groupByFolder)
                     failures.putAll(failed)
                     val warning = if (scan.truncated) "，目录过大，扫描未完成，请选择更小的子目录" else ""
                     val status = summary.copy(failed = failures.size).message + warning
                     val seen = if (processed.isEmpty()) folder.seen else folder.seen + processed
-                    val next = folder.copy(seen = seen, status = status, failures = failures)
+                    // 截断时，没走到的旧失败保留用于去重，但不能算作这次看见的失败。完整扫描才清掉已删除项。
+                    val remembered = if (scan.truncated) folder.failures - processed + failures else failures
+                    val next = folder.copy(seen = seen, status = status, failures = remembered)
                     save(_folders.value.map { if (it.uri == folder.uri) next else it })
                     // 比较具体文件，避免一批新文件失败数恰好相同时漏报。静默重试的旧失败不带进新书提示。
                     val notifyFailed = if (manual) summary.failed else failed.keys.count { it !in folder.failures }
-                    if (summary.added > 0 || notifyFailed > 0 || (scan.truncated && (manual || status != folder.status))) {
+                    // 达到上限时每轮列到的文件可能不同，数量变化不需要重复提示目录过大。
+                    val warnLimit = scan.truncated && (manual || !folder.status.endsWith(warning))
+                    val notify = summary.added > 0 || notifyFailed > 0 || warnLimit
+                    if (notify) {
                         messages += "${folder.name}：${summary.copy(failed = notifyFailed).message}$warning"
                     }
+                    logResult(
+                        if (scan.truncated) "truncated" else "complete", notify,
+                        "found" to scan.books.size, "added" to summary.added, "skipped" to summary.skipped,
+                        "failed" to summary.failed, "notify_failed" to notifyFailed, "previous" to folder.failures.size,
+                        "remembered" to remembered.size, "failure_categories" to categories.joinToString(","),
+                    )
                 } catch (e: CancellationException) { throw e
+                } catch (e: FolderLoadingException) {
+                    // 等下一次前台扫描，保留整份上次结果。手动扫描要明确告知未完成。
+                    if (manual) messages += "${folder.name}：${e.message}"
+                    logResult("loading", manual)
                 } catch (_: SecurityException) {
                     save(_folders.value.map { if (it.uri == folder.uri) it.copy(enabled = false, status = "目录授权失效，请重新添加") else it })
                     messages += "${folder.name}：目录授权失效，请重新添加"
+                    logResult("permission", true)
                 } catch (e: Exception) {
                     val status = "扫描失败：${e.message?.take(80) ?: "无法读取目录"}"
                     save(_folders.value.map { if (it.uri == folder.uri) it.copy(status = status) else it })
-                    if (manual || status != folder.status) messages += "${folder.name}：$status"
+                    val notify = manual || status != folder.status
+                    if (notify) messages += "${folder.name}：$status"
+                    logResult("error", notify, "error" to e.javaClass.simpleName)
                 }
             }
             messages

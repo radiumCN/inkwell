@@ -477,7 +477,7 @@ class BookRepository(
                     candidate.type == BookType.LOCAL_TXT &&
                         (candidate.localFileHash ?: candidate.localPath?.let { oldHash(it) }) == hash
                 }
-                check(sameFile.size <= 1) { "多本同名 TXT 的文件内容一致，请先整理重复书籍" }
+                if (sameFile.size > 1) throw AmbiguousTxtImportException()
                 sameFile.singleOrNull()
             } else null
             // 先识别已有原件，避免把补占位或重新加入的 TXT 当成另一位作者的更新。
@@ -1131,6 +1131,8 @@ internal fun remapSeriesBookmarks(
 /** 「同一本书」的判定键：书名 + 作者（去空白）。与搜索结果的合并键（SearchViewModel.merge）一致 */
 fun bookKey(title: String, author: String?): Pair<String, String> =
     title.trim() to author?.trim().orEmpty()
+
+internal class AmbiguousTxtImportException : IllegalStateException("多本同名 TXT 的文件内容一致，请先整理重复书籍")
 
 /** 本地书导入结局：新建 vs 书架上已有同名同作者的本地书 */
 sealed interface LocalImportResult {

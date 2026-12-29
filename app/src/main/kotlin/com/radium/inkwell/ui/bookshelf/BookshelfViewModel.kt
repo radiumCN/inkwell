@@ -714,8 +714,8 @@ class BookshelfViewModel(
     private val _scanningFolders = MutableStateFlow(false)
     val scanningFolders = _scanningFolders.asStateFlow()
     fun scanWatchedFolders(manual: Boolean = false) {
-        UsageLog.event("bookshelf.folder_scan", "manual" to manual)
         if (watchedScanJob?.isActive == true) return
+        UsageLog.event("bookshelf.folder_scan", "manual" to manual, "enabled" to watchedFolders.value.count { it.enabled })
         watchedScanJob = viewModelScope.launch {
             _scanningFolders.value = true
             try {
