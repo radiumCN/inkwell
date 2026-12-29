@@ -125,6 +125,7 @@ internal data class PageSlot(
 internal data class ChapterPageMeta(
     val pageCount: Int,
     val complete: Boolean,
+    val includesStart: Boolean = true,
 )
 
 /** 给定左页后解析出的当前对开、前后相邻对开与翻页可达性。 */
@@ -155,7 +156,8 @@ internal fun advancePageSlot(
     }
     if (meta.complete && slot.chapterIndex + 1 < chapterCount) {
         val nextMeta = chapterMeta(slot.chapterIndex + 1)
-        if (nextMeta != null && nextMeta.pageCount > 0) {
+        // 跳回前一章时，下一份文件可能只排好了中段，窗口第 0 页不能接到本章末尾。
+        if (nextMeta != null && nextMeta.includesStart && nextMeta.pageCount > 0) {
             return PageSlot(slot.chapterIndex + 1, 0)
         }
     }
@@ -170,7 +172,7 @@ internal fun retreatPageSlot(
     if (slot.pageIndex > 0) {
         return PageSlot(slot.chapterIndex, slot.pageIndex - 1)
     }
-    if (slot.chapterIndex > 0) {
+    if (slot.chapterIndex > 0 && chapterMeta(slot.chapterIndex)?.includesStart != false) {
         val prevMeta = chapterMeta(slot.chapterIndex - 1)
         if (prevMeta != null && prevMeta.complete && prevMeta.pageCount > 0) {
             return PageSlot(slot.chapterIndex - 1, prevMeta.pageCount - 1)
@@ -244,6 +246,12 @@ internal fun resolveDualSpread(
             alignedPage >= 2 -> {
                 prevLeft = PageSlot(left.chapterIndex, alignedPage - 2)
                 prevRight = PageSlot(left.chapterIndex, alignedPage - 1)
+                hasPrev = true
+                prevLoadChapter = null
+            }
+            meta?.includesStart == false -> {
+                prevLeft = null
+                prevRight = null
                 hasPrev = true
                 prevLoadChapter = null
             }
@@ -350,8 +358,9 @@ internal fun resolveDualSpread(
     } else {
         prevLeft = null
         prevRight = null
-        hasPrev = left.chapterIndex > 0
-        prevLoadChapter = if (left.chapterIndex > 0) left.chapterIndex - 1 else null
+        val waiting = chapterMeta(left.chapterIndex)?.includesStart == false
+        hasPrev = waiting || left.chapterIndex > 0
+        prevLoadChapter = if (hasPrev && !waiting) left.chapterIndex - 1 else null
     }
 
     return DualSpreadSlots(

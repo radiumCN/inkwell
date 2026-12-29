@@ -993,6 +993,16 @@ class ReaderViewModel(
         }
         val chapter = result.chapter
         val dualPage = spec?.isDualPage == true
+        // 当前章还在后台续排，翻动已经交付的页不能取消它，否则到窗口末尾就再也翻不动。
+        fun turnTo(chapterIndex: Int, page: Int) {
+            val inPreview = !result.complete && chapterIndex == s.chapterIndex
+            val resume = inPreview && (pendingTarget != null || navJob?.isActive != true)
+            if (!inPreview || resume) cancelNavigation()
+            if (chapterIndex != s.chapterIndex) stopLegacyImageUpgrade()
+            showPage(chapterIndex, page)
+            // 若翻页打断了另一条跳转，它原先已经取消了本章的续排。
+            if (resume) navigate { position }
+        }
         if (dualPage) {
             val spread = resolveDualSpread(
                 left = PageSlot(s.chapterIndex, s.pageInChapter),
@@ -1002,11 +1012,7 @@ class ReaderViewModel(
             )
             when (direction) {
                 FlipDirection.FORWARD -> when {
-                    spread.nextLeft != null -> {
-                        cancelNavigation()
-                        if (spread.nextLeft.chapterIndex != s.chapterIndex) stopLegacyImageUpgrade()
-                        showPage(spread.nextLeft.chapterIndex, spread.nextLeft.pageIndex)
-                    }
+                    spread.nextLeft != null -> turnTo(spread.nextLeft.chapterIndex, spread.nextLeft.pageIndex)
                     !spread.hasNext -> {
                         trace("flip.blocked", "reason" to "book_end")
                         _state.value = s.copy(atBookEnd = true)
@@ -1019,11 +1025,7 @@ class ReaderViewModel(
                     }
                 }
                 FlipDirection.BACKWARD -> when {
-                    spread.prevLeft != null -> {
-                        cancelNavigation()
-                        if (spread.prevLeft.chapterIndex != s.chapterIndex) stopLegacyImageUpgrade()
-                        showPage(spread.prevLeft.chapterIndex, spread.prevLeft.pageIndex)
-                    }
+                    spread.prevLeft != null -> turnTo(spread.prevLeft.chapterIndex, spread.prevLeft.pageIndex)
                     spread.prevLoadChapter != null -> flipAcrossChapter(spread.prevLoadChapter, forward = false)
                 }
             }
@@ -1033,8 +1035,7 @@ class ReaderViewModel(
             FlipDirection.FORWARD -> {
                 val target = (s.pageInChapter + 1).takeIf { it < chapter.pages.size }
                 if (target != null) {
-                    cancelNavigation()
-                    showPage(s.chapterIndex, target)
+                    turnTo(s.chapterIndex, target)
                 } else if (!result.complete) {
                     // 本章还在往后排，下一页马上就来；跳章会把人甩到下一章开头
                     trace("flip.blocked", "reason" to "pagination_pending")
@@ -1049,9 +1050,8 @@ class ReaderViewModel(
             FlipDirection.BACKWARD -> {
                 val target = (s.pageInChapter - 1).takeIf { it >= 0 }
                 if (target != null) {
-                    cancelNavigation()
-                    showPage(s.chapterIndex, target)
-                } else if (s.chapterIndex > 0) {
+                    turnTo(s.chapterIndex, target)
+                } else if (result.includesStart && s.chapterIndex > 0) {
                     flipAcrossChapter(s.chapterIndex - 1, forward = false)
                 }
             }
@@ -2403,6 +2403,7 @@ class ReaderViewModel(
             target.chapterIndex,
             userFacing = true,
             notifyAfterChar = if (tocAnchor == null && bookmark == null) target.charOffset else Int.MAX_VALUE,
+            notifyAnchor = tocAnchor?.takeUnless { speech.state.value.active },
         ) ?: run {
             // ensurePaginated 的前置守卫是静默返回 null 的。其中"排版环境还没就绪"
             // （source/facade/spec 为 null）属于正常启动时序 —— loadSession/onLayoutReady
@@ -2424,6 +2425,17 @@ class ReaderViewModel(
                     error = "章节加载失败：第 ${target.chapterIndex + 1} 章读不出来",
                 )
             }
+            return
+        }
+        // 提前出页后 showPage 已清掉 pendingTarget。窗口前的页现在也排好了，页码可能已经变化，
+        // 要按读者刚翻到的字符位置接上，不能再定位到进书那一页。
+        if (pendingTarget == null && position.chapterIndex == target.chapterIndex) {
+            val current = result.textOffsets.toDisplay(position.charOffset)
+            showPage(
+                target.chapterIndex, result.chapter.pageIndexFor(current),
+                keepOffset = position.charOffset, tocAnchor = _state.value.tocPosition?.jumpedAnchor,
+            )
+            preloadNeighbors(target.chapterIndex)
             return
         }
         val anchorOffset = tocAnchor?.let(result.chapter.anchorOffsets::get)
@@ -2494,7 +2506,7 @@ class ReaderViewModel(
     }
 
     private fun chapterPageMeta(index: Int): ChapterPageMeta? =
-        paginated[index]?.let { ChapterPageMeta(it.chapter.pages.size, it.complete) }
+        paginated[index]?.let { ChapterPageMeta(it.chapter.pages.size, it.complete, it.includesStart) }
 
     private fun renderableSlot(slot: PageSlot): RenderablePage? =
         paginated[slot.chapterIndex]?.let { renderable(it, slot.pageIndex) }
@@ -2512,7 +2524,7 @@ class ReaderViewModel(
         val s = _state.value
         val prev = when {
             pageIndex > 0 -> renderable(result, pageIndex - 1)
-            chapterIndex > 0 -> paginated[chapterIndex - 1]?.takeIf { it.complete }
+            result.includesStart && chapterIndex > 0 -> paginated[chapterIndex - 1]?.takeIf { it.complete }
                 ?.let { renderable(it, it.chapter.pages.lastIndex) }
             else -> null
         }
@@ -2539,7 +2551,7 @@ class ReaderViewModel(
     }
 
     private fun pageSection(page: RenderablePage?, result: Paginator.Result?): EpubSection? {
-        if (page == null || result == null || !result.complete) return null
+        if (page == null || result == null) return null
         return epubNavigation?.section(result.chapter, page.spec.pageIndexInChapter, page.spec.startCharOffset)
     }
 
@@ -2607,9 +2619,9 @@ class ReaderViewModel(
         } else {
             page.spec
         }
-        val section = if (result.complete) epubNavigation?.section(
+        val section = epubNavigation?.section(
             result.chapter, tocPage.pageIndexInChapter, result.textOffsets.toDisplay(offset), tocAnchor,
-        ) else null
+        )
         val leftSection = if (page.spec === tocPage) section else pageSection(page, result)
         val rightSection = if (right?.spec === tocPage) section else pageSection(right, rightResult)
         if (_state.value.chapterIndex != chapterIndex || _state.value.pageInChapter != displayIndex ||
@@ -2651,7 +2663,7 @@ class ReaderViewModel(
             nextPage = neighbors.next,
             nextRightPage = neighbors.nextRight,
             afterNextPage = neighbors.afterNext,
-            hasPrev = dualSpread?.hasPrev ?: (displayIndex > 0 || chapterIndex > 0),
+            hasPrev = dualSpread?.hasPrev ?: (displayIndex > 0 || !result.includesStart || chapterIndex > 0),
             hasNext = dualSpread?.hasNext ?: (displayIndex + 1 < result.chapter.pages.size ||
                 !result.complete ||
                 chapterIndex + 1 < _state.value.chapterCount),
@@ -2754,6 +2766,7 @@ class ReaderViewModel(
         chapterIndex: Int,
         userFacing: Boolean = false,
         notifyAfterChar: Int = 0,
+        notifyAnchor: String? = null,
         replacement: ChapterContent? = null,
     ): Paginator.Result? {
         if (replacement == null) paginated[chapterIndex]?.let { if (it.complete) return it }
@@ -2764,6 +2777,8 @@ class ReaderViewModel(
         val gen = tocGeneration
         val shortenTitle = shortenChapterTitle(src)
         val simplify = _state.value.settings.simplifyChinese
+        val sectionAnchors = epubNavigation?.sectionAnchors(chapterIndex).orEmpty()
+        val alignSpreads = !_state.value.settings.dualPageCrossChapter
         // 发起这次加载的协程（跳章时就是 navJob）。部分结果的 showPage 是另投递到主线程的，
         // 不随它取消 —— 这一跳已经被下一次取代的话，别再把人拽回被放弃的那一章
         val caller = currentCoroutineContext()[Job]
@@ -2833,32 +2848,22 @@ class ReaderViewModel(
                                 chapterIndex, text.title, content, spec,
                                 displayTitle = displayTitle,
                                 textOffsets = text.offsets,
-                                notifyAfterChar = displayTarget,
+                                sectionAnchors = sectionAnchors,
+                                alignSpreads = alignSpreads,
+                                notifyAfterChar = if (userFacing) displayTarget else Int.MAX_VALUE,
+                                notifyAnchor = notifyAnchor?.takeIf { it in sectionAnchors },
                                 images = { reservedImage ?: imageSizes[it.resourceId] },
                                 // 半截结果不会进缓存：取消会在 withContext 收尾时抛出，stale 由下面的检查丢掉
                                 isAbandoned = { job?.isActive == false || stale() },
                                 onPartial = { partial ->
-                                    if (replacement != null) return@paginate
-                                    // 排到一半视口/字号已经换了：这份是按旧 spec 排的，别塞进缓存；源换了、目录换过同理
-                                    if (stale()) return@paginate
-                                    paginated[chapterIndex] = partial
-                                    if (userFacing) {
-                                        val pageIdx = if (notifyAfterChar == Int.MAX_VALUE) {
-                                            lastSpreadStartIndex(
-                                                partial.chapter.pages.size,
-                                                spec?.isDualPage == true,
-                                                crossChapter = _state.value.settings.dualPageCrossChapter,
-                                            )
-                                        } else {
-                                            partial.chapter.pageIndexFor(displayTarget)
-                                        }
-                                        // 这个回调跑在 Default 上：showPage 读改写 _state / position / 预取 Job，
-                                        // 直接在这里调就是和主线程上的写入赛跑。投递回主线程 —— 它排在本次
-                                        // 排版完成后的那次 showPage 之前，先出的仍是这一屏
-                                        viewModelScope.launch(Dispatchers.Main) {
-                                            if (caller?.isActive == false || stale()) return@launch
-                                            showPage(chapterIndex, pageIdx, keepOffset = notifyAfterChar)
-                                        }
+                                    // 窗口和完整结果的页号不同，分页表和界面必须在主线程一起切换。
+                                    viewModelScope.launch(Dispatchers.Main) {
+                                        if (caller?.isActive == false || stale()) return@launch
+                                        val anchorOffset = notifyAnchor?.let(partial.chapter.anchorOffsets::get)
+                                        val offset = anchorOffset?.let(partial.textOffsets::toOriginal) ?: notifyAfterChar
+                                        val page = partial.chapter.pageIndexFor(anchorOffset ?: displayTarget)
+                                        paginated[chapterIndex] = partial
+                                        showPage(chapterIndex, page, keepOffset = offset, tocAnchor = notifyAnchor)
                                     }
                                 },
                             )

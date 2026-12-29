@@ -42,6 +42,14 @@ internal class EpubReaderNavigation(private val entries: List<TocItem>) {
     val hasSharedFiles = byFile.values.any { items ->
         items.size > 1 && items.any { it.anchor != items.first().anchor }
     }
+
+    /** 正文内的普通小标题不分章。只把同一文件中不同目录目标交给分页器核对。 */
+    fun sectionAnchors(chapterIndex: Int): Set<String> {
+        val items = byFile[chapterIndex] ?: return emptySet()
+        if (items.all { it.anchor == items.first().anchor }) return emptySet()
+        return items.mapNotNullTo(mutableSetOf()) { it.anchor }
+    }
+
     private data class Point(val entry: TocItem, val offset: Int)
 
     // 只缓存最近一个多锚点文件。字号、繁简和净化引起重排时锚点表会更换，不能复用旧位置。

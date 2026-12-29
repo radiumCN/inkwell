@@ -21,6 +21,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -146,15 +147,18 @@ fun ScrollPageReader(
     // 翻页交出去以后、新页进组合之前，滚动回调攒了几下位移（见回调开头）。只在回调和换页那帧里读写，不必是状态
     val heldDeltas = remember { intArrayOf(0) }
     val pageKey = current?.spec?.chapterIndex to current?.spec?.pageIndexInChapter
-    var seenPageKey by remember { mutableStateOf(pageKey) }
-    if (pageKey != seenPageKey) {
-        val outgoingKey = seenPageKey
-        seenPageKey = pageKey
+    var seenPage by remember { mutableStateOf(current?.spec, referentialEqualityPolicy()) }
+    val outgoing = seenPage
+    if (outgoing !== current?.spec) seenPage = current?.spec
+    // EPUB 前文排完后，当前页会补上文件内的页码。排版项仍是原来那一组，保留页内滚动位置。
+    val renumbered = outgoing != null && current != null && outgoing.chapterIndex == current.spec.chapterIndex &&
+        outgoing.items === current.spec.items
+    if (!renumbered && (pageKey.first != outgoing?.chapterIndex || pageKey.second != outgoing?.pageIndexInChapter)) {
         // 换页当帧就把 leftover 接上。先归零再等 LaunchedEffect 补，中间会闪一帧页顶。
         val extra = leftover.floatValue
         val incoming = pendingFlip
         fun RenderablePage?.isOutgoingPage() =
-            this != null && spec.chapterIndex == outgoingKey.first && spec.pageIndexInChapter == outgoingKey.second
+            this != null && spec.chapterIndex == outgoing?.chapterIndex && spec.pageIndexInChapter == outgoing.pageIndexInChapter
         // 慢速跨章时仍从刚才看到的位置开始，让加载完的下一页滚进视口。
         handoffStart = if (pendingWithoutNeighbor) when {
             incoming == FlipDirection.FORWARD && prev.isOutgoingPage() -> offset.floatValue + scrollPageHeight(prev)
