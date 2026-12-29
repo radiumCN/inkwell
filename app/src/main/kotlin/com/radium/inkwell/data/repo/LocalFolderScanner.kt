@@ -19,6 +19,8 @@ data class FolderBook(
     val size: Long,
     /** 「TXT」「EPUB」「MOBI」「AZW3」，见 [FolderBooks.formatOf] */
     val format: String,
+    /** 部分文档提供方不给修改时间，仍可用文件大小判断变化。 */
+    val lastModified: Long? = null,
 )
 
 /**
@@ -56,6 +58,7 @@ class LocalFolderScanner(private val context: Context) {
             val cursor = context.contentResolver.query(children, COLUMNS, null, null, null)
                 ?: error("无法读取文件夹，请检查目录是否仍然可用")
             cursor.use { c ->
+                val modifiedIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
                 while (c.moveToNext()) {
                     val id = c.getString(0) ?: continue
                     val name = c.getString(1) ?: continue
@@ -73,6 +76,8 @@ class LocalFolderScanner(private val context: Context) {
                                 folder = path.joinToString(" / "),
                                 size = if (c.isNull(3)) 0L else c.getLong(3),
                                 format = format,
+                                lastModified = if (modifiedIndex < 0 || c.isNull(modifiedIndex)) null
+                                    else c.getLong(modifiedIndex),
                             )
                             onProgress(books.size)
                         }
@@ -103,6 +108,7 @@ class LocalFolderScanner(private val context: Context) {
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
             DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
         )
     }
 }

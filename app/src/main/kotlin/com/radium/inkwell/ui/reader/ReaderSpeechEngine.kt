@@ -35,14 +35,17 @@ internal class ReaderSpeechEngine(private val context: Context) {
         val systemEngine: String?,
         val voices: List<SpeechVoice>,
         val hasDefaultVoice: Boolean,
-        val offlineVoice: SpeechVoiceChoice?,
+        val voice: SpeechVoiceChoice?,
         val offlinePreferenceKey: String?,
         val connected: Boolean,
+        val rememberKey: String? = null,
+        val rememberVoice: Boolean = false,
     )
 
     suspend fun connect(
         preferredPackage: String?,
         offlinePreference: (String) -> String?,
+        rememberedChoice: (String) -> SpeechVoiceChoice?,
         attributes: AudioAttributes,
         listener: UtteranceProgressListener,
         onCatalog: (Catalog) -> Unit,
@@ -91,28 +94,37 @@ internal class ReaderSpeechEngine(private val context: Context) {
         val hasDefault = initialVoice != null || configuredChinese || defaultLocale != null
         connected = tts.setOnUtteranceProgressListener(listener) == TextToSpeech.SUCCESS &&
             tts.setAudioAttributes(attributes) == TextToSpeech.SUCCESS
-        val offline = if (connected) chooseOfflineSpeechVoice(
+        // 系统引擎、指定引擎或实际返回的音色目录变了，均不继承联网授权。老版本只记了离线偏好。
+        val rememberKey = "explicit-voice:${requested.orEmpty()}:${systemEngine.orEmpty()}:$offlineKey"
+        val saved = rememberedChoice(rememberKey)
+        val restored = saved?.takeIf {
+            connected && (it.name != null || hasDefault) && activateChoice(tts, it)
+        }
+        val voice = restored ?: if (connected) chooseOfflineSpeechVoice(
             options, offlinePreference(offlineKey), initialVoice?.name,
             setVoice = { connected && activateVoice(tts, voices.getValue(it)) },
         ) else null
-        Connection(systemEngine, options, hasDefault, offline, offlineKey, connected)
+        Connection(systemEngine, options, hasDefault, voice, offlineKey, connected, rememberKey, saved != null)
     }
 
-    /** The unlisted default and all network voices can only be applied by a user action. */
     suspend fun selectVoice(choice: SpeechVoiceChoice): Boolean = withContext(dispatcher) {
         val tts = engine?.takeIf { connected && !closed } ?: return@withContext false
+        activateChoice(tts, choice)
+    }
+
+    private fun activateChoice(tts: TextToSpeech, choice: SpeechVoiceChoice): Boolean {
         val name = choice.name
         if (name != null) {
-            val voice = voices[name] ?: return@withContext false
-            return@withContext activateVoice(tts, voice)
+            val voice = voices[name] ?: return false
+            return activateVoice(tts, voice)
         }
-        initialVoice?.let { return@withContext activateVoice(tts, it) }
-        if (configuredChinese && !changedVoice) return@withContext true
-        val locale = defaultLocale ?: return@withContext false
-        if (tts.setLanguage(locale) < TextToSpeech.LANG_AVAILABLE) return@withContext false
+        initialVoice?.let { return activateVoice(tts, it) }
+        if (configuredChinese && !changedVoice) return true
+        val locale = defaultLocale ?: return false
+        if (tts.setLanguage(locale) < TextToSpeech.LANG_AVAILABLE) return false
         changedVoice = true
         val configured = tts.configuredLanguage()
-        configured.isNullOrBlank() || isChineseSpeechLanguage(configured)
+        return configured.isNullOrBlank() || isChineseSpeechLanguage(configured)
     }
 
     suspend fun speak(text: String, rate: Float, id: String, flush: Boolean = true): Boolean = withContext(dispatcher) {

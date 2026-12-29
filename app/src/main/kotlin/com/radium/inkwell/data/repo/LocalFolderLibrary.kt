@@ -14,6 +14,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+private const val FAILURE_RETRY_MS = 24 * 60 * 60_000L
+
 /** 目录授权与已处理文件只保存在本机，不进入 WebDAV。已处理记录保留，避免删书后又被自动加入。 */
 @Serializable
 data class WatchedFolder(
@@ -23,7 +25,16 @@ data class WatchedFolder(
     val enabled: Boolean = true,
     val seen: Set<String> = emptySet(),
     val status: String = "等待扫描",
+    /** 与已处理和主动排除的文件分开，按文档 URI 记录，老版本的目录配置默认没有失败记录。 */
+    val failures: Map<String, FolderImportFailure> = emptyMap(),
 )
+
+@Serializable
+data class FolderImportFailure(val size: Long, val lastModified: Long?, val attemptedAt: Long) {
+    /** 临时不可读的文件也能恢复。修改过或系统时间回拨时立即重试。 */
+    internal fun shouldWait(book: FolderBook, now: Long): Boolean =
+        book.size == size && book.lastModified == lastModified && now - attemptedAt in 0 until FAILURE_RETRY_MS
+}
 
 /** 便于验证升级、重启后仍保留扫描范围和排除记录。 */
 internal object FolderLibraryState {
@@ -54,6 +65,7 @@ class LocalFolderLibrary(
     }.getOrDefault(emptyList())
 
     private fun save(folders: List<WatchedFolder>) {
+        if (folders == _folders.value) return
         check(prefs.edit().putString("folders", FolderLibraryState.encode(folders)).commit()) { "无法保存目录配置" }
         _folders.value = folders
     }
@@ -81,26 +93,42 @@ class LocalFolderLibrary(
                 context.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 val selectedIds = selected.mapTo(HashSet()) { it.uri.toString() }
                 val ignored = all.map { it.uri.toString() }.filterNot { it in selectedIds }
-                val config = WatchedFolder(tree.toString(), name, groupByFolder,
-                    seen = old?.seen.orEmpty() + ignored)
+                val config = WatchedFolder(
+                    tree.toString(), name, groupByFolder,
+                    seen = old?.seen.orEmpty() + ignored,
+                    failures = old?.failures.orEmpty().filterKeys { it in selectedIds },
+                )
                 save(_folders.value.filterNot { it.uri == config.uri } + config)
             } else if (old != null && !truncated) {
                 save(_folders.value.map { if (it.uri == old.uri) it.copy(enabled = false) else it })
             }
-            val (summary, processed) = importBatch(name, selected, groupByFolder, checkUpdates = true)
+            val (summary, processed, failed) = importBatch(name, selected, groupByFolder, checkUpdates = true)
             if (watch || old != null) save(_folders.value.map {
-                if (it.uri == tree.toString()) it.copy(seen = it.seen + processed, status = summary.message) else it
+                if (it.uri != tree.toString()) return@map it
+                // 开启自动扫描后会马上再扫一次，手动导入已提示过的失败也要记住。
+                val remaining = if (watch) emptyMap() else it.failures - processed
+                it.copy(
+                    seen = it.seen + processed,
+                    status = summary.message,
+                    failures = remaining + failed.filterKeys { uri -> uri !in it.seen },
+                )
             })
             summary
         }
     }
 
+    private data class Batch(
+        val summary: FolderImportSummary,
+        val processed: Set<String>,
+        val failures: Map<String, FolderImportFailure>,
+    )
+
     private suspend fun importBatch(
         name: String, entries: List<FolderBook>, grouped: Boolean, checkUpdates: Boolean = false,
-    ): Pair<FolderImportSummary, Set<String>> {
+    ): Batch {
         var added = 0
         var skipped = 0
-        var failed = 0
+        val failed = mutableMapOf<String, FolderImportFailure>()
         val processed = HashSet<String>()
         val updates = mutableListOf<LocalBookUpdate>()
         for (entry in entries) {
@@ -113,24 +141,45 @@ class LocalFolderLibrary(
                 }
                 processed += entry.uri.toString()
             } catch (e: CancellationException) { throw e
-            } catch (_: Exception) { failed++ }
+            } catch (_: Exception) {
+                failed[entry.uri.toString()] = FolderImportFailure(entry.size, entry.lastModified, System.currentTimeMillis())
+            }
         }
-        return FolderImportSummary(added, skipped, failed, updates) to processed
+        return Batch(FolderImportSummary(added, skipped, failed.size, updates), processed, failed)
     }
 
-    /** 每次回到前台扫描；同一时刻只允许一轮，失败文件下次重试。 */
-    suspend fun scan(): List<String> = withContext(Dispatchers.IO) {
+    /** 回到前台只提示新失败。「立即扫描」跳过等待期，并报告本轮的全部失败。 */
+    suspend fun scan(manual: Boolean = false): List<String> = withContext(Dispatchers.IO) {
         mutex.lock()
         try {
             val messages = ArrayList<String>()
             for (folder in _folders.value.filter { it.enabled }) {
                 try {
                     val scan = scanner.scan(Uri.parse(folder.uri), maxBooks = 10000, maxDepth = 32)
-                    val pending = scan.books.filterNot { it.uri.toString() in folder.seen }
-                    val (summary, processed) = importBatch(folder.name, pending, folder.groupByFolder)
-                    val status = summary.message + if (scan.truncated) "；目录过大，扫描未完成，请选择更小的子目录" else ""
-                    save(_folders.value.map { if (it.uri == folder.uri) it.copy(seen = it.seen + processed, status = status) else it })
-                    if (summary.added > 0 || summary.failed > 0 || scan.truncated) messages += "${folder.name}：$status"
+                    // 完整扫描只保留还在目录里的失败文件。扫描被截断时，不能把没走到的文件当成已删除。
+                    val failures = if (scan.truncated) folder.failures.toMutableMap() else mutableMapOf()
+                    val now = System.currentTimeMillis()
+                    val pending = scan.books.filter { entry ->
+                        val uri = entry.uri.toString()
+                        if (uri in folder.seen) return@filter false
+                        val previous = folder.failures[uri]
+                        if (manual || previous == null || !previous.shouldWait(entry, now)) return@filter true
+                        failures[uri] = previous
+                        false
+                    }
+                    val (summary, processed, failed) = importBatch(folder.name, pending, folder.groupByFolder)
+                    failures.keys.removeAll(processed)
+                    failures.putAll(failed)
+                    val warning = if (scan.truncated) "，目录过大，扫描未完成，请选择更小的子目录" else ""
+                    val status = summary.copy(failed = failures.size).message + warning
+                    val seen = if (processed.isEmpty()) folder.seen else folder.seen + processed
+                    val next = folder.copy(seen = seen, status = status, failures = failures)
+                    save(_folders.value.map { if (it.uri == folder.uri) next else it })
+                    // 比较具体文件，避免一批新文件失败数恰好相同时漏报。静默重试的旧失败不带进新书提示。
+                    val notifyFailed = if (manual) summary.failed else failed.keys.count { it !in folder.failures }
+                    if (summary.added > 0 || notifyFailed > 0 || (scan.truncated && (manual || status != folder.status))) {
+                        messages += "${folder.name}：${summary.copy(failed = notifyFailed).message}$warning"
+                    }
                 } catch (e: CancellationException) { throw e
                 } catch (_: SecurityException) {
                     save(_folders.value.map { if (it.uri == folder.uri) it.copy(enabled = false, status = "目录授权失效，请重新添加") else it })
@@ -138,7 +187,7 @@ class LocalFolderLibrary(
                 } catch (e: Exception) {
                     val status = "扫描失败：${e.message?.take(80) ?: "无法读取目录"}"
                     save(_folders.value.map { if (it.uri == folder.uri) it.copy(status = status) else it })
-                    messages += "${folder.name}：$status"
+                    if (manual || status != folder.status) messages += "${folder.name}：$status"
                 }
             }
             messages

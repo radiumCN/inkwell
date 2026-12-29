@@ -329,7 +329,7 @@ internal fun WatchedFoldersSheet(
                         }
                     }
                     item {
-                        SettingFootnote("只扫描授权目录，回到应用时查找新书。暂停或移除目录不删除书籍与阅读进度。")
+                        SettingFootnote("回到应用时只扫描授权目录。点「立即扫描」可重试导入失败的文件。暂停或移除目录会保留书籍与阅读进度。")
                     }
                 }
             }

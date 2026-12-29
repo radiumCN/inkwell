@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 internal val speechRates = (5..60).map { it / 10f }
+internal val sleepTimers = listOf(null, 15, 30, 45, 60, 0)
 internal const val SPEECH_MAX_SENTENCE_CHARS = 240
 private const val ESTIMATED_MS_PER_CHARACTER = 200.0
 
@@ -237,12 +238,16 @@ internal data class SpeechState(
     val engineConnection: Long = 0,
     val voices: List<SpeechVoice> = emptyList(),
     val hasDefaultVoice: Boolean = false,
+    /** 联网音色和联网状态未知的引擎默认音色需要用户主动允许跨会话使用。 */
+    val rememberVoice: Boolean = false,
     val voice: SpeechVoiceChoice? = null,
     val pendingVoice: SpeechVoiceChoice? = null,
     val voiceError: String? = null,
     val rate: Float = 1f,
     // null = 关闭，0 = 本章结束，正数 = 分钟。
     val timer: Int? = null,
+    /** 本次倒计时或章末暂停只消耗 timer，下次新开朗读仍从保存的时长开始。 */
+    val savedTimer: Int? = null,
     val error: String? = null,
 ) {
     val paragraph: SpeechParagraph? get() = chapter?.paragraphs?.getOrNull(paragraphIndex)

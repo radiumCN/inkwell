@@ -715,7 +715,7 @@ class BookshelfViewModel(
         watchedScanJob = viewModelScope.launch {
             _scanningFolders.value = true
             try {
-                val results = folderLibrary.scan()
+                val results = folderLibrary.scan(manual)
                 results.forEach(messages::emit)
                 if (manual && results.isEmpty()) messages.emit("扫描完成，没有新书")
             } catch (e: CancellationException) { throw e

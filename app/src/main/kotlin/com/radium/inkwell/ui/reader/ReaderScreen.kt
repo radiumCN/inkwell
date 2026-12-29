@@ -244,7 +244,8 @@ private fun ReaderScreenContent(
     val overlay by overlayState
     val refreshChapter by viewModel.globalRuleRefreshChapter.collectAsStateWithLifecycle()
     val speech = viewModel.speech
-    val speechState by speech.state.collectAsStateWithLifecycle()
+    val playback = speech.state.collectAsStateWithLifecycle()
+    val speechState by playback
     val speechPosition by speech.position.collectAsStateWithLifecycle()
     val readerContext = LocalContext.current
     var showSpeechSheet by rememberSaveable { mutableStateOf(false) }
@@ -1246,7 +1247,7 @@ private fun ReaderScreenContent(
         if (showSpeechSheet && speechState.active) {
             ReaderSpeechSheet(
                 speech = speech,
-                state = speechState,
+                playback = playback,
                 onDismiss = { showSpeechSheet = false },
                 onStop = viewModel::endSpeech,
                 onRetry = {

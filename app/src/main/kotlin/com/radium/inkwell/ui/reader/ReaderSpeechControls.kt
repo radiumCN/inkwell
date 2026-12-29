@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import kotlin.math.roundToInt
@@ -56,6 +57,7 @@ import com.radium.inkwell.ui.components.SettingRow
 import com.radium.inkwell.ui.components.SheetPageHeader
 import com.radium.inkwell.ui.components.SheetPages
 import com.radium.inkwell.ui.components.SpinnerSettingRow
+import com.radium.inkwell.ui.components.SwitchRow
 import com.radium.inkwell.ui.components.cardMargin
 import com.radium.inkwell.ui.components.groupPosition
 import com.radium.inkwell.ui.components.pageScroll
@@ -72,17 +74,18 @@ private const val MANAGE_VOICES = "系统语音设置"
 private const val MISSING_VOICE_HINT = "请切换语音引擎，或在系统语音设置中添加中文音色。"
 private const val NETWORK_VOICE_HINT = "联网音色可能将朗读文字发送给语音引擎的服务。"
 
-private val sleepTimers = listOf(null, 15, 30, 45, 60, 0)
 private val speechRatePresets = listOf(4f, 5f, 6f)
 
 @Composable
 internal fun ReaderSpeechSheet(
     speech: ReaderSpeech,
-    state: SpeechState,
+    playback: State<SpeechState>,
     onDismiss: () -> Unit,
     onStop: () -> Unit,
     onRetry: () -> Unit,
 ) {
+    // 浮层在独立宿主中显示。让控件直接订阅播放状态，避免引擎就绪后仍显示打开面板时的加载状态。
+    val state by playback
     var page by remember { mutableStateOf(SpeechPanel.CONTROLS) }
     var settingsMessage by remember { mutableStateOf<String?>(null) }
     val settingsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -233,6 +236,7 @@ internal fun ReaderSpeechSheet(
                                 onClick = { page = SpeechPanel.VOICES },
                                 position = SettingGroupPosition.Middle,
                             )
+                            val timer = state.timer ?: state.savedTimer
                             SpinnerSettingRow(
                                 title = "定时停止",
                                 options = sleepTimers.map { minutes ->
@@ -247,8 +251,17 @@ internal fun ReaderSpeechSheet(
                                 },
                                 selectedId = state.timer?.toString().orEmpty(),
                                 onSelect = { speech.service?.setTimer(it.id.toIntOrNull()) },
-                                position = SettingGroupPosition.Last,
+                                position = if (timer == null) SettingGroupPosition.Last else SettingGroupPosition.Middle,
                             )
+                            if (timer != null) {
+                                SwitchRow(
+                                    title = "下次沿用定时",
+                                    subtitle = if (timer == 0) "每次朗读到本章结束时停止" else "每次开始朗读时重新计时 $timer 分钟",
+                                    checked = state.savedTimer != null,
+                                    onCheckedChange = { speech.service?.setRememberTimer(it) },
+                                    position = SettingGroupPosition.Last,
+                                )
+                            }
                         }
                         SpeechPanel.VOICES -> {
                             val pending = state.pendingVoice
@@ -260,11 +273,16 @@ internal fun ReaderSpeechSheet(
                                 }
                             }
                             if (state.hasDefaultVoice || state.voices.any { it.requiresNetwork }) {
-                                Text(
-                                    NETWORK_VOICE_HINT,
-                                    style = MiuixTheme.textStyles.footnote1,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                )
+                                ReaderGroup {
+                                    SwitchRow(
+                                        title = "记住联网和默认音色",
+                                        subtitle = "下次朗读自动沿用所选音色。$NETWORK_VOICE_HINT",
+                                        checked = state.rememberVoice,
+                                        enabled = pending == null,
+                                        onCheckedChange = { speech.service?.setRememberVoice(it, state.engineConnection) },
+                                        position = SettingGroupPosition.Alone,
+                                    )
+                                }
                             }
                             ReaderGroup {
                                 val defaultCount = if (state.hasDefaultVoice) 1 else 0

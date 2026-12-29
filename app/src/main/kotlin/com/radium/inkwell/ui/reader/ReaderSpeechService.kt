@@ -62,6 +62,7 @@ internal class ReaderSpeechService : Service() {
     private var publishedMetadata: Pair<String, Long?>? = null
     private var tts: ReaderSpeechEngine? = null
     private var offlinePreferenceKey: String? = null
+    private var rememberKey: String? = null
     private var engineOperation: Job? = null
     private var engineTimeout: Job? = null
     private var speechSubmission: Job? = null
@@ -156,10 +157,12 @@ internal class ReaderSpeechService : Service() {
                 val savedRate = preferences.getFloat("rate", 1f)
                 // 旧版的两个四分位档保留到用户主动调整语速。
                 val rate = savedRate.takeIf { it in speechRates || it == 0.75f || it == 1.25f } ?: 1f
-                current.update(current.state.value.copy(rate = rate))
+                val timer = preferences.getInt("timer", -1).takeIf { it in sleepTimers }
+                current.update(current.state.value.copy(rate = rate, timer = timer, savedTimer = timer))
                 mutableActiveSession.value = current
                 media.isActive = true
                 if (enterForeground()) {
+                    startTimer(timer)
                     initializeEngine()
                     val book = checkNotNull(current.book)
                     bookObserver = scope.launch {
@@ -216,7 +219,8 @@ internal class ReaderSpeechService : Service() {
         publish((previous ?: current.state.value).copy(
             status = SpeechStatus.LOADING, enginePackage = preferred, systemEngine = null, voice = null,
             engineConnection = ++engineSequence,
-            voices = emptyList(), hasDefaultVoice = false, pendingVoice = null, error = null, voiceError = null,
+            voices = emptyList(), hasDefaultVoice = false, rememberVoice = false,
+            pendingVoice = null, error = null, voiceError = null,
         ))
         runEngineOperation(engine, "语音引擎准备超时，请切换引擎或重试。") {
             val connection = engine.connect(
@@ -224,6 +228,10 @@ internal class ReaderSpeechService : Service() {
                 offlinePreference = { key ->
                     preferences.getString(key, null)
                         ?: preferences.getString("voice", null).takeIf { preferred == null }
+                },
+                rememberedChoice = { key ->
+                    // 未设置和明确选了引擎默认音色要区分，后者用空串。
+                    preferences.getString(key, null)?.let { SpeechVoiceChoice(it.ifEmpty { null }) }
                 },
                 attributes = attributes,
                 listener = speechListener(engine),
@@ -245,10 +253,12 @@ internal class ReaderSpeechService : Service() {
                 return@runEngineOperation
             }
             offlinePreferenceKey = connection.offlinePreferenceKey
+            rememberKey = connection.rememberKey
             val ready = state.copy(
                 voices = connection.voices,
                 hasDefaultVoice = connection.hasDefaultVoice,
-                voice = connection.offlineVoice,
+                rememberVoice = connection.rememberVoice,
+                voice = connection.voice,
             )
             if (ready.voice == null) unavailableVoice(ready)
             else resumeAtTarget(current, ready)
@@ -288,6 +298,7 @@ internal class ReaderSpeechService : Service() {
         val engine = tts
         tts = null
         offlinePreferenceKey = null
+        rememberKey = null
         engine?.close()
     }
 
@@ -389,6 +400,16 @@ internal class ReaderSpeechService : Service() {
         }
     }
 
+    fun setRememberVoice(enabled: Boolean, connection: Long) {
+        val state = owner?.state?.value ?: return
+        val key = rememberKey ?: return
+        if (state.engineConnection != connection || state.pendingVoice != null) return
+        val choice = state.voice
+        if (!enabled) preferences.edit().remove(key).apply()
+        else if (choice != null) preferences.edit().putString(key, choice.name.orEmpty()).apply()
+        publish(state.copy(rememberVoice = enabled))
+    }
+
     fun selectVoice(name: String?, connection: Long) {
         val current = owner ?: return
         val engine = tts ?: return
@@ -416,6 +437,9 @@ internal class ReaderSpeechService : Service() {
                     preferences.edit().putString(key, option.name).apply()
                 }
             }
+            if (latest.rememberVoice) {
+                rememberKey?.let { key -> preferences.edit().putString(key, choice.name.orEmpty()).apply() }
+            }
             resumeAtTarget(current, latest.copy(voice = choice, pendingVoice = null))
         }
     }
@@ -438,8 +462,27 @@ internal class ReaderSpeechService : Service() {
 
     fun setTimer(minutes: Int?) {
         val state = owner?.state?.value ?: return
+        if (minutes !in sleepTimers) return
+        val saved = if (state.savedTimer != null) minutes else null
+        if (saved != state.savedTimer) saveTimer(saved)
+        publish(state.copy(timer = minutes, savedTimer = saved))
+        startTimer(minutes)
+    }
+
+    fun setRememberTimer(enabled: Boolean) {
+        val state = owner?.state?.value ?: return
+        val saved = if (enabled) state.timer ?: return else null
+        saveTimer(saved)
+        publish(state.copy(savedTimer = saved))
+    }
+
+    private fun saveTimer(minutes: Int?) {
+        if (minutes == null) preferences.edit().remove("timer").apply()
+        else preferences.edit().putInt("timer", minutes).apply()
+    }
+
+    private fun startTimer(minutes: Int?) {
         timerJob?.cancel()
-        publish(state.copy(timer = minutes))
         if (minutes != null && minutes > 0) {
             timerJob = scope.launch {
                 delay(minutes * 60_000L)
