@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -63,9 +64,11 @@ internal fun ShelfSpeechPlayer(
         val summary = contrast.readable(scheme.onSurfaceVariantSummary)
         val accent = contrast.readable(scheme.primary)
         val playing = state.status == SpeechStatus.PLAYING
+        val titleSize = with(LocalDensity.current) { MiuixTheme.textStyles.body2.fontSize.toDp() }
+        val tight = maxWidth < Dimens.touchTarget * 2 + Dimens.barButton + titleSize * 7 + Dimens.gapXXL
         Row(
             Modifier.widthIn(max = Dimens.shelfSpeechPlayerMaxWidth).fillMaxWidth()
-                .padding(start = Dimens.gapM, end = Dimens.gapXS),
+                .padding(start = if (tight) Dimens.gapXS else Dimens.gapM, end = Dimens.gapXS),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             AppTextButton(
@@ -95,7 +98,10 @@ internal fun ShelfSpeechPlayer(
                         cover.coverImage = (state as? AsyncImagePainter.State.Success)?.result?.image
                     },
                 )
-                Column(Modifier.weight(1f).padding(start = Dimens.gapS), verticalArrangement = Arrangement.Center) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(start = if (tight) Dimens.gapXS else Dimens.gapS),
+                    verticalArrangement = Arrangement.Center,
+                ) {
                     Text(
                         book.displayTitle, style = MiuixTheme.textStyles.body2, fontWeight = FontWeight.Medium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,

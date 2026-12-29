@@ -1160,49 +1160,26 @@ private fun ReaderScreenContent(
         searchDestination?.let {
             lastSearchPosition.value = "第 ${it.matchNumber} / ${it.totalMatches} 处"
         }
-        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = hintBottom)) {
-            CompositionLocalProvider(LocalBarBackdrop provides pageBackdrop) {
-                FloatingGlassBar(visible = footerHint == ReaderFooterHint.SEARCH, onHeightChange = {}) { contrast ->
-                    val scheme = MiuixTheme.colorScheme
-                    Text(
-                        lastSearchPosition.value,
-                        color = contrast.readable(scheme.onSurface),
-                        style = MiuixTheme.textStyles.footnote1,
-                        modifier = Modifier.padding(start = Dimens.gapM, end = Dimens.gapS),
-                    )
-                    AppTextButton(
-                        "返回结果",
-                        onClick = { showTextSearch = true },
-                        contentColor = contrast.readable(scheme.primary),
-                    )
-                }
-            }
-        }
         val lastJumpLabel = remember { mutableStateOf("") }
         jumpBackHint?.let { lastJumpLabel.value = it.fromLabel }
-        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = hintBottom)) {
+        Box(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = hintBottom),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
             CompositionLocalProvider(LocalBarBackdrop provides pageBackdrop) {
-                FloatingGlassBar(visible = footerHint == ReaderFooterHint.JUMP, onHeightChange = {}) { contrast ->
-                    val scheme = MiuixTheme.colorScheme
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "已从「${lastJumpLabel.value}」跳转",
-                            color = contrast.readable(scheme.onSurface),
-                            style = MiuixTheme.textStyles.footnote1,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = Dimens.gapM, end = Dimens.gapXS).weight(1f, fill = false),
-                        )
-                        AppTextButton(
-                            "返回原处",
-                            onClick = viewModel::returnFromJump,
-                            contentColor = contrast.readable(scheme.primary),
-                        )
-                        AppIconButton(onClick = viewModel::dismissJumpBack) {
-                            Icon(AppIcons.Close, contentDescription = "关闭跳转提示", tint = contrast.readable(scheme.onSurface))
-                        }
-                    }
-                }
+                ReaderNavigationHint(
+                    visible = footerHint == ReaderFooterHint.SEARCH,
+                    message = lastSearchPosition.value,
+                    action = "返回结果",
+                    onAction = { showTextSearch = true },
+                )
+                ReaderNavigationHint(
+                    visible = footerHint == ReaderFooterHint.JUMP,
+                    message = "已从「${lastJumpLabel.value}」跳转",
+                    action = "返回原处",
+                    onAction = viewModel::returnFromJump,
+                    onClose = viewModel::dismissJumpBack,
+                )
             }
         }
         activeFootnote?.let { note ->
@@ -1614,6 +1591,63 @@ internal fun buildLayoutSpec(
         raisedHeader = raisedHeader,
         spread = spread,
     )
+}
+
+@Composable
+private fun ReaderNavigationHint(
+    visible: Boolean,
+    message: String,
+    action: String,
+    onAction: () -> Unit,
+    onClose: (() -> Unit)? = null,
+) {
+    FloatingGlassBar(visible = visible, paper = true) { contrast ->
+        val scheme = MiuixTheme.colorScheme
+        val ink = contrast.readable(scheme.onSurface)
+        val styles = MiuixTheme.textStyles
+        // 优先保证返回动作和关闭按钮可点。剩余空间不足以显示定位信息时，说明单独占一行。
+        val actionWidth = with(LocalDensity.current) {
+            styles.body2.fontSize.toDp() * action.length + Dimens.gapM * 2
+        } + if (onClose != null) Dimens.touchTarget else 0.dp
+        val stacked = maxWidth < actionWidth + with(LocalDensity.current) { styles.footnote1.fontSize.toDp() * 8 } + Dimens.gapXL
+        val controls: @Composable () -> Unit = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AppTextButton(
+                    action,
+                    onClick = onAction,
+                    modifier = Modifier.weight(1f, fill = false),
+                    enabled = visible,
+                    contentColor = contrast.readable(scheme.primary),
+                )
+                if (onClose != null) {
+                    AppIconButton(onClick = onClose, enabled = visible, contentColor = ink) {
+                        Icon(AppIcons.Close, contentDescription = "关闭跳转提示")
+                    }
+                }
+            }
+        }
+        val label: @Composable (Modifier) -> Unit = { modifier ->
+            Text(
+                message,
+                color = ink,
+                style = styles.footnote1,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = modifier,
+            )
+        }
+        if (stacked) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                label(Modifier.padding(horizontal = Dimens.gapXL).padding(top = Dimens.gapS))
+                controls()
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                label(Modifier.weight(1f, fill = false).padding(start = Dimens.gapL, end = Dimens.gapXS))
+                controls()
+            }
+        }
+    }
 }
 
 @Composable

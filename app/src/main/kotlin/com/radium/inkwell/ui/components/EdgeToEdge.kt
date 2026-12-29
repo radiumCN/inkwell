@@ -77,9 +77,8 @@ private fun Window.disableSystemBarContrastScrim() {
 /**
  * 独立窗口弹层（Miuix `WindowBottomSheet` / `WindowDialog` / `WindowListPopup`）的导航条沉浸同步。
  *
- * Miuix 的 `WindowComponentHost` 只清掉了平台默认窗口动画，不会把 Compose `Dialog` 新建的 `Window`
- * 设成透明导航栏、也不会关闭 `isNavigationBarContrastEnforced` 或同步宿主窗口的系统栏图标明暗；
- * 导致实色模式、面板内二级菜单等独立窗口在弹出与消失销毁瞬间出现导航条色带或明暗闪烁。
+ * Miuix 按主题背景统一设置两栏图标明暗。阅读纸色等局部主题可能与宿主窗口不同，
+ * 这里分别跟随宿主的状态栏和导航栏，并统一透明背景、对比度遮罩及挖孔区域布局。
  */
 @Composable
 internal fun SyncDialogWindowEdgeToEdge() {

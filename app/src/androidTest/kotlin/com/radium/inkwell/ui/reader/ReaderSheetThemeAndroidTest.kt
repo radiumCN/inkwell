@@ -119,7 +119,7 @@ class ReaderSheetThemeAndroidTest {
                                 Box(Modifier.fillMaxSize().recordGlassBackdrop(backdrop).background(Color(reader.theme.background)))
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     CompositionLocalProvider(LocalBarBackdrop provides backdrop) {
-                                        FloatingGlassBar(visible = true) { colors ->
+                                        FloatingGlassBar(visible = true, paper = true) { colors ->
                                             Text(
                                                 "返回原处 · " + style.label,
                                                 modifier = Modifier.padding(Dimens.gapL),

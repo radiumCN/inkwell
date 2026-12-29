@@ -2,6 +2,7 @@ package com.radium.inkwell.ui.reader
 
 import androidx.compose.foundation.background
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -13,7 +14,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.radium.inkwell.ui.components.AppGlassToolbar
 import com.radium.inkwell.ui.components.AppSurface
+import com.radium.inkwell.ui.components.rememberFloatingBarSurface
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.LocalPopupStyle
 import com.radium.inkwell.ui.components.PopupStyle
@@ -32,7 +35,9 @@ import top.yukonga.miuix.kmp.material.edgeStroke
 import top.yukonga.miuix.kmp.squircle.addSquircleRect
 import top.yukonga.miuix.kmp.squircle.isSquircleEnabled
 import top.yukonga.miuix.kmp.squircle.squircleClip
+import top.yukonga.miuix.kmp.glass.GlassFloatingToolbarDefaults
 import top.yukonga.miuix.kmp.theme.Colors
+import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** 贴边抽屉和独立浮卡共用纸色玻璃底，各自按实际轮廓处理裁剪和光学边。 */
@@ -78,6 +83,20 @@ internal fun rememberReaderFloatingColors(pageBackdrop: LayerBackdrop?): ReaderF
         scheme.background, scheme.surface, scheme.onSurface, scheme.onBackground,
         scheme.onSurfaceVariantSummary, scheme.primary, style, hasBackdrop,
     ) { scheme.readerFloatingColors(style, hasBackdrop) }
+}
+
+/** 独立定位的阅读操作栏。外边距和手柄避让由宿主按操作栏的实际尺寸计算。 */
+@Composable
+internal fun ReaderGlassToolbar(
+    pageBackdrop: LayerBackdrop?,
+    cornerRadius: Dp = GlassFloatingToolbarDefaults.CornerRadius,
+    content: @Composable (ReaderFloatingColors) -> Unit,
+) {
+    val surface = rememberFloatingBarSurface(pageBackdrop, paper = true)
+    val colors = rememberReaderFloatingColors(surface.backdrop)
+    AppGlassToolbar(surface, radius = cornerRadius) {
+        CompositionLocalProvider(LocalContentColor provides colors.content) { content(colors) }
+    }
 }
 
 @Composable

@@ -23,12 +23,12 @@ class SelectionToolbarAlignmentTest {
     }
 
     @Test
-    fun `moves just above a handle that the bottom toolbar would cover`() {
-        assertEquals(IntOffset(90, 570), place(handle(180f, 646f)))
+    fun `moves above the selected line and the handle that the bottom toolbar would cover`() {
+        assertEquals(IntOffset(90, 646 - 24 - 60), place(handle(180f, 646f)))
     }
 
     @Test
     fun `also clears the other handle when moving up`() {
-        assertEquals(IntOffset(90, 514), place(handle(120f, 590f), handle(240f, 646f)))
+        assertEquals(IntOffset(90, 590 - 24 - 60), place(handle(120f, 590f), handle(240f, 646f)))
     }
 }

@@ -28,12 +28,10 @@ import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -905,22 +903,18 @@ fun BookshelfScreen(
                             if (canCreateSeries) {
                                 add(BatchAction(AppIcons.Notes, "合订", onClick = { showSeriesEditor = true }))
                             }
-                            add(
-                                BatchAction(AppIcons.Folder, "分组", onClick = {
-                                    showGroupAssign = true
-                                }),
-                            )
-                            add(
-                                BatchAction(AppIcons.Bookmark, "标签", onClick = {
-                                    showTagAssign = true
-                                }),
-                            )
+                            add(BatchAction(AppIcons.Folder, "分组", onClick = { showGroupAssign = true }))
+                            add(BatchAction(AppIcons.Bookmark, "标签", onClick = { showTagAssign = true }))
                             // 隐藏相关只在隐藏区露面 —— 平时这里出现「隐藏」等于把功能写在脸上
                             if (showHidden) {
                                 add(BatchAction(AppIcons.Hide, "隐藏", onClick = { viewModel.setHiddenSelected(true) }))
-                                add(BatchAction(AppIcons.Show, "取消隐藏", onClick = { viewModel.setHiddenSelected(false) }))
+                                add(BatchAction(AppIcons.Show, "取消隐藏", shortLabel = "显示", onClick = {
+                                    viewModel.setHiddenSelected(false)
+                                }))
                             }
-                            add(BatchAction(AppIcons.Delete, "移出书架", onClick = { confirmBatchDelete = true }))
+                            add(BatchAction(AppIcons.Delete, "移出书架", shortLabel = "移出", onClick = {
+                                confirmBatchDelete = true
+                            }))
                         },
                     )
                 }
@@ -2043,33 +2037,32 @@ private fun HiddenCapsule(
         LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
             biometricAvailable = BiometricAuth.isAvailable(context)
         }
-        val toggleEnabled = biometricAvailable || requireAuth
+        val toggleEnabled = visible && (biometricAvailable || requireAuth)
+        val description = when {
+            biometricAvailable -> "展开需验证"
+            requireAuth -> "未设锁屏，验证暂不生效"
+            else -> "无法上锁"
+        }
+        // 保留开关和关闭键，窄屏或大字号时将标题与说明放到同一个可点区域的上下两行。
+        val em = with(LocalDensity.current) { MiuixTheme.textStyles.body2.fontSize.toDp() }
+        val compact = maxWidth < em * (3 + description.length) + Dimens.touchTarget * 2 + Dimens.iconSm + Dimens.gapXL * 3
         val text = contrast.readable(scheme.onSurface)
         val summary = contrast.readable(scheme.onSurfaceVariantSummary)
         Row(
-            Modifier.padding(start = Dimens.gapL, end = Dimens.gapXS),
+            Modifier.padding(start = if (compact) Dimens.gapS else Dimens.gapL, end = Dimens.gapXS),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                AppIcons.Unlock,
-                contentDescription = null,
-                tint = text,
-                modifier = Modifier.size(Dimens.iconSm),
-            )
-            Text(
-                "隐藏区",
-                style = MiuixTheme.textStyles.body2,
-                fontWeight = FontWeight.Medium,
-                color = text,
-                maxLines = 1,
-                modifier = Modifier.padding(start = Dimens.gapXS),
-            )
-            VerticalDivider(
-                Modifier
-                    .padding(horizontal = Dimens.gapM)
-                    .height(Dimens.iconSm),
-            )
-            // 地方不够（大字号、窄屏）时先缩这一段的字，开关和 ✕ 不被挤掉
+            if (!compact) {
+                Icon(AppIcons.Unlock, contentDescription = null, tint = text, modifier = Modifier.size(Dimens.iconSm))
+                Text(
+                    "隐藏区",
+                    style = MiuixTheme.textStyles.body2,
+                    fontWeight = FontWeight.Medium,
+                    color = text,
+                    modifier = Modifier.padding(start = Dimens.gapXS),
+                )
+                VerticalDivider(Modifier.padding(horizontal = Dimens.gapM).height(Dimens.iconSm))
+            }
             Row(
                 Modifier
                     .weight(1f, fill = false)
@@ -2085,25 +2078,27 @@ private fun HiddenCapsule(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
             ) {
-                Text(
-                    when {
-                        biometricAvailable -> "展开需验证"
-                        requireAuth -> "未设锁屏，验证暂不生效"
-                        else -> "无法上锁"
-                    },
-                    style = MiuixTheme.textStyles.body2,
-                    color = if (biometricAvailable) text else summary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
+                Column(
+                    Modifier.weight(1f, fill = false).padding(vertical = Dimens.gapXS),
+                ) {
+                    if (compact) {
+                        Text("隐藏区", style = MiuixTheme.textStyles.body2, fontWeight = FontWeight.Medium, color = text)
+                    }
+                    Text(
+                        description,
+                        style = if (compact) MiuixTheme.textStyles.footnote1 else MiuixTheme.textStyles.body2,
+                        color = if (biometricAvailable) text else summary,
+                        maxLines = if (compact) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Switch(
                     checked = requireAuth,
                     enabled = toggleEnabled,
                     onCheckedChange = null,
                 )
             }
-            AppIconButton(onClick = onCollapse) {
+            AppIconButton(onClick = onCollapse, enabled = visible, contentColor = text) {
                 Icon(AppIcons.Close, contentDescription = "收起隐藏区")
             }
         }

@@ -290,7 +290,7 @@ fun TagManageScreen(
                 onHeightChange = { floatingToolbarHeight = it },
                 actions = buildList {
                     add(
-                        BatchAction(AppIcons.Folder, "移至组", onClick = {
+                        BatchAction(AppIcons.Folder, "移至组", shortLabel = "移组", onClick = {
                             moveTagIds = selected.toList()
                             moveFromBatch = true
                         }),

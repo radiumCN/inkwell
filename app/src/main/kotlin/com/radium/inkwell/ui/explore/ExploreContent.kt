@@ -1,6 +1,9 @@
 package com.radium.inkwell.ui.explore
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,6 +27,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,6 +48,7 @@ import com.radium.inkwell.ui.components.LoadingState
 import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
+import com.radium.inkwell.ui.components.verticalPlus
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.VerticalDivider
@@ -83,30 +88,30 @@ internal fun ExploreContent(
         scrolledFor = categoryKey
     }
 
+    val statusArea = Modifier.fillMaxSize().padding(padding).padding(bottom = sourceBarHeight)
     when {
-        state.loading -> LoadingState(Modifier.padding(padding))
-        state.error != null -> ErrorState(
-            message = state.error.orEmpty(),
-            onRetry = { viewModel.retry() },
-            modifier = Modifier.padding(padding),
-        )
-        state.books.isEmpty() -> EmptyState(
-            icon = AppIcons.SearchDevice,
-            title = "这个分类没有内容",
-            actionLabel = "重试",
-            onAction = { viewModel.retry() },
-            modifier = Modifier.padding(padding),
-        )
+        state.loading -> LoadingState(statusArea)
+        state.error != null || state.books.isEmpty() -> Box(statusArea, contentAlignment = Alignment.Center) {
+            // 横屏或大字号时，长错误信息下的重试按钮也能滚到切源浮条上方。
+            val scroll = Modifier.verticalScroll(rememberScrollState())
+            if (state.error != null) {
+                ErrorState(message = state.error.orEmpty(), onRetry = { viewModel.retry() }, modifier = scroll)
+            } else {
+                EmptyState(
+                    icon = AppIcons.SearchDevice,
+                    title = "这个分类没有内容",
+                    actionLabel = "重试",
+                    onAction = { viewModel.retry() },
+                    modifier = scroll,
+                )
+            }
+        }
         // 只让开两侧：顶栏（连同分类 chips）的高度垫在列表开头、导航栏垫在末尾，
         // 列表滚到玻璃顶栏与手势条下面（见 AppScaffold）。书行拼成一张卡，行间不留缝
         else -> LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxWidth().padding(padding.horizontalOnly()).pageScroll(),
-            contentPadding = PaddingValues(
-                top = padding.calculateTopPadding() + Dimens.gapS,
-                // 末尾除了导航栏，还要让开底部的书源胶囊 —— 最后一行才不被它压住（同书架的 hiddenBarHeight）
-                bottom = padding.calculateBottomPadding() + sourceBarHeight + Dimens.gapS,
-            ),
+            contentPadding = padding.verticalPlus(top = Dimens.gapS, bottom = sourceBarHeight + Dimens.gapS),
             overscrollEffect = null,
         ) {
             val bookCount = state.books.size
@@ -174,20 +179,19 @@ internal fun ExploreSourceCapsule(
         val reportHeight by rememberUpdatedState(onHeightChange)
         DisposableEffect(Unit) { onDispose { reportHeight(0.dp) } }
         val text = contrast.readable(scheme.onSurface)
+        val em = with(LocalDensity.current) { MiuixTheme.textStyles.body2.fontSize.toDp() }
+        val compact = maxWidth < em * 9 + Dimens.iconSm * 2 + Dimens.gapXXL * 2
         Row(
             Modifier
                 // 整条一个动作（开选择器）：一个可点区，读屏一个焦点
-                .clickable(role = Role.Button, onClick = onClick)
+                .clickable(enabled = visible, role = Role.Button, onClick = onClick)
                 .heightIn(min = Dimens.touchTarget)
-                .padding(start = Dimens.gapL, end = Dimens.gapM),
+                .padding(horizontal = if (compact) Dimens.gapM else Dimens.gapL),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                AppIcons.Replace,
-                contentDescription = null,
-                tint = text,
-                modifier = Modifier.size(Dimens.iconSm),
-            )
+            if (!compact) {
+                Icon(AppIcons.Replace, contentDescription = null, tint = text, modifier = Modifier.size(Dimens.iconSm))
+            }
             Text(
                 sourceName.ifBlank { "选择来源" },
                 style = MiuixTheme.textStyles.body2,
@@ -199,11 +203,7 @@ internal fun ExploreSourceCapsule(
                     .weight(1f, fill = false)
                     .padding(start = Dimens.gapXS),
             )
-            VerticalDivider(
-                Modifier
-                    .padding(horizontal = Dimens.gapM)
-                    .height(Dimens.iconSm),
-            )
+            VerticalDivider(Modifier.padding(horizontal = if (compact) Dimens.gapS else Dimens.gapM).height(Dimens.iconSm))
             Text(
                 "切换来源",
                 style = MiuixTheme.textStyles.body2,
@@ -211,12 +211,9 @@ internal fun ExploreSourceCapsule(
                 maxLines = 1,
                 modifier = Modifier.padding(end = Dimens.gapXS),
             )
-            Icon(
-                AppIcons.ArrowUpDown,
-                contentDescription = null,
-                tint = text,
-                modifier = Modifier.size(Dimens.iconSm),
-            )
+            if (!compact) {
+                Icon(AppIcons.ArrowUpDown, contentDescription = null, tint = text, modifier = Modifier.size(Dimens.iconSm))
+            }
         }
     }
 }

@@ -2,23 +2,17 @@ package com.radium.inkwell.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.shape.CornerBasedShape
-import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import top.yukonga.miuix.kmp.squircle.addSquircleRect
+import top.yukonga.miuix.kmp.material.GlassShape
 import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.LocalContentColor
@@ -64,79 +58,19 @@ fun Modifier.squircleSurface(color: Color, corners: SquircleCorners): Modifier =
     }
 
 /**
- * Miuix squircle 轮廓的 [Shape]：和 squircle 修饰符同一条曲线（`addSquircleRect`，Miuix 自己拿它对齐着色器那条边）。
+ * 给玻璃取样、边缘高光和选中行底色共用的连续曲率轮廓。裁切整块内容仍用 squircle 修饰符。
  *
- * **只给要 Shape 参数的地方用**，目前是毛玻璃（[CoverGlassCard]、提示胶囊、选中文字后的替换表单）：
- * 玻璃取样的范围按这条曲线裁。另有列表行选中时的那一块底（`ContentListItem.kt` 的 `selectionBlock`）按它的轮廓填色 ——
- * 填充本身是抗锯齿的，不必为一块底色开遮罩层。裁切整块内容与底色仍用 squircle 修饰符 —— 那是着色器遮罩、边缘抗锯齿；
- * 这里是路径，拿来 clip 整块内容不如修饰符。
- *
- * 是 [CornerBasedShape] 的子类，这一点**别改回普通 Shape**：miuix-blur 的边缘高光是着色器按「圆角矩形」算的，
- * 只从 CornerBasedShape 里读圆角半径，认不出的 Shape 一律按**短边的一半**画 —— 卡片中间就多出一个胶囊形的椭圆
- * （0.5.1-beta.1 真这样过，在书架「继续阅读」卡上被指出来）。这里报给高光的是同一个半径：圆角矩形和这条 squircle
- * 在角上最多差半径的百分之一出头（16dp 的角不到 0.2dp），高光贴着玻璃的边走，被外面 squircleClip 裁掉的也就一个像素上下。
+ * Miuix 的 [GlassShape] 与 squircle 修饰符共用圆角曲线，edgeStroke 也能直接读取它的曲率。
+ * 若只提供普通的 CornerBasedShape，高光会沿圆弧绘制，和裁切边缘错开。
  */
-fun squircleShape(radius: Dp): Shape = squircleShape(radius, radius, radius, radius)
+fun squircleShape(radius: Dp): Shape = GlassShape(radius)
 
 fun squircleShape(
     topStart: Dp,
     topEnd: Dp,
     bottomEnd: Dp,
     bottomStart: Dp,
-): Shape = SquircleShape(
-    topStart = CornerSize(topStart),
-    topEnd = CornerSize(topEnd),
-    bottomEnd = CornerSize(bottomEnd),
-    bottomStart = CornerSize(bottomStart),
-)
-
-private class SquircleShape(
-    topStart: CornerSize,
-    topEnd: CornerSize,
-    bottomEnd: CornerSize,
-    bottomStart: CornerSize,
-) : CornerBasedShape(topStart, topEnd, bottomEnd, bottomStart) {
-    override fun copy(
-        topStart: CornerSize,
-        topEnd: CornerSize,
-        bottomEnd: CornerSize,
-        bottomStart: CornerSize,
-    ): CornerBasedShape = SquircleShape(topStart, topEnd, bottomEnd, bottomStart)
-
-    override fun createOutline(
-        size: Size,
-        topStart: Float,
-        topEnd: Float,
-        bottomEnd: Float,
-        bottomStart: Float,
-        layoutDirection: LayoutDirection,
-    ): Outline = Outline.Generic(
-        Path().apply {
-            addSquircleRect(
-                width = size.width,
-                height = size.height,
-                topLeft = if (layoutDirection == LayoutDirection.Ltr) topStart else topEnd,
-                topRight = if (layoutDirection == LayoutDirection.Ltr) topEnd else topStart,
-                bottomRight = if (layoutDirection == LayoutDirection.Ltr) bottomEnd else bottomStart,
-                bottomLeft = if (layoutDirection == LayoutDirection.Ltr) bottomStart else bottomEnd,
-            )
-        },
-    )
-
-    override fun equals(other: Any?): Boolean = other is SquircleShape &&
-        other.topStart == topStart &&
-        other.topEnd == topEnd &&
-        other.bottomEnd == bottomEnd &&
-        other.bottomStart == bottomStart
-
-    override fun hashCode(): Int {
-        var result = topStart.hashCode()
-        result = 31 * result + topEnd.hashCode()
-        result = 31 * result + bottomEnd.hashCode()
-        result = 31 * result + bottomStart.hashCode()
-        return result
-    }
-}
+): Shape = GlassShape(topStart, topEnd, bottomEnd, bottomStart)
 
 /**
  * 带圆角的「面」：Miuix `Surface` 的 squircle 版。提示条、阅读页的小提示、主题预览这类不是卡片、

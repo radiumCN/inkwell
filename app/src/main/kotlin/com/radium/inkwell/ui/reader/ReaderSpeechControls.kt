@@ -525,7 +525,7 @@ internal fun MiniSpeechPlayer(
     onOpen: () -> Unit,
     onHeightChange: (Dp) -> Unit,
 ) {
-    FloatingGlassBar(visible = visible, onHeightChange = onHeightChange) { contrast ->
+    FloatingGlassBar(visible = visible, onHeightChange = onHeightChange, paper = true) { contrast ->
         val playing = state.status == SpeechStatus.PLAYING
         Row(
             Modifier.padding(horizontal = Dimens.gapM),
@@ -534,11 +534,17 @@ internal fun MiniSpeechPlayer(
             AppTextButton(
                 // 单独的标题动作，和右侧播放键各只有一个焦点。
                 onClick = onOpen,
+                enabled = visible,
                 modifier = Modifier.weight(1f, fill = false),
                 contentColor = contrast.readable(MiuixTheme.colorScheme.onSurface),
             ) {
                 Column {
-                    Text("${state.description()} · ${state.rate.speechRateLabel()}", style = MiuixTheme.textStyles.body2)
+                    Text(
+                        "${state.description()} · ${state.rate.speechRateLabel()}",
+                        style = MiuixTheme.textStyles.body2,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     state.chapter?.title?.takeIf { it.isNotBlank() }?.let { title ->
                         Text(
                             "$title · 第 ${state.paragraphIndex + 1} 段",
@@ -552,6 +558,7 @@ internal fun MiniSpeechPlayer(
             if (state.status == SpeechStatus.PLAYING || state.status == SpeechStatus.PAUSED) {
                 AppIconButton(
                     onClick = { if (playing) speech.service?.pause() else speech.service?.play() },
+                    enabled = visible,
                     contentColor = contrast.readable(MiuixTheme.colorScheme.onSurface),
                 ) {
                     Icon(if (playing) AppIcons.Pause else AppIcons.Play, contentDescription = if (playing) "暂停朗读" else "继续朗读")
