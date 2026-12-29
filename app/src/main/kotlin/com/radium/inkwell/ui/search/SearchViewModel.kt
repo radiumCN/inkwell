@@ -209,7 +209,7 @@ class SearchViewModel(
     /** 已经落库的那份；[flushSearchStats] 拿它比，变化够大才写（[SearchScheduling.worthPersisting]） */
     private val persistedSpeed = java.util.concurrent.ConcurrentHashMap<String, EnabledSource>()
 
-    /** 本轮允不允许提前结束：只在新搜索的第一页、书源够多时开；触发过一次或点了「继续搜索」就关掉 */
+    /** 只在非全量搜索的第一页、来源够多时允许提前暂停；触发过一次或点了「继续搜索」就关掉 */
     private var earlyStopArmed = false
     private var exactMatches: ExactBookMatches? = null
     private val pageHistory = SearchPageHistory()
@@ -474,7 +474,9 @@ class SearchViewModel(
                 return@launch
             }
             val normalizedKeyword = TitleMatch.normalize(keyword)
-            earlyStopArmed = rules.size >= SearchScheduling.EARLY_STOP_MIN_SOURCES && normalizedKeyword.isNotEmpty()
+            // 新搜索只读一次。全量搜索仅跳过精确命中后的自动暂停，进入详情时仍要让出网络。
+            earlyStopArmed = rules.size >= SearchScheduling.EARLY_STOP_MIN_SOURCES &&
+                normalizedKeyword.isNotEmpty() && !appPrefs.fullSearchEnabled.first()
             exactMatches = if (earlyStopArmed) ExactBookMatches(normalizedKeyword) else null
             prepareMs = nowMs() - submittedAt
             _state.update { it.copy(sourceCount = rules.size) }

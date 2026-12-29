@@ -13,16 +13,11 @@ class SourceCheckerSchedulingTest {
     fun workerCountIsBoundedByTheValidationLimit() {
         assertEquals(1, sourceCheckWorkerCount(0))
         assertEquals(1, sourceCheckWorkerCount(1))
-        assertEquals(SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT, sourceCheckWorkerCount(1000, memoryClassMb = 256))
-        assertEquals(SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT, sourceCheckWorkerCount(1000, memoryClassMb = 512, lowRamDevice = true))
-        assertEquals(SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT, sourceCheckWorkerCount(1000, memoryClassMb = 256, totalMemoryMb = 4096, availableProcessors = 8))
-        assertEquals(2, sourceCheckWorkerCount(1000, memoryClassMb = 256, totalMemoryMb = 12288, availableProcessors = 8))
-        assertEquals(1, sourceCheckWorkerCount(1000, memoryClassMb = 512, availableProcessors = 2))
-        assertEquals(2, sourceCheckWorkerCount(1000, memoryClassMb = 512, availableProcessors = 4))
-        assertEquals(2, sourceCheckWorkerCount(1000, memoryClassMb = 512, totalMemoryMb = 4096, availableProcessors = 8))
-        assertEquals(SOURCE_CHECK_WORKER_LIMIT, sourceCheckWorkerCount(1000, memoryClassMb = 512, totalMemoryMb = 16384, availableProcessors = 8))
-        assertEquals(2, sourceCheckWorkerCount(1000, memoryClassMb = 512, totalMemoryMb = 16384, availableProcessors = 6))
-        assertEquals(1, sourceCheckWorkerCount(1000, memoryClassMb = 512, availableProcessors = 8, lowMemory = true))
+        assertEquals(8, sourceCheckWorkerCount(1000, CheckOptions().speed))
+        assertEquals(16, sourceCheckWorkerCount(1000, CheckSpeed.DOUBLE))
+        assertEquals(12, sourceCheckWorkerCount(12, CheckSpeed.DOUBLE))
+        assertEquals(1, sourceCheckWorkerCount(1000, lowRamDevice = true))
+        assertEquals(1, sourceCheckWorkerCount(1000, CheckSpeed.DOUBLE, lowMemory = true))
     }
 
     @Test

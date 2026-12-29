@@ -22,7 +22,6 @@ import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.onFloatingToolbarHeightChanged
 import com.radium.inkwell.ui.components.pageScroll
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -69,6 +68,7 @@ import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppMenuItem
 import com.radium.inkwell.ui.components.AppToolbar
 import com.radium.inkwell.ui.components.SelectionToolbar
+import com.radium.inkwell.ui.components.rememberSelectionMode
 import com.radium.inkwell.ui.components.ToolbarTitle
 import com.radium.inkwell.ui.components.settingGroupItemCorners
 import com.radium.inkwell.ui.components.AppSnackbarHost
@@ -278,7 +278,14 @@ fun BookshelfScreen(
     val selectedBooks = remember(books, selected, showHidden) {
         snapshot?.selectedBooks(selected, showHidden).orEmpty()
     }
-    val selectionMode = selectedBooks.isNotEmpty()
+    // 隐藏区刚收起时，旧快照里的隐藏书不参与全选计数。
+    val selectableCount = if (!showHidden && snapshot?.containsHiddenBooks == true) books.count { !it.hidden } else books.size
+    val selection = rememberSelectionMode(
+        hasSelection = selectedBooks.isNotEmpty(),
+        hasItems = selectableCount > 0,
+        clearSelection = viewModel::clearSelection,
+    )
+    val selectionMode = selection.active
     val canCreateSeries = selectedBooks.size == selected.size &&
         selectedBooks.size in 2..MAX_LOCAL_SERIES_VOLUMES &&
         selectedBooks.all { it.isLocalOriginal() && it.localPath != null }
@@ -296,8 +303,6 @@ fun BookshelfScreen(
         )
     }
     var floatingToolbarHeight by remember { mutableStateOf(0.dp) }
-    // 多选态下按系统返回：先退出多选，而不是直接退出整个页面
-    BackHandler(selectionMode) { viewModel.clearSelection() }
     var actionTarget by remember { mutableStateOf<ShelfMenuTarget?>(null) }
     var deleteTarget by remember { mutableStateOf<BookEntity?>(null) }
     // 切后台也接收隐藏区的收起。即使只编辑公开书，草稿也可能勾过私密组，
@@ -704,7 +709,8 @@ fun BookshelfScreen(
                 SelectionToolbar(
                     title = "已选 ${selectedBooks.size} 本",
                     containerColor = pageColor,
-                    onExit = viewModel::clearSelection,
+                    selection = selection,
+                    allSelected = selectedBooks.size == selectableCount,
                     onSelectAll = viewModel::selectAll,
                     bottomContent = shelfHeader,
                     inlineContent = inlineShelfFilters,
@@ -898,7 +904,7 @@ fun BookshelfScreen(
                         onCollapse = { viewModel.collapseHiddenAll() },
                     )
                     BatchActionBar(
-                        visible = selectionMode,
+                        visible = selection.hasSelection,
                         actions = buildList {
                             if (canCreateSeries) {
                                 add(BatchAction(AppIcons.Notes, "合订", onClick = { showSeriesEditor = true }))
@@ -1365,7 +1371,7 @@ fun BookshelfScreen(
     }
 
     val editing = groupTarget?.takeIf { it.stillVisible() }
-    if (editing != null || (showGroupAssign && selectionMode)) {
+    if (editing != null || (showGroupAssign && selection.hasSelection)) {
         ShelfGroupsSheet(
             books = if (editing != null) listOf(editing) else selectedBooks,
             groups = groups,
@@ -1375,7 +1381,7 @@ fun BookshelfScreen(
     }
 
     val editingTagBook = tagTarget?.takeIf { it.stillVisible() }
-    if (editingTagBook != null || (showTagAssign && selectionMode)) {
+    if (editingTagBook != null || (showTagAssign && selection.hasSelection)) {
         val targetBooks = if (editingTagBook != null) listOf(editingTagBook) else selectedBooks
         ShelfTagsSheet(
             books = targetBooks,

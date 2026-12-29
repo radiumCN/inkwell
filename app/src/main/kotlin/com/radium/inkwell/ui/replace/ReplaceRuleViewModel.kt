@@ -70,7 +70,7 @@ data class ReplaceRuleUiState(
     val filter: RuleFilter = RuleFilter.ALL,
     /** 搜索 + 筛选之后列表上显示的规则（[filterRules]），和 [rules] 同一拍更新，进页不闪空列表 */
     val visibleRules: List<ReplaceRuleEntity> = emptyList(),
-    /** 多选勾上的规则 id；空 = 不在多选态。只会是 [visibleRules] 里的（见 [ReplaceRuleViewModel.refiltered]） */
+    /** 多选勾上的规则 id，只会是 [visibleRules] 里的（见 [ReplaceRuleViewModel.refiltered]）。取消全选后可为空。 */
     val selected: Set<String> = emptySet(),
 ) {
     /** 编辑面板里有没保存的改动（只看规则本身；样例文本不存，不算） */

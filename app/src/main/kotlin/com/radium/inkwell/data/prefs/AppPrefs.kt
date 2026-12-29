@@ -90,6 +90,7 @@ class AppPrefs(private val context: Context) {
         /** 弹层风格（柔光玻璃 / 磨砂玻璃 / 实色卡片）。进备份，同外观设置 */
         val POPUP_STYLE = stringPreferencesKey("popup_style")
         val HIDDEN_REQUIRE_AUTH = booleanPreferencesKey("hidden_require_auth")
+        val FULL_SEARCH_ENABLED = booleanPreferencesKey("full_search_enabled")
         val SEARCH_HISTORY_ENABLED = booleanPreferencesKey("search_history_enabled")
         /** 搜索历史，新的在前，换行分隔（关键词入库前已把换行压成空格，见 [pushSearchHistory]） */
         val SEARCH_HISTORY = stringPreferencesKey("search_history")
@@ -153,6 +154,7 @@ class AppPrefs(private val context: Context) {
                 "explore_enabled" to (p[Keys.EXPLORE_ENABLED] ?: true).toString(),
                 "duplicate_hint_enabled" to (p[Keys.DUPLICATE_HINT] ?: true).toString(),
                 "auto_check_update" to (p[Keys.AUTO_CHECK_UPDATE] ?: true).toString(),
+                "full_search_enabled" to (p[Keys.FULL_SEARCH_ENABLED] ?: false).toString(),
                 "search_history_enabled" to (p[Keys.SEARCH_HISTORY_ENABLED] ?: true).toString(),
                 "bookshelf_layout" to (p[Keys.BOOKSHELF_LAYOUT] ?: BookshelfLayout.GRID.name),
                 "bookshelf_columns" to ShelfColumns.sanitize(p[Keys.BOOKSHELF_COLUMNS]).toString(),
@@ -203,6 +205,8 @@ class AppPrefs(private val context: Context) {
                 ?.let { p[Keys.DUPLICATE_HINT] = it }
             v["auto_check_update"]?.toBooleanStrictOrNull()
                 ?.let { p[Keys.AUTO_CHECK_UPDATE] = it }
+            v["full_search_enabled"]?.toBooleanStrictOrNull()
+                ?.let { p[Keys.FULL_SEARCH_ENABLED] = it }
             v["search_history_enabled"]?.toBooleanStrictOrNull()?.let { on ->
                 p[Keys.SEARCH_HISTORY_ENABLED] = on
                 // 与本机关掉开关同一个语义：关 = 不留记录。别让别的设备关了、这台还攒着一串旧词
@@ -428,6 +432,16 @@ class AppPrefs(private val context: Context) {
                 if (saved) others else (listOf(receipt) + others).take(FEEDBACK_RECEIPT_LIMIT)
             }
         }
+    }
+
+    /** 默认允许精确命中后提前暂停。开启全量搜索时，搜完本轮所有可搜索的来源。 */
+    val fullSearchEnabled: Flow<Boolean> = context.appDataStore.data
+        .map { it[Keys.FULL_SEARCH_ENABLED] ?: false }
+        .catch { error -> if (error is IOException) emit(false) else throw error }
+        .distinctUntilChanged()
+
+    suspend fun setFullSearchEnabled(on: Boolean) {
+        editTouched { it[Keys.FULL_SEARCH_ENABLED] = on }
     }
 
     /**
@@ -757,6 +771,7 @@ class AppPrefs(private val context: Context) {
     val exploreEnabledState: StateFlow<Boolean?> = exploreEnabled.warm()
     val duplicateHintEnabledState: StateFlow<Boolean?> = duplicateHintEnabled.warm()
     val autoCheckUpdateState: StateFlow<Boolean?> = autoCheckUpdate.warm()
+    val fullSearchEnabledState: StateFlow<Boolean?> = fullSearchEnabled.warm()
     val searchHistoryEnabledState: StateFlow<Boolean?> = searchHistoryEnabled.warm()
     val bookshelfLayoutState: StateFlow<BookshelfLayout?> = bookshelfLayout.warm()
     val bookshelfColumnsState: StateFlow<Int?> = bookshelfColumns.warm()

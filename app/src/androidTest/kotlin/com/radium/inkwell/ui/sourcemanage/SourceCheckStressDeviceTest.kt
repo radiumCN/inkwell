@@ -54,7 +54,9 @@ class SourceCheckStressDeviceTest {
         val ids = sources.map { it.id }
         try {
             db.bookSourceDao().upsertAll(sources)
-            checker.setOptions(CheckOptions(checkDetail = false, checkToc = false, checkContent = false))
+            val speed = InstrumentationRegistry.getArguments().getString("checkSpeed")
+                ?.let { CheckSpeed.valueOf(it) } ?: CheckOptions().speed
+            checker.setOptions(CheckOptions(checkDetail = false, checkToc = false, checkContent = false, speed = speed))
             val workers = withContext(Dispatchers.Main) {
                 assertTrue(checker.start(ids))
                 checkNotNull(checker.progress.value).workerCount

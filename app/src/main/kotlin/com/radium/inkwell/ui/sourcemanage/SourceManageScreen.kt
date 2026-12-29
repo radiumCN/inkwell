@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -67,6 +66,7 @@ import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.AppToolbar
 import com.radium.inkwell.ui.components.SelectionToolbar
+import com.radium.inkwell.ui.components.rememberSelectionMode
 import com.radium.inkwell.ui.components.BackButton
 import com.radium.inkwell.ui.components.BatchAction
 import com.radium.inkwell.ui.components.BatchActionBar
@@ -84,6 +84,7 @@ import com.radium.inkwell.ui.components.ListSearchHeader
 import com.radium.inkwell.ui.components.LoadingState
 import com.radium.inkwell.ui.components.LocalDialogConfirm
 import com.radium.inkwell.ui.components.PickerOption
+import com.radium.inkwell.ui.components.SegmentedChoice
 import com.radium.inkwell.ui.components.SourceGroupDialog
 import com.radium.inkwell.ui.components.SpinnerSettingRow
 import com.radium.inkwell.ui.components.ToolbarTitle
@@ -139,9 +140,12 @@ fun SourceManageScreen(
 
     // 导出：写到缓存目录后交给系统分享（存网盘、发给别人都行）
     CollectExportShares(viewModel.exportFile, chooserTitle = "导出来源")
-    val selectionMode = selected.isNotEmpty()
-    // 多选态下按系统返回：先退出多选，而不是直接退出整个页面
-    BackHandler(selectionMode) { viewModel.clearSelection() }
+    val selection = rememberSelectionMode(
+        hasSelection = selected.isNotEmpty(),
+        hasItems = visible.isNotEmpty(),
+        clearSelection = viewModel::clearSelection,
+    )
+    val selectionMode = selection.active
     var confirmBatchDelete by remember { mutableStateOf(false) }
     var confirmDeleteInvalid by remember { mutableStateOf(false) }
     val snackbar = rememberAppSnackbarHostState()
@@ -218,7 +222,10 @@ fun SourceManageScreen(
                 SelectionToolbar(
                     title = "已选 ${selected.size} 个",
                     containerColor = pageColor,
-                    onExit = viewModel::clearSelection,
+                    selection = selection,
+                    allSelected = remember(visible, selected) {
+                        selected.size == visible.size && visible.all { it.id in selected }
+                    },
                     onSelectAll = viewModel::selectAll,
                     bottomContent = listHeader,
                 )
@@ -296,7 +303,7 @@ fun SourceManageScreen(
         // 校验同普通状态：先挑选项（弹窗按「有选中就只校验选中的」写好了），校验进行中不给
         floatingToolbar = {
             BatchActionBar(
-                visible = selectionMode,
+                visible = selection.hasSelection,
                 actions = listOf(
                     BatchAction(AppIcons.Ok, "启用", onClick = { viewModel.setEnabledSelected(true) }),
                     BatchAction(AppIcons.Blocklist, "禁用", onClick = { viewModel.setEnabledSelected(false) }),
@@ -362,7 +369,7 @@ fun SourceManageScreen(
                 contentPadding = padding.verticalPlus(
                     top = Dimens.gapS,
                     // 多选时底部还压着操作条：最后几行要能滚到它上面
-                    bottom = if (selectionMode) batchBarHeight else 0.dp,
+                    bottom = if (selection.hasSelection) batchBarHeight else 0.dp,
                 ),
                 overscrollEffect = null,
             ) {
@@ -382,7 +389,7 @@ fun SourceManageScreen(
                         checkState = when {
                             progress == null -> RowCheck.IDLE
                             source.id in progress.running -> RowCheck.RUNNING
-                            source.id in progress.pending -> RowCheck.QUEUED
+                            progress.isQueued(source.id) -> RowCheck.QUEUED
                             else -> RowCheck.IDLE
                         },
                         selected = source.id in selected,
@@ -411,6 +418,7 @@ fun SourceManageScreen(
             onDismissRequest = { showCheckOptions = false },
             title = "校验 $target 个来源",
             confirmText = "开始校验",
+            bodyMaxHeight = Dimens.sheetEditorMaxHeight,
             closeOnConfirm = true,
             onConfirm = {
                 viewModel.setOptions(draft)
@@ -437,6 +445,15 @@ fun SourceManageScreen(
                     "要一个几乎每个站都搜得出结果的常见词",
                     style = MiuixTheme.textStyles.footnote1,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                Text(
+                    "校验速度 · 最多同时校验 ${draft.speed.workerLimit} 个来源",
+                    style = MiuixTheme.textStyles.footnote1,
+                )
+                SegmentedChoice(
+                    options = CheckSpeed.entries.map { "${it.multiplier} 倍速" },
+                    selectedIndex = draft.speed.ordinal,
+                    onSelect = { draft = draft.copy(speed = CheckSpeed.entries[it]) },
                 )
                 CheckItemRow("校验详情页", draft.checkDetail) { draft = draft.copy(checkDetail = it) }
                 CheckItemRow("校验目录", draft.checkToc) { draft = draft.copy(checkToc = it) }
@@ -661,7 +678,7 @@ private fun SourceListHeader(
             ) {
                 Text(
                     buildAnnotatedString {
-                        append("正在校验 ${p.done} / ${p.total}")
+                        append("已校验 ${p.done} / ${p.total} · 进行中 ${p.running.size}")
                         if (p.failed > 0) {
                             append(" · ")
                             withStyle(SpanStyle(color = MiuixTheme.colorScheme.error)) { append("失效 ${p.failed}") }

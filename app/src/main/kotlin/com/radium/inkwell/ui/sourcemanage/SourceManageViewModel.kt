@@ -9,6 +9,7 @@ import com.radium.inkwell.data.db.entity.CheckStatus
 import com.radium.inkwell.util.MAX_SOURCE_IMPORT_BYTES
 import com.radium.inkwell.util.readImportText
 import kotlinx.coroutines.flow.mapLatest
+import com.radium.inkwell.data.repo.AutoSourceSwitcher
 import com.radium.inkwell.data.repo.BookSourceRepository
 import com.radium.inkwell.data.repo.BookSourceRepository.SearchKind
 import com.radium.inkwell.data.repo.BookSourceRepository.SourceRuleInfo
@@ -56,9 +57,18 @@ data class CheckProgress(
     val failed: Int = 0,
     /** 正在跑的书源（同时最多几个）：那几行就地转圈 */
     val running: Set<String> = emptySet(),
-    /** 这一轮还没出结果的（含 [running]）：行上还是上一次的结果，显示时变淡，分得清新旧 */
-    val pending: Set<String> = emptySet(),
-)
+    /** 按入队顺序分配任务，每次更新只移动游标，避免反复复制整份待校验名单。 */
+    private val queuePositions: Map<String, Int>,
+    private val nextIndex: Int = 0,
+) {
+    fun isQueued(id: String): Boolean = (queuePositions[id] ?: -1) >= nextIndex
+}
+
+enum class CheckSpeed(val multiplier: Int) {
+    NORMAL(1), DOUBLE(2);
+
+    val workerLimit: Int get() = AutoSourceSwitcher.CONCURRENCY * multiplier
+}
 
 /**
  * 校验选项。
@@ -72,6 +82,7 @@ data class CheckOptions(
     val checkDetail: Boolean = true,
     val checkToc: Boolean = true,
     val checkContent: Boolean = true,
+    val speed: CheckSpeed = CheckSpeed.NORMAL,
 )
 
 enum class SourceFilter(val label: String) {

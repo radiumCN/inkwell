@@ -1,6 +1,5 @@
 package com.radium.inkwell.ui.replace
 
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -59,6 +58,7 @@ import com.radium.inkwell.ui.components.AppSnackbarHost
 import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
 import com.radium.inkwell.ui.components.AppToolbar
 import com.radium.inkwell.ui.components.SelectionToolbar
+import com.radium.inkwell.ui.components.rememberSelectionMode
 import com.radium.inkwell.ui.components.BackButton
 import com.radium.inkwell.ui.components.BatchAction
 import com.radium.inkwell.ui.components.BatchActionBar
@@ -108,9 +108,12 @@ fun ReplaceRuleScreen(
     var confirmBatchDelete by remember { mutableStateOf(false) }
     // 多选态底部操作条占掉的高度（BatchActionBar 量好报上来），垫到列表末尾
     var batchBarHeight by remember { mutableStateOf(0.dp) }
-    val selectionMode = state.selected.isNotEmpty()
-    // 多选态下按系统返回：先退出多选，而不是直接退出整个页面
-    BackHandler(selectionMode) { viewModel.clearSelection() }
+    val selection = rememberSelectionMode(
+        hasSelection = state.selected.isNotEmpty(),
+        hasItems = state.visibleRules.isNotEmpty(),
+        clearSelection = viewModel::clearSelection,
+    )
+    val selectionMode = selection.active
 
     CollectMessages(viewModel.messages, snackbar)
     CollectExportShares(viewModel.exportFile, chooserTitle = "导出净化规则")
@@ -149,7 +152,8 @@ fun ReplaceRuleScreen(
                 SelectionToolbar(
                     title = "已选 ${state.selected.size} 条",
                     containerColor = pageColor,
-                    onExit = viewModel::clearSelection,
+                    selection = selection,
+                    allSelected = state.selected.size == state.visibleRules.size,
                     onSelectAll = viewModel::selectAll,
                     bottomContent = listHeader,
                 )
@@ -216,7 +220,7 @@ fun ReplaceRuleScreen(
         // 批量动作：图标在上、字在下。导出走系统分享，所以用分享的图标
         floatingToolbar = {
             BatchActionBar(
-                visible = selectionMode,
+                visible = selection.hasSelection,
                 actions = listOf(
                     BatchAction(AppIcons.Ok, "启用", onClick = { viewModel.setEnabledSelected(true) }),
                     BatchAction(AppIcons.Blocklist, "禁用", onClick = { viewModel.setEnabledSelected(false) }),
@@ -262,8 +266,11 @@ fun ReplaceRuleScreen(
                     top = Dimens.gapS,
                     // 平时给悬浮的「新建」按钮让位（Miuix 悬浮按钮 60dp 高 + 边距）：不留的话最后一条行尾的开关
                     // 正好压在按钮下面，还滚不出来；按钮坐在导航栏上面，所以再加上导航栏的高度。
-                    // 多选时按钮收起，底部压着的是操作条：最后几行要能滚到它上面
-                    bottom = if (selectionMode) batchBarHeight else Dimens.touchTarget + Dimens.gapXXL,
+                    bottom = when {
+                        selection.hasSelection -> batchBarHeight
+                        selectionMode -> 0.dp
+                        else -> Dimens.touchTarget + Dimens.gapXXL
+                    },
                 ),
                 overscrollEffect = null,
             ) {

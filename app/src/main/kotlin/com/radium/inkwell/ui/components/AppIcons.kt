@@ -50,6 +50,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Tasks
 import top.yukonga.miuix.kmp.icon.symbol.Timer
 import top.yukonga.miuix.kmp.icon.symbol.Translate
 import top.yukonga.miuix.kmp.icon.symbol.Tune
+import top.yukonga.miuix.kmp.icon.symbol.Undo
 import top.yukonga.miuix.kmp.icon.symbol.Unlock
 import top.yukonga.miuix.kmp.icon.symbol.Update
 import top.yukonga.miuix.kmp.icon.symbol.UploadCloud
@@ -107,6 +108,7 @@ internal object AppIcons {
     val Timer by lazy { MiuixIcons.Symbol.Timer.toImageVector() }
     val Translate by lazy { MiuixIcons.Symbol.Translate.toImageVector() }
     val Tune by lazy { MiuixIcons.Symbol.Tune.toImageVector() }
+    val Undo by lazy { MiuixIcons.Symbol.Undo.toImageVector() }
     val Unlock by lazy { MiuixIcons.Symbol.Unlock.toImageVector() }
     val Update by lazy { MiuixIcons.Symbol.Update.toImageVector() }
     val UploadCloud by lazy { MiuixIcons.Symbol.UploadCloud.toImageVector() }

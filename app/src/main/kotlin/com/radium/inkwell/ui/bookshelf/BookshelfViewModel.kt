@@ -544,7 +544,11 @@ class BookshelfViewModel(
     fun selectAll() {
         // 只全选**当前可见**的（分组筛选 + 隐藏区过滤之后）——
         // 否则「未分组」下点全选再删除，会把别的分组里的书一并删掉
-        _selected.value = content.value?.books.orEmpty().map { it.id }.toSet()
+        // 隐藏区收起后，新快照可能还没到，不能把旧快照里的隐藏书重新勾上。
+        val includeHidden = showHidden.value
+        _selected.value = content.value?.books.orEmpty().mapNotNullTo(LinkedHashSet()) {
+            if (includeHidden || !it.hidden) it.id else null
+        }
     }
 
     fun clearSelection() {
