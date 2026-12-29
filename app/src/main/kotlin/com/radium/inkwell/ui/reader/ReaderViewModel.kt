@@ -19,7 +19,6 @@ import com.radium.inkwell.data.db.dao.BookmarkDao
 import com.radium.inkwell.data.db.entity.BookmarkEntity
 import com.radium.inkwell.data.db.dao.ChapterDao
 import com.radium.inkwell.data.db.entity.BookEntity
-import com.radium.inkwell.data.db.entity.BookSourceHitEntity
 import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.db.entity.ChapterEntity
 import com.radium.inkwell.data.db.entity.ReplaceRuleEntity
@@ -42,6 +41,7 @@ import com.radium.inkwell.data.repo.LocalRevisionSessions
 import com.radium.inkwell.data.repo.NetBookRepository
 import com.radium.inkwell.data.repo.NetReaderBookSource
 import com.radium.inkwell.data.repo.OfflineDownloader
+import com.radium.inkwell.data.repo.SourceCandidateSearch
 import com.radium.inkwell.data.repo.SourceReadHealth
 import com.radium.inkwell.data.repo.AutoSourceSwitcher
 import com.radium.inkwell.data.repo.TitleMatch
@@ -78,8 +78,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -95,9 +93,7 @@ import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
@@ -2057,213 +2053,91 @@ class ReaderViewModel(
 
     // ---------- 换源 ----------
 
-    private var sourceSearchJob: Job? = null
-    /** 候选列表防抖发布：每个源回来就重筛 + 写 State 会在源多时打爆重组 */
-    private var candidatePublishJob: Job? = null
+    /** 面板只观察搜索，关面板时取消观察，后台的结果不会把面板重新打开。 */
+    private var candidateObserver: Job? = null
+    private var candidateSession: SourceCandidateSearch.Session? = null
+    private var rawCandidates = emptyList<SearchResult>()
 
-    /** 书名已命中的全部结果（未按作者过滤）；作者开关一拨就地重筛，不必重搜 */
-    private val rawCandidates = mutableListOf<SearchResult>()
-
-    /**
-     * 本会话内是否已经发起过换源搜索（含中途关掉的半截）。
-     *
-     * 只要发起过，再开面板就直接摊 [rawCandidates]，**不自动重搜** —— 半截结果也比空转圈有用，
-     * 要最新的由用户点面板上的「重新搜索」（[force]=true）。
-     */
-    private var sourceSearchStarted = false
-
-    /** 上一次搜索是否完整跑完。UI 用来区分「真没有」和「上次没搜完」 */
-    private var sourceSearchComplete = false
-
-    /**
-     * 用书名在其他启用书源中并发搜索，结果**边搜边出**。
-     *
-     * 从前是 awaitAll 等所有书源跑完才一次性出结果：几百个源里只要有一个站点吊着不回，
-     * 整个换源面板就一直转圈；而且没有超时，那个源可能永远不回。
-     *
-     * @param force 为 true 时忽略会话缓存，强制重搜（面板上的「重新搜索」）。
-     */
     fun searchOtherSources(force: Boolean = false) {
         trace("source.search", "force" to force)
         val b = book ?: return
-        // 同一次阅读会话里搜过（含半截）→ 直接摊开；要打新请求只能点「重新搜索」
-        if (!force && sourceSearchStarted && sourceSearchJob?.isActive != true) {
-            _state.value = _state.value.copy(
-                searchingSources = false,
-                currentLatestChapter = currentLatestChapter(b),
-            ).withCandidates()
-            return
+        if (_state.value.changingSource) return
+        candidateObserver?.cancel()
+        rawCandidates = emptyList()
+        _state.update {
+            it.copy(
+                sourceCandidates = emptyList(), searchingSources = true, authorMismatched = 0,
+                sourcesDone = 0, sourcesTotal = 0, currentLatestChapter = currentLatestChapter(b),
+                checkAuthor = appPrefs.changeSourceCheckAuthorState.value ?: it.checkAuthor,
+            )
         }
-        sourceSearchJob?.cancel()
-        candidatePublishJob?.cancel()
-        sourceSearchComplete = false
-        sourceSearchStarted = true
-        sourceSearchJob = viewModelScope.launch {
+        candidateObserver = viewModelScope.launch {
             try {
+                val name = _state.value.currentSourceName.takeIf { sessionReady }
+                val search = sourceRepo.candidateSearch.open(engine, b, name, force)
+                candidateSession = search
                 val checkAuthor = appPrefs.changeSourceCheckAuthor.first()
-                // 排序而不是照库里的原顺序：面板照样要搜完所有源（用户点换源就是想看全部候选），
-                // 但让「以前有这本书的」「校验通过的」「响应快的」先占住那 8 个并发名额，
-                // 能用的结果就会更早出现在面板上，不必等到最后。
-                // 自动换源一直是这么做的（AutoSourceSwitcher.rank），手动面板从前却用
-                // getEnabledRules()，那个版本把 checkStatus/respondTime 全丢了。
-                val all = AutoSourceSwitcher.rank(
-                    sourceRepo.getEnabledForSwitch(),
-                    exclude = b.sourceId,
-                    bookHits = bookHits(),
-                )
-                synchronized(rawCandidates) { rawCandidates.clear() }
-                val done = AtomicInteger(0)
-                _state.value = _state.value.copy(
-                    sourceCandidates = emptyList(),
-                    authorMismatched = 0,
-                    searchingSources = true,
-                    sourcesDone = 0,
-                    sourcesTotal = all.size,
-                    checkAuthor = checkAuthor,
-                    currentLatestChapter = currentLatestChapter(b),
-                )
-                // 与搜索页同样限流：几百个书源同时发请求只会集体超时/被限流
-                val limiter = Semaphore(8)
-                all.map { rule ->
-                    async {
-                        limiter.withPermit {
-                            // 三种结局必须分开记：搜到了 / 搜索跑通但没这本书 / 压根没搜成。
-                            // 只有前两种是关于"这个源有没有这本书"的证据；超时和报错什么都没证明。
-                            // 从前 getOrDefault(emptyList()) 把「报错」和「真的没有」压成同一个空结果 ——
-                            // 照那样记忆的话，一次网络抖动就能把一个好源永久打入冷宫。
-                            val outcome = withTimeoutOrNull(SOURCE_SEARCH_TIMEOUT_MS) {
-                                runCatching { engine.search(rule, b.title).items }.fold(
-                                    onSuccess = { items ->
-                                        val m = items.firstOrNull { titleMatches(it.title, b.title) }
-                                        if (m != null) SearchOutcome.Hit(m) else SearchOutcome.Miss
-                                    },
-                                    onFailure = { SearchOutcome.Failed },
-                                )
-                            } ?: SearchOutcome.Failed
-                            // 本轮搜索已被取代（重新点了换源）或被换源/关面板取消时，别再写状态：
-                            // 协程取消只在挂起点抛出，越过 withTimeoutOrNull 的僵尸任务会把脏结果写进
-                            // 新一轮刚清空的 rawCandidates、乱跳计数，还一起往 Main 刷 state 造成卡死。
-                            // 也挡住了 runCatching 吞掉的 CancellationException。
-                            coroutineContext.ensureActive()
-                            when (outcome) {
-                                is SearchOutcome.Hit -> {
-                                    synchronized(rawCandidates) { rawCandidates += outcome.result }
-                                    recordHit(rule.id, true, outcome.result.bookUrl)
-                                }
-                                SearchOutcome.Miss -> recordHit(rule.id, false, null)
-                                SearchOutcome.Failed -> Unit // 什么都没证明，不写库
-                            }
-                            done.incrementAndGet()
-                            scheduleCandidatePublish(done)
-                        }
+                _state.update { it.copy(checkAuthor = checkAuthor) }
+                search.progress.collect { result ->
+                    // 原来源也随结果保留。换过去后重新打开，排除的是新来源。
+                    rawCandidates = result.results.filter { it.sourceId != b.sourceId }
+                    val current = result.results.size - rawCandidates.size
+                    _state.update {
+                        it.copy(
+                            searchingSources = result.searching,
+                            sourcesDone = result.done - current,
+                            sourcesTotal = result.total - current,
+                        ).withCandidates()
                     }
-                }.awaitAll()
-                candidatePublishJob?.cancel()
-                sourceSearchComplete = true
-                _state.value = _state.value.copy(
-                    sourcesDone = done.get(),
-                    searchingSources = false,
-                ).withCandidates()
+                    if (result.error) messageBus.emit("读取来源失败，请重新搜索")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                sourceSearchComplete = true
-                _state.value = _state.value.copy(searchingSources = false).withCandidates()
+                _state.update { it.copy(searchingSources = false) }
+                messageBus.emit("读取来源失败，请重新搜索")
             }
         }
     }
 
-    /** 进度 + 候选列表合并刷新，避免每个源完成都重筛一次 */
-    private fun scheduleCandidatePublish(done: AtomicInteger) {
-        if (candidatePublishJob?.isActive == true) return
-        candidatePublishJob = viewModelScope.launch {
-            delay(CANDIDATE_PUBLISH_DEBOUNCE_MS)
-            ensureActive()
-            val n = done.get()
-            _state.update { it.copy(sourcesDone = n).withCandidates() }
-        }
-    }
-
-    /** 换源搜索单个源的三种结局。**别退化成可空类型** —— 那正是从前把「报错」和「没这本书」混为一谈的原因 */
-    private sealed interface SearchOutcome {
-        data class Hit(val result: SearchResult) : SearchOutcome
-        /** 搜索跑通了，但这个源确实没这本书 —— 可信，值得记 */
-        data object Miss : SearchOutcome
-        /** 超时/报错。什么都没证明，不记 */
-        data object Failed : SearchOutcome
-    }
-
-    /** sourceId → 这本书在该源搜到过没有；没有条目 = 没搜过 */
-    private suspend fun bookHits(): Map<String, Boolean> =
-        runCatching { hitDao.getByBook(bookId).associate { it.sourceId to it.hit } }
-            .getOrDefault(emptyMap())
-
-    private fun recordHit(sourceId: String, hit: Boolean, bookUrl: String?) {
-        // 记忆是纯粹的加速手段，写失败了不该影响换源本身 —— 顶多下次少一点先验
-        viewModelScope.launch {
-            withContext(NonCancellable) {
-                runCatching {
-                    hitDao.upsert(
-                        BookSourceHitEntity(
-                            bookId = bookId,
-                            sourceId = sourceId,
-                            hit = hit,
-                            bookUrl = bookUrl,
-                            checkedAt = System.currentTimeMillis(),
-                        ),
-                    )
-                }
-            }
-        }
+    /** 自动换源仍用历史命中排先后，不把缓存当作正文可用的证明。 */
+    private suspend fun bookHits(): Map<String, Boolean> = try {
+        hitDao.getByBook(bookId).associate { it.sourceId to it.hit }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyMap()
     }
 
     /** 拨动「匹配作者」：就地重筛已搜到的结果，不重新发请求 */
     fun setCheckAuthor(on: Boolean) {
+        if (_state.value.sourceCandidates == null) return
         viewModelScope.launch { appPrefs.setChangeSourceCheckAuthor(on) }
-        _state.value = _state.value.copy(checkAuthor = on).withCandidates()
+        _state.update { it.copy(checkAuthor = on).withCandidates() }
     }
 
-    /**
-     * 把 [rawCandidates] 筛好写进状态：面板列的候选 + 「只看同作者」筛掉了几个。
-     * 筛掉的数目一起给，面板才说得出「另有 N 个书源找到同名书，作者对不上」—— 从前它们悄悄消失，
-     * 用户只看到「没找到」，想不到是开关卡掉的。
-     */
     private fun ReaderUiState.withCandidates(): ReaderUiState {
+        if (!checkAuthor) return copy(sourceCandidates = rawCandidates, authorMismatched = 0)
         val author = book?.author.orEmpty()
-        // 换源成功后 rawCandidates 里还躺着刚选上的那个源；列表里再出现「当前源」没意义，点了也是空跑
-        val currentId = book?.sourceId
-        val others = synchronized(rawCandidates) { rawCandidates.toList() }.filter { it.sourceId != currentId }
-        if (!checkAuthor) return copy(sourceCandidates = others, authorMismatched = 0)
-        val (kept, mismatched) = others.partition { authorMatches(it.author, author) }
-        return copy(sourceCandidates = kept, authorMismatched = mismatched.size)
+        val kept = rawCandidates.filter { TitleMatch.authorMatches(it.author, author) }
+        return copy(sourceCandidates = kept, authorMismatched = rawCandidates.size - kept.size)
     }
 
     /** 换源面板「当前」卡上的最新章：本机目录的最后一章；目录还没抓到（书打不开）退回书行上记的 */
     private fun currentLatestChapter(b: BookEntity): String? =
         _state.value.toc.lastOrNull()?.title ?: b.latestChapterTitle
 
-    // 书名/作者判定见 TitleMatch —— 手动换源与自动换源必须用同一套标准，
-    // 各写一份迟早写出分歧（列表里明明列着的源，自动换源却说找不到）
-    private fun titleMatches(candidate: String, want: String) = TitleMatch.matches(candidate, want)
-
-    private fun authorMatches(candidate: String?, want: String) =
-        TitleMatch.authorMatches(candidate, want)
-
     fun applyChangeSource(candidate: SearchResult) {
         trace("source.change.request", "source" to UsageLog.reference(candidate.sourceId))
         val b = book ?: return
         // 正在换源就别再受理下一次点击，避免同一本书的 changeSource 交错执行
-        if (_state.value.changingSource) return
-        // 选定了源，换源搜索就该停 —— 否则它每搜完一个源就把 sourceCandidates 写回非空，
-        // 面板关不掉、还一直显示「搜索中」，直到几百个源全跑完。
-        sourceSearchJob?.cancel()
-        candidatePublishJob?.cancel()
+        if (_state.value.changingSource || candidate !in rawCandidates) return
+        val revision = candidateSession?.revisions?.get(candidate.sourceId) ?: return
         viewModelScope.launch {
             _state.value = _state.value.copy(
                 changingSource = true,
                 changingTo = candidate.sourceId,
                 autoChanging = false,
-                searchingSources = false,
             )
             // 用户亲自选了源：掐掉可能还在跑的自动换源，否则它探测成功后会把用户的选择覆盖掉
             autoChangeJob?.cancel()
@@ -2272,44 +2146,20 @@ class ReaderViewModel(
             // beginSourceChange 放进 try：等预取停下时被取消，finally 也得把计数还回去
             try {
                 beginSourceChange()
-                val rule = sourceRepo.getRule(candidate.sourceId)
+                val rule = sourceRepo.candidateRule(candidate.sourceId, revision)
                 if (rule == null) {
                     // 提示而不是 error：error 会把整个阅读区换成报错页，可旧源明明还读得好好的 ——
                     // 换源没成，眼前这一页不该跟着没了
                     _state.value = _state.value.copy(changingSource = false, changingTo = null)
-                    messageBus.emit("来源不存在")
+                    messageBus.emit("来源已变更，请重新搜索")
                     return@launch
                 }
-                // 换源前记下旧源：会话缓存要把它塞回候选，否则再开换源面板只能在「新源之外」挑，
-                // 退回刚才那个源还得重新搜一遍 —— 正是这次优化要消掉的浪费。
-                val prevSourceId = b.sourceId
-                val prevBookUrl = b.bookUrl
-                val prevSourceName = _state.value.currentSourceName
                 netBookRepo.changeSource(b, candidate, rule)
                     .onSuccess {
-                        // 选定源时搜索可能还在飞（上面已 cancel）。手里已有候选就当本轮可用，
-                        // 否则 complete 仍是 false，下次再开又会全量重搜 —— 白浪费刚搜到的那批。
-                        synchronized(rawCandidates) {
-                            if (rawCandidates.isNotEmpty()) sourceSearchComplete = true
-                            // 迁入的书可能只有旧来源地址，没有可用规则，不能把它当成搜到的候选。
-                            if (sessionReady && prevSourceId != null && prevBookUrl != null &&
-                                rawCandidates.none { it.sourceId == prevSourceId }
-                            ) {
-                                rawCandidates += SearchResult(
-                                    title = b.title,
-                                    bookUrl = prevBookUrl,
-                                    author = b.author.ifBlank { null },
-                                    intro = b.intro,
-                                    latestChapter = b.latestChapterTitle,
-                                    sourceId = prevSourceId,
-                                    sourceName = prevSourceName,
-                                )
-                            }
-                        }
+                        dismissSourcePanel()
                         _state.value = _state.value.copy(
                             changingSource = false,
                             changingTo = null,
-                            sourceCandidates = null,
                             menuVisible = false,
                             loading = true,
                             // 换源多半就是为了绕开上一个源的报错；不清掉的话新源加载成功了
@@ -2526,10 +2376,10 @@ class ReaderViewModel(
     }
 
     fun dismissSourcePanel() {
-        sourceSearchJob?.cancel()
-        candidatePublishJob?.cancel()
-        // 故意不清 rawCandidates / sourceSearchStarted：关掉面板不是放弃结果。
-        // 再开直接摊缓存（含半截）；要打新请求点「重新搜索」。
+        candidateObserver?.cancel()
+        candidateObserver = null
+        candidateSession = null
+        rawCandidates = emptyList()
         _state.value = _state.value.copy(sourceCandidates = null, searchingSources = false)
     }
 
@@ -3337,11 +3187,6 @@ class ReaderViewModel(
         /** 进度写入防抖；离开阅读页走 [flushProgress] 兜住 */
         const val PROGRESS_DEBOUNCE_MS = 400L
 
-        /** 单个书源的换源搜索超时；卡住的站点不能拖住整个面板 */
-        const val SOURCE_SEARCH_TIMEOUT_MS = 30_000L
-
-        /** 换源候选列表防抖；与搜索页同量级，避免每个源完成都刷一次 UI */
-        const val CANDIDATE_PUBLISH_DEBOUNCE_MS = 250L
 
         /**
          * 单章正文加载上限。超过就判这个源"网络很差"，触发自动换源。

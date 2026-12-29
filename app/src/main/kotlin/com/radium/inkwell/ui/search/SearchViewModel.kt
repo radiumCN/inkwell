@@ -29,8 +29,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -50,9 +48,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.core.component.KoinComponent
@@ -185,8 +181,9 @@ class SearchViewModel(
     private var searchJob: Job? = null
     private var pagingJob: Job? = null
     private var sortJob: Job? = null
-    /** 合并进度更新，首批结果只发布一次 */
+    /** 首次命中直接发布，其余结果和进度合并刷新。 */
     private var publishJob: Job? = null
+    private var unpublishedHits = false
     private val hitsMutex = Mutex()
 
     /**
@@ -413,6 +410,7 @@ class SearchViewModel(
         searchStartedAt = submittedAt
         prepareMs = 0L
         firstMatchReadyAt = null
+        unpublishedHits = false
         sourceTimingSamples = 0
         pausedAt = 0L
         pausedMs = 0L
@@ -586,41 +584,46 @@ class SearchViewModel(
         roundRules = rules.toList()
         pendingIds.clear()
         pendingIds.addAll(roundRules.map { it.id })
-        val limiter = Semaphore(SearchScheduling.CONCURRENCY)
         val normalizedKeyword = normalizeSearchMatch(keyword)
-        roundRules.map { rule ->
-            async {
-                try {
-                    limiter.withPermit {
+        // 都在 Main 上领任务，网络和解析由 engine 切到 IO。大合集也只创建并发数个协程。
+        val pending = roundRules.iterator()
+        repeat(minOf(SearchScheduling.CONCURRENCY, roundRules.size)) {
+            launch {
+                while (pending.hasNext()) {
+                    ensureActive()
+                    val rule = pending.next()
+                    try {
                         val pageResult = searchPage(rule, keyword, page, searchId)
-                        if (_state.value.searchId != searchId || gen != roundGen) return@withPermit
+                        if (_state.value.searchId != searchId || gen != roundGen) return@launch
                         val readyAt = nowMs()
                         val items = pageResult?.matchingResults(normalizedKeyword).orEmpty()
+                        val firstHit = items.isNotEmpty() && firstMatchReadyAt == null
                         hitsMutex.withLock {
                             if (gen != roundGen) return@withLock
-                            if (items.isNotEmpty() && firstMatchReadyAt == null) firstMatchReadyAt = readyAt
-                            merge(items)
+                            if (firstHit) firstMatchReadyAt = readyAt
+                            if (merge(items)) unpublishedHits = true
                         }
-                        if (gen != roundGen) return@withPermit
+                        if (gen != roundGen) return@launch
                         if (pageHistory.canContinue(rule.id, pageResult)) moreAcc += rule
                         if (countProgress) {
                             if (pageResult != null) {
                                 recordStatus(if (items.isEmpty()) SearchStatus.EMPTY else SearchStatus.MATCHES)
                             }
                             doneCounter.incrementAndGet()
-                            schedulePublish(keyword, searchId)
+                            // 最后一个源直接交给 finishRound，否则单源搜索会把相同结果排两次。
+                            if (pendingIds.size > 1) schedulePublish(keyword, searchId, firstHit)
                             if (earlyStopArmed && exactMatches?.record(rule, items.keys) == true) {
                                 // 最后一个源不暂停，照常收尾并保留加载更多。
                                 pendingIds.remove(rule.id)
                                 if (pendingIds.isNotEmpty()) stopEarly()
                             }
                         }
+                    } finally {
+                        if (gen == roundGen) pendingIds.remove(rule.id)
                     }
-                } finally {
-                    if (gen == roundGen) pendingIds.remove(rule.id)
                 }
             }
-        }.awaitAll()
+        }
     }
 
     private suspend fun finishRound(
@@ -651,24 +654,25 @@ class SearchViewModel(
         )
     }
 
-    /** 首批命中尽快显示，此后只更新进度，等本轮结束再合并其余结果。 */
-    private fun schedulePublish(keyword: String, searchId: Int) {
-        if (publishJob?.isActive == true) return
+    /** 空响应可能已经启动了进度计时器。首次命中越过它，后续命中也不必等最慢的来源。 */
+    private fun schedulePublish(keyword: String, searchId: Int, firstHit: Boolean) {
+        if (firstHit) publishJob?.cancel() else if (publishJob?.isActive == true) return
         publishJob = viewModelScope.launch {
+            var immediate = firstHit
             var done: Int
             do {
-                delay(PUBLISH_THROTTLE_MS)
+                if (!immediate) delay(PUBLISH_THROTTLE_MS)
+                immediate = false
                 if (_state.value.searchId != searchId) return@launch
                 done = doneCounter.get()
-                val firstResults = if (_state.value.results.isEmpty()) {
+                val results = if (unpublishedHits) {
+                    unpublishedHits = false
                     val snapshot = hitsMutex.withLock { hits.values.toList() }
-                    if (snapshot.isEmpty()) emptyList() else orderedNow(snapshot, keyword)
-                } else {
-                    emptyList()
-                }
+                    orderedNow(snapshot, keyword)
+                } else null
                 if (_state.value.searchId != searchId) return@launch
-                if (firstResults.isNotEmpty()) cancelStaleSort()
-                _state.update { it.copy(results = firstResults.ifEmpty { it.results }, doneCount = done) }
+                if (results != null) cancelStaleSort()
+                _state.update { it.copy(results = results ?: it.results, doneCount = done) }
             } while (done != doneCounter.get())
         }
     }
@@ -727,7 +731,7 @@ class SearchViewModel(
      * （新搜索刚设成 page=1，僵尸协程一句 `page = next` 就把它推到 2）。
      */
     private suspend fun searchPage(rule: BookSourceRule, keyword: String, page: Int, searchId: Int): SearchPage? {
-        // 每个源按自己的历史定超时（见 SearchScheduling.timeoutMs）：吊源别占着 Semaphore 名额拖整轮搜索。
+        // 每个源按自己的历史定超时（见 SearchScheduling.timeoutMs），慢源别占着并发名额拖整轮搜索。
         // 从前统一等 30 秒，几十个死源就能把一轮搜索拖到几分钟
         val source = liveSpeed[rule.id]
         val now = System.currentTimeMillis()

@@ -394,7 +394,11 @@ class BookSourceImportTest {
     private class FakeHitDao : BookSourceHitDao {
         val store = mutableListOf<BookSourceHitEntity>()
         override suspend fun getByBook(bookId: String) = store.filter { it.bookId == bookId }
-        override suspend fun upsert(hit: BookSourceHitEntity) {
+        override suspend fun record(
+            bookId: String, sourceId: String, hit: Boolean, bookUrl: String?, checkedAt: Long,
+            queryTitle: String, sourceRevision: Long, candidateJson: String?,
+        ) = upsert(BookSourceHitEntity(bookId, sourceId, hit, bookUrl, checkedAt, queryTitle, sourceRevision, candidateJson))
+        fun upsert(hit: BookSourceHitEntity) {
             store.removeAll { it.bookId == hit.bookId && it.sourceId == hit.sourceId }
             store += hit
         }

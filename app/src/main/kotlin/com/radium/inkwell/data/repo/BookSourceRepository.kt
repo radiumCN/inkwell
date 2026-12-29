@@ -435,6 +435,14 @@ class BookSourceRepository(
         withContext(Dispatchers.Default) { decode(entity) }
     }
 
+    internal val candidateSearch by lazy { SourceCandidateSearch(this, hitDao) }
+
+    /** 候选里可能带请求头和站内书号，不能交给同 ID 的新规则。 */
+    internal suspend fun candidateRule(id: String, revision: Long): BookSourceRule? =
+        loadEntity(id)?.takeIf { it.enabled && !it.deleted && it.updatedAt == revision }?.let { entity ->
+            withContext(Dispatchers.Default) { decode(entity) }
+        }
+
     @Volatile private var bulkRulesRequested = false
 
     /** 这里只填充进程内缓存。规则升级及校验仍随每次实际解码执行。 */
@@ -590,6 +598,11 @@ class BookSourceRepository(
         withContext(Dispatchers.Default) {
             mapEnabled(dao.getEnabledMeta()) { _, rule -> rule }
         }
+    }
+
+    /** 恢复换源结果只核对轻量元数据，命中缓存的来源不必再加载整份规则。 */
+    internal suspend fun enabledRevisions(): Map<String, Long> = withImportRead {
+        withContext(Dispatchers.Default) { dao.getEnabledMeta().associate { it.id to it.updatedAt } }
     }
 
     suspend fun singleEnabledForSearchWarmup(): BookSourceRule? = withImportRead {

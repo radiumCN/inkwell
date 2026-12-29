@@ -84,7 +84,7 @@ fun ChangeSourceSheet(
         title = "换源",
         padNavigationBar = false,
         endAction = {
-            // 会话内复用上次结果；书源有增删 / 站点恢复时用这个主动重搜。搜索中、换源中点了没意义，变灰
+            // 正常打开会复用已完成的结果。手动刷新可重新核对最新章和站点状态。
             AppIconButton(
                 onClick = onRefresh,
                 modifier = Modifier.padding(end = Dimens.gapM),
@@ -185,10 +185,11 @@ private fun StatusRow(overlay: ReaderOverlayUi, found: Int, onToggleCheckAuthor:
     val done = overlay.sourcesDone
     val total = overlay.sourcesTotal
     val text = when {
+        overlay.searchingSources && total == 0 -> "正在读取来源…"
         overlay.searchingSources -> "正在搜索 $done / $total · 找到 $found 个"
         total == 0 -> "没有其他启用的来源"
         done < total -> "上次搜到 $done / $total 就停了 · 找到 $found 个"
-        else -> "搜了 $total 个来源 · 找到 $found 个"
+        else -> "共 $total 个来源 · 找到 $found 个"
     }
     Row(
         Modifier

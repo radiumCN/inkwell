@@ -19,12 +19,12 @@ data class BookSourceHitEntity(
     val sourceId: String,
     /** true=这个源搜得到这本书；false=搜索跑通了但没这本书 */
     val hit: Boolean,
-    /**
-     * 命中时这本书在该源的地址。
-     *
-     * 现在还没用上 —— 留着是因为它**只在搜索那一刻拿得到**：不趁现在记，
-     * 将来想做"命中过的源跳过搜索、直接换"就得让所有人先把每本书重搜一遍才有数据。
-     */
+    /** 命中时这本书在该源的地址。 */
     val bookUrl: String? = null,
     val checkedAt: Long,
+    /** 只有原书名和来源版本都没变的记录才可跳过本轮搜索。 */
+    val queryTitle: String? = null,
+    val sourceRevision: Long? = null,
+    /** 仅本机复用的候选摘要，含匹配作者、最新章及进入详情所需的脚本变量。 */
+    val candidateJson: String? = null,
 )
