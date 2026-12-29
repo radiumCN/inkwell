@@ -25,6 +25,9 @@ import kotlin.time.TimeSource
 /** 书源业务错误（规则未配置/规则不匹配等） */
 open class SourceException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+/** 区分正文提取为空和其他规则错误，不依赖含有章节地址的异常文案。 */
+class EmptyChapterException(chapterUrl: String) : SourceException("正文规则未匹配到内容: $chapterUrl")
+
 // ---- 结果模型 ----
 
 /** 可序列化：预览页需要整条带过去，详情页解析不出的字段（书名/作者/封面）由它回落 */
@@ -714,7 +717,7 @@ class BookSourceEngine(
                 chapterTitle, chapterIndex, bookUrl, bookTitle, variables,
             )
         }
-        result ?: throw SourceException("正文规则未匹配到内容: $chapterUrl")
+        result ?: throw EmptyChapterException(chapterUrl)
     }
 
     /**

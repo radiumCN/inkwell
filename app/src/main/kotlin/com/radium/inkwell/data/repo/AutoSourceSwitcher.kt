@@ -11,13 +11,12 @@ import com.radium.inkwell.core.source.RemoteChapter
 import com.radium.inkwell.core.source.SearchResult
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.firstOrNull
-import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -53,11 +52,13 @@ class AutoSourceSwitcher(
     data class Target(val chapterIndex: Int, val chapterTitle: String?)
 
     /**
+     * @param workerScope 本轮换源的作用域。超时只等结果，不把慢脚本的取消收尾算进界面等待时间。
      * @param exclude 当前源；它已经证明自己不行了，不必再试
      * @param onProgress (已回来的源数, 总数)，用于界面上显示进度
      * @return 第一个跑通的源；一个都没有则 null
      */
     suspend fun findWorkingSource(
+        workerScope: CoroutineScope,
         title: String,
         author: String,
         exclude: String?,
@@ -77,7 +78,7 @@ class AutoSourceSwitcher(
         val next = AtomicInteger()
         var done = 0
         // 只开固定数量的探测任务。首个成功即取消其余请求，个别任务退出也不会一直等待缺少的回报。
-        return channelFlow<Probe?> {
+        val results = channelFlow<Probe?> {
             repeat(minOf(CONCURRENCY, candidates.size)) {
                 launch(Dispatchers.Default) {
                     while (isActive) {
@@ -98,7 +99,17 @@ class AutoSourceSwitcher(
                     }
                 }
             }
-        }.onEach { onProgress(++done, candidates.size) }.filterNotNull().firstOrNull()
+        }.produceIn(workerScope)
+        try {
+            for (hit in results) {
+                onProgress(++done, candidates.size)
+                if (hit != null) return hit
+            }
+            return null
+        } finally {
+            // 首个可用结果、超时和手动接管都停止派发。其余任务只做收尾，不再碰阅读状态。
+            results.cancel()
+        }
     }
 
     /** 端到端跑一遍。任何一环没过就返回 null —— 抛异常也一样，调用方按「这个源不行」吞掉（取消除外）。 */

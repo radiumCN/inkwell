@@ -98,6 +98,7 @@ data class SourceWizardUiState(
     val dryRunning: Boolean = false,
 ) {
     val toc: TocCandidate? get() = book?.tocCandidates?.getOrNull(tocIndex)
+    val fallbackTitle: String get() = book?.info?.name?.value ?: manualTitle.trim()
 
     val canSave: Boolean
         get() = opened == null && !saving && !chapterLoading && !searchLoading &&
@@ -481,7 +482,9 @@ class SourceWizardViewModel(
         dryRunJob = viewModelScope.launch {
             _state.update { it.copy(dryRunning = true) }
             val keyword = s.search?.keyword?.takeIf { rule.search != null }
-            val run = attempt(VERIFY_TIMEOUT_MS) { analyzer.dryRun(rule, book.bookUrl, keyword) }
+            val run = attempt(VERIFY_TIMEOUT_MS) {
+                analyzer.dryRun(rule, book.bookUrl, keyword, fallbackTitle = s.fallbackTitle)
+            }
             _state.update {
                 it.copy(
                     dryRunning = false,
@@ -535,6 +538,7 @@ class SourceWizardViewModel(
                     chapterTitle = sample.title,
                     chapterIndex = sample.index,
                     bookUrl = book.bookUrl,
+                    bookTitle = detail.title.ifBlank { s.fallbackTitle },
                     variables = detail.variables,
                 )
                 // 只有图没有字的不算抓到正文（正文里的图照收，见 HtmlToElements）
@@ -557,7 +561,7 @@ class SourceWizardViewModel(
                 return@launch
             }
             val opened = SearchResult(
-                title = detail.title.ifBlank { book.info.name?.value ?: s.manualTitle.trim() },
+                title = detail.title.ifBlank { s.fallbackTitle },
                 bookUrl = book.bookUrl,
                 author = detail.author ?: book.info.author?.value,
                 coverUrl = detail.coverUrl ?: book.info.coverUrl?.value,

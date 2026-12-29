@@ -211,6 +211,8 @@ class OfflineDownloader(
                             allowJsRender = false,
                             chapterTitle = chapter.title,
                             chapterIndex = chapter.index,
+                            bookUrl = book.bookUrl.orEmpty(),
+                            bookTitle = book.title,
                             variables = variables,
                         )
                         currentCoroutineContext().ensureActive()

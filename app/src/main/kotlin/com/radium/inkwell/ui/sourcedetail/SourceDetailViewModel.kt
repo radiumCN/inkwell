@@ -521,6 +521,7 @@ class SourceDetailViewModel internal constructor(
                     chapterTitle = chapter.title,
                     chapterIndex = chapter.index,
                     bookUrl = bookUrl,
+                    bookTitle = detail.title.ifBlank { hit?.title.orEmpty() },
                     variables = detail.variables,
                 )
                 val paragraphs = content.elements.filterIsInstance<ContentElement.Paragraph>()

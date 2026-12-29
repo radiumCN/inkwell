@@ -24,7 +24,9 @@ data class ShelfIndex(
     private val urls: Set<Pair<String, String>> = emptySet(),
 ) {
     fun contains(title: String, author: String?, sourceId: String, bookUrl: String): Boolean =
-        bookKey(title, author) in keys || (sourceId to bookUrl) in urls
+        bookKey(title, author) in keys || containsSource(sourceId, bookUrl)
+
+    internal fun containsSource(sourceId: String, bookUrl: String): Boolean = (sourceId to bookUrl) in urls
 
     operator fun contains(result: SearchResult): Boolean =
         contains(result.title, result.author, result.sourceId, result.bookUrl)

@@ -6,12 +6,16 @@ import com.radium.inkwell.core.source.RemoteBookDetail
 import com.radium.inkwell.core.source.RemoteChapter
 import com.radium.inkwell.core.source.SearchResult
 import com.radium.inkwell.core.source.bookNameAndAuthor
+import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.repo.AutoSourceSwitcher
 import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.data.repo.BookSourceRepository
 import com.radium.inkwell.data.repo.NetBookRepository
 import com.radium.inkwell.data.repo.ReadStage
+import com.radium.inkwell.data.repo.bookKey
+import com.radium.inkwell.data.repo.netBookId
 import com.radium.inkwell.ui.bookshelf.ShelfIndex
 import com.radium.inkwell.ui.bookshelf.searchableShelf
 import com.radium.inkwell.ui.components.MessageBus
@@ -43,6 +47,7 @@ data class BookPreviewUiState(
     val intro: String? = null,
     val chapters: List<RemoteChapter> = emptyList(),
     val inShelf: Boolean = false,
+    val switchOnRead: Boolean = false,
     /** 入库/跳转进行中，按钮置灰防重复点击 */
     val busy: Boolean = false,
     /**
@@ -117,6 +122,9 @@ class BookPreviewViewModel(
     private var didRank = false
     /** 只有首次加载才自动试后面的源；用户手动换源就尊重他的选择 */
     private var autoTryOthers = true
+    /** 返回预览时不要把正文里刚换好的来源再换回去。 */
+    private var manualChoicePending = false
+    private var sourceRevisions = emptyMap<String, Long>()
 
     private val result: SearchResult get() = ordered[current]
 
@@ -124,11 +132,19 @@ class BookPreviewViewModel(
         SourceOption(id = it.sourceId, name = it.sourceName.ifBlank { it.sourceId })
     }
 
+    private suspend fun selectedRule(sourceId: String) =
+        sourceRevisions[sourceId]?.let { sourceRepo.candidateRule(sourceId, it) }
+
     /** 换到另一个书源重新加载 —— 一个源挂了不该让人卡死在报错页 */
     fun switchSource(index: Int) {
-        if (index !in ordered.indices || index == current) return
-        current = index
+        if (index !in ordered.indices || _state.value.busy) return
         autoTryOthers = false
+        manualChoicePending = true
+        if (index == current && detail != null) {
+            _state.value = _state.value.withShelf()
+            return
+        }
+        current = index
         detail = null
         load()
     }
@@ -154,24 +170,28 @@ class BookPreviewViewModel(
         viewModelScope.launch {
             searchableShelf(bookRepo, appPrefs).collect { index ->
                 shelf = index
-                val s = _state.value
-                val onShelf = index.contains(s.title, s.author, result.sourceId, result.bookUrl)
-                if (onShelf != _state.value.inShelf) {
-                    _state.value = _state.value.copy(inShelf = onShelf)
-                }
+                _state.value = _state.value.withShelf()
             }
         }
     }
 
+    private fun BookPreviewUiState.withShelf(): BookPreviewUiState {
+        val onShelf = shelf.contains(title, author, result.sourceId, result.bookUrl)
+        return copy(
+            inShelf = onShelf,
+            switchOnRead = manualChoicePending && onShelf && !shelf.containsSource(result.sourceId, result.bookUrl),
+        )
+    }
+
     fun load() {
+        if (_state.value.busy) return
         // 快速换源时掐掉上一个源的慢请求：否则它后到会把旧源详情盖在新源标签下
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             if (!didRank) {
-                ordered = AutoSourceSwitcher.rankSearchResults(
-                    candidates,
-                    sourceRepo.getEnabledForSwitch(candidates.mapTo(HashSet()) { it.sourceId }),
-                )
+                val enabled = sourceRepo.getEnabledForSwitch(candidates.mapTo(HashSet()) { it.sourceId })
+                sourceRevisions = enabled.associate { it.rule.id to it.revision }
+                ordered = AutoSourceSwitcher.rankSearchResults(candidates, enabled)
                 didRank = true
                 current = 0
             }
@@ -200,9 +220,9 @@ class BookPreviewViewModel(
                         "正在获取详情与目录…"
                     },
                 )
-                val rule = sourceRepo.getRule(r.sourceId)
+                val rule = if (manualChoicePending) selectedRule(r.sourceId) else sourceRepo.getRule(r.sourceId)
                 if (rule == null) {
-                    lastError = "来源不存在或已被删除"
+                    lastError = if (manualChoicePending) "来源已变更，请重新搜索" else "来源不存在或已被删除"
                     lastRuleName = r.sourceName
                     continue
                 }
@@ -255,12 +275,9 @@ class BookPreviewViewModel(
                         coverUrl = d.coverUrl ?: r.coverUrl,
                         intro = d.intro ?: r.intro,
                         chapters = toc,
-                        // 书名+作者 与当前书源的 (sourceId,bookUrl) 都认：同一本书跨书源合并、代表书源
-                        // 每次搜索可能不同，只认当前源会漏判；只认书名作者，老库里存歪了的那本又认不出（见 ShelfIndex）
-                        inShelf = shelf.contains(title, author, r.sourceId, r.bookUrl),
                         currentSource = current,
                         sources = sourceOptions(),
-                    )
+                    ).withShelf()
                     return@launch
                 } catch (e: CancellationException) {
                     throw e
@@ -285,31 +302,87 @@ class BookPreviewViewModel(
         }
     }
 
-    fun addToShelf() {
+    fun addToShelf() = openOrAdd(inShelf = true)
+
+    /** chapterIndex < 0 表示接着上次读（新书即第一章） */
+    fun read(chapterIndex: Int = -1) = openOrAdd(inShelf = false, chapterIndex = chapterIndex)
+
+    private fun openOrAdd(inShelf: Boolean, chapterIndex: Int = -1) {
+        val s = _state.value
+        if (s.busy || s.loading || s.error != null) return
+        val d = detail ?: return
+        val r = result
+        val manual = manualChoicePending
+        // 在第一次查库前锁住预览，确保按钮、目录和即将写入的来源始终是同一份。
+        _state.value = s.copy(busy = true, busyForReading = !inShelf)
         viewModelScope.launch {
-            // 同名书已在架（哪怕是别的书源加的）就别再加一份
-            if (shelfBookId(_state.value.title, _state.value.author) != null) {
-                _state.value = _state.value.copy(inShelf = true)
-                messages.emit("已在书架")
-                return@launch
+            try {
+                val existing = if (manual) selectedShelfBook(s, r) else null
+                val existingId = if (manual) existing?.id else shelfBookId(s.title, s.author)
+                if (inShelf && existingId != null) {
+                    _state.value = _state.value.copy(inShelf = true)
+                    messages.emit("已在书架")
+                    return@launch
+                }
+                if (manual) {
+                    val rule = selectedRule(r.sourceId) ?: error("来源已变更，请重新搜索")
+                    if (existing != null && (existing.sourceId != r.sourceId || existing.bookUrl != r.bookUrl)) {
+                        check(s.switchOnRead) { "书架已更新，请重新确认来源" }
+                        netBookRepo.changeSource(existing, r, rule, preview = d to s.chapters).getOrThrow()
+                    }
+                }
+                val bookId = existingId ?: netBookRepo.addToShelf(
+                    r.sourceId, r.bookUrl, d, s.chapters, fallback = r, inShelf = inShelf,
+                ).getOrThrow()
+                if (chapterIndex >= 0) {
+                    val title = s.chapters.firstOrNull { it.index == chapterIndex }?.title.orEmpty()
+                    netBookRepo.setReadPosition(bookId, chapterIndex, title)
+                }
+                if (manual) {
+                    val saved = bookRepo.getBook(bookId)
+                    check(saved != null && saved.sourceId == r.sourceId && saved.bookUrl == r.bookUrl) {
+                        "书架已更新，请重新确认来源"
+                    }
+                    appPrefs.rememberManualSource(saved)
+                    // 先加书架、再点目录时，仍要记录真正打开的那一章。
+                    if (!inShelf) manualChoicePending = false
+                    _state.value = _state.value.copy(switchOnRead = false)
+                }
+                if (inShelf) {
+                    _state.value = _state.value.copy(inShelf = true)
+                    messages.emit("已加入书架")
+                } else {
+                    _openReader.emit(bookId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val action = if (inShelf) "加入书架失败" else "无法开始阅读"
+                messages.emit("$action：${e.message?.take(80) ?: "请重试"}")
+            } finally {
+                _state.value = _state.value.copy(busy = false, busyForReading = false)
             }
-            if (persistBook(inShelf = true) != null) messages.emit("已加入书架")
         }
     }
 
-    /** chapterIndex < 0 表示接着上次读（新书即第一章） */
-    fun read(chapterIndex: Int = -1) {
-        viewModelScope.launch {
-            val s = _state.value
-            // 已在书架（可能是别的书源加的）就直接开那本，不再入库一份重复的
-            val bookId = shelfBookId(s.title, s.author)
-                ?: persistBook(inShelf = false)
-                ?: return@launch
-            if (chapterIndex >= 0) {
-                val title = s.chapters.firstOrNull { it.index == chapterIndex }?.title.orEmpty()
-                netBookRepo.setReadPosition(bookId, chapterIndex, title)
-            }
-            _openReader.emit(bookId)
+    /** 只有用户明确选源时才可能改写在架书。优先认精确地址，重名、本地书和受保护的隐藏书不能擅自改写。 */
+    private suspend fun selectedShelfBook(s: BookPreviewUiState, r: SearchResult): BookEntity? {
+        val locked = appPrefs.hiddenRequireAuth.first()
+        val books = bookRepo.books.first()
+        val visible = if (locked) books.filterNot { it.hidden } else books
+        visible.firstOrNull { it.sourceId == r.sourceId && it.bookUrl == r.bookUrl }?.let { return it }
+        val key = bookKey(s.title, s.author)
+        val matches = visible.filter { bookKey(it.title, it.author) == key }
+        if (matches.isEmpty()) {
+            check(!s.inShelf) { "书架已更新，请重新确认来源" }
+            // 新书试读按源和地址生成 id，不能覆盖锁定的同 id 书行。
+            val id = netBookId(r.sourceId, r.bookUrl)
+            check(books.none { it.id == id }) { "无法使用该来源，请换个来源重试" }
+            return null
+        }
+        check(matches.size == 1) { "书架上有多本同名书，请从书架打开目标书后换源" }
+        return matches.single().also {
+            check(it.type == BookType.NET) { "书架上的同名书是本地书，无法更换网络来源" }
         }
     }
 
@@ -326,35 +399,6 @@ class BookPreviewViewModel(
             author,
             includeHidden = !appPrefs.hiddenRequireAuth.first(),
         )
-
-    /** 入库；[inShelf] = 正式加架。失败发消息并返回 null */
-    private suspend fun persistBook(inShelf: Boolean): String? {
-        val s = _state.value
-        if (s.busy) return null
-        val d = detail ?: return null
-        _state.value = s.copy(busy = true, busyForReading = !inShelf)
-        return netBookRepo.addToShelf(
-            result.sourceId, result.bookUrl, d, s.chapters,
-            fallback = result,
-            inShelf = inShelf,
-        )
-            .onSuccess {
-                _state.value = _state.value.copy(
-                    busy = false,
-                    busyForReading = false,
-                    inShelf = inShelf || _state.value.inShelf,
-                )
-            }
-            .onFailure {
-                if (it is CancellationException) throw it
-                _state.value = _state.value.copy(busy = false, busyForReading = false)
-                messages.emit(
-                    if (inShelf) "加入书架失败: ${it.message?.take(80)}"
-                    else "无法开始阅读: ${it.message?.take(80)}",
-                )
-            }
-            .getOrNull()
-    }
 
     companion object {
         /**

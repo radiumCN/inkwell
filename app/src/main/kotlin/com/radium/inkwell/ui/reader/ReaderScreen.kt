@@ -814,12 +814,13 @@ private fun ReaderScreenContent(
 
                 pageUi.error != null -> {
                     ErrorState(
+                        modifier = Modifier.align(Alignment.Center).verticalScroll(rememberScrollState()),
                         title = "章节加载失败",
-                        message = checkNotNull(pageUi.error),
+                        message = checkNotNull(pageUi.error).removePrefix("章节加载失败: "),
                         onRetry = viewModel::retry,
                         secondaryLabel = if (session.isNetBook) "换源" else null,
                         onSecondary = if (session.isNetBook) ({ viewModel.searchOtherSources() }) else null,
-                        tertiaryLabel = "返回书架",
+                        tertiaryLabel = "退出阅读",
                         onTertiary = requestExit,
                     )
                 }

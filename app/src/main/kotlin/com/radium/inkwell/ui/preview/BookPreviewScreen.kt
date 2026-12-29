@@ -3,7 +3,10 @@ package com.radium.inkwell.ui.preview
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -42,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.LayoutDirection
@@ -83,7 +87,7 @@ fun BookPreviewScreen(
     val coverAnchor = rememberCoverAnchor(state.title, state.coverUrl, CoverSlot.Preview)
     val hiddenAnchor by SharedViewReaderBridge.hiddenAnchor.collectAsStateWithLifecycle()
     val windowSize = LocalWindowInfo.current.containerSize
-    val density = androidx.compose.ui.platform.LocalDensity.current
+    val density = LocalDensity.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val barCoverPx = remember { floatArrayOf(0f, 0f) }
     val snackbar = rememberAppSnackbarHostState()
@@ -276,6 +280,7 @@ private fun SwitchSourceButton(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun Header(
     state: BookPreviewUiState,
     viewModel: BookPreviewViewModel,
@@ -332,7 +337,11 @@ private fun Header(
                 if (state.sources.size > 1) {
                     var sourceMenuOpen by remember { mutableStateOf(false) }
                     Box {
-                        AppTextButton(onClick = { sourceMenuOpen = true }, contentPadding = PaddingValues(0.dp)) {
+                        AppTextButton(
+                            onClick = { sourceMenuOpen = true },
+                            enabled = !state.busy,
+                            contentPadding = PaddingValues(0.dp),
+                        ) {
                             Text(
                                 "切换来源（${state.sources.size}）",
                                 style = MiuixTheme.textStyles.footnote1,
@@ -351,21 +360,38 @@ private fun Header(
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(Dimens.gapM)) {
-            SecondaryButton(
-                text = if (state.inShelf) "已在书架" else "加入书架",
-                onClick = viewModel::addToShelf,
-                enabled = !loading && !state.busy && !state.inShelf,
-                loading = state.busy && !state.busyForReading && !state.inShelf,
-                modifier = Modifier.weight(1f),
+        if (!loading && state.switchOnRead) {
+            Text(
+                "开始阅读或点选章节时，将切换书架上的来源并清除旧来源的章节缓存。",
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
-            PrimaryButton(
-                text = "开始阅读",
-                onClick = { viewModel.read() },
-                enabled = !loading && !state.busy,
-                loading = state.busy && state.busyForReading,
-                modifier = Modifier.weight(1f),
-            )
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val readText = if (state.switchOnRead) "换源并阅读" else "开始阅读"
+            val fontSize = MiuixTheme.textStyles.button.fontSize
+            val minWidth = with(LocalDensity.current) { fontSize.toDp() * readText.length } + Dimens.touchTarget
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                maxItemsInEachRow = if (maxWidth < minWidth * 2 + Dimens.gapM) 1 else 2,
+                horizontalArrangement = Arrangement.spacedBy(Dimens.gapM),
+                verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
+            ) {
+                SecondaryButton(
+                    text = if (state.inShelf) "已在书架" else "加入书架",
+                    onClick = viewModel::addToShelf,
+                    enabled = !loading && !state.busy && !state.inShelf,
+                    loading = state.busy && !state.busyForReading && !state.inShelf,
+                    modifier = Modifier.weight(1f),
+                )
+                PrimaryButton(
+                    text = readText,
+                    onClick = { viewModel.read() },
+                    enabled = !loading && !state.busy,
+                    loading = state.busy && state.busyForReading,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
 
         val intro = remember(state.intro) { state.intro?.htmlToPlainText().orEmpty() }

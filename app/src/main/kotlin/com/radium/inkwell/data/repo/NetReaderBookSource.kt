@@ -25,6 +25,9 @@ class NetReaderBookSource(
     private val readHealth: SourceReadHealth,
     /** 详情页存下的书级变量（BookEntity.variable 解出来的）；正文规则 @get 取不到本章变量时落到这里 */
     private val bookVariables: Map<String, String> = emptyMap(),
+    // 与换源探测保持一致，正文脚本可能直接读取 book.bookUrl 和 book.name。
+    private val bookUrl: String = "",
+    private val bookTitle: String = "",
 ) : ReaderBookSource {
 
     /**
@@ -103,6 +106,8 @@ class NetReaderBookSource(
                 chapterVariable = chapter.variable,
                 chapterTitle = chapter.title.orEmpty(),
                 chapterIndex = index,
+                bookUrl = bookUrl,
+                bookTitle = bookTitle,
                 variables = bookVariables,
             )
         }
@@ -195,6 +200,8 @@ class NetReaderBookSource(
             allowJsRender = false,
             chapterTitle = chapter.title.orEmpty(),
             chapterIndex = index,
+            bookUrl = bookUrl,
+            bookTitle = bookTitle,
             variables = bookVariables,
         )
         store(url, ChapterContent(remote.elements), epoch)

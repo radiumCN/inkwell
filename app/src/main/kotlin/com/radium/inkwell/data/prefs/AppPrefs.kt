@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.ui.bookshelf.BookshelfLayout
 import com.radium.inkwell.ui.bookshelf.BookshelfSort
 import com.radium.inkwell.ui.bookshelf.ShelfColumns
@@ -283,7 +284,17 @@ class AppPrefs(private val context: Context) {
     }
 
     suspend fun setAutoChangeSource(on: Boolean) {
-        editTouched { it[Keys.AUTO_CHANGE_SOURCE] = on }
+        editTouched {
+            it[Keys.AUTO_CHANGE_SOURCE] = on
+            if (on) it.remove(SourceRetryHistory.recent)
+        }
+    }
+
+    // 仅本机使用。不要把短时的失败状态同步到其他设备，也不触碰设置的更新时间。
+    internal val sourceRetries = SourceRetryHistory(context.appDataStore)
+
+    internal suspend fun rememberManualSource(book: BookEntity) {
+        sourceRetries.reserve(book, book.readChapterIndex, manual = true)
     }
 
     suspend fun setTextSelectionEnabled(on: Boolean) {

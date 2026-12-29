@@ -449,13 +449,15 @@ class NetBookRepository(
         alignFrom: ReadAnchor? = null,
         /** 自动换源已真实读取目标章，沿用同一次请求的详情变量和目录。 */
         verified: AutoSourceSwitcher.Probe? = null,
+        /** 预览页手选的来源已加载过详情和目录，使用用户看到的那一份。 */
+        preview: Pair<RemoteBookDetail, List<RemoteChapter>>? = null,
     ): Result<Unit> = try {
         val newNative = newRule.nativeRevision != null
         require((book.sourceId?.startsWith(NATIVE_SOURCE_ID_PREFIX) == true) == newNative) {
             "当前书籍不能跨原生与 Legado 来源换源"
         }
         val (detail, toc) = if (verified == null) {
-            fetchDetailAndToc(newRule, newResult.bookUrl, newResult.variables)
+            preview ?: fetchDetailAndToc(newRule, newResult.bookUrl, newResult.variables)
         } else {
             require(verified.rule === newRule && verified.result === newResult)
             readHealth.record(newRule, ReadStage.DETAIL, true)

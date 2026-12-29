@@ -378,6 +378,7 @@ class SourceChecker(
                         engine.getContent(
                             rule, chapter.url, urls, chapter.variable,
                             chapterTitle = chapter.title, chapterIndex = chapter.index,
+                            bookUrl = hit.bookUrl, bookTitle = detail.title.ifBlank { hit.title },
                             variables = detail.variables,
                         )
                             .elements
