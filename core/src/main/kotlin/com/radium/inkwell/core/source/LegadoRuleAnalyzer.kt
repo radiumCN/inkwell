@@ -126,8 +126,12 @@ object LegadoRuleAnalyzer {
                 source = if (core.isEmpty()) RuleNode.Js("result") else buildAlternatives(core)
             } else {
                 // 脚本之后的尾规则段：在脚本产物上再求值。[PipeOp.Rule] 的规则串由 [RuleEvaluator]
-                // 交回本分析器求值，故直接存原生尾串（去掉 `</js>@` 连接用的前导 `@`）。
-                val tail = core.trimStart('@').trim()
+                // 交回本分析器求值。只移除连接符，保留 @css: / @XPath: / @json: 自己的前缀。
+                val tail = when {
+                    core.startsWith("@css:", true) || core.startsWith("@XPath:", true) ||
+                        core.startsWith("@json:", true) -> core
+                    else -> core.trimStart('@').trim()
+                }
                 if (tail.isNotEmpty()) ops += PipeOp.Rule(tail)
             }
             replace?.let { ops += it }

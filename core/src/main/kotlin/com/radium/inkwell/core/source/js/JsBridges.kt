@@ -285,6 +285,7 @@ class SourceBridge(
     private val pendingLogin: MutableMap<SourceSessionKey, String?>? = null,
     private val sessionId: String? = null,
     private val observeLoginHeaders: (String) -> Unit = {},
+    private val menuEdits: MutableMap<String, String>? = null,
 ) {
     @JvmField val bookSourceUrl: String = key
     @JvmField val bookSourceName: String = facts.name
@@ -325,11 +326,11 @@ class SourceBridge(
     fun getKey(): String = key
 
     fun put(k: String, value: String): String {
-        store[k] = value
+        (menuEdits ?: store)[k] = value
         return value
     }
 
-    fun get(k: String): String = store[k].orEmpty()
+    fun get(k: String): String = menuEdits?.get(k) ?: store[k].orEmpty()
 
     fun getVariable(): String = sessionValue(SourceSessionKey.VARIABLE, "\$variable").orEmpty()
 
@@ -557,6 +558,7 @@ class JavaBridge(
     private val deviceId: () -> String = { "" },
     private val loginInteraction: SourceLoginInteraction? = null,
     private val loginRetry: (() -> StrResponse)? = null,
+    private val loginSource: SourceBridge? = null,
 ) {
 
     /** getString / getElement 落在哪份内容上；[setContent] 换掉它 */
@@ -570,6 +572,9 @@ class JavaBridge(
      * 返回 null 会在 JS 里抛 TypeError，把整条脚本连同书源一起搞死（思路客、大文学等一批源就死在这）。
      */
     fun ajax(url: String): String = fetchWithOptions(url, "GET", null, emptyMap()).body()
+
+    // 与 get / post 一样接受来源传入的毫秒参数，仍由引擎统一限制请求时长。
+    fun ajax(url: String, timeout: Int): String = ajax(url)
 
     /**
      * 一组地址一起抓，结果按传入的顺序（阅读的 `java.ajaxAll`），用于漫画、图集的多页拼图。
@@ -689,14 +694,22 @@ class JavaBridge(
         this.content = query?.withContent(content, baseUrl)
     }
 
-    // ---- 变量（同一条抓取链路内传值）----
+    // 登录菜单的 java 指向来源，按钮用 java.put 写，下一次 loginUi / viewName 用 source.get 读。
+    // 普通抓取仍只写本次链路，登录参数不进入书籍、章节或搜索结果。
 
     fun put(key: String, value: String): String {
+        if (loginSource != null) return loginSource.put(key, value)
         vars[key] = value
         return value
     }
 
-    fun get(key: String): String = vars[key].orEmpty()
+    fun get(key: String): String = loginSource?.get(key) ?: vars[key].orEmpty()
+
+    fun putLoginInfo(info: String?): Boolean = loginSource?.putLoginInfo(info) ?: false
+
+    fun getLoginInfo(): String? = loginSource?.getLoginInfo()
+
+    fun getLoginInfoMap(): JsStringMap? = loginSource?.getLoginInfoMap()
 
     fun getCookie(url: String): String = http?.cookieOf(url).orEmpty()
 
@@ -851,8 +864,19 @@ class JavaBridge(
 
     fun longToast(msg: Any?): Any? = toast(msg)
 
-    fun upLoginData(values: Map<*, *>) {
-        loginInteraction?.updateFields(values.entries.associate { it.key.toString() to it.value.toString() })
+    fun upLoginData(values: Map<*, *>?) {
+        if (values == null) loginInteraction?.refreshForm(keepEdits = false)
+        else loginInteraction?.updateFields(values.entries.associate { it.key.toString() to it.value?.toString().orEmpty() })
+    }
+
+    /** 在按钮动作完成、登录变量提交后由界面统一重建，避免执行脚本期间读到半套线路配置。 */
+    @JvmOverloads
+    fun reLoginView(deltaUp: Boolean = false) {
+        loginInteraction?.refreshForm(keepEdits = deltaUp)
+    }
+
+    fun refreshExplore() {
+        loginInteraction?.refreshForm(keepEdits = true)
     }
 
     fun startBrowser(url: String, title: String?): String {

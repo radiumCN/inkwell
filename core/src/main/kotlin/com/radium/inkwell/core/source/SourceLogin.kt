@@ -49,7 +49,7 @@ interface SourceSessionStore {
     }
 }
 
-enum class SourceSessionKey { INFO, HEADERS, VARIABLE, COOKIES, WEB_ORIGINS, WEB_USER_AGENTS, SEARCH_ORIGIN }
+enum class SourceSessionKey { INFO, HEADERS, VARIABLE, COOKIES, WEB_ORIGINS, WEB_USER_AGENTS, SEARCH_ORIGIN, MENU_VALUES }
 
 enum class SourceLoginDiagnostic(val message: String) {
     SCRIPT_FAILED("登录脚本执行失败，请检查规则或脚本接口兼容性"),
@@ -78,6 +78,7 @@ data class SourceLoginForm(
     val fields: List<SourceLoginField>,
     val values: Map<String, String>,
     val canSubmit: Boolean,
+    val webLogin: Boolean = false,
 )
 
 @Serializable
@@ -90,15 +91,34 @@ data class SourceLoginField(
     private val title: String? = null,
     private val url: String? = null,
     private val chars: JsonElement? = null,
+    val viewName: String? = null,
+    private val options: JsonElement? = null,
+    private val hint: String? = null,
 ) {
     val isButton get() = type.equals("button", ignoreCase = true)
     val isLabel get() = type.equals("label", ignoreCase = true)
+    val isToggle get() = type.equals("toggle", ignoreCase = true)
+    val isSelect get() = type.equals("select", ignoreCase = true)
+    // 部分来源把密码声明为普通 text 并自动回填，不应在登录页直接显示明文。
+    val isPassword get() = type.equals("password", true) || name.trim().lowercase() in PASSWORD_FIELDS
+    // 动态标题可能带用户名，按原始控件名识别显式提交按钮。辅助按钮（如获取验证码）不能取代默认登录。
+    internal val submitsForm get() = isButton && command != null &&
+        name.trim { !it.isLetterOrDigit() }.lowercase() in SUBMIT_BUTTONS
+    val displayName get() = viewName?.takeIf(String::isNotBlank) ?: name
+    val inputHint get() = placeholder ?: hint
     val defaultValue get() = default?.contentOrNull.orEmpty()
     val command get() = action?.takeIf(String::isNotBlank) ?: url?.takeIf(String::isNotBlank)
-    val choices get() = when (val options = chars) {
-        is JsonArray -> options.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-        is JsonPrimitive -> options.contentOrNull.orEmpty().split(',', '\n').map(String::trim).filter(String::isNotEmpty)
-        else -> emptyList()
+    val choices get() = when (val items = chars ?: options) {
+        is JsonArray -> items.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.distinct()
+        is JsonPrimitive -> items.contentOrNull.orEmpty().split(',', '\n').map(String::trim).filter(String::isNotEmpty).distinct()
+        else -> if (isToggle) listOf("false", "true") else emptyList()
+    }
+
+    /** 换线路后选项列表可能一起变化，不能让过期的旧值把下拉框显示成空白。 */
+    internal fun valueOf(saved: String?): String {
+        val items = choices
+        if (items.isEmpty()) return saved ?: defaultValue
+        return saved?.takeIf { it in items } ?: default?.contentOrNull?.takeIf { it in items } ?: items.first()
     }
 
     internal fun withName(): SourceLoginField = when {
@@ -108,17 +128,24 @@ data class SourceLoginField(
     }
 }
 
+private val PASSWORD_FIELDS = setOf("密码", "password", "pwd")
+private val SUBMIT_BUTTONS = setOf("登录", "登陆", "确认登录", "提交登录", "提交注册", "login", "sign in", "submit")
+
 /** 只有用户主动打开的登录面板可以让脚本打开网页或显示提示。 */
 interface SourceLoginInteraction {
     fun message(text: String)
     fun updateFields(values: Map<String, String>)
+    fun refreshForm(keepEdits: Boolean) {}
     suspend fun openBrowser(url: String, title: String): StrResponse?
     fun onHttpStatus(status: Int) {}
 }
 
 internal fun parseSourceLoginFields(text: String): List<SourceLoginField> {
-    val controls = BookSourceJson.parseToJsonElement(text) as? JsonArray
-        ?: throw SourceException("无法解析来源登录表单")
+    val controls = when (val data = BookSourceJson.parseToJsonElement(text)) {
+        is JsonArray -> data
+        is JsonObject -> data["rows"] as? JsonArray
+        else -> null
+    } ?: throw SourceException("无法解析来源登录表单")
     return controls.mapNotNull { item ->
         val field = item as? JsonObject ?: return@mapNotNull null
         BookSourceJson.decodeFromJsonElement(SourceLoginField.serializer(), field).withName()
@@ -129,3 +156,8 @@ internal fun parseSourceLoginFields(text: String): List<SourceLoginField> {
 internal fun loginValues(text: String?): Map<String, String> = text?.let {
     runCatching { Json.decodeFromString<Map<String, String>>(it) }.getOrNull()
 }.orEmpty()
+
+/** 脚本可能混存布尔开关、数字线路和嵌套数据。非对象格式由脚本自行读写。 */
+internal fun loginInfoObject(text: String?): JsonObject? =
+    if (text.isNullOrBlank()) JsonObject(emptyMap())
+    else runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()

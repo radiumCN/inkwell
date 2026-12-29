@@ -54,6 +54,7 @@ data class SourceDetailUiState(
     val loginForm: SourceLoginForm? = null,
     val loginBusy: Boolean = false,
     val loginDiagnostic: String? = null,
+    val loginNotice: String? = null,
     val loginBrowser: SourceLoginBrowserPage? = null,
 )
 
@@ -66,11 +67,13 @@ data class SourceRepairUiState(
     val saving: Boolean = false,
 )
 
+enum class LoginWebMode { SOURCE, MOBILE, DESKTOP }
+
 data class SourceLoginBrowserPage(
     val url: String, val title: String, val requireCookies: Boolean, val profile: String, val returnOrigin: String?,
     /** 登录网页的 UA：和抓取这个来源发的同一个（BookSourceEngine.userAgentOf） */
     val userAgent: String,
-    val desktopMode: Boolean = false,
+    val mode: LoginWebMode = LoginWebMode.SOURCE,
 )
 
 class SourceDetailViewModel internal constructor(
@@ -223,32 +226,84 @@ class SourceDetailViewModel internal constructor(
 
     fun openLogin() = launchLogin { source ->
         val webUrl = source.webLoginUrl
-        if (webUrl == null) {
-            val form = engine.getLoginForm(source)
+        // 部分聚合源同时提供网页登录和线路表单。可选表单不兼容时，网页登录仍要能用。
+        val form = try {
+            engine.getLoginForm(source)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (webUrl == null) throw e
+            null
+        }
+        if (webUrl != null && form?.fields.isNullOrEmpty()) {
+            loginOnWeb(source, webUrl)
+        } else {
             _state.update { it.copy(loginForm = form) }
-        } else if (openBrowser(webUrl, source.name, requireCookies = true) != null) {
+        }
+    }
+
+    private suspend fun loginOnWeb(source: BookSourceRule, url: String) {
+        if (openBrowser(url, source.name, requireCookies = true) != null) {
+            sourceRepo.candidateSearch.invalidate(source.id)
+            _state.value.loginForm?.let { current ->
+                val refreshed = engine.getLoginForm(source, current.values)
+                _state.update { it.copy(loginForm = refreshed) }
+            }
             messages.emit("已同步网页会话，可以重新校验来源")
         }
     }
 
     fun updateLoginField(name: String, value: String) {
+        val form = _state.value.loginForm ?: return
+        val field = form.fields.firstOrNull { it.name == name && !it.isButton && !it.isLabel } ?: return
+        if (_state.value.loginBusy || form.values[name] == value) return
+        if (field.choices.isNotEmpty()) {
+            // 切线路要用新选项执行对应动作。失败时仍展示上一个成功的选项。
+            if (value in field.choices) submitLoginAction(field.command, name to value)
+            return
+        }
         _state.update { state ->
             state.copy(loginForm = state.loginForm?.let { it.copy(values = it.values + (name to value)) })
         }
     }
 
-    fun submitLogin(action: String? = null) = launchLogin { source ->
-        val submitted = _state.value.loginForm?.values.orEmpty()
+    fun submitLogin(action: String? = null, longClick: Boolean = false) = submitLoginAction(action, null, longClick)
+
+    fun dismissLoginNotice() {
+        _state.update { it.copy(loginNotice = null) }
+    }
+
+    private fun submitLoginAction(
+        action: String?, option: Pair<String, String>?, longClick: Boolean = false,
+    ) = launchLogin { source ->
+        val current = _state.value.loginForm?.values.orEmpty()
+        val webUrl = source.webLoginUrl
+        if (action == null && option == null && webUrl != null) {
+            loginOnWeb(source, webUrl)
+            return@launchLogin
+        }
+        val submitted = if (option != null) current + option else current
+        val updates = mutableMapOf<String, String>()
+        var retainInputs = true
         var showedMessage = false
+        var notice: String? = null
         var lastHttpStatus: Int? = null
         val interaction = object : SourceLoginInteraction {
             override fun message(text: String) {
                 showedMessage = true
-                messages.emit(text)
+                // 短提示立即显示。登录状态、使用说明等长提示会被三行限高截断，
+                // 只在操作结束时展示最后一条，避免中间的进度提示挡住下一步。
+                notice = text.takeIf { it.count { char -> char == '\n' } >= 2 || it.length > 48 }
+                if (notice == null) messages.emit(text)
             }
 
             override fun updateFields(values: Map<String, String>) {
-                values.forEach { (key, value) -> updateLoginField(key, value) }
+                // upLoginData 也会改按钮标题。等脚本成功后一次性更新，避免触发选项动作递归。
+                updates.putAll(values)
+            }
+
+            override fun refreshForm(keepEdits: Boolean) {
+                retainInputs = keepEdits
             }
 
             override suspend fun openBrowser(url: String, title: String): StrResponse? =
@@ -259,21 +314,22 @@ class SourceDetailViewModel internal constructor(
             }
         }
         try {
-            engine.submitLogin(source, submitted, action, interaction)
+            val completed = engine.submitLogin(
+                source, submitted, action, interaction, changedOption = option?.first, longClick = longClick,
+            )
+            if (!completed) {
+                return@launchLogin
+            }
         } finally {
             lastHttpStatus?.takeIf { it == 401 || it == 403 }?.let { status ->
                 recordLoginDiagnostic("站点拒绝了登录请求（HTTP $status）")
             }
         }
-        val form = engine.getLoginForm(source)
-        _state.update { state ->
-            val edits = state.loginForm?.values.orEmpty().filter { (key, value) -> submitted[key] != value }
-            val values = form.values.mapValues { (key, value) ->
-                edits[key] ?: value.ifEmpty { submitted[key].orEmpty() }
-            }
-            state.copy(loginForm = form.copy(values = values))
-        }
-        if (action == null && !showedMessage && _state.value.loginDiagnostic == null) {
+        sourceRepo.candidateSearch.invalidate(source.id)
+        val edits = if (retainInputs) submitted else emptyMap()
+        val form = engine.getLoginForm(source, edits, updates)
+        _state.update { it.copy(loginForm = form, loginNotice = notice) }
+        if (action == null && option == null && !showedMessage && _state.value.loginDiagnostic == null) {
             messages.emit("登录请求已完成，可以重新校验来源")
         }
     }
@@ -323,15 +379,18 @@ class SourceDetailViewModel internal constructor(
                 return@withContext null
             }
             val userAgent = engine.userAgentOf(source)
-            val desktopMode = userAgent != SourceHttpClient.LEGADO_UA &&
-                withContext(Dispatchers.IO) {
-                    sessions.webLoginUserAgent(sessionId, target) == SourceHttpClient.LEGADO_UA
-                }
+            val savedAgent = withContext(Dispatchers.IO) { sessions.webLoginUserAgent(sessionId, target) }
+            val mode = when (savedAgent) {
+                userAgent -> LoginWebMode.SOURCE
+                SourceHttpClient.DEFAULT_UA -> LoginWebMode.MOBILE
+                SourceHttpClient.LEGADO_UA -> LoginWebMode.DESKTOP
+                else -> LoginWebMode.SOURCE
+            }
             val result = CompletableDeferred<StrResponse?>()
             browserResult = result
             val returnOrigin = source.baseUrl.sourceLoginHttpUrl()?.sourceOrigin()?.toString()
             val page = SourceLoginBrowserPage(
-                target.toString(), title, requireCookies, loginProfileName(sessionId), returnOrigin, userAgent, desktopMode,
+                target.toString(), title, requireCookies, loginProfileName(sessionId), returnOrigin, userAgent, mode,
             )
             _state.update { it.copy(loginBrowser = page) }
             try {

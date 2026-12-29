@@ -185,7 +185,9 @@ class BookSourceEngine(
      * 绑定走协程上下文元素而不是 set/remove：block 里第一次挂起后恢复到哪根 IO 线程
      * 不由我们定，裸 ThreadLocal 会在换线程后失联（详见 [EngineJsHttp.bindingTo]）。
      */
-    private suspend fun <T> engineIo(source: BookSourceRule, block: suspend () -> T): T =
+    private suspend fun <T> engineIo(
+        source: BookSourceRule, loginRequest: Boolean = false, block: suspend () -> T,
+    ): T =
         withContext(Dispatchers.IO) {
             val sessionId = source.loginSessionId
             // 脚本请求没写 UA 时发的：和页面请求同一个（请求头是脚本的也跑一遍 —— 晋江这类 `java.getWebViewUA()` 要的是手机页，
@@ -200,6 +202,18 @@ class BookSourceEngine(
                 loginHeaderNames = { evaluator.loginHeaders(source.id, sessionId).keys },
                 // 没有登录入口的来源，存下的头页面请求是处处带的（见 sourceRequestHeaders），脚本请求也一样
                 allowsLoginOrigin = { url -> sessionId == null || allowsLoginOrigin(source, url, sessionId) },
+                // 登录动作里的 ajax 依赖来源的 Origin、Referer 和随 Cookie 变化的请求头。
+                // 只给来源自身的同源请求，且与 UA 共用重入保护，避免 header 内的请求递归求值。
+                loginDefaults = if (!loginRequest) null else { url ->
+                    val origin = source.baseUrl.toHttpUrlOrNull()?.sourceOrigin()
+                    if (origin == null || url.toHttpUrlOrNull()?.sourceOrigin() != origin ||
+                        !computingUa.compareAndSet(false, true)
+                    ) emptyMap() else try {
+                        requestHeaders(source, url, emptyMap(), urlContext(source, varsOf(source))).all
+                    } finally {
+                        computingUa.set(false)
+                    }
+                },
                 userAgent = {
                     when {
                         scriptUa.isInitialized() -> scriptUa.value
@@ -221,8 +235,12 @@ class BookSourceEngine(
                 }
             }
         }
-    suspend fun getLoginForm(source: BookSourceRule): SourceLoginForm = engineIo(source) {
-        evaluator.loginForm(source, urlContext(source, varsOf(source)))
+    suspend fun getLoginForm(
+        source: BookSourceRule,
+        edits: Map<String, String> = emptyMap(),
+        updates: Map<String, String> = emptyMap(),
+    ): SourceLoginForm = engineIo(source) {
+        evaluator.loginForm(source, urlContext(source, varsOf(source)), edits, updates)
     }
 
     /**
@@ -237,18 +255,28 @@ class BookSourceEngine(
             .getOrElse { if (it is CancellationException) throw it else null }
             ?: source.defaultUserAgent
 
+    /** 直接打开的网页被取消时返回 false，表单保留原来的线路。 */
     suspend fun submitLogin(
         source: BookSourceRule,
         values: Map<String, String>,
         action: String? = null,
         interaction: SourceLoginInteraction? = null,
-    ) = engineIo(source) {
+        changedOption: String? = null,
+        longClick: Boolean = false,
+    ): Boolean = engineIo(source, loginRequest = true) {
         // 不加锁：网页登录是等人操作，可能几分钟，锁着的话这个来源的抓取全排在后面。登录本身的串行在 runLogin 里
         val context = urlContext(source, varsOf(source))
         val url = action?.toHttpUrlOrNull()
-        if (url != null && interaction != null) interaction.openBrowser(url.toString(), source.name)
-        else evaluator.runLogin(source, context, values, action, interaction)
+        if (url != null && interaction != null) {
+            if (interaction.openBrowser(url.toString(), source.name) == null) return@engineIo false
+            if (changedOption != null) {
+                evaluator.runLogin(source, context, values, null, interaction, changedOption)
+            }
+        } else {
+            evaluator.runLogin(source, context, values, action, interaction, changedOption, longClick)
+        }
         invalidateLoginPages(source)
+        true
     }
 
     fun invalidateLoginPages(source: BookSourceRule) {
