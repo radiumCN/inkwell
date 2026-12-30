@@ -138,7 +138,11 @@ data class RemoteChapter(
 /** 正文；图片元素的 resourceId 为绝对 URL */
 data class RemoteChapterContent(
     val elements: List<ContentElement>,
+    /** 只描述本次抓取的降级，不随正文缓存。 */
+    val timedOutPurifier: TimedOutPurifier? = null,
 )
+
+enum class TimedOutPurifier { SOURCE, USER }
 
 /** 两种书源共用：只在通用规则删光文字时提供恢复入口，原文仍遵守书源自己的移除和替换规则。 */
 internal fun Purifier.applyUserRules(
@@ -855,13 +859,17 @@ class BookSourceEngine(
         }
         // 超时时只跳过尚未完成的净化，通用规则超时不能把书源已经删掉的广告带回来。
         var sourceElements: List<ContentElement> = elements
+        var timeout: TimedOutPurifier? = null
+        var sourceFinished = false
         val purified = try {
             sourceElements = sourcePurifier.apply(elements)
+            sourceFinished = true
             userPurifier.applyUserRules(sourceElements, projectSimplified)
         } catch (_: PurifyTimeoutException) {
+            timeout = if (sourceFinished) TimedOutPurifier.USER else TimedOutPurifier.SOURCE
             sourceElements
         }
-        return purified.takeIf { it.isNotEmpty() }?.let { RemoteChapterContent(it) }
+        return purified.takeIf { it.isNotEmpty() }?.let { RemoteChapterContent(it, timeout) }
     }
 
     // ---- JS 渲染回退 ----

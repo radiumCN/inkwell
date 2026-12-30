@@ -1,6 +1,7 @@
 package com.radium.inkwell.util
 
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
@@ -12,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -86,12 +88,13 @@ internal object UsageLog {
         event("navigation.visible", "depth" to depth)
     }
 
-    suspend fun snapshot(): String = withTimeout(5_000) {
+    // 只转换快照自身的超时。页面退出或上层作业取消仍按协程语义向上传递。
+    suspend fun snapshot(): String = withTimeoutOrNull(5_000) {
         check(initialized) { "操作日志尚未初始化" }
         val result = CompletableDeferred<String>()
         commands.send(Command.Snapshot(result))
         result.await()
-    }
+    } ?: throw LogSnapshotTimeout()
 
     suspend fun clear() = withTimeout(5_000) {
         if (!initialized) return@withTimeout
@@ -118,3 +121,5 @@ internal object UsageLog {
         })
     }.toString()
 }
+
+internal class LogSnapshotTimeout : IOException("操作日志收集超时，请重试")

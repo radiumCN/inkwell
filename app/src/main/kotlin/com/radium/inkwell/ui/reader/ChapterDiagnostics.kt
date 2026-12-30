@@ -16,6 +16,8 @@ import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 import kotlinx.coroutines.TimeoutCancellationException
 
+internal class MissingReadingSourceException : IllegalStateException("来源不存在，请换源后阅读")
+
 /** 同一次加载只在最终失败时记录。静态页删空后渲染回退成功，无需报错。 */
 internal fun tracePurifyDeletion(
     error: Throwable,
@@ -23,6 +25,7 @@ internal fun tracePurifyDeletion(
     chapter: Int,
     operation: String,
     loadId: Int? = null,
+    switchId: Int? = null,
 ) {
     val failure = generateSequence(error) { it.cause }.take(8).filterIsInstance<ChapterPurifiedException>()
         .firstOrNull() ?: return
@@ -31,7 +34,8 @@ internal fun tracePurifyDeletion(
         val origin = deletion?.origin
         UsageLog.event(
             "reader.chapter.purify.empty",
-            "book" to bookRef, "chapter" to chapter, "load_id" to loadId, "operation" to operation,
+            "book" to bookRef, "chapter" to chapter,
+            if (switchId == null) "load_id" to loadId else "switch_id" to switchId, "operation" to operation,
             "stage" to failure.stage.name.lowercase(), "rule_scope" to origin?.scope?.name?.lowercase(),
             "rule_step" to deletion?.step, "rule_count" to failure.ruleCount, "rule_row" to origin?.row,
             "rule_ref" to origin?.let { UsageLog.ruleReference(PurifyRuleExport.legadoId(it.id)) },
@@ -45,6 +49,7 @@ internal fun chapterFailureCategory(error: Throwable): String {
     val causes = generateSequence(error) { it.cause }.take(8).toList()
     val http = causes.filterIsInstance<HttpStatusException>().firstOrNull()
     return when {
+        causes.any { it is MissingReadingSourceException } -> "source_missing"
         http != null -> if (http.code in 100..599) "http_${http.code}" else "http"
         causes.any { it is ContentTimeoutException } -> "chapter_timeout"
         causes.any { it is SocketTimeoutException } -> "network_timeout"

@@ -72,6 +72,8 @@ import com.radium.inkwell.ui.components.rememberExternalLinkOpener
 import com.radium.inkwell.ui.components.settingsPageColor
 import com.radium.inkwell.ui.components.topBarScroll
 import com.radium.inkwell.util.RunLogRecorder
+import com.radium.inkwell.util.LogSnapshotTimeout
+import com.radium.inkwell.util.UsageLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -415,6 +417,7 @@ internal fun FeedbackDiscussionScreen(
                             recorder.exportForFeedback().also { logs = it }
                         }
                         val result = repo.appendLogs(receipt, uploadId, archive)
+                        UsageLog.event("feedback.append.result", "outcome" to result.name.lowercase())
                         if (result == FeedbackLogUploadResult.SUCCESS) {
                             logUploadId = null
                             load()
@@ -428,8 +431,14 @@ internal fun FeedbackDiscussionScreen(
                         })
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
-                        messages.emit("应用日志收集失败，请重试")
+                    } catch (e: Exception) {
+                        val timeout = e is LogSnapshotTimeout
+                        UsageLog.event("feedback.append.result", "outcome" to when {
+                            timeout -> "timeout"
+                            logs == null -> "export_failed"
+                            else -> "upload_failed"
+                        })
+                        messages.emit(if (timeout) "应用日志收集超时，请重试" else "应用日志追加失败，请重试")
                     } finally {
                         logs?.delete()
                         uploadingLogs = false

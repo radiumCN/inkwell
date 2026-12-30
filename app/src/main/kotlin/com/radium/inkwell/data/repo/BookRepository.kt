@@ -28,6 +28,7 @@ import com.radium.inkwell.data.db.entity.ChapterEntity
 import com.radium.inkwell.data.db.entity.TocRow
 import com.radium.inkwell.data.db.entity.closestWithSameUrl
 import com.radium.inkwell.ui.bookshelf.DuplicateMerge
+import com.radium.inkwell.util.UsageLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -913,17 +914,41 @@ class BookRepository(
         charOffset: Int,
         readAt: Long = ProgressWriteOrder.next(id),
         expectedLocalPath: String? = null,
-    ) {
-        if (!ProgressWriteOrder.isLatest(id, readAt)) return
-        val persisted = bookDao.getById(id) ?: return
+        trigger: ProgressTrigger = ProgressTrigger.DIRECT,
+    ) = recordWrite(id, chapterIndex, charOffset, trigger) {
+        if (!ProgressWriteOrder.isLatest(id, readAt)) return@recordWrite "superseded"
+        val persisted = bookDao.getById(id) ?: return@recordWrite "missing"
         // A newer action may have been captured while getById was suspended.
         // Recheck before lifting a future persisted timestamp, or an old call
         // could turn its stale token into the newest one.
-        if (!ProgressWriteOrder.isLatest(id, readAt)) return
+        if (!ProgressWriteOrder.isLatest(id, readAt)) return@recordWrite "superseded"
         val effectiveReadAt = ProgressWriteOrder.after(id, readAt, persisted.readAt, System.currentTimeMillis())
-        if (effectiveReadAt == Long.MIN_VALUE) return
+        if (effectiveReadAt == Long.MIN_VALUE) return@recordWrite "superseded"
         // 文件替换与退出阅读的最后一次落盘可能交错。直接用 UPDATE 条件原子地拦住旧文件的位置。
-        bookDao.updateProgress(id, chapterIndex, charOffset, effectiveReadAt, expectedLocalPath)
+        val changed = bookDao.updateProgress(id, chapterIndex, charOffset, effectiveReadAt, expectedLocalPath)
+        if (changed > 0) "written" else "guard_rejected"
+    }
+
+    enum class ProgressTrigger { DIRECT, DEBOUNCE, FLUSH, CLOSE, SPEECH }
+
+    // 只在主动写入、退出、冲突或失败时记位置。朗读逐句回调和常规翻页成功不刷屏。
+    private suspend inline fun recordWrite(
+        id: String, chapter: Int, offset: Int, trigger: ProgressTrigger, write: () -> String,
+    ) {
+        var outcome = "failed"
+        try {
+            outcome = write()
+        } catch (e: CancellationException) {
+            outcome = "cancelled"
+            throw e
+        } finally {
+            if (outcome != "written" || (trigger != ProgressTrigger.DEBOUNCE && trigger != ProgressTrigger.SPEECH)) {
+                UsageLog.event(
+                    "reader.progress.write", "book" to UsageLog.reference(id), "chapter" to chapter,
+                    "offset" to offset, "trigger" to trigger.name.lowercase(), "outcome" to outcome,
+                )
+            }
+        }
     }
 
     internal suspend fun readSpeechToc(book: BookEntity): List<ChapterEntity>? = db.withReadTransaction {
@@ -939,25 +964,25 @@ class BookRepository(
         charOffset: Int,
         sourceChapter: ChapterEntity?,
         readAt: Long = ProgressWriteOrder.next(book.id),
-    ) {
-        if (!ProgressWriteOrder.isLatest(book.id, readAt)) return
+    ) = recordWrite(book.id, chapterIndex, charOffset, ProgressTrigger.SPEECH) {
+        if (!ProgressWriteOrder.isLatest(book.id, readAt)) return@recordWrite "superseded"
         db.withWriteTransaction {
-            val latest = bookDao.getById(book.id) ?: return@withWriteTransaction
-            if (latest.deleted || !book.hasSameReadingSource(latest)) return@withWriteTransaction
-            if (!ProgressWriteOrder.isLatest(book.id, readAt)) return@withWriteTransaction
+            val latest = bookDao.getById(book.id) ?: return@withWriteTransaction "missing"
+            if (latest.deleted || !book.hasSameReadingSource(latest)) return@withWriteTransaction "source_changed"
+            if (!ProgressWriteOrder.isLatest(book.id, readAt)) return@withWriteTransaction "superseded"
             val currentIndex = if (book.type == BookType.NET) {
-                val url = sourceChapter?.url ?: return@withWriteTransaction
+                val url = sourceChapter?.url ?: return@withWriteTransaction "no_chapter"
                 val current = chapterDao.get(book.id, chapterIndex)
                 if (current?.url == url && current.title == sourceChapter.title && current.variable == sourceChapter.variable) {
                     chapterIndex
                 } else {
                     sourceChapter.closestWithSameUrl(chapterDao.getByUrl(book.id, url), chapterIndex)?.index
-                        ?: return@withWriteTransaction
+                        ?: return@withWriteTransaction "no_chapter"
                 }
             } else chapterIndex
             val effectiveReadAt = ProgressWriteOrder.after(book.id, readAt, latest.readAt, System.currentTimeMillis())
-            if (effectiveReadAt == Long.MIN_VALUE) return@withWriteTransaction
-            bookDao.updateProgress(book.id, currentIndex, charOffset, effectiveReadAt)
+            if (effectiveReadAt == Long.MIN_VALUE) return@withWriteTransaction "superseded"
+            if (bookDao.updateProgress(book.id, currentIndex, charOffset, effectiveReadAt) > 0) "written" else "guard_rejected"
         }
     }
 

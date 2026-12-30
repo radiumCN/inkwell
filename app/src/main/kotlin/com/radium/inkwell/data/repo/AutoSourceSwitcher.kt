@@ -51,6 +51,8 @@ class AutoSourceSwitcher(
     /** 要找的那一章。带上标题是为了在新源的目录里按标题对齐，而不是傻按序号 —— 各源章节数常有出入 */
     data class Target(val chapterIndex: Int, val chapterTitle: String?)
 
+    enum class ProbeStage { SEARCH, DETAIL, DETAIL_TOC, TOC, BODY, REVISION }
+
     /**
      * @param workerScope 本轮换源的作用域。超时只等结果，不把慢脚本的取消收尾算进界面等待时间。
      * @param exclude 当前源；它已经证明自己不行了，不必再试
@@ -65,6 +67,7 @@ class AutoSourceSwitcher(
         target: Target,
         checkAuthor: Boolean,
         bookHits: Map<String, Boolean> = emptyMap(),
+        onRejected: (sourceId: String, stage: ProbeStage, error: Exception?) -> Unit = { _, _, _ -> },
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): Probe? {
         val native = exclude?.startsWith(NATIVE_SOURCE_ID_PREFIX) == true
@@ -83,17 +86,23 @@ class AutoSourceSwitcher(
                 launch(Dispatchers.Default) {
                     while (isActive) {
                         val rule = candidates.getOrNull(next.getAndIncrement()) ?: break
+                        var stage = ProbeStage.SEARCH
+                        var failure: Exception? = null
                         val hit = try {
-                            probe(rule, revisions.getValue(rule.id), title, author, target, checkAuthor)
-                        } catch (_: TimeoutCancellationException) {
+                            probe(rule, revisions.getValue(rule.id), title, author, target, checkAuthor) { stage = it }
+                        } catch (e: TimeoutCancellationException) {
                             // 单条规则的内部请求超时，继续试下一个。整轮超时或转手动则立即退出。
                             ensureActive()
+                            failure = e
                             null
                         } catch (e: CancellationException) {
                             throw e
-                        } catch (_: Exception) {
+                        } catch (e: Exception) {
+                            failure = e
                             null
                         }
+                        ensureActive()
+                        if (hit == null) onRejected(rule.id, stage, failure)
                         send(hit)
                         if (hit != null) break
                     }
@@ -120,6 +129,7 @@ class AutoSourceSwitcher(
         author: String,
         target: Target,
         checkAuthor: Boolean,
+        onStage: (ProbeStage) -> Unit,
     ): Probe? {
         val hit = engine.search(rule, title).items
             .firstOrNull {
@@ -130,9 +140,12 @@ class AutoSourceSwitcher(
 
         // 搜索那步存下的变量（签名用的请求头之类）交回去，同手动换源
         val (detail, toc) = if (rule.nativeRevision != null) {
+            onStage(ProbeStage.DETAIL_TOC)
             engine.getNativeDetailAndToc(rule, hit.bookUrl)
         } else {
+            onStage(ProbeStage.DETAIL)
             val info = engine.getDetail(rule, hit.bookUrl, hit.variables)
+            onStage(ProbeStage.TOC)
             info to engine.getToc(
                 rule, info.tocUrl.ifBlank { hit.bookUrl },
                 bookUrl = hit.bookUrl, bookTitle = info.title.ifBlank { hit.title },
@@ -154,6 +167,7 @@ class AutoSourceSwitcher(
             ?: toc[target.chapterIndex.coerceIn(0, toc.lastIndex)]
 
         // 最后这一步才是重点：正文真的抓得下来吗
+        onStage(ProbeStage.BODY)
         val content = engine.getContent(
             source = rule,
             chapterUrl = chapter.url,
@@ -169,6 +183,7 @@ class AutoSourceSwitcher(
         // 只有图没有字的不算抓到（正文里的图照收以后，拿图片当正文防抓取的站会只交回一串图）
         if (content.elements.none { it.textOrNull != null }) return null
         // 探测期间被编辑或停用的来源不能抢先结束整轮，继续等待其他可用来源。
+        onStage(ProbeStage.REVISION)
         if (sourceRepo.candidateRule(rule.id, revision) == null) return null
 
         return Probe(hit, rule, revision, detail, toc, chapter.url, ChapterContent(content.elements))

@@ -3,10 +3,12 @@ package com.radium.inkwell.data.repo
 import com.radium.inkwell.core.source.BookSourceRule
 import com.radium.inkwell.core.source.ImportedPurifyRule
 import com.radium.inkwell.core.source.PurifyRule
+import com.radium.inkwell.core.source.PurifyRuleExport
 import com.radium.inkwell.core.source.PurifyRuleOrigin
 import com.radium.inkwell.core.source.PurifyScope
 import com.radium.inkwell.data.db.dao.ReplaceRuleDao
 import com.radium.inkwell.data.db.entity.ReplaceRuleEntity
+import com.radium.inkwell.util.UsageLog
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -156,11 +158,21 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
             snapshots.first { rows -> rows.any { it.id == rule.id } || dao.getById(rule.id)?.deleted != false }
         }
 
-    suspend fun setEnabled(id: String, enabled: Boolean) = dao.setEnabled(id, enabled, System.currentTimeMillis())
+    suspend fun setEnabled(id: String, enabled: Boolean) {
+        dao.setEnabled(id, enabled, System.currentTimeMillis())
+        logToggle(listOf(id), enabled)
+    }
 
     /** 多选批量启停（净化替换页的底部操作条） */
-    suspend fun setEnabled(ids: Collection<String>, enabled: Boolean) =
+    suspend fun setEnabled(ids: Collection<String>, enabled: Boolean) {
         dao.setEnabledByIds(ids.toList(), enabled, System.currentTimeMillis())
+        logToggle(ids, enabled)
+    }
+
+    private fun logToggle(ids: Collection<String>, enabled: Boolean) {
+        UsageLog.event("purify.rules.toggle", "selected" to ids.size, "enabled" to enabled,
+            "rule_ref" to ids.singleOrNull()?.let { UsageLog.ruleReference(PurifyRuleExport.legadoId(it)) })
+    }
 
     suspend fun delete(ids: List<String>) = dao.softDeleteByIds(ids, System.currentTimeMillis())
 
@@ -257,6 +269,8 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
             }
         }
         if (rows.isNotEmpty()) dao.upsertAll(rows)
+        UsageLog.event("purify.rules.import", "selected" to rules.size, "added" to added, "updated" to updated,
+            "enabled_writes" to rows.count { it.enabled })
         return RuleImportResult(added = added, updated = updated)
     }
 

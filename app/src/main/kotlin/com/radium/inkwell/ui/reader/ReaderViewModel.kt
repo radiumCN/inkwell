@@ -35,6 +35,7 @@ import com.radium.inkwell.data.repo.ReadingStatsRepository
 import com.radium.inkwell.data.repo.UserFont
 import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.data.repo.ProgressWriteOrder
+import com.radium.inkwell.data.repo.BookRepository.ProgressTrigger
 import com.radium.inkwell.data.repo.BookSourceRepository
 import com.radium.inkwell.data.repo.ChapterContentCache
 import com.radium.inkwell.data.repo.TEXT_ONLY_UPGRADE_INTERVAL_MS
@@ -165,6 +166,7 @@ data class ChapterFailure(
     val title: String = "",
     val action: ChapterAction = ChapterAction.RETRY,
     val status: String? = null,
+    val loadId: Int? = null,
 )
 
 data class ReaderUiState(
@@ -733,8 +735,8 @@ class ReaderViewModel(
             footnotes = footnotes,
         )
 
-    private suspend fun loadSession(verified: AutoSourceSwitcher.Probe? = null, manual: Boolean = false) {
-        trace("session.load.start")
+    private suspend fun loadSession(verified: AutoSourceSwitcher.Probe? = null, manual: Boolean = false, switchId: Int? = null) {
+        trace("session.load.start", "switch_id" to switchId)
         var targetTitle: String? = null
         try {
             sessionReady = false
@@ -751,6 +753,8 @@ class ReaderViewModel(
             book = b
             // markOpened 会挂起。此时退出也必须按这一份书的原位置刷盘。
             position = ReadPosition(b.readChapterIndex, b.readCharOffset)
+            val storedPosition = position
+            var progressOrigin = "database"
             lastReadableChapter = null
             if (manual) appPrefs.rememberManualSource(b)
             if (speech.book?.updateBook(b) == false) {
@@ -787,7 +791,7 @@ class ReaderViewModel(
             var currentSourceName = ""
             val src = if (b.type == BookType.NET) {
                 val rule = b.sourceId?.let { sourceRepo.getRule(it) }
-                    ?: error("来源不存在，请换源后阅读")
+                    ?: throw MissingReadingSourceException()
                 currentSourceName = rule.name
                 // WebDAV 同步下来的网络书只有书行、没有目录行（目录不进备份）。此时不补抓的话
                 // 章节数为 0，ensurePaginated 静默返回 null，页面永远转圈。先拉一次目录落库。
@@ -806,6 +810,7 @@ class ReaderViewModel(
                         b = bookRepo.getBook(bookId) ?: b
                         book = b
                         position = ReadPosition(b.readChapterIndex, b.readCharOffset)
+                        progressOrigin = "toc_refresh"
                         if (b.newChapterCount > 0) bookRepo.markOpened(bookId)
                     }
                 }
@@ -855,6 +860,7 @@ class ReaderViewModel(
             // ensurePaginated 静默返回 null，报「第 N 章读不出来」，重试还是同一个位置 —— 死路。
             progressHeld = false
             if (syncedAnchor != null && src is NetReaderBookSource) {
+                progressOrigin = "sync_anchor"
                 val index = chapters.indexOfFirst { it.url == syncedAnchor.chapterUrl }
                 if (index >= 0) {
                     val sameText = syncedAnchor.textHash != null && (syncedOffset == 0 || try {
@@ -874,12 +880,14 @@ class ReaderViewModel(
                 if (progressHeld) messageBus.emit("原生来源的正文或目录已变化，已保留同步位置")
             }
             if (position.chapterIndex !in 0 until src.chapterCount) {
+                progressOrigin = "clamped"
                 position = ReadPosition(position.chapterIndex.coerceIn(0, src.chapterCount - 1), 0)
                 // 网络书走到这里，是同步来的进度比本机目录新、补抓又没成：夹出来的只是占位，别写回去。
                 // 本地书是文件换成了更短的版本，目录就是权威，夹完照常保存
                 progressHeld = b.type == BookType.NET
             }
             speechPosition?.takeIf { it.chapterIndex in 0 until src.chapterCount }?.let {
+                progressOrigin = "speech"
                 position = it
                 progressHeld = false
             }
@@ -900,6 +908,10 @@ class ReaderViewModel(
                 }
             }
             startToc = null
+            trace("progress.restore", "origin" to progressOrigin, "held" to progressHeld, "switch_id" to switchId,
+                "stored_chapter" to storedPosition.chapterIndex, "stored_offset" to storedPosition.charOffset,
+                "chapter" to position.chapterIndex, "offset" to position.charOffset,
+                "toc_target" to pendingTarget?.chapterIndex, "source" to b.sourceId?.let(UsageLog::reference))
             _state.value = _state.value.copy(
                 settings = initialSettingsForBook(),
                 bookTitle = b.displayTitle,
@@ -913,7 +925,7 @@ class ReaderViewModel(
                 inShelf = b.inShelf && !b.deleted,
                 failure = null,
             )
-            trace("session.load.ready", "chapters" to src.chapterCount, "type" to b.type)
+            trace("session.load.ready", "chapters" to src.chapterCount, "type" to b.type, "switch_id" to switchId)
             sessionReady = true
             // 先让开进书动画。目录查询、文件清理和缓存标记修复都在 IO 线程执行。
             if (b.type == BookType.NET) {
@@ -936,7 +948,7 @@ class ReaderViewModel(
             // 退出阅读/换源取消了这次进书，不是"打开失败"。吞掉会误触发自动换源、改掉用户的源。
             throw e
         } catch (e: Exception) {
-            trace("session.load.failed", "error" to chapterFailureCategory(e))
+            trace("session.load.failed", "error" to chapterFailureCategory(e), "switch_id" to switchId)
             val failure = ChapterFailure(
                 e.message ?: "打开书籍失败",
                 targetTitle?.takeIf { it.isNotBlank() } ?: book?.pendingChapterTitle.orEmpty(),
@@ -985,6 +997,7 @@ class ReaderViewModel(
         invalidate: Boolean = false,
         tocAnchor: String? = null,
         bookmark: BookmarkEntity? = null,
+        recovery: ChapterFailure? = null,
         target: suspend () -> ReadPosition,
     ) {
         navJob?.cancel()
@@ -999,7 +1012,7 @@ class ReaderViewModel(
                 if (destination.chapterIndex != position.chapterIndex) stopLegacyImageUpgrade()
                 // 旋转、切换字号或重试可能中断文件排版，重排同一目标时连同原锚点一起恢复。
                 val anchor = if (invalidate && destination == pendingTarget) pendingTocAnchor else tocAnchor
-                showPosition(destination, anchor, bookmark)
+                showPosition(destination, anchor, bookmark, recovery)
             }
         }
     }
@@ -1021,8 +1034,14 @@ class ReaderViewModel(
             event.reason?.let { add("reason" to it) }
             event.settleMs?.let { add("settle_ms" to it) }
             event.swipe?.let {
-                add("swipe_start_px" to "${it.start.x},${it.start.y}")
-                add("swipe_end_px" to "${it.end.x},${it.end.y}")
+                // 保留起落区域，避免在操作记录中保存精确触点。
+                fun zone(x: Int, y: Int): Int {
+                    val col = (x * 3 / it.viewport.width.coerceAtLeast(1)).coerceIn(0, 2)
+                    val row = (y * 3 / it.viewport.height.coerceAtLeast(1)).coerceIn(0, 2)
+                    return row * 3 + col + 1
+                }
+                add("swipe_start_zone" to zone(it.start.x, it.start.y))
+                add("swipe_end_zone" to zone(it.end.x, it.end.y))
                 add("viewport_px" to "${it.viewport.width}x${it.viewport.height}")
                 add("swipe_duration_ms" to it.durationMs)
                 add("swipe_velocity_x_px_s" to it.velocityX)
@@ -1620,6 +1639,8 @@ class ReaderViewModel(
                     try {
                         readerPrefs.enableOnlineImages()
                     } catch (_: java.io.IOException) {
+                        trace("retry", "action" to "show_images", "failed_load_id" to state.failure.loadId,
+                            "outcome" to "setting_failed")
                         messageBus.emit("未能开启正文图片，请重试")
                     }
                 }
@@ -1632,8 +1653,10 @@ class ReaderViewModel(
         // 用户能在手动换源时收起面板，此时不能再为旧来源启动一次加载。
         val state = _state.value
         if (sourceChanging || state.changingSource || state.autoChangeDeadline != null) return
-        val action = state.failure?.action ?: return
-        trace("retry")
+        val failure = state.failure ?: return
+        val action = failure.action
+        trace("retry", "action" to action.name.lowercase(), "failed_load_id" to failure.loadId,
+            "chapter" to (pendingTarget ?: position).chapterIndex, "outcome" to "requested")
         // 重试只重读当前来源。包括按下重试时仍在读偏好、尚未显示进度的探测任务。
         autoChangeJob?.cancel()
         // 打开图片或查看原文属于本地恢复，后面遇到真正的网络错误仍可自动换源。
@@ -1646,7 +1669,7 @@ class ReaderViewModel(
             return
         }
         // 重试的是**刚才失败的那一章**，不是上一章
-        navigate(invalidate = true) { pendingTarget ?: position }
+        navigate(invalidate = true, recovery = failure) { pendingTarget ?: position }
     }
 
     private var chapterRefreshJob: Job? = null
@@ -2234,12 +2257,17 @@ class ReaderViewModel(
                             sourcesTotal = result.total - current,
                         ).withCandidates()
                     }
+                    if (!result.searching) trace("source.search.end",
+                        "outcome" to if (result.error) "failed" else "complete", "done" to result.done,
+                        "total" to result.total, "candidates" to _state.value.sourceCandidates?.size,
+                        "filtered" to _state.value.authorMismatched)
                     if (result.error) messageBus.emit("读取来源失败，请重新搜索")
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 ensureActive()
+                trace("source.search.end", "outcome" to "failed", "error" to chapterFailureCategory(e))
                 _state.update { it.copy(searchingSources = false) }
                 messageBus.emit("读取来源失败，请重新搜索")
             }
@@ -2279,12 +2307,13 @@ class ReaderViewModel(
         _state.value.toc.lastOrNull()?.title ?: b.latestChapterTitle
 
     fun applyChangeSource(candidate: SearchResult) {
-        trace("source.change.request", "source" to UsageLog.reference(candidate.sourceId))
         val b = book ?: return
         // 正在换源就别再受理下一次点击，避免同一本书的 changeSource 交错执行
         if (_state.value.changingSource || candidate !in rawCandidates) return
         val revision = candidateSession?.revisions?.get(candidate.sourceId) ?: return
         viewModelScope.launch {
+            val diagnostics = SourceSwitchDiagnostics(checkNotNull(coroutineContext[Job]), diagnosticBook,
+                (pendingTarget ?: position).chapterIndex, _state.value.failure?.loadId, "manual", UsageLog.reference(candidate.sourceId))
             _state.value = _state.value.copy(
                 changingSource = true,
                 changingTo = candidate.sourceId,
@@ -2299,6 +2328,7 @@ class ReaderViewModel(
                 beginSourceChange()
                 val rule = sourceRepo.candidateRule(candidate.sourceId, revision)
                 if (rule == null) {
+                    diagnostics.end("stale")
                     // 提示而不是 error：error 会把整个阅读区换成报错页，可旧源明明还读得好好的 ——
                     // 换源没成，眼前这一页不该跟着没了
                     _state.value = _state.value.copy(changingSource = false, changingTo = null)
@@ -2325,9 +2355,11 @@ class ReaderViewModel(
                             failure = null,
                         )
                         // 分页缓存由 loadSession 清掉 —— 在这里清会与在飞的预加载抢
-                        loadSession(manual = true)
+                        diagnostics.end("success")
+                        loadSession(manual = true, switchId = diagnostics.id)
                     }
                     .onFailure {
+                        diagnostics.end("failed", it)
                         // 同上：旧源还能读，失败只提示一句，面板留着让用户换一个试。
                         // 本来就停在报错页（读不出来才来换源）的，报错页原样留着，重试/换源的出口都还在
                         _state.value = _state.value.copy(changingSource = false, changingTo = null)
@@ -2376,6 +2408,7 @@ class ReaderViewModel(
 
     private var undoSnapshot: UndoSnapshot? = null
     private var autoChangeJob: Job? = null
+    private var autoDiagnostics: SourceSwitchDiagnostics? = null
 
     /**
      * 一次阅读会话最多自动换一次。
@@ -2392,9 +2425,9 @@ class ReaderViewModel(
         val state = _state.value
         if (state.changingSource || autoChangeJob?.isActive != true) return
         autoChangeUsed = true
+        autoDiagnostics?.end("stopped", done = state.autoChangeDone)
         autoChangeJob?.cancel()
         if (state.autoChangeDeadline == null) return
-        trace("source.auto.end", "outcome" to "stopped", "done" to state.autoChangeDone)
         _state.value = state.copy(
             autoChangeDeadline = null,
             failure = state.failure?.copy(status = "已停止自动换源"),
@@ -2425,7 +2458,9 @@ class ReaderViewModel(
             ensureActive()
             if (book !== b || _state.value.failure !== cause || _state.value.sourceCandidates != null) return@launch
             autoChangeUsed = true
-            trace("source.auto.start", "chapter" to target.chapterIndex)
+            val diagnostics = SourceSwitchDiagnostics(checkNotNull(coroutineContext[Job]), diagnosticBook,
+                target.chapterIndex, cause.loadId, "auto")
+            autoDiagnostics = diagnostics
 
             val deadline = SystemClock.uptimeMillis() + AutoSourceSwitcher.PROBE_TIMEOUT_MS
             _state.value = _state.value.copy(
@@ -2433,9 +2468,9 @@ class ReaderViewModel(
                 autoChangeDone = 0,
                 autoChangeTotal = 0,
             )
-            fun failed(reason: String, outcome: String = "failed") {
+            fun failed(reason: String, outcome: String = "failed", error: Throwable? = null) {
                 ensureActive()
-                trace("source.auto.end", "outcome" to outcome, "done" to _state.value.autoChangeDone)
+                diagnostics.end(outcome, error, _state.value.autoChangeDone)
                 _state.update {
                     if (it.failure !== cause) it.copy(autoChangeDeadline = null)
                     else it.copy(autoChangeDeadline = null, loading = false,
@@ -2456,6 +2491,7 @@ class ReaderViewModel(
                         target = AutoSourceSwitcher.Target(target.chapterIndex, chapterTitle),
                         checkAuthor = appPrefs.changeSourceCheckAuthor.first(),
                         bookHits = bookHits(b),
+                        onRejected = diagnostics::reject,
                         onProgress = { done, total ->
                             ensureActive()
                             _state.update { it.copy(autoChangeDone = done, autoChangeTotal = total) }
@@ -2466,12 +2502,13 @@ class ReaderViewModel(
                 return@launch failed("搜索超时，请手动选择来源", "timeout")
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                return@launch failed("读取来源失败，请手动选择来源")
+            } catch (e: Exception) {
+                return@launch failed("读取来源失败，请手动选择来源", error = e)
             } ?: return@launch failed("未找到能读这一章的其他来源", "no_match")
             ensureActive()
             // 探测期间始终可转手动。只有正式切换的本地写入阶段锁住入口，防止两次换源交错提交。
             if (_state.value.failure !== cause || _state.value.sourceCandidates != null) {
+                diagnostics.end("superseded", done = _state.value.autoChangeDone)
                 _state.update { it.copy(autoChangeDeadline = null) }
                 return@launch
             }
@@ -2484,7 +2521,7 @@ class ReaderViewModel(
 
                 // 停旧来源的预取可能挂起，提交前再次确认规则仍有效。
                 if (sourceRepo.candidateRule(probe.rule.id, probe.revision) == null) {
-                    return@launch failed("来源已变更，请重新搜索")
+                    return@launch failed("来源已变更，请重新搜索", "stale")
                 }
                 // 撤销退回的是「原来读到的那个字」—— 最后真正显示出来的 position，而不是没读出来的目标章
                 val snapshot = b.sourceId?.let { sid ->
@@ -2501,15 +2538,15 @@ class ReaderViewModel(
                 )
                     .onSuccess {
                         undoSnapshot = snapshot
-                        trace("source.auto.end", "outcome" to "success", "done" to _state.value.autoChangeDone)
+                        diagnostics.end("success", done = _state.value.autoChangeDone, selected = probe.rule.id)
                         _state.value = _state.value.copy(
                             loading = true,
                             failure = null,
                             autoChangedTo = probe.rule.name,
                         )
-                        loadSession(verified = probe)
+                        loadSession(verified = probe, switchId = diagnostics.id)
                     }
-                    .onFailure { failed(it.message ?: "无法切换来源") }
+                    .onFailure { failed(it.message ?: "无法切换来源", error = it) }
             } finally {
                 endSourceChange()
                 _state.update { it.copy(changingSource = false) }
@@ -2532,11 +2569,14 @@ class ReaderViewModel(
         // onSuccess 才置空，光靠它拦不住第二次点击。
         if (sourceChanging || _state.value.changingSource) return
         viewModelScope.launch {
+            val diagnostics = SourceSwitchDiagnostics(checkNotNull(coroutineContext[Job]), diagnosticBook,
+                position.chapterIndex, _state.value.failure?.loadId, "undo", UsageLog.reference(snap.sourceId))
             _state.value = _state.value.copy(changingSource = true)
             var started = false
             try {
                 val rule = sourceRepo.getRule(snap.sourceId)
                 if (rule == null) {
+                    diagnostics.end("missing")
                     undoSnapshot = null
                     _state.value = _state.value.copy(autoChangedTo = null)
                     messageBus.emit("原来源已不存在，无法退回")
@@ -2563,9 +2603,11 @@ class ReaderViewModel(
                             loading = true,
                             failure = null,
                         )
-                        loadSession(manual = true)
+                        diagnostics.end("success")
+                        loadSession(manual = true, switchId = diagnostics.id)
                     }
                     .onFailure {
+                        diagnostics.end("failed", it)
                         _state.value = _state.value.copy(changingSource = false)
                         messageBus.emit("退回失败: ${it.message}")
                     }
@@ -2597,6 +2639,7 @@ class ReaderViewModel(
         target: ReadPosition,
         tocAnchor: String? = null,
         bookmark: BookmarkEntity? = null,
+        recovery: ChapterFailure? = null,
     ) {
         // 这条永远是"用户在等的那一章"（进书、翻章、跳目录、重试都走这里），预取不走这里
         pendingTarget = target
@@ -2611,6 +2654,7 @@ class ReaderViewModel(
             userFacing = true,
             notifyAfterChar = if (tocAnchor == null && bookmark == null) target.charOffset else Int.MAX_VALUE,
             notifyAnchor = tocAnchor?.takeUnless { speech.state.value.active },
+            recovery = recovery,
         ) ?: run {
             // ensurePaginated 的前置守卫是静默返回 null 的。其中"排版环境还没就绪"
             // （source/facade/spec 为 null）属于正常启动时序 —— loadSession/onLayoutReady
@@ -2682,10 +2726,13 @@ class ReaderViewModel(
         chapterIndex: Int,
         reportTimeout: Boolean = true,
         checkOnlineChapter: Boolean = false,
+        loadId: Int? = null,
     ): ChapterContent {
         val (content, timedOut) = purifyReaderContent(raw, book, bookId, replaceRules, chineseConverter, checkOnlineChapter)
         // 邻章可能只是预载，净化超时等到该章实际显示时再提示。
         if (reportTimeout) {
+            if (timedOut) trace("chapter.purify.timeout", "chapter" to chapterIndex, "load_id" to loadId,
+                "stage" to "render", "purifier" to "user", "operation" to "load")
             if (timedOut) purifySkipped.add(chapterIndex) else purifySkipped.remove(chapterIndex)
         }
         return content
@@ -2993,6 +3040,7 @@ class ReaderViewModel(
         notifyAfterChar: Int = 0,
         notifyAnchor: String? = null,
         replacement: ChapterContent? = null,
+        recovery: ChapterFailure? = null,
     ): Paginator.Result? {
         if (replacement == null) paginated[chapterIndex]?.let { if (it.complete) return it }
         if (chapterIndex !in 0 until (_state.value.chapterCount)) return null
@@ -3023,6 +3071,8 @@ class ReaderViewModel(
             NetReaderBookSource.LoadTiming()
         } else null
         trace("chapter.load.start", "chapter" to chapterIndex, "user_facing" to userFacing, "load_id" to loadId)
+        if (recovery != null) trace("chapter.recovery", "chapter" to chapterIndex, "load_id" to loadId,
+            "failed_load_id" to recovery.loadId, "action" to recovery.action.name.lowercase(), "original" to (original != null))
         return try {
             // 同一份 EPUB 跳到窗口之外时换一个优先排版的章节，沿用解析、净化和繁简转换结果。
             // 视口、来源或规则变更会清掉 paginated，正文与偏移表随对应的窗口一起失效。
@@ -3038,13 +3088,13 @@ class ReaderViewModel(
                 val raw = replacement ?: original?.body ?: measureChapterStage({ acquireMs = it }) {
                     // 只把本次超时当成加载失败，正常取消仍须向上传递。
                     withTimeoutOrNull(CONTENT_TIMEOUT_MS) {
-                        if (src is NetReaderBookSource) src.loadChapter(chapterIndex, netTiming)
+                        if (src is NetReaderBookSource) src.loadChapter(chapterIndex, netTiming, loadId)
                         else src.loadChapter(chapterIndex)
                     } ?: throw ContentTimeoutException()
                 }
                 acquiring = false
                 val purified = if (original != null) raw else measureChapterStage({ purifyMs = it }) {
-                    loadPurified(raw, chapterIndex, checkOnlineChapter = src is NetReaderBookSource)
+                    loadPurified(raw, chapterIndex, checkOnlineChapter = src is NetReaderBookSource, loadId = loadId)
                 }
                 // 关着图时，给纯图片章提供就地开启图片的入口。
                 // 看的是去掉重复标题**之前**：那一行标题也是字，从前它在时这一章不算空
@@ -3158,7 +3208,7 @@ class ReaderViewModel(
                     "image_only" -> "本章只有图片，开启在线书图片会使用流量"
                     else -> e.message?.takeIf { it.isNotBlank() } ?: "无法读取本章，请重试"
                 }
-                val cause = ChapterFailure(reason, src.chapterTitle(chapterIndex).orEmpty(), action)
+                val cause = ChapterFailure(reason, src.chapterTitle(chapterIndex).orEmpty(), action, loadId = loadId)
                 _state.value = _state.value.copy(
                     loading = false,
                     scrollTransitionLoading = false,
@@ -3365,7 +3415,8 @@ class ReaderViewModel(
         val current = book ?: return
         val p = position
         withContext(Dispatchers.IO + NonCancellable) {
-            bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset, readAt, expectedLocalPath = current.localPath)
+            bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset, readAt, expectedLocalPath = current.localPath,
+                trigger = ProgressTrigger.DEBOUNCE)
         }
     }
 
@@ -3374,14 +3425,25 @@ class ReaderViewModel(
         flushProgressJob()
     }
 
-    private fun flushProgressJob(): Job? {
-        if (skipProgressFlush || progressHeld || speechPosition != null) return null
-        val current = book ?: return null
+    private fun flushProgressJob(trigger: ProgressTrigger = ProgressTrigger.FLUSH): Job? {
+        val current = book
+        if (skipProgressFlush || progressHeld || speechPosition != null || current == null) {
+            val reason = when {
+                skipProgressFlush -> "disabled"
+                progressHeld -> "held"
+                speechPosition != null -> "speech_active"
+                else -> "no_book"
+            }
+            trace("progress.write", "chapter" to position.chapterIndex, "offset" to position.charOffset,
+                "trigger" to trigger.name.lowercase(), "outcome" to reason)
+            return null
+        }
         val readAt = ProgressWriteOrder.next(bookId)
         saveProgressJob?.cancel()
         val p = position
         return CoroutineScope(Dispatchers.IO + NonCancellable).launch {
-            bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset, readAt, expectedLocalPath = current.localPath)
+            bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset, readAt, expectedLocalPath = current.localPath,
+                trigger = trigger)
         }
     }
 
@@ -3419,7 +3481,7 @@ class ReaderViewModel(
         trace("closed")
         speech.detach(speechListener)
         onReaderStopped()
-        val finalWrite = flushProgressJob()
+        val finalWrite = flushProgressJob(ProgressTrigger.CLOSE)
         // 退场的 onDispose 也会刷盘，不能在释放阅读登记后再排进一笔旧版本的位置。
         skipProgressFlush = true
         val session = readingSession

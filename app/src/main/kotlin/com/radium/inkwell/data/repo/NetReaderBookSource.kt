@@ -3,10 +3,12 @@ package com.radium.inkwell.data.repo
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.source.BookSourceEngine
 import com.radium.inkwell.core.source.BookSourceRule
+import com.radium.inkwell.core.source.RemoteChapterContent
 import com.radium.inkwell.data.db.dao.ChapterDao
 import com.radium.inkwell.data.db.entity.ChapterEntity
 import com.radium.inkwell.reader.api.ReaderBookSource
 import com.radium.inkwell.util.SingleFlight
+import com.radium.inkwell.util.UsageLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -96,10 +98,12 @@ class NetReaderBookSource(
         val toc = toc
         val chapter = toc.chapters.getOrNull(index) ?: error("章节不存在: $index")
         val url = chapter.url ?: error("章节缺少地址")
-        return fetchChapter(index, chapter, url, toc.urls)
+        return fetchChapter(index, chapter, url, toc.urls, "refresh")
     }
 
-    private suspend fun fetchChapter(index: Int, chapter: ChapterEntity, url: String, chapterUrls: Set<String>): ChapterContent {
+    private suspend fun fetchChapter(
+        index: Int, chapter: ChapterEntity, url: String, chapterUrls: Set<String>, operation: String, loadId: Int? = null,
+    ): ChapterContent {
         val remote = readHealth.measure(rule, ReadStage.CONTENT, usable = { it.elements.isNotEmpty() }) {
             engine.getContent(
                 rule, url, chapterUrls,
@@ -111,7 +115,15 @@ class NetReaderBookSource(
                 variables = bookVariables,
             )
         }
-        return ChapterContent(remote.elements)
+        return remote.forReader(index, operation, loadId)
+    }
+
+    private fun RemoteChapterContent.forReader(index: Int, operation: String, loadId: Int? = null): ChapterContent {
+        timedOutPurifier?.let {
+            UsageLog.event("reader.chapter.purify.timeout", "book" to UsageLog.reference(bookId), "chapter" to index,
+                "stage" to "fetch", "purifier" to it.name.lowercase(), "operation" to operation, "load_id" to loadId)
+        }
+        return ChapterContent(elements)
     }
 
     /** 新正文成功排版后才替换缓存，URL 在发起请求时固定，目录插章不会写错章。 */
@@ -124,7 +136,7 @@ class NetReaderBookSource(
 
     override suspend fun loadChapter(index: Int): ChapterContent = loadChapter(index, null)
 
-    internal suspend fun loadChapter(index: Int, timing: LoadTiming?): ChapterContent {
+    internal suspend fun loadChapter(index: Int, timing: LoadTiming?, loadId: Int? = null): ChapterContent {
         val toc = toc
         val chapter = toc.chapters.getOrNull(index) ?: error("章节不存在: $index")
         val url = chapter.url ?: error("章节缺少地址")
@@ -155,7 +167,7 @@ class NetReaderBookSource(
         return try {
             val fetched = loads.run(url to epoch) {
                 val fetchStarted = TimeSource.Monotonic.markNow()
-                val content = fetchChapter(index, chapter, url, toc.urls)
+                val content = fetchChapter(index, chapter, url, toc.urls, "load", loadId)
                 val fetchMs = fetchStarted.elapsedNow().inWholeMilliseconds
                 val writeStarted = TimeSource.Monotonic.markNow()
                 // 章节已经抓到，空间不足等缓存写入错误不应触发换源。显式下载和刷新仍报告写入失败。
@@ -191,7 +203,7 @@ class NetReaderBookSource(
             ChapterContentCache.UpgradeClaim.CLAIMED -> Unit
         }
         onStage("fetch")
-        val content = fetchChapter(index, chapter, url, toc.urls)
+        val content = fetchChapter(index, chapter, url, toc.urls, "cache_upgrade")
         onStage("write")
         return if (store(url, content, epoch, onlyTextOnly = true)) "ready" else "discarded"
     }
@@ -215,7 +227,7 @@ class NetReaderBookSource(
             bookTitle = bookTitle,
             variables = bookVariables,
         )
-        store(url, ChapterContent(remote.elements), epoch)
+        store(url, remote.forReader(index, "prefetch"), epoch)
     }
 
     /**

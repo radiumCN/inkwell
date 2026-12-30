@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import com.radium.inkwell.util.RunLogRecorder
+import com.radium.inkwell.util.LogSnapshotTimeout
 import com.radium.inkwell.util.UsageLog
 import java.io.File
 import java.util.UUID
@@ -152,8 +153,9 @@ class FeedbackViewModel(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        UsageLog.event("feedback.collect.failed", "error" to e.javaClass.simpleName)
-                        messages.emit("日志收集失败，可取消勾选后提交反馈")
+                        val timeout = e is LogSnapshotTimeout
+                        UsageLog.event("feedback.collect.failed", "error" to if (timeout) "timeout" else "export_failed")
+                        messages.emit(if (timeout) "日志收集超时，请重试或取消勾选后提交反馈" else "日志收集失败，可取消勾选后提交反馈")
                         return@launch
                     } finally {
                         _state.value = _state.value.copy(collectingLogs = false)

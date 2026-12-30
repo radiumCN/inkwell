@@ -20,6 +20,11 @@
 | `reader.chapter.request / seek / chapter.load.start / chapter.load.end / chapter.load.failed` | 跳章、拖动进度及章节加载（含预取）的结果与耗时 |
 | `reader.chapter.load.network` | 前台网络章节的缓存读取、书源获取和落盘诊断 |
 | `reader.chapter.purify.empty` | 在线章节被用户规则删空时的执行阶段、作用范围、规则位置和剩余字符数 |
+| `reader.chapter.purify.timeout / reader.chapter.recovery / reader.retry` | 净化超时降级、原失败和恢复动作与后续加载的关联 |
+| `purify.rules.import / purify.rules.toggle` | 导入成功后新增和更新数量、实际写入中启用的条数、启停请求涉及的条数。单条启停附带会话内规则引用 |
+| `reader.progress.restore / reader.progress.write` | 打开时库中位置和恢复位置、主动保存和退出刷盘的结果、跳过原因 |
+| `reader.source.search.end / change.request / change.end / auto.*` | 手动搜索结果、切换与撤销结果、自动探测各阶段淘汰数量和有限的失败样本 |
+| `feedback.collect.failed / feedback.append.result` | 初次收集失败、追加日志收集和上传结果。上传结果发生在快照之后，可在后续日志中查看 |
 | `reader.chapter.cache_upgrade` | 正文已显示后，旧纯文字缓存的后台补全结果 |
 | `reader.session.load.* / menu.toggle / sheet / settings.apply / source.*` | 进书、阅读面板、设置与换源状态 |
 | `reader.settings.paper_selected / paper_applied` | 接收到的纸张选择与实际生效的主题切换，只记录主题 ID |
@@ -42,7 +47,7 @@
 仿真模式的 `RENDER_SELECTED` 在选择或更换渲染方式时记录，`render` 区分双位图卷页、
 直接绘制底页、后翻时直接绘制尚无位图的卷曲页、邻页尚不可用时保持静止，以及降级平移。
 `curl_corner` 和 `curl_pin_y` 记录卷角所在页边与触点 Y 是否固定。
-`SWIPE_RELEASE` 记录阅读区域尺寸、手势起止坐标、持续时间和松手横向速度。坐标以阅读区域左上角为原点，单位为像素，每次松手记录一次。
+`SWIPE_RELEASE` 记录阅读区域尺寸、手势起止区域、持续时间和松手横向速度。起止区域按阅读区九宫格从左上至右下编号 1 至 9，每次松手记录一次。升级后清理旧事件时移除起止像素坐标。
 `reason` 记录渲染切换或中断原因。
 `ANIMATION_START` 的 `settle_ms` 是计划时长，`INTERRUPTED`、`COMMIT` 和 `ROLLBACK` 中同一字段是
 从请求收尾到该事件的实际耗时。直接切页或取消手势时，提交原因也会记录。
@@ -67,6 +72,23 @@
 - `chars_before`、`chars_after` 为该步前后整章非空白 UTF-16 单元数，跨段、逐段和表格均按规则汇总。同一轮先删空、再生成文字又删空时，按顺序保留首次和最终一次。删空位置可以定位直接触发的规则，前序替换也可能参与。
 - `rule_ref` 用于对照用户提供的规则导出文件。将事件的 `session`、固定分隔串 `:rule:` 和导出 JSON 中十进制数字 `id` 直接拼接，按 UTF-8 计算 SHA-256，取小写十六进制前 16 位。仅对照该会话，规则编辑后同一 ID 也可能对应不同内容。日志不写入原始 ID、规则名、匹配式、替换串、作用范围原文或正文。
 
+`reader.retry` 区分 `retry`、`show_original` 和 `show_images`。按 `failed_load_id` 找到原失败，
+再用 `reader.chapter.recovery` 的 `load_id` 查对应的 `chapter.load.end`。其中 `original=true` 表示
+本次加载使用了该章保留的原文。会话尚未就绪时重试走 `session.load.*`，没有原章节加载编号。
+`reader.chapter.purify.timeout` 表示降级后继续使用正文。`fetch` 区分来源规则和通用规则，
+`render` 表示阅读器净化。共享抓取的超时只跟发起实际抓取的请求记录一次。
+
+换源在同一会话内用 `switch_id` 关联。`mode` 区分手动、自动、撤销。切换成功后继续核对
+`session.load.*` 和 `progress.restore`，确认新来源能否重新打开。自动探测的 `probes` 按
+搜索、详情、原生详情与目录联合调用、目录、正文和版本复核汇总淘汰数。异常、超时和删空计数
+与阶段计数有重叠，取消不算失败。`sample` 最多记录首个异常和首个净化删空。探测中删空的
+`operation=auto_probe` 按 `switch_id` 关联，章节序号是原目标章。
+
+恢复进度时，`origin` 区分本机记录、刷新目录、同步锚点、越界校正和朗读位置。`held` 表示暂缓写回。
+`progress.write` 的 `written` 表示数据库更新匹配到行，原位置未变时允许保留原阅读时间。
+`superseded` 表示写入顺序已过期，`guard_rejected` 表示数据库条件未匹配，不推断具体哪个条件失败。
+常规防抖及逐句朗读写入成功不逐次记录，取消防抖等待也不算写入失败。
+
 前台网络章节另记缓存读取耗时和状态（命中、命中旧文字缓存、未找到、格式不兼容或读取未完成）。
 `fetch_wait_ms` 包含等待共享抓取和写缓存的时间，包含在 `acquire_ms` 内。
 共享抓取成功返回时另记书源获取耗时（含抓取、解析和书源净化）、落盘耗时与是否写入。
@@ -83,7 +105,8 @@ WebDAV 同步区分手动、自动和备份前同步。文件传输区分备份�
 - `time`：UTC 时间；`elapsed_ms`：本次进程启动后的单调时间；`session`：本次进程的随机会话编号。
 - `seq`：会话内的事件编号；`screen`：当前页面；`fields`：有限长度的诊断字段。
 - 写入走有界后台队列，不在点击/翻页线程上写文件，不在绘制或动画逐帧回调中打日志。
-- 本地 4 个文件轮转，每个最多 256KiB，总计最多约 1MiB；过期记录在写入或导出时清理，保留最多 7 天。
+- 本地 4 个文件轮转，每个最多 256KiB，总计最多约 1MiB。首次写入、到期后再次写入以及导出时按事件时间清理满 7 天的记录。应用未运行时不执行后台删除。
+- 操作快照自身超时会提示收集失败。系统日志不可用时保留操作记录并在反馈包加入 `logcat-status.txt`，区分启动失败、拒绝、超时、异常退出和空快照。
 - 反馈导出最近最多 512KiB 的完整事件行，导出前先排空此前已入队的事件。较旧系统日志仅取最近 3 天的文件尾部。
 - 最后一条 `log.snapshot` 标记这是有界历史，并给出本次进程累计的 `dropped`（队列满）和 `write_failures`。
 - 它用于还原最近的关键路径，无法保证所有操作的完整历史。容量轮转、队列溢出、系统强杀或断电可能丢失记录。

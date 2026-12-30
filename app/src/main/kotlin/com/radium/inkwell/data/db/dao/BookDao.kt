@@ -120,7 +120,7 @@ interface BookDao {
           AND (deleted = 0 OR EXISTS (SELECT 1 FROM chapter WHERE bookId = :id))
         """,
     )
-    suspend fun updateProgress(id: String, chapterIndex: Int, charOffset: Int, readAt: Long, expectedLocalPath: String? = null)
+    suspend fun updateProgress(id: String, chapterIndex: Int, charOffset: Int, readAt: Long, expectedLocalPath: String? = null): Int
 
     /** 含墓碑，**只给 WebDAV 备份用** —— 合并要靠 deleted 行表达「这本书被删过」。
      *  面向用户的书架查询需排除墓碑及未上架条目，否则删掉的书会以「已在书架」的身份复活。 */
