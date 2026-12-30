@@ -103,7 +103,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 
@@ -3523,7 +3522,6 @@ class ReaderViewModel(
     }
 
     private companion object {
-        val chapterLoadSequence = AtomicInteger()
         const val TAG = "ReaderViewModel"
 
 

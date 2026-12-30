@@ -417,7 +417,7 @@ class SearchViewModel(
         firstResultPlaced = false
         searchCounts.fill(0)
         doneCounter.set(0)
-        val searchId = _state.value.searchId + 1
+        val searchId = searchSequence.incrementAndGet()
         _state.update {
             it.copy(
                 submittedKeyword = keyword,
@@ -458,7 +458,7 @@ class SearchViewModel(
             val rules = searchable.map { it.rule }
             if (rules.isEmpty()) {
                 _state.update { it.copy(searching = false) }
-                UsageLog.event("search.no_sources", "enabled" to enabled.size,
+                UsageLog.event("search.no_sources", "search_id" to searchId, "enabled" to enabled.size,
                     "duration_ms" to nowMs() - submittedAt)
                 // 区分"没有书源"和"启用的都是仅发现页的源"，后者曾误导用户以为启用没生效。
                 // 「新建书源」没设置搜索的源连发现页也没有：别叫人去发现页里找它
@@ -493,7 +493,7 @@ class SearchViewModel(
     fun pauseSearch() = pauseSearch("paused")
 
     private fun pauseSearch(reason: String) {
-        UsageLog.event("search.pause")
+        UsageLog.event("search.pause", "search_id" to _state.value.searchId)
         val s = _state.value
         if (!s.searching && !s.loadingMore) return
         if (s.searching) logSummary(reason)
@@ -583,6 +583,22 @@ class SearchViewModel(
         countProgress: Boolean,
     ) = coroutineScope {
         val gen = ++roundGen
+        // 翻页和恢复使用这一轮自己的计数，旧协程退出时不读取下一轮的共享状态。
+        val pageCounts = if (countProgress) null else IntArray(SearchStatus.entries.size)
+        if (pageCounts != null) {
+            val started = nowMs()
+            val total = rules.size
+            coroutineContext[Job]?.invokeOnCompletion { cause ->
+                UsageLog.event("search.page.end", "search_id" to searchId, "page" to page,
+                    "sources" to total, "duration_ms" to nowMs() - started,
+                    "how" to when (cause) {
+                        null -> "completed"
+                        is CancellationException -> "cancelled"
+                        else -> "failed"
+                    },
+                    *SearchStatus.entries.map { it.name.lowercase() to pageCounts[it.ordinal] }.toTypedArray())
+            }
+        }
         roundRules = rules.toList()
         pendingIds.clear()
         pendingIds.addAll(roundRules.map { it.id })
@@ -595,10 +611,13 @@ class SearchViewModel(
                     ensureActive()
                     val rule = pending.next()
                     try {
-                        val pageResult = searchPage(rule, keyword, page, searchId)
+                        val pageResult = searchPage(rule, keyword, page, searchId, pageCounts)
                         if (_state.value.searchId != searchId || gen != roundGen) return@launch
                         val readyAt = nowMs()
                         val items = pageResult?.matchingResults(normalizedKeyword).orEmpty()
+                        if (pageCounts != null && pageResult != null) {
+                            pageCounts[(if (items.isEmpty()) SearchStatus.EMPTY else SearchStatus.MATCHES).ordinal]++
+                        }
                         val firstHit = items.isNotEmpty() && firstMatchReadyAt == null
                         hitsMutex.withLock {
                             if (gen != roundGen) return@withLock
@@ -732,13 +751,18 @@ class SearchViewModel(
      * 旧关键词的结果会串进刚 clear 过的 hits，翻页那一轮还会把过期的 page/hasMore 盖回去
      * （新搜索刚设成 page=1，僵尸协程一句 `page = next` 就把它推到 2）。
      */
-    private suspend fun searchPage(rule: BookSourceRule, keyword: String, page: Int, searchId: Int): SearchPage? {
+    private suspend fun searchPage(
+        rule: BookSourceRule, keyword: String, page: Int, searchId: Int, pageCounts: IntArray?,
+    ): SearchPage? {
+        fun recordPageFailure(status: SearchStatus) {
+            if (pageCounts == null) recordStatus(status) else pageCounts[status.ordinal]++
+        }
         // 每个源按自己的历史定超时（见 SearchScheduling.timeoutMs），慢源别占着并发名额拖整轮搜索。
         // 从前统一等 30 秒，几十个死源就能把一轮搜索拖到几分钟
         val source = liveSpeed[rule.id]
         val now = System.currentTimeMillis()
         if (source != null && SearchScheduling.coolingDown(source, now)) {
-            if (page == 1) recordStatus(SearchStatus.RATE_LIMITED)
+            recordPageFailure(SearchStatus.RATE_LIMITED)
             return null
         }
         val limit = SearchScheduling.timeoutMs(source, now)
@@ -759,7 +783,7 @@ class SearchViewModel(
                 else -> SearchStatus.MATCHES
             }
             record(rule.id, if (result == null) SearchOutcome.TimedOut(limit) else SearchOutcome.Ok(nowMs() - startedAt))
-            if (page == 1 && result == null) recordStatus(SearchStatus.TIMEOUT)
+            if (result == null) recordPageFailure(SearchStatus.TIMEOUT)
             result
         } catch (e: CancellationException) {
             throw e
@@ -775,7 +799,7 @@ class SearchViewModel(
                 else -> SearchOutcome.Failed
             }
             record(rule.id, outcome)
-            if (page == 1) recordStatus(failure)
+            recordPageFailure(failure)
             null
         } finally {
             val state = _state.value
@@ -945,6 +969,7 @@ class SearchViewModel(
     }
 
     companion object {
+        private val searchSequence = AtomicInteger()
         private const val TAG = "Search"
         private const val PUBLISH_THROTTLE_MS = 250L
         private const val SOURCE_TIMING_LIMIT = 12

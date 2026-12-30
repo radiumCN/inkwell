@@ -1,5 +1,7 @@
 package com.radium.inkwell.ui.detail
 
+import com.radium.inkwell.util.UsageLog
+import com.radium.inkwell.util.DiagnosticTrace
 import android.content.ContentResolver
 import android.net.Uri
 import androidx.lifecycle.ViewModel
@@ -584,8 +586,11 @@ class BookDetailViewModel(
         if (refreshing.value) return
         refreshing.value = true
         viewModelScope.launch {
+            val trace = DiagnosticTrace("detail.refresh", "book")
+            trace["book"] = UsageLog.reference(bookId)
+            trace["quiet"] = quiet
             val message = try {
-                refreshMessage()
+                trace.record { refreshMessage(trace) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -598,14 +603,29 @@ class BookDetailViewModel(
     }
 
     /** 跑一遍追更，返回要给用户看的那句话 */
-    private suspend fun refreshMessage(): String {
+    private suspend fun refreshMessage(trace: DiagnosticTrace): String {
         // 取最新行：从进页到点刷新之间，换源可能已经改了 sourceId
-        val book = bookRepo.getBook(bookId) ?: return "书不存在"
-        val rule = book.sourceId?.let { sourceRepo.getRule(it) } ?: return "来源不存在，先换源"
+        val book = bookRepo.getBook(bookId)
+        if (book == null) {
+            trace.fail("book_missing")
+            return "书不存在"
+        }
+        trace.stage = "source"
+        val rule = book.sourceId?.let { sourceRepo.getRule(it) }
+        if (rule == null) {
+            trace.fail("source_missing")
+            return "来源不存在，先换源"
+        }
+        trace["source"] = UsageLog.reference(rule.id)
+        trace.stage = "toc"
         return netBookRepo.refreshToc(book, rule).fold(
-            onSuccess = { added -> if (added > 0) "更新了 $added 章" else "已经是最新的了" },
+            onSuccess = { added ->
+                trace["added"] = added
+                if (added > 0) "更新了 $added 章" else "已经是最新的了"
+            },
             onFailure = { e ->
                 if (e is CancellationException) throw e
+                trace.fail(e)
                 "刷新失败: ${e.message}"
             },
         )

@@ -1,5 +1,7 @@
 package com.radium.inkwell.ui.sourcedetail
 
+import com.radium.inkwell.util.UsageLog
+import com.radium.inkwell.util.DiagnosticTrace
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.webkit.WebViewFeature
@@ -91,6 +93,7 @@ class SourceDetailViewModel internal constructor(
     val messages = MessageBus()
     private var rule: BookSourceRule? = null
     private var ruleError: String? = null
+    private var loginTrace: DiagnosticTrace? = null
     private var verifiedRepair: BookSourceRule? = null
     private var repairJob: Job? = null
     private var browserResult: CompletableDeferred<StrResponse?>? = null
@@ -195,8 +198,12 @@ class SourceDetailViewModel internal constructor(
         if (repair.testing || repair.saving) return
         _state.update { it.copy(repair = repair.copy(saving = true)) }
         viewModelScope.launch {
+            val trace = DiagnosticTrace("source.edit.result", "encode")
+            trace["source"] = UsageLog.reference(sourceId)
+            trace["mode"] = "repair"
             try {
                 val pretty = withContext(Dispatchers.Default) { sourceRepo.encodeRule(candidate) }
+                trace.stage = "write"
                 sourceRepo.saveNativeRepair(original, candidate)
                 rule = candidate
                 verifiedRepair = null
@@ -214,17 +221,21 @@ class SourceDetailViewModel internal constructor(
                 }
                 messages.emit("已保存修订 ${candidate.nativeRevision}")
             } catch (e: CancellationException) {
+                trace.outcome = "cancelled"
                 throw e
             } catch (e: Exception) {
+                trace.fail(e)
                 verifiedRepair = null
                 _state.update {
                     it.copy(repair = repair.copy(passed = false, report = e.message ?: "保存修订失败"))
                 }
+            } finally {
+                trace.finish()
             }
         }
     }
 
-    fun openLogin() = launchLogin { source ->
+    fun openLogin() = launchLogin("form") { source ->
         val webUrl = source.webLoginUrl
         // 部分聚合源同时提供网页登录和线路表单。可选表单不兼容时，网页登录仍要能用。
         val form = try {
@@ -275,7 +286,7 @@ class SourceDetailViewModel internal constructor(
 
     private fun submitLoginAction(
         action: String?, option: Pair<String, String>?, longClick: Boolean = false,
-    ) = launchLogin { source ->
+    ) = launchLogin("submit") { source ->
         val current = _state.value.loginForm?.values.orEmpty()
         val webUrl = source.webLoginUrl
         if (action == null && option == null && webUrl != null) {
@@ -318,15 +329,19 @@ class SourceDetailViewModel internal constructor(
                 source, submitted, action, interaction, changedOption = option?.first, longClick = longClick,
             )
             if (!completed) {
+                // 浏览器关闭和无法打开已有具体原因，保留它们。
+                loginTrace?.takeIf { it.outcome == "ok" }?.outcome = "incomplete"
                 return@launchLogin
             }
         } finally {
+            lastHttpStatus?.let { loginTrace?.set("http", it) }
             lastHttpStatus?.takeIf { it == 401 || it == 403 }?.let { status ->
                 recordLoginDiagnostic("站点拒绝了登录请求（HTTP $status）")
             }
         }
         sourceRepo.candidateSearch.invalidate(source.id)
         val edits = if (retainInputs) submitted else emptyMap()
+        loginTrace?.stage = "refresh_form"
         val form = engine.getLoginForm(source, edits, updates)
         _state.update { it.copy(loginForm = form, loginNotice = notice) }
         if (action == null && option == null && !showedMessage && _state.value.loginDiagnostic == null) {
@@ -334,16 +349,23 @@ class SourceDetailViewModel internal constructor(
         }
     }
 
-    private fun launchLogin(block: suspend (BookSourceRule) -> Unit) {
+    private fun launchLogin(mode: String, block: suspend (BookSourceRule) -> Unit) {
         val source = rule ?: return
         if (_state.value.loginBusy) return
         _state.update { it.copy(loginBusy = true, loginDiagnostic = null) }
         viewModelScope.launch {
+            val trace = DiagnosticTrace("source.login.result", mode)
+            trace["source"] = UsageLog.reference(source.id)
+            trace["mode"] = mode
+            loginTrace = trace
             try {
                 block(source)
+                if (_state.value.loginDiagnostic != null && trace.outcome == "ok") trace.fail("diagnostic")
             } catch (e: CancellationException) {
+                trace.outcome = "cancelled"
                 throw e
             } catch (e: Exception) {
+                trace.fail(e)
                 // 来源脚本的异常可能含表单内容或请求凭据，不展示或记录原文。
                 val message = _state.value.loginDiagnostic
                     ?: (e as? SourceLoginException)?.diagnostic?.message
@@ -351,6 +373,8 @@ class SourceDetailViewModel internal constructor(
                 recordLoginDiagnostic(message)
                 messages.emit(message)
             } finally {
+                loginTrace = null
+                trace.finish()
                 _state.update { it.copy(loginBusy = false) }
             }
         }
@@ -367,14 +391,21 @@ class SourceDetailViewModel internal constructor(
 
     private suspend fun openBrowser(url: String, title: String, requireCookies: Boolean): StrResponse? =
         withContext(Dispatchers.Main.immediate) {
-            val source = rule ?: return@withContext null
-            val sessionId = source.loginSessionId ?: return@withContext null
+            loginTrace?.stage = "browser"
+            val source = rule
+            val sessionId = source?.loginSessionId
+            if (source == null || sessionId == null) {
+                loginTrace?.fail(if (source == null) "source_missing" else "session_missing")
+                return@withContext null
+            }
             val target = url.sourceLoginHttpUrl()
             if (target == null) {
+                loginTrace?.fail("invalid_target")
                 showBrowserDiagnostic("该登录地址无法打开，请检查来源的 HTTPS 地址")
                 return@withContext null
             }
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                loginTrace?.fail("profile_unsupported")
                 showBrowserDiagnostic("请更新 Android 系统 WebView 后再打开登录网页")
                 return@withContext null
             }
@@ -406,7 +437,10 @@ class SourceDetailViewModel internal constructor(
     fun closeLoginBrowser() {
         val result = browserResult ?: return
         browserCompletion?.cancel()
-        if (result.complete(null)) recordLoginDiagnostic("已取消网页登录")
+        if (!result.isCompleted) loginTrace?.outcome = "dismissed"
+        if (result.complete(null)) {
+            recordLoginDiagnostic("已取消网页登录")
+        }
     }
 
     fun finishLoginBrowser(url: String, html: String, userAgent: String, status: Int) {
@@ -418,6 +452,7 @@ class SourceDetailViewModel internal constructor(
         val sessionId = source.loginSessionId ?: return
         val current = url.sourceLoginHttpUrl()?.takeIf { source.allowsLoginReturn(start, it) }
         if (current == null) {
+            loginTrace?.set("return_blocked", true)
             showBrowserDiagnostic("请完成网页登录并返回来源站点后再确认")
             return
         }
@@ -430,6 +465,8 @@ class SourceDetailViewModel internal constructor(
                 }.getOrNull()
             }
             if (result !== browserResult || result.isCompleted) return@launch
+            loginTrace?.set("http", status)
+            loginTrace?.set("session_saved", cookies != null)
             val diagnostic = when {
                 status == 401 || status == 403 -> "登录网页拒绝了请求（HTTP $status）"
                 cookies == null -> "网页没有可同步的 Cookie，请确认是否已完成登录"

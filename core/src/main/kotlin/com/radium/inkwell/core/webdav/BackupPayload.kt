@@ -314,7 +314,9 @@ object BackupMerger {
         val mergedAppSettings: BackupSettings?,
     )
 
-    fun merge(local: BackupPayload, remote: BackupPayload): MergeResult {
+    fun merge(local: BackupPayload, remote: BackupPayload): MergeResult = merge(local, remote, null)
+
+    internal fun merge(local: BackupPayload, remote: BackupPayload, metrics: SyncMetrics?): MergeResult {
         val localBooks = local.books.associateBy { it.id }
         val remoteBooks = remote.books.associateBy { it.id }
         val mergedBooks = (localBooks.keys + remoteBooks.keys).map { id ->
@@ -323,7 +325,7 @@ object BackupMerger {
             when {
                 l == null -> r!!
                 r == null -> l
-                else -> mergeBook(l, r)
+                else -> mergeBook(l, r, metrics)
             }.clearDeletedProgress()
         }
         val changedBooks = mergedBooks.filter { it != localBooks[it.id] }
@@ -438,10 +440,14 @@ object BackupMerger {
      * 而整体取 readAt 新的一边，最坏也只是换源被撤回、书停在旧源上 —— 章号和源始终对得上，
      * 旧源真读不了时自动换源会按章节标题再对齐一次。
      */
-    private fun mergeBook(l: BackupBook, r: BackupBook): BackupBook {
+    private fun mergeBook(l: BackupBook, r: BackupBook, metrics: SyncMetrics?): BackupBook {
         val meta = if (r.updatedAt > l.updatedAt) r else l
-        if (l.deleted || r.deleted) return meta
+        if (l.deleted || r.deleted) {
+            metrics?.position(l, r, meta)
+            return meta
+        }
         mergeLocalFile(l, r)?.let { file ->
+            metrics?.position(l, r, file, file = true)
             return meta.copy(
                 type = file.type, title = file.title, author = file.author, intro = file.intro,
                 localFileHash = file.localFileHash, localFileUpdatedAt = file.localFileUpdatedAt,
@@ -457,6 +463,7 @@ object BackupMerger {
         val localFileHash = meta.localFileHash ?: l.localFileHash ?: r.localFileHash
         if (sameSource(l, r)) {
             val progress = if (r.readAt > l.readAt) r else l
+            metrics?.position(l, r, progress)
             return meta.copy(
                 readChapterIndex = progress.readChapterIndex,
                 readCharOffset = progress.readCharOffset,
@@ -473,6 +480,7 @@ object BackupMerger {
             // 打平多半是老版本换源（那时不盖 readAt）：此时只有 updatedAt 记着「换过源」这件事
             else -> meta
         }
+        metrics?.position(l, r, position)
         return meta.copy(
             sourceId = position.sourceId,
             bookUrl = position.bookUrl,

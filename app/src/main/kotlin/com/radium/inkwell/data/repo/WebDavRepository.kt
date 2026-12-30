@@ -1,5 +1,7 @@
 package com.radium.inkwell.data.repo
 
+import com.radium.inkwell.util.DiagnosticTrace
+import com.radium.inkwell.core.webdav.SyncMetrics
 import java.io.IOException
 
 import com.radium.inkwell.core.source.BookSourceTypes
@@ -133,6 +135,7 @@ class WebDavRepository(
         recreateMissing: Boolean = false,
     ): Result<String> {
         val started = TimeSource.Monotonic.markNow()
+        val syncId = DiagnosticTrace.nextId()
         var outcome = "cancelled"
         var errorCategory: String? = null
         try {
@@ -141,14 +144,16 @@ class WebDavRepository(
                 syncMutex.withLock {
                     val target = config ?: prefs.config.first()
                     val legacy = try {
-                        syncLocked(auto, target)
+                        syncPart(syncId, "books") { syncLocked(auto, target, it) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         if (config != null || e.containsOutOfMemoryError()) throw e
                         // A broken old file must not prevent recovery of the independent native file.
                         try {
-                            syncNative(target, resolution, recreateMissing)
+                            if (target.nativeSync) syncPart(syncId, "native") {
+                                syncNative(target, resolution, recreateMissing, it)
+                            }
                         } catch (native: Exception) {
                             if (native is CancellationException) throw native
                             if (native is NativeBackupConflict || native is NativeBackupMissing) throw native
@@ -156,8 +161,10 @@ class WebDavRepository(
                         }
                         throw e
                     }
-                    val nativeSynced = config == null && syncNative(target, resolution, recreateMissing)
-                    val tagsSynced = config == null && syncTags(auto, target)
+                    val nativeSynced = config == null && target.nativeSync && syncPart(syncId, "native") {
+                        syncNative(target, resolution, recreateMissing, it)
+                    }
+                    val tagsSynced = config == null && syncPart(syncId, "tags") { syncTags(auto, target, it) }
                     when {
                         nativeSynced -> "$legacy · 原生来源已同步"
                         tagsSynced && legacy == UP_TO_DATE -> "同步完成"
@@ -213,7 +220,7 @@ class WebDavRepository(
             }
             ignoreFailure {
                 UsageLog.event(
-                    "webdav.sync.result", "trigger" to trigger, "outcome" to outcome,
+                    "webdav.sync.result", "sync_id" to syncId, "trigger" to trigger, "outcome" to outcome,
                     "duration_ms" to started.elapsedNow().inWholeMilliseconds, "error_category" to errorCategory,
                 )
             }
@@ -227,7 +234,40 @@ class WebDavRepository(
         }
     }
 
-    private suspend fun syncLocked(auto: Boolean, config: WebDavConfig): String {
+    private inline fun <T> syncPart(syncId: Int, part: String, action: (SyncMetrics) -> T): T {
+        val metrics = SyncMetrics()
+        val started = TimeSource.Monotonic.markNow()
+        var outcome = "failed"
+        var category: String? = null
+        try {
+            val result = action(metrics)
+            outcome = "ok"
+            return result
+        } catch (e: CancellationException) {
+            outcome = "cancelled"
+            throw e
+        } catch (e: Exception) {
+            category = when (e) {
+                is NativeBackupConflict -> "source_conflict"
+                is NativeBackupMissing -> "backup_missing"
+                else -> syncErrorCategory(e)
+            }
+            throw e
+        } finally {
+            ignoreFailure {
+                UsageLog.event("webdav.sync.part", "sync_id" to syncId, "part" to part, "outcome" to outcome,
+                    "last_stage" to metrics.lastStage?.name?.lowercase(), "error_category" to category,
+                    "duration_ms" to started.elapsedNow().inWholeMilliseconds, "conflicts" to metrics.conflicts,
+                    *SyncMetrics.Stage.entries.map { it.name.lowercase() + "_ms" to metrics.millis(it) }.toTypedArray())
+                if (metrics.progress.isNotEmpty()) {
+                    UsageLog.event("webdav.sync.progress", "sync_id" to syncId, "part" to part,
+                        *metrics.progress.toList().toTypedArray())
+                }
+            }
+        }
+    }
+
+    private suspend fun syncLocked(auto: Boolean, config: WebDavConfig, metrics: SyncMetrics): String {
         val url = if (OfficialWebDav.isLegacyDav(config.url)) OfficialWebDav.DAV else config.url
         val client = clientFor(config, url)
         val official = OfficialWebDav.resolveDavUrl(url) == OfficialWebDav.DAV
@@ -242,7 +282,7 @@ class WebDavRepository(
         if (auto && official) {
             val mark = prefs.syncMark()
             if (mark.remote != null && localChangeAt() == mark.localStamp) {
-                val remoteNow = remoteVersion(client)?.let { account + it }
+                val remoteNow = metrics.read { remoteVersion(client) }?.let { account + it }
                 if (remoteNow == mark.remote) {
                     prefs.markSynced(System.currentTimeMillis())
                     return UP_TO_DATE
@@ -263,7 +303,7 @@ class WebDavRepository(
             buildLocalPayload()
         }
         val apply: suspend (BackupMerger.MergeResult) -> Unit = { merged -> applied += applyToLocal(merged) }
-        val sync = BackupSync(client, ::validateLegacyBackup)
+        val sync = BackupSync(client, ::validateLegacyBackup, metrics)
         val result = if (official) sync.run(BACKUP, local, apply)
         else sync.runDevices(BACKUP, "android:" + prefs.deviceId(), local, apply)
         prefs.markSynced(System.currentTimeMillis())
@@ -281,14 +321,15 @@ class WebDavRepository(
     private fun davAccount(config: WebDavConfig): String =
         OfficialWebDav.resolveDavUrl(config.url).trimEnd('/') + "\u0000" + config.username
 
-    private suspend fun syncNative(config: WebDavConfig, resolution: NativeResolution?, recreateMissing: Boolean): Boolean {
-        if (!config.nativeSync) return false
+    private suspend fun syncNative(
+        config: WebDavConfig, resolution: NativeResolution?, recreateMissing: Boolean, metrics: SyncMetrics,
+    ): Boolean {
         val url = OfficialWebDav.resolveDavUrl(config.url)
         val client = clientFor(config, url)
         val account = davAccount(config)
         val base = prefs.readNativeBase(account)
         client.mkcol(DIR)
-        val sync = NativeBackupSync(client)
+        val sync = NativeBackupSync(client, metrics)
         if (url != OfficialWebDav.DAV) {
             return sync.runDevices(
                 device = "android:" + prefs.deviceId(),
@@ -311,7 +352,7 @@ class WebDavRepository(
         )
     }
 
-    private suspend fun syncTags(auto: Boolean, config: WebDavConfig): Boolean {
+    private suspend fun syncTags(auto: Boolean, config: WebDavConfig, metrics: SyncMetrics): Boolean {
         val url = OfficialWebDav.resolveDavUrl(config.url)
         val client = clientFor(config, url)
         val official = url == OfficialWebDav.DAV
@@ -321,13 +362,13 @@ class WebDavRepository(
         if (auto && official) {
             val mark = prefs.tagsSyncMark()
             if (mark.remote?.startsWith(account) == true && tagDao.lastChangeAt() == mark.localStamp) {
-                val remoteNow = remoteTagVersion(client)?.let { account + it }
+                val remoteNow = metrics.read { remoteTagVersion(client) }?.let { account + it }
                 if (remoteNow == mark.remote) return false
             }
         }
 
         client.mkcol(DIR)
-        val sync = TagBackupSync(client)
+        val sync = TagBackupSync(client, metrics)
         // 分组、标签和关联需来自同一个数据库快照。网络操作在事务外执行。
         suspend fun localSnapshot() = db.withReadTransaction { buildTagBackup() }
         if (!official) {

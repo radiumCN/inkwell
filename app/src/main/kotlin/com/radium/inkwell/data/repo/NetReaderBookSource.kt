@@ -139,7 +139,9 @@ class NetReaderBookSource(
 
     override suspend fun loadChapter(index: Int): ChapterContent = loadChapter(index, null)
 
-    internal suspend fun loadChapter(index: Int, timing: LoadTiming?, loadId: Int? = null): ChapterContent {
+    internal suspend fun loadChapter(
+        index: Int, timing: LoadTiming?, loadId: Int? = null, operation: String = "load",
+    ): ChapterContent {
         val toc = toc
         val chapter = toc.chapters.getOrNull(index) ?: error("章节不存在: $index")
         val url = chapter.url ?: error("章节缺少地址")
@@ -172,7 +174,7 @@ class NetReaderBookSource(
                 val fetchStarted = TimeSource.Monotonic.markNow()
                 // 共享的是本次抓取的结果和耗时，每个等待方再原样抛出异常。取消不转成失败。
                 val content = try {
-                    fetchChapter(index, chapter, url, toc.urls, "load", loadId)
+                    fetchChapter(index, chapter, url, toc.urls, operation, loadId)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

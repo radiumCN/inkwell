@@ -1,0 +1,49 @@
+package com.radium.inkwell.core.webdav
+
+/** 单次同步串行累计。只保留阶段耗时、冲突计数和决策分布，不保留备份对象或地址。 */
+class SyncMetrics {
+    enum class Stage { READ, LOCAL, MERGE, APPLY, WRITE }
+
+    private val nanos = LongArray(Stage.entries.size)
+    private val calls = IntArray(Stage.entries.size)
+    private val decisions = mutableMapOf<String, Int>()
+    val progress: Map<String, Int> get() = decisions
+    var lastStage: Stage? = null
+        private set
+    var conflicts = 0
+        private set
+
+    fun millis(stage: Stage): Long? = if (calls[stage.ordinal] == 0) null else nanos[stage.ordinal] / 1_000_000
+    suspend fun <T> read(block: suspend () -> T): T = measure(Stage.READ) { block() }
+
+    internal inline fun <T> measure(stage: Stage, block: () -> T): T {
+        lastStage = stage
+        calls[stage.ordinal]++
+        val start = System.nanoTime()
+        return try {
+            block()
+        } catch (e: WebDavClient.WebDavException) {
+            if (e.code == 412) conflicts++
+            throw e
+        } finally {
+            nanos[stage.ordinal] += System.nanoTime() - start
+        }
+    }
+
+    internal fun position(a: BackupBook, b: BackupBook, selected: BackupBook, file: Boolean = false, replica: Boolean = false) {
+        if (a.readAt == b.readAt && a.readChapterIndex == b.readChapterIndex && a.readCharOffset == b.readCharOffset &&
+            BackupMerger.sameSource(a, b) && a.deleted == b.deleted
+        ) return
+        val reason = when {
+            a.deleted || b.deleted -> "deletion"
+            replica -> if (a.readAt == b.readAt) "replica_tie" else "replica_newer"
+            file -> if (selected.readAt == a.readAt && selected.readChapterIndex == a.readChapterIndex &&
+                selected.readCharOffset == a.readCharOffset) "file_local" else "file_remote"
+            a.readAt == b.readAt -> if (selected === a) "tie_local" else "tie_remote"
+            selected === a -> "newer_local"
+            else -> "newer_remote"
+        }
+        decisions[reason] = (decisions[reason] ?: 0) + 1
+        if (!BackupMerger.sameSource(a, b)) decisions["source_changed"] = (decisions["source_changed"] ?: 0) + 1
+    }
+}

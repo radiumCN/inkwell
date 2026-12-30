@@ -351,6 +351,7 @@ internal class ReaderSpeech(val bookId: String) {
         setTarget(chapter, offset)
         update(state.value.copy(status = SpeechStatus.LOADING))
         if (!ReaderSpeechService.start(context, this)) {
+            book.trace("error", "stage" to "start_service")
             releaseBook(notifyReader = false)
             update(state.value.copy(status = SpeechStatus.ERROR, error = "无法启动朗读"))
         }

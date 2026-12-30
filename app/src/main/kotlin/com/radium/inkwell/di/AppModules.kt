@@ -1,5 +1,7 @@
 package com.radium.inkwell.di
 
+import com.radium.inkwell.util.UsageLog
+
 import androidx.room3.Room
 import com.radium.inkwell.core.model.BookParserRegistry
 import com.radium.inkwell.core.parser.epub.EpubParser
@@ -105,6 +107,10 @@ val appModule = module {
             scriptRuntime = get(),
             renderer = get(),
             globalPurify = { source, bookTitle -> replaceRules.purifyFor(source, bookTitle, includeOrigin = true) },
+            onLoginRenewal = { source, outcome, millis ->
+                UsageLog.event("source.login.renew", "source" to UsageLog.reference(source),
+                    "outcome" to outcome, "duration_ms" to millis)
+            },
             projectSimplified = { projectSimplifiedText(it, chinese::toSimplified) },
             sessionStore = get<SourceLoginSessions>(),
         )

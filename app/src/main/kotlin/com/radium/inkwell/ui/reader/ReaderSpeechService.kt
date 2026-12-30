@@ -57,6 +57,13 @@ internal class ReaderSpeechService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private val preferences by lazy { getSharedPreferences(CHANNEL, MODE_PRIVATE) }
     private var owner: ReaderSpeech? = null
+    private var preparingAt = 0L
+    private var firstSpokenChapter: Int? = null
+
+    private fun trace(event: String, vararg fields: Pair<String, Any?>) {
+        owner?.book?.trace(event, "connection" to engineSequence, *fields)
+    }
+
     private var notificationIcon = AppIcon.DEFAULT.shape.notificationIcon
     private var notificationArt: Bitmap? = null
     private var publishedMetadata: Pair<String, Long?>? = null
@@ -149,6 +156,8 @@ internal class ReaderSpeechService : Service() {
                     it.releaseBook(notifyReader = true)
                 }
                 owner = current
+                firstSpokenChapter = null
+                trace("start", "chapter" to current.targetChapter)
                 val icon = AppIconManager.current(this)
                 notificationIcon = icon.shape.notificationIcon
                 notificationArt = AppIconManager.drawable(this, icon).toBitmap(ART_SIZE_PX, ART_SIZE_PX, Bitmap.Config.ARGB_8888)
@@ -214,6 +223,8 @@ internal class ReaderSpeechService : Service() {
     private fun initializeEngine(previous: SpeechState? = null) {
         val current = owner ?: return
         val preferred = preferences.getString("engine", null)
+        preparingAt = System.nanoTime()
+        firstSpokenChapter = null
         val engine = ReaderSpeechEngine(applicationContext)
         tts = engine
         publish((previous ?: current.state.value).copy(
@@ -246,6 +257,12 @@ internal class ReaderSpeechService : Service() {
             )
             if (!finishEngineOperation(engine)) return@runEngineOperation
             val state = current.state.value.copy(systemEngine = connection.systemEngine)
+            trace("engine", "outcome" to when {
+                !connection.connected -> "unavailable"
+                connection.voice == null -> "no_voice"
+                else -> "ready"
+            }, "duration_ms" to (System.nanoTime() - preparingAt) / 1_000_000,
+                "engines" to state.engines.size, "voices" to connection.voices.size)
             if (!connection.connected) {
                 retireEngine()
                 val message = if (state.engines.isEmpty()) null else "无法连接语音引擎，请重试或切换引擎。"
@@ -269,7 +286,7 @@ internal class ReaderSpeechService : Service() {
         // The timer stays on the service thread while the engine may be waiting in Binder.
         engineTimeout = scope.launch {
             delay(ENGINE_INIT_TIMEOUT_MS)
-            if (tts === engine) engineUnavailable(timeoutMessage)
+            if (tts === engine) engineUnavailable(timeoutMessage, "operation_timeout")
         }
         engineOperation = scope.launch {
             try {
@@ -302,7 +319,8 @@ internal class ReaderSpeechService : Service() {
         engine?.close()
     }
 
-    private fun engineUnavailable(message: String) {
+    private fun engineUnavailable(message: String, reason: String = "engine_error") {
+        trace("engine", "outcome" to reason)
         val current = owner ?: return
         val state = checkpoint(current)
         loadJob?.cancel()
@@ -328,6 +346,15 @@ internal class ReaderSpeechService : Service() {
             handler.post {
                 if (tts !== engine) return@post
                 val active = activateChunk(id) ?: return@post
+                val current = owner
+                val chapter = current?.state?.value?.chapter?.index
+                if (chapter != null && firstSpokenChapter != chapter) {
+                    firstSpokenChapter = chapter
+                    val book = current.book
+                    trace("first_start", "chapter" to chapter,
+                        "since_start_ms" to book?.let { (System.nanoTime() - it.started) / 1_000_000 },
+                        "network_voice" to isNetworkVoice(current.state.value))
+                }
                 utteranceStartedAt = SystemClock.elapsedRealtime()
                 refreshWakeLock(true)
                 scheduleDoneWatchdog(engine, active)
@@ -387,6 +414,7 @@ internal class ReaderSpeechService : Service() {
         override fun onError(id: String, errorCode: Int) {
             handler.post {
                 if (tts !== engine || queue[id] == null) return@post
+                trace("error", "stage" to "utterance", "code" to errorCode)
                 if (errorCode == TextToSpeech.ERROR_SERVICE) {
                     engineUnavailable("语音引擎连接已断开，请重试或切换引擎。")
                     return@post
@@ -607,8 +635,7 @@ internal class ReaderSpeechService : Service() {
             yield()
             try {
                 val loaded = if (previous.chapter?.index == chapter) previous.chapter
-                    else withTimeoutOrNull(CHAPTER_LOAD_TIMEOUT_MS) { book.load(chapter) }
-                        ?: error("Speech chapter load timed out")
+                    else book.load(chapter, CHAPTER_LOAD_TIMEOUT_MS)
                 val index = loaded.paragraphIndexAt(offset)
                 if (index < 0) {
                     if (offset == Int.MAX_VALUE) {
@@ -641,7 +668,7 @@ internal class ReaderSpeechService : Service() {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                fail("章节加载失败，请重试")
+                fail("章节加载失败，请重试", "chapter")
             }
         }
     }
@@ -664,7 +691,7 @@ internal class ReaderSpeechService : Service() {
         if (!hasFocus) {
             hasFocus = audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
             if (!hasFocus) {
-                fail("音频输出暂不可用，请重试")
+                fail("音频输出暂不可用，请重试", "audio_focus")
                 return
             }
         }
@@ -753,7 +780,7 @@ internal class ReaderSpeechService : Service() {
                 if (tts !== engine) return@launch
                 if (queue[chunk.id] == null) continue
                 if (!accepted) {
-                    handleStalledUtterance(engine, "语音引擎未接收朗读请求，请重试或切换引擎。")
+                    handleStalledUtterance(engine, "submit", "语音引擎未接收朗读请求，请重试或切换引擎。")
                     return@launch
                 }
             }
@@ -813,7 +840,7 @@ internal class ReaderSpeechService : Service() {
         utteranceWatchdog = scope.launch {
             delay(timeoutMs)
             if (tts === engine && utterance == chunk.id && utteranceStartedAt == null) {
-                handleStalledUtterance(engine, "朗读响应超时，请重试或切换语音引擎。")
+                handleStalledUtterance(engine, "start", "朗读响应超时，请重试或切换语音引擎。")
             }
         }
     }
@@ -827,14 +854,16 @@ internal class ReaderSpeechService : Service() {
         utteranceWatchdog = scope.launch {
             delay(timeoutMs)
             if (tts === engine && utterance == chunk.id) {
-                handleStalledUtterance(engine, "朗读停滞超时，请重试或切换语音引擎。")
+                handleStalledUtterance(engine, "done", "朗读停滞超时，请重试或切换语音引擎。")
             }
         }
     }
 
-    private fun handleStalledUtterance(engine: ReaderSpeechEngine, message: String) {
+    private fun handleStalledUtterance(engine: ReaderSpeechEngine, stage: String, message: String) {
         if (tts !== engine) return
-        if (playWhenReady && queue.tryRecover()) {
+        val recover = playWhenReady && queue.tryRecover()
+        trace("stalled", "stage" to stage, "recover" to recover, "chapter" to owner?.targetChapter)
+        if (recover) {
             // 闭屏或引擎偶发假死时自动退掉旧引擎并从当前句重连一次，不直接中断用户听书。
             reconnectVoice()
         } else {
@@ -893,11 +922,11 @@ internal class ReaderSpeechService : Service() {
                 current.update(current.state.value.copy(status = previousStatus))
                 advanceChapter(refreshedNext, playWhenReady, reachedEnd)
             } catch (e: TimeoutCancellationException) {
-                fail("目录读取超时，请重试")
+                fail("目录读取超时，请重试", "toc_timeout")
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                fail("目录读取失败，请重试")
+                fail("目录读取失败，请重试", "toc")
             }
         }
     }
@@ -905,6 +934,11 @@ internal class ReaderSpeechService : Service() {
     private fun advanceChapter(next: Int, autoplay: Boolean, reachedEnd: Boolean) {
         val current = owner ?: return
         val book = current.book ?: return
+        trace("advance", "next" to next, "reached_end" to reachedEnd, "outcome" to when {
+            next >= book.chapterCount -> "complete"
+            reachedEnd && current.state.value.timer == 0 -> "timer"
+            else -> "seek"
+        })
         if (next >= book.chapterCount) {
             resetEngine()
             publish(current.state.value.copy(status = SpeechStatus.COMPLETE, timer = null))
@@ -920,7 +954,8 @@ internal class ReaderSpeechService : Service() {
         }
     }
 
-    private fun fail(message: String) {
+    private fun fail(message: String, stage: String = "utterance") {
+        if (stage != "utterance") trace("error", "stage" to stage)
         val current = owner ?: return
         val state = checkpoint(current)
         // onError 只结束出错的那一句，后续的 QUEUE_ADD 仍可能在引擎内等待播放。
@@ -943,6 +978,7 @@ internal class ReaderSpeechService : Service() {
 
     fun finishPlayback(notifyReader: Boolean = true, savePosition: Boolean = true) {
         val current = owner ?: return
+        trace("stop", "status" to current.state.value.status.name.lowercase(), "save" to savePosition)
         if (savePosition) savePlaybackCheckpoint()
         owner = null
         if (activeSession.value === current) mutableActiveSession.value = null
@@ -1082,9 +1118,11 @@ internal class ReaderSpeechService : Service() {
             foreground = true
             true
         } catch (_: SecurityException) {
+            trace("error", "stage" to "foreground", "error" to "permission")
             current.update(current.state.value.copy(status = SpeechStatus.ERROR, error = "无法启动后台朗读"))
             false
         } catch (_: IllegalStateException) {
+            trace("error", "stage" to "foreground", "error" to "state")
             current.update(current.state.value.copy(status = SpeechStatus.ERROR, error = "无法启动后台朗读"))
             false
         }

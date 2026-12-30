@@ -193,6 +193,7 @@ class BookSourceEngine(
     private val renderer: PageRenderer? = null,
     private val sessionStore: SourceSessionStore? = null,
     private val projectSimplified: ((String) -> Purifier.TextProjection)? = null,
+    private val onLoginRenewal: ((String, String, Long) -> Unit)? = null,
 ) {
 
     private val jsHttp = com.radium.inkwell.core.source.js.EngineJsHttp(http)
@@ -1124,7 +1125,7 @@ class BookSourceEngine(
             var retriedResponse: StrResponse? = null
             // 校验脚本并发跑，不排队：它多半只看一眼响应。要重新登录（source.login()）时才串行，锁在 runLogin 里
             val checked = try {
-                evaluator.checkLogin(source, context, response, headerScriptOf(checkRule) ?: checkRule) {
+                evaluator.checkLogin(source, context, response, headerScriptOf(checkRule) ?: checkRule, onLoginRenewal) {
                     retriedResponse ?: jsHttp.blockingUnderParent {
                         val page = fetch()
                         retriedPage = page

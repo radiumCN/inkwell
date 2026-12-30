@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.sourcemanage
 
+import com.radium.inkwell.util.DiagnosticTrace
 import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
@@ -420,12 +421,13 @@ class SourceManageViewModel(
     private val _importError = MutableStateFlow<String?>(null)
     val importError = _importError.asStateFlow()
     private var importJob: Job? = null
+    private var previewTraceId: Int? = null
 
     /**
      * 导入一次只跑一个。从前三个入口各起各的协程、全程没有任何反馈：几 MB 的合集要解析好几秒，
      * 用户以为没点上又点一次，两次导入并行，各自读一遍「已有」再各写一遍。
      */
-    private fun startImport(block: suspend () -> Unit) {
+    private fun startImport(mode: String, traceId: Int? = null, block: suspend (DiagnosticTrace) -> Unit) {
         if (importJob?.isActive == true) {
             messages.emit("上一次导入还没完成")
             return
@@ -435,7 +437,9 @@ class SourceManageViewModel(
         importJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             _importing.value = true
             try {
-                block()
+                val trace = DiagnosticTrace("source.import.result", mode, traceId ?: DiagnosticTrace.nextId())
+                trace["mode"] = mode
+                trace.record { block(trace) }
             } finally {
                 _importing.value = false
             }
@@ -443,7 +447,7 @@ class SourceManageViewModel(
     }
 
     fun importFromFile(uri: Uri) {
-        startImport {
+        startImport("file") { trace ->
             val text = withContext(Dispatchers.IO) {
                 runCatching {
                     context.contentResolver.openInputStream(uri)?.use {
@@ -451,10 +455,11 @@ class SourceManageViewModel(
                     } ?: error("无法读取文件")
                 }
             }
-            text.onSuccess { importText(it) }
+            text.onSuccess { importText(it, trace) }
                 .onFailure {
                     // 离开页面会取消这次读取：取消不是「读取失败」，放出去，别弹假提示
                     if (it is CancellationException) throw it
+                    trace.fail(it)
                     messages.emit("读取失败: ${it.message}")
                 }
         }
@@ -462,11 +467,12 @@ class SourceManageViewModel(
 
     fun importFromUrl(url: String) {
         if (url.isBlank()) return
-        startImport {
+        startImport("download") { trace ->
             val text = withContext(Dispatchers.IO) {
                 runCatching {
                     http.newCall(Request.Builder().url(url.trim()).build())
                         .execute().use { resp ->
+                            trace["http"] = resp.code
                             check(resp.isSuccessful) { "HTTP ${resp.code}" }
                             // 封个顶：地址是用户粘来的，指到一个几百 MB 的文件上，body.string() 会把它整个读进内存。
                             // 先预读（request 只往缓冲里填、不消费）确认没超，再交给 body.string() ——
@@ -479,28 +485,41 @@ class SourceManageViewModel(
                         }
                 }
             }
-            text.onSuccess { importText(it) }
+            text.onSuccess { importText(it, trace) }
                 .onFailure {
                     // 同上：取消不是「下载失败」
                     if (it is CancellationException) throw it
+                    trace.fail(it)
                     messages.emit("下载失败: ${it.message}")
                 }
         }
     }
 
-    private suspend fun importText(text: String) {
+    private suspend fun importText(text: String, trace: DiagnosticTrace) {
+        trace.stage = "preview"
         try {
             _importError.value = null
-            _importPreview.value = sourceRepo.previewImport(text)
+            val preview = sourceRepo.previewImport(text)
+            previewTraceId = trace.id
+            trace["added"] = preview.added
+            trace["updated"] = preview.updated
+            trace["skipped"] = preview.skipped.size
+            if (preview.count == 0) trace.outcome = "empty"
+            _importPreview.value = preview
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            trace.fail(e)
             messages.emit("无法读取来源：${e.message?.take(120) ?: "格式无效"}")
         }
     }
 
     fun dismissImportPreview() {
         if (_importing.value) return
+        previewTraceId?.let { id ->
+            DiagnosticTrace("source.import.result", "dismiss", id).apply { outcome = "dismissed" }.finish()
+        }
+        previewTraceId = null
         _importPreview.value = null
         _importError.value = null
     }
@@ -511,15 +530,23 @@ class SourceManageViewModel(
             dismissImportPreview()
             return
         }
-        startImport {
+        startImport("write", previewTraceId) { trace ->
             _importError.value = null
             try {
                 val report = sourceRepo.confirmImport(preview, group)
+                trace["added"] = report.added
+                trace["updated"] = report.updated
+                trace["skipped"] = report.skipped.size
+                trace["failed"] = report.failed.size
+                trace["converted"] = report.converted
+                if (report.failed.isNotEmpty()) trace.outcome = if (report.imported > 0) "partial" else "failed"
+                previewTraceId = null
                 _importPreview.value = null
                 messages.emit(report.summary)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                trace.fail(e)
                 _importError.value = e.message?.take(120) ?: "写入失败，请重试"
             }
         }

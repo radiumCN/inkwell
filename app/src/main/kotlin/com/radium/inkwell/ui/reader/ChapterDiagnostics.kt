@@ -13,12 +13,15 @@ import java.io.IOException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLException
 import kotlinx.coroutines.TimeoutCancellationException
 
+internal val chapterLoadSequence = AtomicInteger()
+
 internal class MissingReadingSourceException : IllegalStateException("来源不存在，请换源后阅读")
 
-/** 同一次加载只在最终失败时记录。静态页删空后渲染回退成功，无需报错。 */
+/** 记录最终删空。朗读继续沿用空章处理，静态页删空后渲染回退成功无需记录。 */
 internal fun tracePurifyDeletion(
     error: Throwable,
     bookRef: String,

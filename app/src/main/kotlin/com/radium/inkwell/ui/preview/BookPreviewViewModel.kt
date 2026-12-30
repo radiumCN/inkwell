@@ -1,5 +1,8 @@
 package com.radium.inkwell.ui.preview
 
+import com.radium.inkwell.ui.reader.chapterFailureCategory
+import com.radium.inkwell.util.UsageLog
+import com.radium.inkwell.util.DiagnosticTrace
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.radium.inkwell.core.source.RemoteBookDetail
@@ -158,6 +161,7 @@ class BookPreviewViewModel(
 
     private var detail: RemoteBookDetail? = null
     private var loadJob: kotlinx.coroutines.Job? = null
+    private var previewId = 0
     /** 书架此刻的索引；详情抓回来时拿它判「已在书架」，不必再查一遍库 */
     private var shelf = ShelfIndex()
 
@@ -185,6 +189,8 @@ class BookPreviewViewModel(
         if (_state.value.busy) return
         // 快速换源时掐掉上一个源的慢请求：否则它后到会把旧源详情盖在新源标签下
         loadJob?.cancel()
+        val traceId = DiagnosticTrace.nextId()
+        previewId = traceId
         loadJob = viewModelScope.launch {
             if (!didRank) {
                 val enabled = sourceRepo.getEnabledForSwitch(candidates.mapTo(HashSet()) { it.sourceId })
@@ -218,65 +224,90 @@ class BookPreviewViewModel(
                         "正在获取详情与目录…"
                     },
                 )
-                val rule = if (manualChoicePending) selectedRule(r.sourceId) else sourceRepo.getRule(r.sourceId)
-                if (rule == null) {
-                    lastError = if (manualChoicePending) "来源已变更，请重新搜索" else "来源不存在或已被删除"
-                    continue
-                }
-                // 超时必须跟 fetch 脱钩：withTimeoutOrNull { fetch() } 会等被取消的 fetch
-                // 真正停下来。书源 JS / 灾难性正则不理会取消，这一等就是「一直加载」。
-                // 丢到旁边的 async 里，超时只取消 await，页面立刻试下一个；
-                // TimeoutCancellationException 是 CancellationException 的子类，
-                // 当成整页取消往外抛会让 loading 停在 true（WebView 渲染超时就会这样）。
-                var pendingStage = ReadStage.DETAIL
-                val deferred = async {
+                val trace = DiagnosticTrace("preview.candidate", "source", traceId)
+                trace["source"] = UsageLog.reference(r.sourceId)
+                trace["index"] = index
+                trace["manual"] = manualChoicePending
+                try {
+                    val rule = if (manualChoicePending) selectedRule(r.sourceId) else sourceRepo.getRule(r.sourceId)
+                    if (rule == null) {
+                        trace.fail(if (manualChoicePending) "source_changed" else "source_missing")
+                        lastError = if (manualChoicePending) "来源已变更，请重新搜索" else "来源不存在或已被删除"
+                        continue
+                    }
+                    // 超时必须跟 fetch 脱钩：withTimeoutOrNull { fetch() } 会等被取消的 fetch
+                    // 真正停下来。书源 JS / 灾难性正则不理会取消，这一等就是「一直加载」。
+                    // 丢到旁边的 async 里，超时只取消 await，页面立刻试下一个；
+                    // TimeoutCancellationException 是 CancellationException 的子类，
+                    // 当成整页取消往外抛会让 loading 停在 true（WebView 渲染超时就会这样）。
+                    trace.stage = "detail"
+                    val started = System.nanoTime()
+                    var pendingStage = ReadStage.DETAIL
+                    val deferred = async {
+                        try {
+                            Result.success(netBookRepo.fetchDetailAndToc(rule, r.bookUrl, r.variables) {
+                                pendingStage = ReadStage.TOC
+                                trace.stage = "toc"
+                                trace["detail_ms"] = (System.nanoTime() - started) / 1_000_000
+                            })
+                        } catch (e: TimeoutCancellationException) {
+                            Result.failure(e)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Result.failure(e)
+                        }
+                    }
+                    val outcome = withTimeoutOrNull(DETAIL_TIMEOUT_MS) { deferred.await() }
+                    if (outcome == null) {
+                        trace.fail("timeout")
+                        deferred.cancel()
+                        netBookRepo.recordReadTimeout(rule, pendingStage)
+                        lastError = "来源响应超时"
+                        continue
+                    }
+                    val fetched = outcome.getOrElse { e ->
+                        trace.fail(chapterFailureCategory(e))
+                        lastError = e.message?.take(120) ?: "加载失败"
+                        null
+                    } ?: continue
                     try {
-                        Result.success(netBookRepo.fetchDetailAndToc(rule, r.bookUrl, r.variables) {
-                            pendingStage = ReadStage.TOC
-                        })
-                    } catch (e: TimeoutCancellationException) {
-                        Result.failure(e)
+                        val (d, toc) = fetched
+                        trace["chapters"] = toc.size
+                        if (toc.isEmpty()) {
+                            trace.fail("empty_toc")
+                            lastError = "目录解析为空"
+                            continue
+                        }
+                        trace.stage = "publish"
+                        detail = d
+                        // 和入库同一套取法：页上写的、判在架用的，就是加进书架后的那一对
+                        val (title, author) = bookNameAndAuthor(d, r)
+                        _state.value = _state.value.copy(
+                            loading = false,
+                            error = null,
+                            sourceName = rule.name,
+                            title = title,
+                            author = author,
+                            coverUrl = d.coverUrl ?: r.coverUrl,
+                            intro = d.intro ?: r.intro,
+                            chapters = toc,
+                        ).withShelf()
+                        return@launch
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        Result.failure(e)
+                        trace.fail(e)
+                        lastError = e.message?.take(120) ?: "加载失败"
                     }
-                }
-                val outcome = withTimeoutOrNull(DETAIL_TIMEOUT_MS) { deferred.await() }
-                if (outcome == null) {
-                    deferred.cancel()
-                    netBookRepo.recordReadTimeout(rule, pendingStage)
-                    lastError = "来源响应超时"
-                    continue
-                }
-                val fetched = outcome.getOrElse { e ->
-                    lastError = e.message?.take(120) ?: "加载失败"
-                    null
-                } ?: continue
-                try {
-                    val (d, toc) = fetched
-                    if (toc.isEmpty()) {
-                        lastError = "目录解析为空"
-                        continue
-                    }
-                    detail = d
-                    // 和入库同一套取法：页上写的、判在架用的，就是加进书架后的那一对
-                    val (title, author) = bookNameAndAuthor(d, r)
-                    _state.value = _state.value.copy(
-                        loading = false,
-                        error = null,
-                        sourceName = rule.name,
-                        title = title,
-                        author = author,
-                        coverUrl = d.coverUrl ?: r.coverUrl,
-                        intro = d.intro ?: r.intro,
-                        chapters = toc,
-                    ).withShelf()
-                    return@launch
                 } catch (e: CancellationException) {
+                    trace.outcome = "cancelled"
                     throw e
                 } catch (e: Exception) {
-                    lastError = e.message?.take(120) ?: "加载失败"
+                    trace.fail(e)
+                    throw e
+                } finally {
+                    trace.finish()
                 }
             }
             // 自动试源全失败：回到质量最好的那个，重试从它再走一遍
@@ -309,33 +340,44 @@ class BookPreviewViewModel(
         val manual = manualChoicePending
         // 在第一次查库前锁住预览，确保按钮、目录和即将写入的来源始终是同一份。
         _state.value = s.copy(busy = true, busyForReading = !inShelf)
+        val trace = DiagnosticTrace("preview.open", "lookup", previewId)
+        trace["source"] = UsageLog.reference(r.sourceId)
+        trace["action"] = if (inShelf) "add" else "read"
+        trace["manual"] = manual
         viewModelScope.launch {
             try {
                 val existing = if (manual) selectedShelfBook(s, r) else null
                 val existingId = if (manual) existing?.id else shelfBookId(s.title, s.author)
                 if (inShelf && existingId != null) {
+                    trace.outcome = "already_added"
                     _state.value = _state.value.copy(inShelf = true)
                     messages.emit("已在书架")
                     return@launch
                 }
                 if (manual) {
+                    trace.stage = "source"
                     val rule = selectedRule(r.sourceId) ?: error("来源已变更，请重新搜索")
                     if (existing != null && (existing.sourceId != r.sourceId || existing.bookUrl != r.bookUrl)) {
                         check(s.switchOnRead) { "书架已更新，请重新确认来源" }
+                        trace.stage = "switch"
                         netBookRepo.changeSource(
                             existing, r, rule, preview = d to s.chapters,
                             candidateRevision = sourceRevisions.getValue(r.sourceId),
                         ).getOrThrow()
                     }
                 }
+                trace.stage = "add"
                 val bookId = existingId ?: netBookRepo.addToShelf(
                     r.sourceId, r.bookUrl, d, s.chapters, fallback = r, inShelf = inShelf,
                 ).getOrThrow()
+                trace["book"] = UsageLog.reference(bookId)
                 if (chapterIndex >= 0) {
+                    trace.stage = "position"
                     val title = s.chapters.firstOrNull { it.index == chapterIndex }?.title.orEmpty()
                     netBookRepo.setReadPosition(bookId, chapterIndex, title)
                 }
                 if (manual) {
+                    trace.stage = "verify"
                     val saved = bookRepo.getBook(bookId)
                     check(saved != null && saved.sourceId == r.sourceId && saved.bookUrl == r.bookUrl) {
                         "书架已更新，请重新确认来源"
@@ -349,14 +391,18 @@ class BookPreviewViewModel(
                     _state.value = _state.value.copy(inShelf = true)
                     messages.emit("已加入书架")
                 } else {
+                    trace.stage = "open"
                     _openReader.emit(bookId)
                 }
             } catch (e: CancellationException) {
+                trace.outcome = "cancelled"
                 throw e
             } catch (e: Exception) {
+                trace.fail(chapterFailureCategory(e))
                 val action = if (inShelf) "加入书架失败" else "无法开始阅读"
                 messages.emit("$action：${e.message?.take(80) ?: "请重试"}")
             } finally {
+                trace.finish()
                 _state.value = _state.value.copy(busy = false, busyForReading = false)
             }
         }

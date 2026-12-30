@@ -51,6 +51,14 @@ class Purifier private constructor(
         content: ChapterContent,
         stage: PurifyStage,
         projectSimplified: ((String) -> TextProjection)? = null,
+    ): ChapterContent = applyObserved(content, stage, projectSimplified) { throw it }
+
+    /** 朗读等调用方可以观察删空原因，同时保留原来的空章处理和锚点。 */
+    fun applyObserved(
+        content: ChapterContent,
+        stage: PurifyStage,
+        projectSimplified: ((String) -> TextProjection)?,
+        onDeletion: (ChapterPurifiedException) -> Unit,
     ): ChapterContent {
         if (isEmpty) return content
         val deltas = LongArray(compiled.size)
@@ -71,7 +79,8 @@ class Purifier private constructor(
                 if (first == null) first = last
             }
         }
-        throw ChapterPurifiedException(RemoteChapterContent(content.elements), stage, compiled.size, first, last)
+        onDeletion(ChapterPurifiedException(RemoteChapterContent(content.elements), stage, compiled.size, first, last))
+        return cleaned
     }
 
     private fun String.nonBlankCount() = count { !it.isWhitespace() }

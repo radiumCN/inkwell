@@ -1050,10 +1050,24 @@ class RuleEvaluator(
         ctx: EvalContext,
         response: StrResponse,
         script: String,
+        onRenewal: ((String, String, Long) -> Unit)? = null,
         retry: () -> StrResponse,
     ): StrResponse? = runScript(
         ctx, response, strict = true, loginRetry = retry,
-        loginAction = { runLogin(source, ctx, loginValues(sourceBridge(ctx).getLoginInfo()), action = null) },
+        loginAction = {
+            // 只观察校验脚本实际发起的登录，不把普通请求或脚本执行完成视为认证成功。
+            val start = System.nanoTime()
+            var outcome = "failed"
+            try {
+                runLogin(source, ctx, loginValues(sourceBridge(ctx).getLoginInfo()), action = null)
+                outcome = "completed"
+            } catch (e: java.util.concurrent.CancellationException) {
+                outcome = "cancelled"
+                throw e
+            } finally {
+                onRenewal?.invoke(source.id, outcome, (System.nanoTime() - start) / 1_000_000)
+            }
+        },
     ) { runtime, bindings -> runtime.evalForResponse(script, bindings, ctx.js.jsLib) }
 
     private fun sourceStore(ctx: EvalContext): MutableMap<String, String> {
