@@ -1,7 +1,7 @@
 package com.radium.inkwell.core.parser.txt
 
 /**
- * txt 拆章：多套内置规则逐一评估，命中最多且分布合理者胜出；
+ * txt 拆章：按优先级逐组评估，采用首个通过分布检查的规则；
  * 全部失败则按固定字数强切。产出的是字符区间（相对全文解码后的字符串）。
  */
 object TxtChapterSplitter {
@@ -26,6 +26,7 @@ object TxtChapterSplitter {
     val SPECIAL = Regex("""^\s*(序章?|楔子|引子|番外\S{0,10}|尾声|后记|终章|終章)\s*\S{0,20}\s*$""")
     val EN = Regex("""^\s*Chapter\s+([0-9]+|[IVXLCivxlc]+)\b.{0,40}$""")
     val NUMERIC = Regex("""^\s*[(（]?[0-9零一二三四五六七八九十百]{1,6}[)）、.．]\s*\S{0,25}\s*$""")
+    internal val numberedTitle = Regex("""([0-9]{1,6})[ \t　]+(\S.*)""")
 
     private val candidateRules = listOf(
         listOf(CHAPTER, VOLUME, SPECIAL),   // 主规则：章 + 卷 + 特殊章
@@ -54,7 +55,36 @@ object TxtChapterSplitter {
             }
         }
 
-        return fallbackSplit(text, config.fallbackSliceChars)
+        numberedSplits(text, lines, config.minMatches)?.let { return it }
+        if (text.isBlank()) return emptyList()
+        return fixedParts(text.length, config.fallbackSliceChars) { start, end -> text.substring(start, end) }
+    }
+
+    // “01 章名”也可能是年份、金额或列表。只在旧规则全部失配时尝试，要求连续编号和足够的正文。
+    private fun numberedSplits(text: String, lines: List<Line>, minMatches: Int): List<Split>? {
+        val candidates = lines.mapNotNull { line ->
+            val match = numberedTitle.matchEntire(line.content) ?: return@mapNotNull null
+            if (match.groupValues[2].none(Char::isLetter)) return@mapNotNull null
+            line to match.groupValues[1].toInt()
+        }
+        val minimum = maxOf(3, minMatches)
+        if (candidates.size < minimum || candidates.all { it.second in 1800..2199 }) return null
+        fun consecutive(i: Int) = i in 1..candidates.lastIndex && candidates[i].second == candidates[i - 1].second + 1
+        if (candidates.indices.count(::consecutive) * 4 < (candidates.size - 1) * 3) return null
+        val titles = candidates.filterIndexed { i, _ ->
+            // 允许中间单个错号、重号，不凭编号去重或修改原书标题。
+            consecutive(i) || consecutive(i + 1) || (i > 0 && i < candidates.lastIndex &&
+                candidates[i + 1].second == candidates[i - 1].second + 2)
+        }.mapTo(hashSetOf()) { it.first.start }
+        if (titles.size < minimum) return null
+        val volumes = lines.filter { VOLUME.matches(it.content) }.mapTo(hashSetOf()) { it.start }
+        val hits = lines.filter { it.start in titles || it.start in volumes }
+        if (!distributionSane(hits, text.length)) return null
+        // 一串集中在序言或正文里的短列表，不能因为整本很长就算成目录。
+        val chapters = hits.filter { it.start in titles }
+        val spaced = (1..chapters.lastIndex).count { chapters[it].start - chapters[it - 1].start >= 200 }
+        if (spaced * 2 <= chapters.size - 1) return null
+        return buildSplits(text, hits, volumes)
     }
 
     /**
@@ -113,21 +143,20 @@ object TxtChapterSplitter {
         return splits
     }
 
-    private fun fallbackSplit(text: String, sliceChars: Int): List<Split> {
-        if (text.isBlank()) return emptyList()
+    fun fixedPartTitle(index: Int) = "第 ${index + 1} 部分"
+
+    internal fun fixedParts(length: Int, sliceChars: Int, read: (Int, Int) -> String): List<Split> {
         val splits = mutableListOf<Split>()
         var start = 0
-        var index = 1
-        while (start < text.length) {
-            var end = (start + sliceChars).coerceAtMost(text.length)
-            if (end < text.length) {
+        while (start < length) {
+            var end = (start + sliceChars).coerceAtMost(length)
+            if (end < length) {
                 // 在目标点之后找最近的换行，别把段落切碎
-                val nl = text.indexOf('\n', end)
-                end = if (nl in end until end + 2000) nl + 1 else end
+                val nl = read(end, minOf(length, end + 2000)).indexOf('\n')
+                if (nl >= 0) end += nl + 1
             }
-            splits += Split("第 $index 部分", start, end)
+            splits += Split(fixedPartTitle(splits.size), start, end)
             start = end
-            index++
         }
         return splits
     }

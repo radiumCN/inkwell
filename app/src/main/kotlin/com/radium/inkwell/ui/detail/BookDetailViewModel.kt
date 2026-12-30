@@ -154,7 +154,10 @@ class BookDetailViewModel(
     private val catalogs: Flow<Catalog?> = chapterDao.observeDetailPath(bookId).distinctUntilChanged()
         .flatMapLatest { path ->
             if (path == null) chapterDao.observeDetailChapters(bookId).map { Catalog(null, it) }
-            else flow { emit(Catalog(path, chapterDao.localDetailChapters(bookId, path))) }
+            else flow {
+                if (path.endsWith(".txt", ignoreCase = true)) bookRepo.prepareTxtCatalog(bookId)
+                emit(Catalog(path, chapterDao.localDetailChapters(bookId, path)))
+            }
         }
         .onStart<Catalog?> { emit(null) }
 

@@ -54,7 +54,7 @@ class TxtParser(
      */
     override fun open(file: File): BookHandle {
         val title = file.nameWithoutExtension
-        val dir = cacheDir ?: return decode(file).let { (text, splits) -> TxtBookHandle(title, text, splits) }
+        val dir = cacheDir ?: return decode(file).let { (text, splits) -> MemoryTxtBook(title, text, splits) }
         val cache = TxtCache(dir, file, splitConfig)
         val pin = ReaderFileCaches.text.pin(cache.keyFile)
         var cached: CachedTxtBookHandle? = null
@@ -66,7 +66,7 @@ class TxtParser(
                     return CachedTxtBookHandle(title, hit.first, hit.second, pin).also { cached = it }
                 }
                 val (text, splits) = decode(file)
-                val body = cache.save(text, splits) ?: return TxtBookHandle(title, text, splits)
+                val body = cache.save(text, splits) ?: return MemoryTxtBook(title, text, splits)
                 return CachedTxtBookHandle(title, body, splits, pin).also { cached = it }
             }
         } finally {
@@ -155,11 +155,10 @@ private fun chapterContent(body: String, title: String): ChapterContent {
     return ChapterContent(paragraphs)
 }
 
-/** 整本正文在内存里的版本：不缓存（[TxtParser] 没给缓存目录）或缓存写不下时用 */
-private class TxtBookHandle(
+/** 目录可以变，解码后的原文件坐标不变。旧书重建目录时两份索引共用同一份正文。 */
+abstract class TxtBookHandle internal constructor(
     title: String,
-    private val text: String,
-    private val splits: List<TxtChapterSplitter.Split>,
+    val splits: List<TxtChapterSplitter.Split>,
 ) : BookHandle {
 
     override val metadata = BookMetadata(title = title)
@@ -172,11 +171,31 @@ private class TxtBookHandle(
 
     override fun loadChapter(index: Int): ChapterContent {
         val split = splits[index]
-        return chapterContent(text.substring(split.start, split.end), split.title)
+        return chapterContent(readRange(split.start, split.end), split.title)
     }
 
     override fun loadResource(resourceId: String): ImageBlob? = null
 
+    internal abstract fun readRange(start: Int, end: Int): String
+
+    /** 旧分段只有在新规则识别出数字章名时才需要迁移。前言、卷名可能排在第一章之前。 */
+    val hasNumberedTitles: Boolean
+        get() = splits.firstOrNull { it.level > 0 && it.title != "前言" }
+            ?.let { TxtChapterSplitter.numberedTitle.matches(it.title) } == true
+
+    /** 复原 TXT1 默认分段，旧缓存被清理也能迁移。返回的视图与本句柄只需关闭一个。 */
+    fun fixedParts(): TxtBookHandle {
+        val parts = TxtChapterSplitter.fixedParts(splits.last().end, TxtChapterSplitter.Config().fallbackSliceChars, ::readRange)
+        return object : TxtBookHandle(metadata.title, parts) {
+            override fun readRange(start: Int, end: Int) = this@TxtBookHandle.readRange(start, end)
+            override fun close() = this@TxtBookHandle.close()
+        }
+    }
+}
+
+private class MemoryTxtBook(title: String, private val text: String, splits: List<TxtChapterSplitter.Split>) :
+    TxtBookHandle(title, splits) {
+    override fun readRange(start: Int, end: Int) = text.substring(start, end)
     override fun close() {}
 }
 
@@ -190,32 +209,22 @@ private class TxtBookHandle(
 private class CachedTxtBookHandle(
     title: String,
     textFile: File,
-    private val splits: List<TxtChapterSplitter.Split>,
+    splits: List<TxtChapterSplitter.Split>,
     private val pin: FileBudget.Pin,
-) : BookHandle {
+) : TxtBookHandle(title, splits) {
 
     private val channel: FileChannel = FileChannel.open(textFile.toPath(), StandardOpenOption.READ)
 
-    override val metadata = BookMetadata(title = title)
-
-    override val chapters: List<ChapterRef> =
-        splits.mapIndexed { i, s -> ChapterRef(i, s.title) }
-
-    override val toc: List<TocEntry> =
-        splits.mapIndexed { i, s -> TocEntry(s.title, i, level = s.level) }
-
-    override fun loadChapter(index: Int): ChapterContent {
-        val split = splits[index]
-        val buf = ByteBuffer.allocate((split.end - split.start) * 2)
-        var pos = split.start * 2L
+    override fun readRange(start: Int, end: Int): String {
+        val buf = ByteBuffer.allocate((end - start) * 2)
+        var pos = start * 2L
         while (buf.hasRemaining()) {
             val r = channel.read(buf, pos)
-            if (r < 0) break
+            check(r > 0) { "TXT 正文缓存不完整" }
             pos += r
         }
         buf.flip()
-        val body = buf.order(ByteOrder.LITTLE_ENDIAN).asCharBuffer().toString()
-        return chapterContent(body, split.title)
+        return buf.order(ByteOrder.LITTLE_ENDIAN).asCharBuffer().toString()
     }
 
     override fun loadResource(resourceId: String): ImageBlob? = null
@@ -339,7 +348,7 @@ internal class TxtCache(
 
     private companion object {
         /** 缓存格式 / 解码与拆章逻辑的版本，见类注释 */
-        const val FORMAT = "TXT1"
+        const val FORMAT = "TXT2"
         const val CHUNK_CHARS = 64 * 1024
 
         fun md5(s: String): String =

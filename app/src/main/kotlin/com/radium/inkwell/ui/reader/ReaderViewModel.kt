@@ -761,7 +761,10 @@ class ReaderViewModel(
             decodeJob?.cancel()
             (source as? AutoCloseable)?.close()
             // 必须先登记再读书行，否则替换可能在拿到旧路径后、首次打开文件前完成。
-            if (readingSession == null) readingSession = LocalRevisionSessions.reading(bookId)
+            if (readingSession == null) {
+                bookRepo.prepareTxtCatalog(bookId)
+                readingSession = LocalRevisionSessions.reading(bookId)
+            }
             var b = bookRepo.getBook(bookId) ?: error("书籍不存在")
             book = b
             // markOpened 会挂起。此时退出也必须按这一份书的原位置刷盘。

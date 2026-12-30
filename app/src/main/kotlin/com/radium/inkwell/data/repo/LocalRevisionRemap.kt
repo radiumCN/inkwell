@@ -4,6 +4,7 @@ import com.radium.inkwell.core.model.BookHandle
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.asParagraph
 import com.radium.inkwell.core.model.textOrNull
+import com.radium.inkwell.core.parser.txt.TxtBookHandle
 import com.radium.inkwell.core.source.Purifier
 import com.radium.inkwell.core.source.PurifyRule
 import com.radium.inkwell.core.source.PurifyTimeoutException
@@ -53,28 +54,7 @@ internal suspend fun remapLocalRevision(
     val difference = (0 until common).firstOrNull { old[it].title != new[it].title }
         ?: common.takeIf { old.size != new.size }
     val snapshot = rules.localRuleSnapshot(book.title, book.id)
-    val purifier = Purifier.lenient(snapshot)
-    val converter = IcuChineseConverter()
-    fun BookHandle.text(index: Int): RevisionText {
-        ensureActive()
-        val title = chapters[index].title
-        val raw = loadChapter(index)
-        val cleaned = try {
-            purifier.apply(raw) { projectSimplifiedText(it, converter::toSimplified) }
-        } catch (_: PurifyTimeoutException) {
-            // 与阅读页保持一致，规则超时用原文。
-            raw
-        }
-        val content = RepeatedTitle.strip(cleaned, title, book.title)
-        // 阅读器按转简和电子书格式映射之前的 UTF-16 坐标存取；完整章名占位，段与段之间没有换行。
-        val body = buildString {
-            for (element in content.legacyElements ?: content.elements) {
-                if (element == ContentElement.Divider) append('\uFFFC')
-                else element.asParagraph().textOrNull?.let { append(it) }
-            }
-        }
-        return RevisionText(title, body, titleOnly = title.isNotBlank() && content.elements.isEmpty())
-    }
+    val reader = RevisionReader(book, snapshot)
 
     val progress = Anchor(book.readChapterIndex, book.readCharOffset)
     val unread = book.readAt == 0L && progress == Anchor(0, 0)
@@ -93,7 +73,8 @@ internal suspend fun remapLocalRevision(
     var newExcerpt = ""
     val mapped = mutableMapOf<Anchor, Anchor?>()
     for ((index, anchors) in positions) {
-        val previous = before.text(index)
+        ensureActive()
+        val previous = reader.text(before, index)
         val positionsInText = anchors.associateWith(previous::alignExcerpt)
         if (index == progress.chapter) oldExcerpt = previous.excerpt(progress.start)
         val sameName = titles[TitleMatch.normalizeChapter(previous.title)].orEmpty()
@@ -109,7 +90,8 @@ internal suspend fun remapLocalRevision(
         }
         var best: Evidence? = null
         for (candidate in candidates) {
-            val current = after.text(candidate)
+            ensureActive()
+            val current = reader.text(after, candidate)
             val sameBody = previous.body == current.body
             // 空卷标题也可单独占一页。图片不占文字偏移，不能只因两页都没有文字就判定图片相同。
             val inPlace = stable && candidate == index
@@ -137,7 +119,7 @@ internal suspend fun remapLocalRevision(
         }
     }
     val next = if (unread) Anchor(0, 0) else mapped[progress]
-    if (unread && mapped[progress] != next) newExcerpt = after.text(0).excerpt(0)
+    if (unread && mapped[progress] != next) newExcerpt = reader.text(after, 0).excerpt(0)
 
     // 两个旧书签可能同时落到新书的同一位置。保留全部摘录，后者使用独立负章号以避开唯一键。
     val used = mutableSetOf<Anchor>()
@@ -157,6 +139,97 @@ internal suspend fun remapLocalRevision(
         next?.chapter, next?.start ?: 0, bookmarks, bookmarks.count { it.chapterIndex < 0 },
         oldExcerpt, if (next == null) "" else newExcerpt, difference, snapshot,
     )
+}
+
+internal data class TxtPositions(val chapter: Int, val offset: Int, val bookmarks: List<BookmarkEntity>)
+
+/**
+ * 固定分段标题是额外插入的，原来的章名却在段落中。按原文件区间只拼与旧分段重叠的几章，
+ * 在阅读器实际保存的坐标系中对齐，再把位置分配给各章。重复文字或跨章选段无法确认时保留旧目录。
+ */
+internal suspend fun remapTxtParts(
+    book: BookEntity, before: TxtBookHandle, after: TxtBookHandle,
+    marks: List<BookmarkEntity>, rules: List<PurifyRule>,
+): TxtPositions? = withContext(Dispatchers.IO) {
+    val progress = Anchor(book.readChapterIndex, book.readCharOffset)
+    // 尚未翻页的书保持在开头，不必为它加载第一部分的所有正文。
+    if (progress == Anchor(0, 0) && marks.isEmpty()) return@withContext TxtPositions(0, 0, marks)
+    val reader = RevisionReader(book, rules)
+    val positions = marks.filter { it.chapterIndex >= 0 }.mapTo(mutableSetOf()) { it.anchor() }
+    positions.add(progress)
+    val mapped = mutableMapOf<Anchor, Anchor>()
+    for ((part, anchors) in positions.groupBy { it.chapter }) {
+        ensureActive()
+        val range = before.splits.getOrNull(part) ?: return@withContext null
+        val previous = reader.text(before, part)
+        val first = after.splits.binarySearchBy(range.start) { it.start }.let {
+            if (it >= 0) it else (-it - 2).coerceAtLeast(0)
+        }
+        val starts = mutableListOf<Int>()
+        val window = buildString {
+            for (index in first..after.splits.lastIndex) {
+                if (after.splits[index].start >= range.end) break
+                ensureActive()
+                starts.add(length)
+                val current = reader.text(after, index)
+                append(current.title).append(current.body)
+            }
+        }
+        val base = window.indexOf(previous.body).takeIf { it >= 0 && window.indexOf(previous.body, it + 1) < 0 }
+        for (original in anchors) {
+            ensureActive()
+            val anchor = previous.alignExcerpt(original)
+            if (part == 0 && anchor.start == 0 && anchor.end == 0) {
+                mapped[original] = Anchor(0, 0)
+                continue
+            }
+            // 选中了人造标题时不能把选区截短或悄悄变成页书签。
+            if (anchor.start < previous.title.length && anchor.start != anchor.end) return@withContext null
+            val from = (anchor.start - previous.title.length).coerceAtLeast(0)
+            val to = (anchor.end - previous.title.length).coerceAtLeast(0)
+            if (to !in from..previous.body.length) return@withContext null
+            val at = base?.plus(from) ?: previous.relocate(from, to, window, allowLeftOnly = false)
+                ?: return@withContext null
+            val local = starts.indexOfLast { it <= at }
+            if (local < 0 || at + (to - from) > (starts.getOrNull(local + 1) ?: window.length)) return@withContext null
+            val offset = at - starts[local]
+            mapped[original] = Anchor(first + local, offset, offset + (to - from))
+        }
+    }
+    val next = mapped.getValue(progress)
+    val used = mutableSetOf<Anchor>()
+    val bookmarks = marks.map { mark ->
+        if (mark.chapterIndex < 0) return@map mark
+        val target = mapped.getValue(mark.anchor())
+        if (!used.add(target)) return@withContext null
+        mark.copy(chapterIndex = target.chapter, chapterTitle = after.chapters[target.chapter].title,
+            charOffset = target.start, endOffset = target.end)
+    }
+    TxtPositions(next.chapter, next.start, bookmarks)
+}
+
+private class RevisionReader(private val book: BookEntity, snapshot: List<PurifyRule>) {
+    private val purifier = Purifier.lenient(snapshot)
+    private val converter = IcuChineseConverter()
+    fun text(handle: BookHandle, index: Int): RevisionText = with(handle) {
+        val title = chapters[index].title
+        val raw = loadChapter(index)
+        val cleaned = try {
+            purifier.apply(raw) { projectSimplifiedText(it, converter::toSimplified) }
+        } catch (_: PurifyTimeoutException) {
+            // 与阅读页保持一致，规则超时用原文。
+            raw
+        }
+        val content = RepeatedTitle.strip(cleaned, title, book.title)
+        // 阅读器按转简和电子书格式映射之前的 UTF-16 坐标存取；完整章名占位，段与段之间没有换行。
+        val body = buildString {
+            for (element in content.legacyElements ?: content.elements) {
+                if (element == ContentElement.Divider) append('\uFFFC')
+                else element.asParagraph().textOrNull?.let { append(it) }
+            }
+        }
+        return RevisionText(title, body, titleOnly = title.isNotBlank() && content.elements.isEmpty())
+    }
 }
 
 private const val MAX_NAMESAKES = 6
@@ -208,7 +281,7 @@ private class RevisionText(val title: String, val body: String, val titleOnly: B
     }
 
     /** 选段必须整体保留；页签和进度优先用双侧上下文。仅一边被修订时另一边仍可定位。 */
-    private fun relocate(from: Int, to: Int, target: String, allowLeftOnly: Boolean): Int? {
+    fun relocate(from: Int, to: Int, target: String, allowLeftOnly: Boolean): Int? {
         fun match(start: Int, end: Int): Int? {
             if (end - start < MIN_CONTEXT || !allowLeftOnly && end == from) return null
             val text = body.substring(start, end)
