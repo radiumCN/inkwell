@@ -1,6 +1,7 @@
 package com.radium.inkwell.ui.bookshelf
 
 import android.net.Uri
+import com.radium.inkwell.data.repo.FolderImportSummary
 import com.radium.inkwell.util.UsageLog
 import com.radium.inkwell.util.DiagnosticTrace
 import androidx.lifecycle.ViewModel
@@ -686,12 +687,6 @@ class BookshelfViewModel(
     // ---- 单本操作（长按菜单） ----
 
     fun removeBooks(ids: List<String>, clearFiles: Boolean, deleteCompletely: Boolean = false) {
-        UsageLog.event(
-            "bookshelf.remove",
-            "count" to ids.size,
-            "clear_files" to clearFiles,
-            "delete_completely" to deleteCompletely,
-        )
         if (ids.isEmpty()) return
         viewModelScope.launch {
             try {
@@ -734,13 +729,41 @@ class BookshelfViewModel(
 
     internal val importReview = ImportReviewController(viewModelScope, folderLibrary, messages, localUpdates, _importing)
 
+    private fun beginImport(method: String, count: Int, previewId: Int? = null): DiagnosticTrace? {
+        val trace = DiagnosticTrace("bookshelf.import.end", method)
+        UsageLog.event("bookshelf.import.request", "count" to count, "method" to method,
+            "trace_id" to trace.id, "preview_id" to previewId)
+        // 空目录选择仍可保存自动扫描设置。
+        trace.outcome = when {
+            method == "file" && count == 0 -> "empty"
+            !_importing.compareAndSet(false, true) -> "busy"
+            else -> return trace
+        }
+        trace.finish()
+        return null
+    }
+
+    private fun DiagnosticTrace.summarize(result: FolderImportSummary) {
+        this["added"] = result.added
+        this["skipped"] = result.skipped
+        this["failed"] = result.failed
+        this["review"] = result.reviews
+        val processed = result.added + result.skipped + result.failed + result.reviews
+        this["processed"] = processed
+        outcome = when {
+            processed == 0 -> "empty"
+            result.failed == processed -> "failed"
+            result.failed > 0 -> "partial"
+            result.reviews > 0 -> "review"
+            else -> "ok"
+        }
+    }
+
     fun importBooks(uris: List<Uri>) {
-        UsageLog.event("bookshelf.import.request", "count" to uris.size)
-        if (uris.isEmpty() || !_importing.compareAndSet(false, true)) return
+        val trace = beginImport("file", uris.size) ?: return
         viewModelScope.launch {
             try {
-                val result = folderLibrary.importFiles(uris)
-                UsageLog.event("bookshelf.import.end", "added" to result.added, "skipped" to result.skipped, "failed" to result.failed)
+                val result = trace.record { folderLibrary.importFiles(uris, trace.id).also { trace.summarize(it) } }
                 val message = when {
                     result.failed > 0 || result.reviews > 0 -> result.counts
                     result.skipped == 0 -> "已导入 ${result.added} 本"
@@ -763,12 +786,17 @@ class BookshelfViewModel(
     private val _scanningFolders = MutableStateFlow(false)
     val scanningFolders = _scanningFolders.asStateFlow()
     fun scanWatchedFolders(manual: Boolean = false) {
-        if (watchedScanJob?.isActive == true) return
-        UsageLog.event("bookshelf.folder_scan", "manual" to manual, "enabled" to watchedFolders.value.count { it.enabled })
+        val trace = DiagnosticTrace("bookshelf.folder_scan.end", if (manual) "manual" else "auto")
+        UsageLog.event("bookshelf.folder_scan", "trace_id" to trace.id, "manual" to manual,
+            "enabled" to watchedFolders.value.count { it.enabled })
+        if (watchedScanJob?.isActive == true) {
+            trace.outcome = "busy"
+            return trace.finish()
+        }
         watchedScanJob = viewModelScope.launch {
             _scanningFolders.value = true
             try {
-                val results = folderLibrary.scan(manual)
+                val results = trace.record { folderLibrary.scan(manual, trace) }
                 results.sortedBy { it.report != null }.forEach(importReview::notify)
                 if (manual && results.isEmpty()) messages.emit("扫描完成，没有新书")
             } catch (e: CancellationException) { throw e
@@ -794,14 +822,16 @@ class BookshelfViewModel(
         }
     }
     fun importFolder(state: FolderImportState.Ready, grouped: Boolean, watch: Boolean) {
-        if (_importing.value) return
-        _importing.value = true
+        val selected = state.books.filter { it.uri in state.selected }
+        val trace = beginImport("folder", selected.size, state.previewId) ?: return
+        trace["watch"] = watch
         viewModelScope.launch {
             try {
-                val selected = state.books.filter { it.uri in state.selected }
-                val result = folderLibrary.importSelection(
-                    state.treeUri, state.folderName, selected, state.books, grouped, watch, state.truncated,
-                )
+                val result = trace.record {
+                    folderLibrary.importSelection(
+                        state.treeUri, state.folderName, selected, state.books, grouped, watch, state.truncated, trace.id,
+                    ).also { trace.summarize(it) }
+                }
                 val summary = result.message + if (watch) "；已开启目录自动扫描" else ""
                 importReview.present(result, summary)
                 if (watch) scanWatchedFolders()
@@ -828,9 +858,17 @@ class BookshelfViewModel(
         _folderImport.value = FolderImportState.Scanning(found = 0)
         folderScanJob = viewModelScope.launch {
             try {
-                val scan = folderScanner.scan(treeUri) { found ->
-                    // 在 IO 线程上回调；面板已经关了（值不再是 Scanning）就别再把它开回来
-                    _folderImport.update { if (it is FolderImportState.Scanning) FolderImportState.Scanning(found) else it }
+                val trace = DiagnosticTrace("bookshelf.folder_preview", "scan")
+                val scan = trace.record {
+                    folderScanner.scan(treeUri) { found ->
+                        trace["found"] = found
+                        // 在 IO 线程上回调；面板已经关了（值不再是 Scanning）就别再把它开回来
+                        _folderImport.update { if (it is FolderImportState.Scanning) FolderImportState.Scanning(found) else it }
+                    }.also {
+                        trace["found"] = it.books.size
+                        trace["truncated"] = it.truncated
+                        if (it.truncated) trace.outcome = "truncated"
+                    }
                 }
                 // EPUB 文件名未必等于元数据书名，单靠文件名也无法确认作者。
                 // 不在预览里把疑似同名书默认排除，实际导入时由仓库按书名与作者去重。
@@ -844,6 +882,7 @@ class BookshelfViewModel(
                     onShelf = onShelf,
                     selected = scan.books.mapTo(HashSet()) { it.uri } - onShelf,
                     truncated = scan.truncated,
+                    previewId = trace.id,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -893,5 +932,6 @@ sealed interface FolderImportState {
         val onShelf: Set<Uri>,
         val selected: Set<Uri>,
         val truncated: Boolean,
+        val previewId: Int? = null,
     ) : FolderImportState
 }

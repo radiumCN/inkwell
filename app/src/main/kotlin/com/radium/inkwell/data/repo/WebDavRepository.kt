@@ -128,14 +128,16 @@ class WebDavRepository(
         recreateMissing: Boolean = false,
     ): Result<String> = sync(auto, config = null, resolution, recreateMissing)
 
+    internal suspend fun syncAuto(syncId: Int) = sync(auto = true, config = null, syncId = syncId)
+
     private suspend fun sync(
         auto: Boolean,
         config: WebDavConfig?,
         resolution: NativeResolution? = null,
         recreateMissing: Boolean = false,
+        syncId: Int = DiagnosticTrace.nextId(),
     ): Result<String> {
         val started = TimeSource.Monotonic.markNow()
-        val syncId = DiagnosticTrace.nextId()
         var outcome = "cancelled"
         var errorCategory: String? = null
         try {

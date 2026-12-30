@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Process
+import com.radium.inkwell.util.DiagnosticTrace
 import com.radium.inkwell.util.UsageLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -120,10 +121,10 @@ class LocalFolderLibrary(
             status = if (remaining.isEmpty()) "导入失败的文件已处理" else "还有 ${remaining.size} 个文件待处理",
         )
 
-    internal suspend fun importFiles(uris: List<Uri>): FolderImportSummary = withContext(Dispatchers.IO) {
+    internal suspend fun importFiles(uris: List<Uri>, traceId: Int = DiagnosticTrace.nextId()): FolderImportSummary = withContext(Dispatchers.IO) {
         mutex.withLock {
             val entries = uris.distinct().map { context.contentResolver.importEntry(it) }
-            val batch = books.importBatch("", entries, false, ImportMethod.FILE)
+            val batch = books.importBatch("", entries, false, ImportMethod.FILE, traceId = traceId)
             val report = batch.failures.takeIf { it.isNotEmpty() }?.let { ImportReport(it, summary = batch.summary.details) }
             if (report != null) saveRecent(report)
             clearResolved(batch.processed)
@@ -155,6 +156,7 @@ class LocalFolderLibrary(
     suspend fun importSelection(
         tree: Uri, name: String, selected: List<FolderBook>, all: List<FolderBook>,
         groupByFolder: Boolean, watch: Boolean, truncated: Boolean,
+        traceId: Int = DiagnosticTrace.nextId(),
     ): FolderImportSummary = withContext(Dispatchers.IO) {
         require(!watch || !truncated) { "扫描未完成，请选择更小的子目录开启自动扫描" }
         mutex.withLock {
@@ -173,7 +175,7 @@ class LocalFolderLibrary(
             } else if (old != null && !truncated) {
                 save(_folders.value.map { if (it.uri == old.uri) it.copy(enabled = false) else it })
             }
-            val batch = books.importBatch(name, selected, groupByFolder, ImportMethod.FOLDER, old?.failures.orEmpty())
+            val batch = books.importBatch(name, selected, groupByFolder, ImportMethod.FOLDER, old?.failures.orEmpty(), traceId = traceId)
             val summary = batch.summary
             val processed = batch.processed
             val failed = batch.failures
@@ -274,17 +276,30 @@ class LocalFolderLibrary(
     }
 
     /** 回到前台只提示新失败。「立即扫描」跳过等待期，并报告本轮的全部失败。 */
-    internal suspend fun scan(manual: Boolean = false): List<ImportNotice> = withContext(Dispatchers.IO) {
+    internal suspend fun scan(manual: Boolean = false, trace: DiagnosticTrace? = null): List<ImportNotice> = withContext(Dispatchers.IO) {
         mutex.lock()
         try {
             val messages = ArrayList<ImportNotice>()
             val allProcessed = mutableSetOf<String>()
+            var completed = 0
+            var incomplete = 0
+            var added = 0
+            var failed = 0
+            val traceId = trace?.id ?: DiagnosticTrace.nextId()
             for (folder in _folders.value.filter { it.enabled }) {
                 // 只记录本次操作的统计和进程内匿名引用，不写文件名、文档 URI 或异常原文。
                 fun logResult(outcome: String, notify: Boolean, vararg fields: Pair<String, Any?>) {
+                    if (outcome == "complete") completed++ else incomplete++
+                    trace?.apply {
+                        this["completed"] = completed
+                        this["incomplete"] = incomplete
+                        this["added"] = added
+                        this["failed"] = failed
+                        if (incomplete > 0 || failed > 0) this.outcome = "partial"
+                    }
                     UsageLog.event(
                         "bookshelf.folder_scan.result", "folder_ref" to UsageLog.reference(folder.uri),
-                        "manual" to manual, "outcome" to outcome, "notify" to notify, *fields,
+                        "trace_id" to traceId, "outcome" to outcome, "notify" to notify, *fields,
                     )
                 }
                 try {
@@ -302,9 +317,11 @@ class LocalFolderLibrary(
                     }
                     val batch = books.importBatch(
                         folder.name, pending, folder.groupByFolder,
-                        if (manual) ImportMethod.SCAN else ImportMethod.AUTO_SCAN, folder.failures,
+                        if (manual) ImportMethod.SCAN else ImportMethod.AUTO_SCAN, folder.failures, traceId = traceId,
                     )
                     val summary = batch.summary
+                    added += summary.added
+                    failed += summary.failed
                     val processed = batch.processed
                     val failed = batch.failures
                     failures.putAll(failed)
@@ -347,7 +364,7 @@ class LocalFolderLibrary(
                     save(_folders.value.map { if (it.uri == folder.uri) it.copy(status = status) else it })
                     val notify = manual || status != folder.status
                     if (notify) messages += ImportNotice("${folder.name}：$status")
-                    logResult("error", notify, "error" to e.javaClass.simpleName)
+                    logResult("error", notify, "error" to DiagnosticTrace.category(e))
                 }
             }
             clearResolved(allProcessed)

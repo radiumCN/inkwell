@@ -10,6 +10,25 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 
+internal class LogDeletionFailed(val removed: Int) : java.io.IOException("部分日志未能删除")
+
+/** 不以 exists() 返回 false 判定成功，无权查询文件时也会返回 false。 */
+internal fun removeLogFiles(files: List<File>): Int {
+    var removed = 0
+    var failed = false
+    for (file in files) {
+        try {
+            if (Files.deleteIfExists(file.toPath())) removed++
+        } catch (_: java.io.IOException) {
+            failed = true
+        } catch (_: SecurityException) {
+            failed = true
+        }
+    }
+    if (failed) throw LogDeletionFailed(removed)
+    return removed
+}
+
 /** Bounded local diagnostic history. Used only by the single writer (or its crash handler). */
 internal class UsageLogStore(
     private val directory: File,
@@ -94,11 +113,8 @@ internal class UsageLogStore(
     @Synchronized
     fun clear() {
         nextExpiry = Long.MIN_VALUE
-        check(!pending.exists() || pending.delete())
-        for (index in 0 until fileCount) {
-            val source = file(index)
-            check(!source.exists() || source.delete())
-        }
+        // 一份文件删不掉时仍尝试清理其余文件。只有全部确认移除才发出 log.cleared。
+        removeLogFiles(List(fileCount, ::file) + pending)
         cleared = true
     }
 

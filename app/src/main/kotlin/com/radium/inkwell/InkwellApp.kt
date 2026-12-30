@@ -110,7 +110,7 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
             // 用户先点开书，读到的是旧进度，随后存下的「更新」的进度反而把对面盖掉。
             scheduleWebDavSync(koin)
             // 两边都没动时这一趟只是一次 HEAD（见 WebDavRepository.syncLocked），不怎么和首帧抢
-            autoSync(koin)
+            autoSync(koin, "startup")
         }
 
         // 正文缓存的全书架清理：进书时只清那一本，不再打开的书没人管（见 BookRepository.sweepContentCache）。
@@ -159,7 +159,7 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
                     // 或网络切换后的补偿执行。
                     appScope.launch {
                         scheduleWebDavSync(koin)
-                        autoSync(koin)
+                        autoSync(koin, "background")
                     }
                 }
             }
@@ -259,8 +259,8 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
      * 两次同步至少隔 [AUTO_SYNC_MIN_INTERVAL_MS]：来回切前后台会反复触发 onStop，
      * 每次都全量传一遍纯属浪费流量。
      */
-    private suspend fun autoSync(koin: org.koin.core.Koin) {
-        runAutoWebDavSync(koin)
+    private suspend fun autoSync(koin: org.koin.core.Koin, trigger: String) {
+        runAutoWebDavSync(koin, trigger)
     }
 
     /** 仅为已配置且开启自动同步的 WebDAV 注册系统任务，配置读取失败也不能影响前台。 */

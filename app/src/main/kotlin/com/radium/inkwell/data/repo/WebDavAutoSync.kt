@@ -5,6 +5,7 @@ import com.radium.inkwell.core.webdav.WebDavClient
 import com.radium.inkwell.data.prefs.WebDavConfig
 import com.radium.inkwell.data.prefs.WebDavPrefs
 import com.radium.inkwell.util.LocalNetworkPermissionMissing
+import com.radium.inkwell.util.DiagnosticTrace
 import com.radium.inkwell.util.UsageLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -42,25 +43,37 @@ private var lastSkip: String? = null
 private var lastSkipAt = 0L
 
 /** 执行一次静默 WebDAV 同步，返回失败异常给系统调度器判断是否重试。 */
-internal suspend fun runAutoWebDavSync(koin: Koin): Throwable? {
+internal suspend fun runAutoWebDavSync(
+    koin: Koin, trigger: String, syncId: Int = DiagnosticTrace.nextId(),
+): Throwable? {
+    var stage = "lock"
+    fun logFailure(error: String) {
+        UsageLog.event("webdav.auto.failed", "trigger" to trigger, "sync_id" to syncId,
+            "stage" to stage, "error" to error)
+    }
     var prefs: WebDavPrefs? = null
     return try {
         autoSyncMutex.withLock {
+            stage = "config"
             val currentPrefs = koin.get<WebDavPrefs>()
             prefs = currentPrefs
             val config = currentPrefs.config.first()
             val now = System.currentTimeMillis()
             val reason = autoSyncSkip(config, now)
             if (reason != null) {
-                if (lastSkip != reason || now - lastSkipAt !in 0 until AUTO_SYNC_MIN_INTERVAL_MS) {
-                    UsageLog.event("webdav.auto.skip", "reason" to reason)
+                if (trigger == "job" || lastSkip != reason || now - lastSkipAt !in 0 until AUTO_SYNC_MIN_INTERVAL_MS) {
+                    UsageLog.event("webdav.auto.skip", "reason" to reason, "trigger" to trigger, "sync_id" to syncId)
                     lastSkip = reason
                     lastSkipAt = now
                 }
                 return@withLock null
             }
             lastSkip = null
-            koin.get<WebDavRepository>().sync(auto = true).exceptionOrNull()
+            stage = "repository"
+            val repo = koin.get<WebDavRepository>()
+            stage = "sync"
+            UsageLog.event("webdav.auto.start", "trigger" to trigger, "sync_id" to syncId)
+            repo.syncAuto(syncId).exceptionOrNull()
         }
     } catch (e: CancellationException) {
         throw e
@@ -76,8 +89,14 @@ internal suspend fun runAutoWebDavSync(koin: Koin): Throwable? {
         } catch (_: Throwable) {
             // OOM 后记录退避也可能因内存不足失败，不能让记录失败再次逃逸。
         }
+        try {
+            logFailure("oom")
+        } catch (_: Throwable) {
+            // 内存不足时也允许放弃诊断。
+        }
         failure
     } catch (e: Exception) {
+        logFailure(DiagnosticTrace.category(e))
         e
     }
 }

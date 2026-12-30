@@ -430,17 +430,25 @@ class ChapterContentCache(private val root: File) {
     }
 
     /** 改名与 epoch 一起生效。几千个文件的删除在锁外执行，不阻塞其它书的读写。 */
-    internal fun clearStorage(expected: Target, includeProtected: Boolean): Boolean {
+    internal fun clearStorage(expected: Target, includeProtected: Boolean, log: CacheCleanup? = null): Boolean {
         val bookId = expected.bookId
         val trash = synchronized(epochLock) {
             val dir = bookDir(bookId)
-            if (!dir.isDirectory || dir.hasPlan()) return false
             val temporary = dir.resolve(TRANSIENT).isFile
-            if (!includeProtected && !temporary) return false
-            if (expected != Target(bookId, epoch(bookId), dir.lastModified(), temporary)) return false
+            if (dir.hasPlan() || !includeProtected && dir.isDirectory && !temporary) {
+                if (log != null) log.protected++
+                return false
+            }
+            if (!dir.isDirectory || expected != Target(bookId, epoch(bookId), dir.lastModified(), temporary)) {
+                if (log != null) log.changed++
+                return false
+            }
             detach(bookId)?.directory ?: return false
         }
-        if (!trash.deleteRecursively()) throw java.io.IOException("缓存待下次清理")
+        if (!trash.deleteRecursively()) {
+            if (log != null) log.failed++
+            throw java.io.IOException("缓存待下次清理")
+        }
         return true
     }
 
@@ -469,8 +477,15 @@ class ChapterContentCache(private val root: File) {
         }
     }
 
-    internal fun cleanTrash() {
-        root.listFiles()?.forEach { if (it.name.startsWith(TRASH) && it.isDirectory) it.deleteRecursively() }
+    internal fun cleanTrash(log: CacheCleanup? = null) {
+        root.listFiles()?.forEach {
+            if (it.name.startsWith(TRASH) && it.isDirectory) {
+                val deleted = it.deleteRecursively()
+                if (log != null) {
+                    if (deleted) log.directories++ else log.failed++
+                }
+            }
+        }
     }
 
     fun clearAll() {
@@ -489,10 +504,17 @@ class ChapterContentCache(private val root: File) {
         lastPrunedAt.remove(bookId)
     }
 
-    fun clear(bookId: String) {
+    fun clear(bookId: String) = clear(bookId, null)
+
+    internal fun clear(bookId: String, removal: ShelfRemoval?) {
         synchronized(epochLock) {
             invalidate(bookId)
-            bookDir(bookId).deleteRecursively()
+            val dir = bookDir(bookId)
+            if (removal != null && !dir.exists()) removal.file(null)
+            else {
+                val deleted = dir.deleteRecursively()
+                removal?.file(deleted)
+            }
         }
     }
 
@@ -516,6 +538,7 @@ class ChapterContentCache(private val root: File) {
         chapters: List<CacheChapter>,
         maxAgeMs: Long,
         nowMs: Long = System.currentTimeMillis(),
+        log: CacheCleanup? = null,
     ): List<Int> {
         if (maxAgeMs <= 0L || !isReclaimable(bookId)) return emptyList()
         val cutoff = nowMs - maxAgeMs
@@ -539,21 +562,26 @@ class ChapterContentCache(private val root: File) {
                 val file = dir.resolve("$name.txt")
                 if (file.isFile && file.lastModified() <= cutoff) {
                     if (index >= 0 && pruned.isEmpty()) pending(bookId).createNewFile()
-                    if (file.delete() && index >= 0) pruned.add(index)
+                    val deleted = file.delete()
+                    log?.deleted(deleted)
+                    if (deleted && index >= 0) pruned.add(index)
                 }
             }
         }
         dir.resolve(IMAGE_DIR).listFiles()?.forEach { file ->
             if (file.lastModified() <= cutoff) synchronized(epochLock) {
                 if (!isReclaimable(bookId)) return pruned.sorted()
-                if (file.isFile && file.lastModified() <= cutoff) file.delete()
+                if (file.isFile && file.lastModified() <= cutoff) file.delete().also { log?.deleted(it) }
             }
         }
         return pruned.sorted()
     }
 
     /** 已经不在库里的网络书，保留原有的删除宽限期。 */
-    fun pruneOrphanBooks(liveBookIds: Collection<String>, graceMs: Long, nowMs: Long = System.currentTimeMillis()): Int {
+    fun pruneOrphanBooks(
+        liveBookIds: Collection<String>, graceMs: Long, nowMs: Long = System.currentTimeMillis(),
+        onDeleteFailed: () -> Unit = {},
+    ): Int {
         val live = liveBookIds.mapTo(HashSet()) { bookDir(it).name }
         val cutoff = nowMs - graceMs
         var removed = 0
@@ -561,7 +589,9 @@ class ChapterContentCache(private val root: File) {
             if (!dir.isDirectory || dir.name in live || dir.hasPlan() || !dir.resolve(TRANSIENT).isFile) return@forEach
             // 目录自己的 mtime 只随增删文件变；里面最近碰过的那个文件才说明它还有没有人用
             val newest = dir.listFiles()?.maxOfOrNull { it.lastModified() } ?: dir.lastModified()
-            if (newest <= cutoff && dir.deleteRecursively()) removed++
+            if (newest <= cutoff) {
+                if (dir.deleteRecursively()) removed++ else onDeleteFailed()
+            }
         }
         return removed
     }

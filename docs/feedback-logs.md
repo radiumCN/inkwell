@@ -43,10 +43,17 @@
 | `source.login.result / source.login.renew` | 登录表单、提交和浏览器返回结果，登录检查脚本实际发起的自动登录 |
 | `bookshelf.ready` | 书架进入组合至首批数据和视图配置就绪的耗时及布局，可与继续阅读封面加载时间对照 |
 | `bookshelf.refresh.end` | 下拉追更的批量结果，按 `trace_id` 对应 `ui.click` 中的 `bookshelf.refresh` |
+| `bookshelf.remove / bookshelf.remove.end` | 移出书架或彻底删除的请求、匹配数量、数据库提交与文件清理结果 |
+| `cache.cleanup` | 手动清理、冷启动、进书维护的目录和文件删除、跳过与缓存标记修复 |
+| `bookshelf.import.request / batch / end` | 文件或目录导入入口、逐批处理数和最终结果 |
+| `bookshelf.folder_preview / folder_scan / folder_scan.result / folder_scan.end` | 目录预览、扫描入口、逐目录结果和本轮汇总 |
+| `bookshelf.migration.preview / start / end` | 迁移预览、选择数、新增、合并、缺源和失败计数 |
 | `source.check.*` | 书源校验开始、前台服务启动或失败、进度、完成与停止原因。进度在完成数变化时最多每 10 秒记录一次，只含计数，不含书源和关键词 |
 | `bookshelf.continue.cover` | 继续阅读卡片前景与背景共用的缩略图加载结果、来源（内存、磁盘或网络）和耗时。不含地址或书名，不代表屏幕实际呈现时刻 |
 | `update.check.result` | 手动、启动或单次中转检查的实际来源、渠道、结果和失败状态码。限流时记录判断依据及重试时间；403/429 仅记录是否有 GitHub 请求标记或边缘验证标记，不保存原始响应 |
 | `webdav.sync.result / webdav.book_files.result` | 同步和文件传输结果、耗时、失败类别，以及文件成功、隐藏跳过和失败数量 |
+| `webdav.job.start / job.end / auto.start / auto.failed` | 系统任务、停止原因、重试决策、自动同步入口及进入仓库前的错误 |
+| `webdav.book_files.list` | 本地备份或远端恢复清单的读取和筛选结果 |
 | `webdav.sync.part / webdav.sync.progress` | 各同步部分的阶段耗时、写入冲突和阅读进度合并决策分布 |
 | `webdav.sync.choice` | 位置或来源有差异时的有限书籍样本和合并选择 |
 | `reader.text_search.end` | 本章或全书搜索耗时、扫描数、缺失数、失败数、命中数、截断与取消原因，不记录搜索词 |
@@ -87,10 +94,28 @@
 `search.source.timing` 记录来源请求准备、抓取及解析的耗时、解析出的条数和结果状态。准备包含生成搜索地址，
 抓取包含请求头、HTTP 重试、响应解码和登录检查。尚未进入的阶段为 `null`。来源仅用会话内摘要关联。
 每次搜索最多记录 12 个来源请求，小于等于 8 个来源时记录每个已结束的请求，来源较多时仅记录耗时至少 1 秒的请求。
-`search.round.end` 记录本次首页搜索的结束原因、已完成源数，以及空列表、超时、限流、网络、HTTP 与规则错误计数，耗时扣除暂停等待。
+同一会话内按 `trace_id` 关联书架操作。移出书架先写库，彻底删除先清文件。
+`db_committed` 只表示书行事务已返回成功。`cleanup_books` 统计走完文件清理的书，`cleanup_skipped` 统计复查时已不符合条件的书。
+`deleted / skipped / failed` 按文件或目录计数，路径不属于应用或无法确认文件存在时计为跳过。中断时结合 `stage` 判断已完成的步骤。
+
+`cache.cleanup` 的 `stage` 区分 `manual / startup / open`。整目录删除计入 `directories`，逐个移除的正文和图片计入 `files`。
+`protected` 包括离线计划与保留书籍，`changed` 表示快照失效。`repaired / pending` 记录已修复和仍待修复的缓存标记。
+后台没有删除、标记变化、遗留标记或异常时不发汇总。
+
+目录导入的 `preview_id` 对应预览的 `trace_id`。手动导入与监控扫描将同一 `trace_id` 传给各批次，再按 `batch_id` 查逐文件结果。
+扫描的手动或自动来源见入口和结束记录。批次中断时 `processed` 只计已处理项，入口 `empty / busy` 不代表发生了文件读取。
+迁移按同一编号追踪预览和确认。网络书在事务返回后计数，本地书逐本累计。`missing` 是缺少可用来源的书数，`local_failed` 已包含在 `failed` 中。
+
+`search.submit` 点击、暂停、恢复和 `search.round.end` 共享 `search_id`。一次首页启动只记一次结束，恢复后沿用编号并累计计数和有效耗时。
+`how` 可区分没有可用来源、来源读取失败、替换、页面退出、暂停、提前停止及完成。
+`search.round.end` 记录已完成源数，以及空列表、超时、限流、网络、HTTP 与规则错误计数，耗时扣除暂停等待。
 空列表表示解析返回零条结果，可能确实无匹配，也可能是网页结构与规则不符。取消不计为书源失败。
 `search_id` 在进程内递增。加载更多按轮次记录 `search.page.end`，暂停后恢复同一页可能产生多条记录。
 `how` 表示这轮任务的结束原因，成功结束的轮次也可能包含个别来源失败。
+
+手动换源每次打开面板有一对 `reader.source.search / reader.source.search.end`。
+`no_book / busy` 表示未启动，`dismissed / replaced / closed` 表示监听提前结束。
+用 `task_id` 对照 `reader.source.search.task.start / task.end` 的 `trace_id` 确认后台任务状态。多个面板可复用同一任务和已完成的结果。
 
 预览按 `trace_id` 关联同一次加载中的候选尝试和后续操作。先查 `index`、`source` 和 `stage`，
 再看详情耗时和目录条数。进入阅读或加入书架时可区分查重、换源、入架、定位及校验阶段。
@@ -192,7 +217,11 @@ WebDAV 同步区分手动、自动和备份前同步。文件传输区分备份�
 失败分类仅记录类别或 HTTP 状态码。按 `sync_id` 关联总结果和 `books`、`native`、`tags` 各部分。
 每部分累计远端读取、本地准备、合并、应用和写回耗时，包含重试。未进入的阶段为 `null`，不足 1 毫秒为 `0`。
 多个远端副本的内部合并次数和耗时单列在 `webdav.sync.replicas`，已从 `read_ms` 扣除。
-`webdav.auto.skip` 对连续相同原因每分钟最多记录一次。手动导入可按 `trace_id` 从
+`webdav.auto.start / skip / failed` 的 `trigger` 区分冷启动、退后台和系统任务。前两种入口对连续相同跳过原因每分钟最多记录一次。
+系统任务按 `webdav.job.start` 的 `sync_id` 查同步或跳过原因，按 `trace_id` 查任务结束和 `retry`。系统停止时在 Android 12 及以上附带 `stop_reason`。
+`finished` 只表示任务已返回，也可能跳过同步。清单读取用 `webdav.book_files.list` 区分同步书架、本机查询、远端读取与筛选。
+仅在成功时解释 `items` 和其中的 `blocked`。清单加载失败不能推断云端备份为空。
+手动导入可按 `trace_id` 从
 `webdav.backup.read` 追到 `webdav.backup.import`，区分文件读取、解码、合并、应用和保存基线。
 `last_stage` 是最后计时的阶段，不能单凭它判定故障位置。`conflicts` 统计 HTTP 412。
 仅在进度、来源或删除状态存在差异时记录合并决策。按更新时间、同时间决胜、本地文件、设备副本和删除分类。
@@ -249,5 +278,7 @@ ANR、低内存、Java 崩溃、原生崩溃等依据系统原因分类。历史
 当前版本的书源 HTTP 日志在写入前移除网址和异常原文，发现页不输出来源名和分类。
 既有原始录制文件不会重写。开发者手动导出的原始系统日志与反馈专用的脱敏包分开。
 
-本地文件位于 `filesDir/logs/usage/`，排除在云备份和设备迁移之外，开发者选项的“清除日志”同时清除操作记录。
+本地操作记录位于 `filesDir/logs/usage/`，排除在云备份和设备迁移之外。开发者选项分别统计系统录制次数及大小、操作记录大小和手动导出缓存大小。
+“清除日志”删除历史录制、操作记录和本机缓存中的 `inkwell-logs-时间戳.zip`，保留正在录制的整组文件及其他类型的导出文件。已经分享或提交的副本不受影响。
+`log.cleared` 只证明操作记录已清除，它和之后的新事件仍占空间。部分失败时可核对剩余分类后重试。等待超时后队列仍可能完成清理。
 日志在用户勾选附带日志并提交反馈，或确认追加日志时才上传。上传后私有保存 30 天，开发者在服务器上读取 ZIP。

@@ -2395,12 +2395,21 @@ class ReaderViewModel(
     private var rawCandidates = emptyList<SearchResult>()
 
     fun searchOtherSources(force: Boolean = false) {
-        trace("source.search", "force" to force)
-        val b = book ?: return
-        if (sourceChanging || _state.value.changingSource) return
+        val observer = DiagnosticTrace("reader.source.search.end", "check")
+        observer["book"] = diagnosticBook
+        trace("source.search", "trace_id" to observer.id, "force" to force)
+        var ended = false
+        fun finish(outcome: String) {
+            if (ended) return
+            ended = true
+            observer.outcome = outcome
+            observer.finish()
+        }
+        val b = book ?: return finish("no_book")
+        if (sourceChanging || _state.value.changingSource) return finish("busy")
         // 点开手动面板即接管。保留原错误和手动搜索会话，收起时仍可重试，不重启自动探测。
         stopAutoChangeSource()
-        candidateObserver?.cancel()
+        candidateObserver?.cancel(SearchStopped("replaced"))
         candidateSession = null
         rawCandidates = emptyList()
         _state.update {
@@ -2411,11 +2420,14 @@ class ReaderViewModel(
                 checkAuthor = appPrefs.changeSourceCheckAuthorState.value ?: it.checkAuthor,
             )
         }
+        observer.stage = "open"
         candidateObserver = viewModelScope.launch {
             try {
                 val name = _state.value.currentSourceName.takeIf { sessionReady }
                 val search = sourceRepo.candidateSearch.open(engine, b, name, force)
                 ensureActive()
+                observer["task_id"] = search.taskId
+                observer.stage = "observe"
                 candidateSession = search
                 val checkAuthor = appPrefs.changeSourceCheckAuthor.first()
                 ensureActive()
@@ -2432,17 +2444,28 @@ class ReaderViewModel(
                             sourcesTotal = result.total - current,
                         ).withCandidates()
                     }
-                    if (!result.searching) trace("source.search.end",
-                        "outcome" to if (result.error) "failed" else "complete", "done" to result.done,
-                        "total" to result.total, "candidates" to _state.value.sourceCandidates?.size,
-                        "filtered" to _state.value.authorMismatched)
+                    if (!ended) {
+                        observer["done"] = result.done
+                        observer["total"] = result.total
+                        if (!result.searching) {
+                            observer["candidates"] = _state.value.sourceCandidates?.size
+                            observer["filtered"] = _state.value.authorMismatched
+                            finish(when {
+                                result.error -> "failed"
+                                result.cancelled -> "task_cancelled"
+                                else -> "complete"
+                            })
+                        }
+                    }
                     if (result.error) messageBus.emit("读取来源失败，请重新搜索")
                 }
             } catch (e: CancellationException) {
+                finish((e as? SearchStopped)?.reason ?: "closed")
                 throw e
             } catch (e: Exception) {
+                observer.fail(e)
+                finish("failed")
                 ensureActive()
-                trace("source.search.end", "outcome" to "failed", "error" to chapterFailureCategory(e))
                 _state.update { it.copy(searchingSources = false) }
                 messageBus.emit("读取来源失败，请重新搜索")
             }
@@ -2800,7 +2823,7 @@ class ReaderViewModel(
     }
 
     fun dismissSourcePanel() {
-        candidateObserver?.cancel()
+        candidateObserver?.cancel(SearchStopped("dismissed"))
         candidateObserver = null
         candidateSession = null
         rawCandidates = emptyList()

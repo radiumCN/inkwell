@@ -581,24 +581,34 @@ class WebDavViewModel(
     }
 
     fun loadBookFiles(restore: Boolean, syncShelf: Boolean = false) {
-        if (_state.value.bookFiles?.transferring == true) return
+        val trace = DiagnosticTrace("webdav.book_files.list", "check")
+        trace["restore"] = restore
+        if (_state.value.bookFiles?.transferring == true) {
+            trace.outcome = "busy"
+            return trace.finish()
+        }
         bookFilesJob?.cancel()
         _state.update { it.copy(bookFiles = BookFilesUiState(restore = restore)) }
         bookFilesJob = viewModelScope.launch {
             try {
                 if (syncShelf) {
+                    trace.stage = "sync"
                     repo.sync().getOrThrow()
                     updateSyncStatus()
                 }
-                val items = bookBackups.list(restore)
+                val items = bookBackups.list(restore, trace)
                 updateBookFiles { it.copy(items = items, loading = false) }
             } catch (e: CancellationException) {
+                trace.outcome = "cancelled"
                 throw e
             } catch (e: Exception) {
+                trace.fail(connectionError(e))
                 updateBookFiles { it.copy(loading = false, error = describeSyncError(e)) }
                 if (e is LocalNetworkPermissionMissing) {
                     askLocalNetwork { loadBookFiles(restore, syncShelf) }
                 }
+            } finally {
+                trace.finish()
             }
         }
     }

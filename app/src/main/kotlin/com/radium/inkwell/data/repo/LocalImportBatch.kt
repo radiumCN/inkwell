@@ -1,7 +1,9 @@
 package com.radium.inkwell.data.repo
 
 import android.net.Uri
+import com.radium.inkwell.util.DiagnosticTrace
 import com.radium.inkwell.util.UsageLog
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -74,56 +76,71 @@ internal suspend fun BookRepository.importBatch(
     method: ImportMethod,
     previous: Map<String, FolderImportFailure> = emptyMap(),
     retryKeys: List<String>? = null,
+    traceId: Int = DiagnosticTrace.nextId(),
 ): ImportBatch {
     val failures = linkedMapOf<String, FolderImportFailure>()
     val outcomes = linkedMapOf<String, ImportOutcome>()
     val updates = mutableListOf<LocalBookUpdate>()
     val batchId = newBatchId()
     var retryCount = 0
-    for ((index, entry) in entries.withIndex()) {
-        currentCoroutineContext().ensureActive()
-        val key = retryKeys?.get(index) ?: entry.uri.toString()
-        val last = previous[key]?.diagnostic
-        if (key in previous) retryCount++
-        val attempt = ImportAttempt(
-            method = method,
-            batchId = batchId,
-            id = last?.id ?: "$batchId-${(index + 1).toString().padStart(2, '0')}",
-            retries = if (key in previous) (last?.retries ?: 0) + 1 else 0,
-        )
-        try {
-            val group = if (grouped) FolderBooks.groupName(root, entry.folder) else null
-            val review = method != ImportMethod.AUTO_SCAN && method != ImportMethod.SCAN
-            val outcome = when (val result = importDocument(entry, group, review, attempt)) {
-                is LocalImportResult.Added -> ImportOutcome.ADDED
-                is LocalImportResult.AlreadyOnShelf -> if (result.updates.isEmpty()) ImportOutcome.SKIPPED else {
-                    updates += result.updates
-                    ImportOutcome.REVIEW
-                }
-            }
-            outcomes[key] = outcome
-            attempt.logSuccess(outcome.name.lowercase())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val diagnostic = attempt.failure(e)
-            diagnostic.log()
-            failures[key] = FolderImportFailure(
-                entry.size, entry.lastModified, System.currentTimeMillis(), entry.name, entry.folder, diagnostic,
-                alternateUri = entry.uri.toString().takeIf { it != key },
+    val started = TimeSource.Monotonic.markNow()
+    var processed = 0
+    var status = "failed"
+    val summary: FolderImportSummary
+    try {
+        for ((index, entry) in entries.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            val key = retryKeys?.get(index) ?: entry.uri.toString()
+            val last = previous[key]?.diagnostic
+            if (key in previous) retryCount++
+            val attempt = ImportAttempt(
+                method = method,
+                batchId = batchId,
+                id = last?.id ?: "$batchId-${(index + 1).toString().padStart(2, '0')}",
+                retries = if (key in previous) (last?.retries ?: 0) + 1 else 0,
             )
+            try {
+                val group = if (grouped) FolderBooks.groupName(root, entry.folder) else null
+                val review = method != ImportMethod.AUTO_SCAN && method != ImportMethod.SCAN
+                val outcome = when (val result = importDocument(entry, group, review, attempt)) {
+                    is LocalImportResult.Added -> ImportOutcome.ADDED
+                    is LocalImportResult.AlreadyOnShelf -> if (result.updates.isEmpty()) ImportOutcome.SKIPPED else {
+                        updates += result.updates
+                        ImportOutcome.REVIEW
+                    }
+                }
+                outcomes[key] = outcome
+                attempt.logSuccess(outcome.name.lowercase())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val diagnostic = attempt.failure(e)
+                diagnostic.log()
+                failures[key] = FolderImportFailure(
+                    entry.size, entry.lastModified, System.currentTimeMillis(), entry.name, entry.folder, diagnostic,
+                    alternateUri = entry.uri.toString().takeIf { it != key },
+                )
+            }
+            processed++
         }
+        status = if (failures.isEmpty()) "ok" else if (outcomes.isEmpty()) "failed" else "partial"
+    } catch (e: CancellationException) {
+        status = "cancelled"
+        throw e
+    } finally {
+        summary = FolderImportSummary(
+            outcomes.values.count { it == ImportOutcome.ADDED },
+            outcomes.values.count { it == ImportOutcome.SKIPPED },
+            failures.size, updates, reviews = outcomes.values.count { it == ImportOutcome.REVIEW },
+        )
+        if (entries.isNotEmpty()) UsageLog.event(
+            "bookshelf.import.batch", "batch_id" to batchId, "method" to method.name.lowercase(),
+            "count" to entries.size, "added" to summary.added, "skipped" to summary.skipped,
+            "failed" to summary.failed, "review" to summary.reviews, "retried" to retryCount,
+            "trace_id" to traceId, "processed" to processed, "outcome" to status,
+            "duration_ms" to started.elapsedNow().inWholeMilliseconds,
+        )
     }
-    val summary = FolderImportSummary(
-        outcomes.values.count { it == ImportOutcome.ADDED },
-        outcomes.values.count { it == ImportOutcome.SKIPPED },
-        failures.size, updates, reviews = outcomes.values.count { it == ImportOutcome.REVIEW },
-    )
-    if (entries.isNotEmpty()) UsageLog.event(
-        "bookshelf.import.batch", "batch_id" to batchId, "method" to method.name.lowercase(),
-        "count" to entries.size, "added" to summary.added, "skipped" to summary.skipped,
-        "failed" to summary.failed, "review" to summary.reviews, "retried" to retryCount,
-    )
     return ImportBatch(summary, outcomes, failures)
 }
 

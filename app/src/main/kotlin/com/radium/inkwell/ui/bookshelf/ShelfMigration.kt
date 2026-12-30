@@ -1,6 +1,7 @@
 package com.radium.inkwell.ui.bookshelf
 
 import android.net.Uri
+import com.radium.inkwell.util.DiagnosticTrace
 import com.radium.inkwell.data.repo.LegadoShelfImporter
 import com.radium.inkwell.data.repo.ShelfImportPreview
 import com.radium.inkwell.data.repo.ShelfImportSummary
@@ -35,6 +36,7 @@ internal class ShelfMigration(
     private val current = MutableStateFlow<MigrationState?>(null)
     val state = current.asStateFlow()
     private var job: Job? = null
+    private var migrationId = 0
 
     fun close() {
         if (current.value is MigrationState.Importing) return
@@ -48,13 +50,21 @@ internal class ShelfMigration(
         current.value = MigrationState.Error("已停止迁移。已加入书架的书会保留，重新导入可以继续合并。")
     }
 
-    private fun prepare(label: String, fallback: String, load: suspend () -> MigrationState.Preview) {
+    private fun prepare(stage: String, label: String, fallback: String, load: suspend () -> MigrationState.Preview) {
         val previous = current.value as? MigrationState.Preview
         job?.cancel()
+        if (stage == "read") migrationId = DiagnosticTrace.nextId()
+        val trace = DiagnosticTrace("bookshelf.migration.preview", stage, migrationId)
         current.value = MigrationState.Loading(label)
         job = scope.launch {
             try {
-                current.value = load()
+                current.value = trace.record {
+                    load().also {
+                        trace["items"] = it.plan.items.size
+                        trace["selected"] = it.selected.size
+                        trace["sources"] = it.plan.rules.size
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -67,13 +77,13 @@ internal class ShelfMigration(
         }
     }
 
-    fun open(uri: Uri) = prepare("正在读取书架…", "无法读取，请选择「阅读」导出的 ZIP 备份") {
+    fun open(uri: Uri) = prepare("read", "正在读取书架…", "无法读取，请选择「阅读」导出的 ZIP 备份") {
         MigrationState.Preview(importer.preview(uri))
     }
 
     fun folder(uri: Uri) {
         val preview = current.value as? MigrationState.Preview ?: return
-        prepare("正在匹配本地文件…", "无法读取文件夹，请重新选择") {
+        prepare("folder", "正在匹配本地文件…", "无法读取文件夹，请重新选择") {
             val updated = importer.matchFolder(preview.plan, uri)
             val selected = updated.items.indices.filterTo(hashSetOf()) {
                 val item = updated.items[it]
@@ -90,7 +100,7 @@ internal class ShelfMigration(
 
     fun includeSources(enabled: Boolean) {
         val preview = current.value as? MigrationState.Preview ?: return
-        if (enabled) prepare("正在检查来源…", "无法读取来源，仍可只迁移书架") {
+        if (enabled) prepare("sources", "正在检查来源…", "无法读取来源，仍可只迁移书架") {
             preview.copy(plan = importer.withSources(preview.plan), error = null)
         } else current.value = preview.copy(plan = preview.plan.copy(includeSources = false, rules = emptyMap()))
     }
@@ -110,11 +120,17 @@ internal class ShelfMigration(
 
     fun confirm() {
         val preview = current.value as? MigrationState.Preview ?: return
-        if (preview.selected.isEmpty() || !importing.compareAndSet(false, true)) return
+        if (preview.selected.isEmpty() || !importing.compareAndSet(false, true)) {
+            DiagnosticTrace("bookshelf.migration.end", "check", migrationId).apply {
+                outcome = if (preview.selected.isEmpty()) "empty" else "busy"
+                finish()
+            }
+            return
+        }
         current.value = MigrationState.Importing(0, preview.selected.size)
         job = scope.launch {
             try {
-                val result = importer.import(preview.plan, preview.selected) {
+                val result = importer.import(preview.plan, preview.selected, migrationId) {
                     current.update { state ->
                         if (state is MigrationState.Importing) state.copy(completed = it) else state
                     }

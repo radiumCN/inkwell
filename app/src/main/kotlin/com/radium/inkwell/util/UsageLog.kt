@@ -12,7 +12,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -40,7 +39,7 @@ internal object UsageLog {
     private sealed interface Command {
         data class Append(val line: String) : Command
         data class Snapshot(val result: CompletableDeferred<String>) : Command
-        data class Clear(val result: CompletableDeferred<Unit>) : Command
+        data class Clear(val marker: String, val result: CompletableDeferred<Unit>) : Command
     }
 
     fun initialize(directory: File, version: String, build: Long? = null) = synchronized(lock) {
@@ -61,8 +60,11 @@ internal object UsageLog {
                     }
                         .onSuccess { command.result.complete(it) }
                         .onFailure { command.result.completeExceptionally(it) }
-                    is Command.Clear -> runCatching { writer.clear() }
-                        .onSuccess { command.result.complete(Unit) }
+                    is Command.Clear -> runCatching {
+                        writer.clear()
+                        // 清除标记按队列顺序写入。即使页面已关闭或等待超时，也保留实际完成的证据。
+                        runCatching { writer.append(command.marker) }.onFailure { failures.incrementAndGet() }
+                    }.onSuccess { command.result.complete(Unit) }
                         .onFailure { command.result.completeExceptionally(it) }
                 }
             }
@@ -105,12 +107,13 @@ internal object UsageLog {
         result.await()
     } ?: throw LogSnapshotTimeout()
 
-    suspend fun clear() = withTimeout(5_000) {
-        if (!initialized) return@withTimeout
-        val result = CompletableDeferred<Unit>()
-        commands.send(Command.Clear(result))
-        result.await()
-        event("log.cleared")
+    suspend fun clear() {
+        check(initialized) { "操作日志尚未初始化" }
+        withTimeoutOrNull(5_000) {
+            val result = CompletableDeferred<Unit>()
+            commands.send(Command.Clear(encode("log.cleared", emptyArray()), result))
+            result.await()
+        } ?: throw LogClearTimeout()
     }
 
     private fun safeValue(value: Any?) =
@@ -139,4 +142,5 @@ internal object UsageLog {
     }.toString()
 }
 
+internal class LogClearTimeout : IOException("操作日志清除超时")
 internal class LogSnapshotTimeout : IOException("操作日志收集超时，请重试")

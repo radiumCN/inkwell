@@ -694,25 +694,43 @@ class BookRepository(
     suspend fun deleteBook(id: String) = deleteBooks(listOf(id))
 
     /** 移出与删除分开：目录、阅读记录和书内规则始终保留，可选清理本机文件/缓存。 */
-    suspend fun removeFromShelf(ids: Collection<String>, clearFiles: Boolean = false) = withContext(Dispatchers.IO) {
-        localImportMutex.withLock {
-            val now = System.currentTimeMillis()
-            val distinctIds = ids.distinct()
-            db.withWriteTransaction {
-                distinctIds.forEach { id ->
-                    val book = bookDao.getById(id) ?: return@forEach
-                    if (!book.deleted) bookDao.removeFromShelf(id, now)
-                }
-            }
-            if (clearFiles) {
-                distinctIds.forEach { id ->
-                    val book = bookDao.getById(id)?.takeIf { it.removedFromShelf && !it.inShelf } ?: return@forEach
-                    if (book.type == BookType.NET) cache.clear(id) else deleteLocalFiles(book, keepCustomCover = true)
+    suspend fun removeFromShelf(ids: Collection<String>, clearFiles: Boolean = false) {
+        val log = ShelfRemoval()
+        log.run(ids.size, clearFiles, delete = false) {
+            withContext(Dispatchers.IO) {
+                log.trace.stage = "lock"
+                localImportMutex.withLock {
+                    val now = System.currentTimeMillis()
+                    val distinctIds = ids.distinct()
+                    log.trace.stage = "database"
                     db.withWriteTransaction {
-                        chapterDao.markAllUncached(id)
-                        if (book.type != BookType.NET) {
-                            bookDao.getById(id)?.takeIf { it.removedFromShelf && !it.inShelf }?.let {
-                                bookDao.update(it.copy(localPath = null, coverPath = null))
+                        distinctIds.forEach { id ->
+                            val book = bookDao.getById(id) ?: return@forEach
+                            if (!book.deleted) {
+                                log.matched++
+                                bookDao.removeFromShelf(id, now)
+                            }
+                        }
+                    }
+                    log.committed = true
+                    if (clearFiles) {
+                        distinctIds.forEach { id ->
+                            val book = bookDao.getById(id)?.takeIf { it.removedFromShelf && !it.inShelf }
+                            if (book == null) {
+                                log.cleanupSkipped++
+                                return@forEach
+                            }
+                            log.trace.stage = "files"
+                            if (book.type == BookType.NET) cache.clear(id, log) else deleteLocalFiles(book, true, log)
+                            log.cleaned++
+                            log.trace.stage = "flags"
+                            db.withWriteTransaction {
+                                chapterDao.markAllUncached(id)
+                                if (book.type != BookType.NET) {
+                                    bookDao.getById(id)?.takeIf { it.removedFromShelf && !it.inShelf }?.let {
+                                        bookDao.update(it.copy(localPath = null, coverPath = null))
+                                    }
+                                }
                             }
                         }
                     }
@@ -725,15 +743,29 @@ class BookRepository(
      * 删一批书。书架多选删除走这里：从前逐本调 [deleteBook]，每本一个事务，
      * 删 N 本书架流就重发 N 次、整架跟着重排 N 遍。
      */
-    suspend fun deleteBooks(ids: Collection<String>) = withContext(Dispatchers.IO) {
-        localImportMutex.withLock {
-            val books = ids.mapNotNull { bookDao.getById(it) }
-            if (books.isEmpty()) return@withLock
-            // 与本地文件恢复串行。文件 IO 放在事务外，目录和删除标记成组提交。
-            books.forEach { deleteLocalFiles(it) }
-            val now = System.currentTimeMillis()
-            db.withWriteTransaction {
-                for (book in books) softDeleteRows(book.id, now)
+    suspend fun deleteBooks(ids: Collection<String>) {
+        val log = ShelfRemoval()
+        log.run(ids.size, clearFiles = true, delete = true) {
+            log.trace.stage = "lock"
+            withContext(Dispatchers.IO) {
+                localImportMutex.withLock {
+                    log.trace.stage = "lookup"
+                    val books = ids.mapNotNull { bookDao.getById(it) }
+                    log.matched = books.size
+                    if (books.isEmpty()) return@withLock
+                    // 与本地文件恢复串行。文件 IO 放在事务外，目录和删除标记成组提交。
+                    log.trace.stage = "files"
+                    books.forEach {
+                        deleteLocalFiles(it, false, log)
+                        log.cleaned++
+                    }
+                    val now = System.currentTimeMillis()
+                    log.trace.stage = "database"
+                    db.withWriteTransaction {
+                        for (book in books) softDeleteRows(book.id, now)
+                    }
+                    log.committed = true
+                }
             }
         }
     }
@@ -798,19 +830,29 @@ class BookRepository(
         includeProtected: Boolean,
         snapshot: ChapterContentCache.Storage,
     ): Int = withContext(Dispatchers.IO) {
-        var cleared = 0
-        for (target in snapshot.targets) {
-            if (!includeProtected && !target.temporary) continue
-            cacheMaintenance.withLock {
-                if (cache.clearStorage(target, includeProtected)) cleared++
-                repairCacheFlags(target.bookId)
+        val log = CacheCleanup("manual")
+        log.run {
+            log.protected = snapshot.unfinished.books
+            for (target in snapshot.targets) {
+                if (!includeProtected && !target.temporary) {
+                    log.protected++
+                    continue
+                }
+                cacheMaintenance.withLock {
+                    try {
+                        if (cache.clearStorage(target, includeProtected, log)) log.directories++
+                        repairCacheFlags(target.bookId, log)
+                    } finally {
+                        if (cache.needsRepair(target.bookId)) log.pending++
+                    }
+                }
             }
+            log.directories
         }
-        cleared
     }
 
     /** 文件移除和数据库更新之间进程可能被回收。下次即使关闭按天清理，也要补完核对。 */
-    private suspend fun repairCacheFlags(bookId: String) {
+    private suspend fun repairCacheFlags(bookId: String, log: CacheCleanup) {
         if (!cache.needsRepair(bookId)) return
         val epoch = cache.epoch(bookId)
         val rows = chapterDao.cacheChapters(bookId)
@@ -840,28 +882,45 @@ class BookRepository(
         }
         if (cache.epoch(bookId) != epoch) return
         cache.repaired(bookId)
+        log.repaired++
     }
 
     /** 阅读页和后台共用同一套过期、离线保护与目录修复逻辑。 */
     internal suspend fun pruneContentCache(bookId: String, readChapterIndex: Int, days: Int) {
+        val log = CacheCleanup("open")
+        log.run { pruneContentCache(bookId, readChapterIndex, days, log) }
+    }
+
+    private suspend fun pruneContentCache(bookId: String, readChapterIndex: Int, days: Int, log: CacheCleanup) {
         cacheMaintenance.withLock {
-            repairCacheFlags(bookId)
-            if (days <= 0 || readChapterIndex <= 0 || !cache.isReclaimable(bookId)) return
-            if (!cache.claimPrune(bookId)) return
-            val chapters = chapterDao.cacheChapters(bookId)
-            if (chapters.isEmpty()) return
-            cache.pruneBehindProgress(bookId, readChapterIndex, chapters, days * 86_400_000L)
-            repairCacheFlags(bookId)
+            try {
+                repairCacheFlags(bookId, log)
+                if (days <= 0 || readChapterIndex <= 0) return
+                if (!cache.isReclaimable(bookId)) {
+                    log.protected++
+                    return
+                }
+                if (!cache.claimPrune(bookId)) return
+                val chapters = chapterDao.cacheChapters(bookId)
+                if (chapters.isEmpty()) return
+                cache.pruneBehindProgress(bookId, readChapterIndex, chapters, days * 86_400_000L, log = log)
+                repairCacheFlags(bookId, log)
+            } finally {
+                if (cache.needsRepair(bookId)) log.pending++
+            }
         }
     }
 
     suspend fun sweepContentCache(maxAgeDays: Int) = withContext(Dispatchers.IO) {
-        val live = bookDao.cacheBooks(BookType.NET)
-        cacheMaintenance.withLock {
-            cache.cleanTrash()
-            cache.pruneOrphanBooks(live.map { it.id }, graceMs = ORPHAN_GRACE_MS)
+        val log = CacheCleanup("startup")
+        log.run {
+            val live = bookDao.cacheBooks(BookType.NET)
+            cacheMaintenance.withLock {
+                cache.cleanTrash(log)
+                log.directories += cache.pruneOrphanBooks(live.map { it.id }, graceMs = ORPHAN_GRACE_MS) { log.failed++ }
+            }
+            for (book in live) pruneContentCache(book.id, book.readChapterIndex, maxAgeDays, log)
         }
-        for (book in live) pruneContentCache(book.id, book.readChapterIndex, maxAgeDays)
     }
 
     /**
@@ -871,17 +930,20 @@ class BookRepository(
      * 路径经 [deleteOwnedFile] 限定在对应的私有目录内：同步来的书行里，路径与 id
      * 都出自备份文件，不能拿来直接删（见那里的说明）。只做文件 IO，调用方负责在 IO 线程、事务之外调。
      */
-    fun deleteLocalFiles(book: BookEntity, keepCustomCover: Boolean = false) {
+    fun deleteLocalFiles(book: BookEntity, keepCustomCover: Boolean = false) =
+        deleteLocalFiles(book, keepCustomCover, null)
+
+    private fun deleteLocalFiles(book: BookEntity, keepCustomCover: Boolean, log: ShelfRemoval?) {
         // 解析缓存（txt 的解码正文 + 章节表）按书文件路径记，先于书文件本身清掉
         if (book.type == BookType.LOCAL_SERIES) {
-            seriesFiles.delete(book.localPath)
+            seriesFiles.delete(book.localPath, log)
         } else {
             book.localPath?.let { parserRegistry.evictCaches(File(it)) }
-            deleteOwnedFile(book.localPath, booksDir())
+            deleteOwnedFile(book.localPath, booksDir(), removal = log)
         }
-        deleteOwnedFile(book.coverPath, coversDir())
-        if (!keepCustomCover) deleteCustomCover(book.customCoverPath)
-        cache.clear(book.id)
+        deleteOwnedFile(book.coverPath, coversDir(), removal = log)
+        if (!keepCustomCover) deleteOwnedFile(book.customCoverPath, coversDir(), removal = log)
+        cache.clear(book.id, log)
     }
 
     internal fun deleteCustomCover(path: String?) = deleteOwnedFile(path, coversDir())

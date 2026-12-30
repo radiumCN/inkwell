@@ -94,9 +94,9 @@ internal class LocalSeriesFiles(filesDir: File, cacheDir: File) {
     }
 
     @Synchronized
-    fun delete(path: String?) {
+    fun delete(path: String?, removal: ShelfRemoval? = null) {
         val name = filename(path) ?: return
-        for (dir in listOf(manifests, legacy, catalogs)) deleteOwnedFile(File(dir, name).path, dir)
+        for (dir in listOf(manifests, legacy, catalogs)) deleteOwnedFile(File(dir, name).path, dir, removal = removal)
     }
 }
 

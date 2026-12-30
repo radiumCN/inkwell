@@ -1,5 +1,7 @@
 package com.radium.inkwell.data.repo
 
+import com.radium.inkwell.util.DiagnosticTrace
+
 import com.radium.inkwell.core.webdav.WebDavClient
 import com.radium.inkwell.data.db.dao.BookDao
 import com.radium.inkwell.data.db.entity.BookEntity
@@ -34,16 +36,26 @@ class LocalBookBackupRepository(
     private val bookDao: BookDao,
     private val books: BookRepository,
 ) {
-    suspend fun list(restore: Boolean): List<BookFileBackupItem> = withContext(Dispatchers.IO) {
-        val shelf = bookDao.getAllVisible().filter { it.canBackUpFile() }.associateBy { it.id }
+    suspend fun list(restore: Boolean): List<BookFileBackupItem> = list(restore, null)
+
+    internal suspend fun list(restore: Boolean, trace: DiagnosticTrace?): List<BookFileBackupItem> = withContext(Dispatchers.IO) {
+        trace?.stage = "shelf"
+        val visible = bookDao.getAllVisible()
+        val shelf = visible.filter { it.canBackUpFile() }.associateBy { it.id }
+        trace?.set("eligible", shelf.size)
+        trace?.set("visible", visible.size)
         val items = if (restore) {
+            trace?.stage = "remote"
             val client = webDav.bookFilesClient()
             val names = try {
                 client.list(DIRECTORY)
             } catch (e: WebDavClient.WebDavException) {
                 if (e.code != 409) throw e
+                trace?.set("no_directory", true)
                 emptyList()
             }
+            trace?.set("remote", names.size)
+            trace?.stage = "filter"
             val canChange = mutableMapOf<String, Boolean>()
             names.distinct().mapNotNull { name ->
                 val remote = RemoteBookFile.parse(name) ?: return@mapNotNull null
@@ -58,6 +70,7 @@ class LocalBookBackupRepository(
                 BookFileBackupItem(book.id, book.title, remote.extension, remote.size, name, book.localFileHash, version)
             }
         } else {
+            trace?.stage = "filter"
             shelf.values.mapNotNull { book ->
                 val file = book.existingFile() ?: return@mapNotNull null
                 val extension = file.extension.lowercase()
@@ -65,6 +78,8 @@ class LocalBookBackupRepository(
                 BookFileBackupItem(book.id, book.title, extension, file.length(), shelfHash = book.localFileHash)
             }
         }
+        trace?.set("items", items.size)
+        trace?.set("blocked", items.count { it.version == RestoreVersion.BLOCKED })
         items.sortedWith(compareBy({ it.title }, { it.key }))
     }
 

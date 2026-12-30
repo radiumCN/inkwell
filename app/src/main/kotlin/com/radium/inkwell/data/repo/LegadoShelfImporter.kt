@@ -1,5 +1,8 @@
 package com.radium.inkwell.data.repo
 
+import com.radium.inkwell.util.DiagnosticTrace
+import com.radium.inkwell.util.UsageLog
+
 import android.content.Context
 import android.net.Uri
 import androidx.room3.withWriteTransaction
@@ -74,7 +77,17 @@ class LegadoShelfImporter(
     internal suspend fun import(
         preview: ShelfImportPreview,
         selected: Set<Int>,
+        traceId: Int = DiagnosticTrace.nextId(),
         progress: (Int) -> Unit,
+    ): ShelfImportSummary {
+        val trace = DiagnosticTrace("bookshelf.migration.end", "prepare", traceId)
+        UsageLog.event("bookshelf.migration.start", "trace_id" to traceId, "selected" to selected.size,
+            "include_sources" to preview.includeSources)
+        return trace.record { importSelected(preview, selected, trace, progress) }
+    }
+
+    private suspend fun importSelected(
+        preview: ShelfImportPreview, selected: Set<Int>, trace: DiagnosticTrace, progress: (Int) -> Unit,
     ): ShelfImportSummary = withContext(Dispatchers.IO) {
         val items = preview.items.filterIndexed { index, item -> index in selected && item.selectable }
         val network = items.filterNot { it.book.isLocal }
@@ -84,6 +97,7 @@ class LegadoShelfImporter(
         var missing = 0
         val failed = mutableListOf<String>()
         var sourceCount = 0
+        trace.stage = "network"
         if (network.isNotEmpty()) db.withWriteTransaction {
             val origins = network.filter { it.needsSource }.mapTo(hashSetOf()) { it.book.origin }
             val currentIds = db.bookSourceDao().getAllIds().toSet()
@@ -115,6 +129,18 @@ class LegadoShelfImporter(
                 if (index % 25 == 0) progress(index + 1)
             }
         }
+        // 事务成功返回后才能计入网络书，后续本地书即使取消也保留已完成的计数。
+        val networkFailed = failed.size
+        fun countCommitted() {
+            trace["added"] = added
+            trace["merged"] = merged
+            trace["failed"] = failed.size
+            trace["local_failed"] = failed.size - networkFailed
+        }
+        countCommitted()
+        trace["missing"] = missing
+        trace["sources"] = sourceCount
+        if (local.isNotEmpty()) trace.stage = "local"
         // 文件复制、解包不占 Room 写锁，单本失败可继续导入余下的书。
         for ((index, item) in local.withIndex()) {
             currentCoroutineContext().ensureActive()
@@ -136,10 +162,19 @@ class LegadoShelfImporter(
             } catch (_: Exception) {
                 failed += item.book.title
             }
+            countCommitted()
             progress(network.size + index + 1)
         }
+        val skipped = preview.backup.skippedCount + preview.backup.books.size - items.size
+        trace["skipped"] = skipped
+        trace.outcome = when {
+            items.isEmpty() -> "empty"
+            failed.size == items.size -> "failed"
+            failed.isNotEmpty() -> "partial"
+            else -> "ok"
+        }
         ShelfImportSummary(
-            added, merged, preview.backup.skippedCount + preview.backup.books.size - items.size,
+            added, merged, skipped,
             sourceCount, missing, failed,
         )
     }

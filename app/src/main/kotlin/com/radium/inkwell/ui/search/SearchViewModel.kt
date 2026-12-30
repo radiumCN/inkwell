@@ -27,6 +27,7 @@ import com.radium.inkwell.ui.bookshelf.visibleSearchHistory
 import com.radium.inkwell.ui.components.MessageBus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -387,7 +388,8 @@ class SearchViewModel(
         if (keyword.isEmpty()) return
         if (normalizeSearchMatch(keyword).isEmpty()) return
         val submittedAt = nowMs()
-        UsageLog.event("ui.click", "action" to "search.submit")
+        val searchId = searchSequence.incrementAndGet()
+        UsageLog.event("ui.click", "action" to "search.submit", "search_id" to searchId)
         // 单独起协程、不挂在 searchJob 上：紧接着再搜一次会 cancel 掉 searchJob，这条历史不该跟着丢。
         // 没有可用书源也照记 —— 用户导好书源回来，正好点历史重搜。
         // 指向上锁隐藏书的词不记（见 revealsHiddenBook）：搜索页不经验证就能打开
@@ -398,7 +400,7 @@ class SearchViewModel(
             }
         }
         paused = null
-        if (_state.value.searching) logSummary("replaced")
+        logSummary("replaced")
         searchJob?.cancel()
         sortJob?.cancel()
         publishJob?.cancel()
@@ -418,7 +420,6 @@ class SearchViewModel(
         firstResultPlaced = false
         searchCounts.fill(0)
         doneCounter.set(0)
-        val searchId = searchSequence.incrementAndGet()
         _state.update {
             it.copy(
                 submittedKeyword = keyword,
@@ -433,7 +434,7 @@ class SearchViewModel(
                 searchId = searchId,
             )
         }
-        searchJob = viewModelScope.launch {
+        searchJob = launchFirstPage {
             hitsMutex.withLock { hits.clear() }
             moreAcc.clear()
             pagingRules = emptyList()
@@ -450,7 +451,7 @@ class SearchViewModel(
                 _state.update { it.copy(searching = false) }
                 logSummary("source_load_failed")
                 messages.emit("读取来源失败，请重试")
-                return@launch
+                return@launchFirstPage
             }
             sourceMetaById = enabled.associateBy { it.rule.id }
             // 快的、活的先发，坏源排到最后（见 SearchScheduling）。从前按书源管理里的手动顺序发，
@@ -461,6 +462,7 @@ class SearchViewModel(
                 _state.update { it.copy(searching = false) }
                 UsageLog.event("search.no_sources", "search_id" to searchId, "enabled" to enabled.size,
                     "duration_ms" to nowMs() - submittedAt)
+                logSummary("no_sources")
                 // 区分"没有书源"和"启用的都是仅发现页的源"，后者曾误导用户以为启用没生效。
                 // 「新建书源」没设置搜索的源连发现页也没有：别叫人去发现页里找它
                 messages.emit(
@@ -472,7 +474,7 @@ class SearchViewModel(
                         else -> "已启用的 ${enabled.size} 个来源都不支持搜索，请导入支持搜索的来源"
                     },
                 )
-                return@launch
+                return@launchFirstPage
             }
             val normalizedKeyword = TitleMatch.normalize(keyword)
             // 新搜索只读一次。全量搜索仅跳过精确命中后的自动暂停，进入详情时仍要让出网络。
@@ -494,9 +496,9 @@ class SearchViewModel(
     fun pauseSearch() = pauseSearch("paused")
 
     private fun pauseSearch(reason: String) {
-        UsageLog.event("search.pause", "search_id" to _state.value.searchId)
         val s = _state.value
         if (!s.searching && !s.loadingMore) return
+        UsageLog.event("search.pause", "search_id" to s.searchId, "page" to inFlightPage, "how" to reason)
         if (s.searching) logSummary(reason)
         val remaining = roundRules.filter { it.id in pendingIds }
         val nextPageRules = moreAcc.toList()
@@ -541,8 +543,8 @@ class SearchViewModel(
     }
 
     fun resumeSearch() {
-        UsageLog.event("search.resume")
         val p = paused ?: return
+        UsageLog.event("search.resume", "search_id" to p.searchId, "page" to p.fetchPage)
         paused = null
         // 点了「继续搜索」就是要全量结果：别搜两下又提前结束一次
         earlyStopArmed = false
@@ -550,7 +552,7 @@ class SearchViewModel(
         if (p.fetchPage == 1) {
             pausedMs += nowMs() - pausedAt
             searchJob?.cancel()
-            searchJob = viewModelScope.launch { resumeRound(p) }
+            searchJob = launchFirstPage { resumeRound(p) }
         } else {
             pagingJob?.cancel()
             pagingJob = viewModelScope.launch { resumeRound(p) }
@@ -884,7 +886,28 @@ class SearchViewModel(
         if (paused != null) _state.update { it.copy(earlyStopped = true) }
     }
 
+    // 暂停后恢复沿用 search_id。每次首页启动只允许结束一次，旧协程不能结算新一轮。
+    private var activeRound: Any? = null
+
+    private fun launchFirstPage(action: suspend CoroutineScope.() -> Unit): Job {
+        val token = Any()
+        activeRound = token
+        return viewModelScope.launch {
+            try {
+                action()
+            } finally {
+                if (activeRound === token) logSummary(when {
+                    !viewModelScope.isActive -> "closed"
+                    !isActive -> "cancelled"
+                    else -> "failed"
+                })
+            }
+        }
+    }
+
     private fun logSummary(how: String) {
+        if (activeRound == null) return
+        activeRound = null
         val state = _state.value
         val elapsed = nowMs() - searchStartedAt - pausedMs
         UsageLog.event(
@@ -900,6 +923,7 @@ class SearchViewModel(
     private fun nowMs(): Long = System.nanoTime() / 1_000_000
 
     override fun onCleared() {
+        logSummary("closed")
         flushSearchStats()
     }
 

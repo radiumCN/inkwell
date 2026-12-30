@@ -2,9 +2,16 @@ package com.radium.inkwell.util
 
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -30,9 +37,12 @@ class RunLogRecorder(private val context: Context) {
 
     private val logDir = File(context.filesDir, "logs")
     private val lock = Any()
+    private val archiveLock = Mutex()
+    private val exportDir get() = File(context.cacheDir, "export")
     private var process: Process? = null
     /** 当前这次录制的文件名；清除日志时要跳过它，删了 logcat 还在往已删的 inode 里写 */
-    private var currentBase: String? = null
+    private val currentBase = MutableStateFlow<String?>(null)
+    internal val recordingChanges = currentBase.map { it != null }
     private var crashHandlerInstalled = false
 
     val isRecording: Boolean get() = synchronized(lock) { process?.isAlive == true }
@@ -58,29 +68,74 @@ class RunLogRecorder(private val context: Context) {
                 .redirectOutput(File("/dev/null"))
                 .start()
         }.getOrNull()
-        currentBase = base.takeIf { process != null }
+        currentBase.value = base.takeIf { process != null }
         installCrashHandler()
     }
 
     fun stop(): Unit = synchronized(lock) {
         process?.destroy()
         process = null
-        currentBase = null
+        currentBase.value = null
     }
 
-    /** 已保存的日志：次数与总字节数，给设置页的副标题用 */
-    suspend fun summary(): Pair<Int, Long> = withContext(Dispatchers.IO) {
-        val files = logFiles()
-        val usage = File(logDir, "usage").listFiles()?.filter { it.isFile }.orEmpty()
-        (files.map { sessionOf(it.name) }.distinct().size + if (usage.isEmpty()) 0 else 1) to
-            (files.sumOf { it.length() } + usage.sumOf { it.length() })
+    data class Summary(val recordings: Int, val recordingBytes: Long, val usageBytes: Long, val exportBytes: Long)
+    enum class ClearResult { CLEARED, PARTIAL, FAILED, TIMEOUT }
+
+    private fun files(dir: File): List<File> {
+        if (Files.notExists(dir.toPath())) return emptyList()
+        return dir.listFiles()?.filter { it.isFile } ?: throw IOException("无法读取日志目录")
     }
 
-    /** 删掉除当前录制以外的全部日志 */
-    suspend fun clear(): Unit = withContext(Dispatchers.IO) {
-        val current = synchronized(lock) { currentBase }
-        logFiles().filter { sessionOf(it.name) != current }.forEach { it.delete() }
-        UsageLog.clear()
+    // export 目录还包含其他功能分享的文件，只处理本类生成的包。
+    private fun exportedLogs() = files(exportDir).filter { it.name.matches(EXPORT_NAME) }
+
+    suspend fun summary(): Summary = withContext(Dispatchers.IO) {
+        val recordings = files(logDir).filter { it.name.startsWith("run-") }
+        val sessions = recordings.mapTo(mutableSetOf()) { sessionOf(it.name) }
+        // logcat 启动与首个文件创建之间有短暂间隔。
+        synchronized(lock) { if (process?.isAlive == true) currentBase.value?.let { sessions.add(it) } }
+        Summary(sessions.size, recordings.sumOf { it.length() },
+            files(File(logDir, "usage")).sumOf { it.length() }, exportedLogs().sumOf { it.length() })
+    }
+
+    suspend fun clear(): ClearResult = withContext(Dispatchers.IO) {
+        archiveLock.withLock {
+            var removed = 0
+            var failed = false
+            fun remove(list: () -> List<File>) {
+                try {
+                    removed += removeLogFiles(list())
+                } catch (e: LogDeletionFailed) {
+                    removed += e.removed
+                    failed = true
+                } catch (_: Exception) {
+                    failed = true
+                }
+            }
+            synchronized(lock) {
+                val active = currentBase.value.takeIf { process?.isAlive == true }
+                remove { files(logDir).filter { it.name.startsWith("run-") && sessionOf(it.name) != active } }
+            }
+            remove { exportedLogs() }
+            val usageCleared = try {
+                UsageLog.clear()
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: LogClearTimeout) {
+                return@withLock ClearResult.TIMEOUT
+            } catch (e: LogDeletionFailed) {
+                removed += e.removed
+                false
+            } catch (_: Exception) {
+                false
+            }
+            when {
+                usageCleared && !failed -> ClearResult.CLEARED
+                usageCleared || removed > 0 -> ClearResult.PARTIAL
+                else -> ClearResult.FAILED
+            }
+        }
     }
 
     /**
@@ -88,9 +143,13 @@ class RunLogRecorder(private val context: Context) {
      * 没在录制时现抓一份 `logcat -d` 快照 —— 开关没开也能导出点东西，总比一个空包强。
      */
     suspend fun export(): File = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "export").apply { mkdirs() }
+        archiveLock.withLock { exportLocked() }
+    }
+
+    private suspend fun exportLocked(): File {
+        val dir = exportDir.apply { mkdirs() }
         // 上次导出的包分享完就没用了，别越攒越多
-        dir.listFiles { f -> f.name.startsWith(EXPORT_PREFIX) }?.forEach { it.delete() }
+        exportedLogs().forEach { it.delete() }
         val out = File(dir, "$EXPORT_PREFIX${stamp()}.zip")
         val tmp = File.createTempFile("logs", ".tmp", dir)
         try {
@@ -122,7 +181,7 @@ class RunLogRecorder(private val context: Context) {
         } finally {
             tmp.delete()
         }
-        out
+        return out
     }
 
     /** A separate, bounded export for feedback; never uploads the raw developer export. */
@@ -140,7 +199,7 @@ class RunLogRecorder(private val context: Context) {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->
             runCatching {
-                val base = synchronized(lock) { currentBase }
+                val base = currentBase.value
                 if (base != null) {
                     File(logDir, "$base.crash").writeText(
                         "${stamp()} 线程 ${thread.name} 崩溃\n${e.stackTraceToString()}",
@@ -190,5 +249,6 @@ class RunLogRecorder(private val context: Context) {
         const val ROTATE_KB = 2048
         const val ROTATE_COUNT = 3
         const val EXPORT_PREFIX = "inkwell-logs-"
+        val EXPORT_NAME = Regex("""inkwell-logs-\d{8}-\d{6}\.zip""")
     }
 }

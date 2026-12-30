@@ -1,6 +1,8 @@
 package com.radium.inkwell.data.repo
 
 import androidx.annotation.MainThread
+import com.radium.inkwell.util.DiagnosticTrace
+import com.radium.inkwell.util.UsageLog
 import com.radium.inkwell.core.source.BookSourceEngine
 import com.radium.inkwell.core.source.NATIVE_SOURCE_ID_PREFIX
 import com.radium.inkwell.core.source.SearchResult
@@ -37,13 +39,15 @@ internal class SourceCandidateSearch(
         val total: Int = 0,
         val searching: Boolean = true,
         val error: Boolean = false,
+        val cancelled: Boolean = false,
     )
 
-    data class Session(val revisions: Map<String, Long>, val progress: StateFlow<Progress>)
+    data class Session(val revisions: Map<String, Long>, val progress: StateFlow<Progress>, val taskId: Int)
 
     private data class Key(val bookId: String, val title: String, val revisions: Map<String, Long>)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var job: Job? = null
+    private var taskId = 0
     private var key: Key? = null
     private var progress = MutableStateFlow(Progress())
 
@@ -55,22 +59,33 @@ internal class SourceCandidateSearch(
         val revisions = sources.enabledRevisions().filterKeys { it.startsWith(NATIVE_SOURCE_ID_PREFIX) == native }
         val requested = Key(book.id, book.title, revisions)
         if (!force && requested == key && job?.isActive == true && !progress.value.error) {
-            return Session(revisions, progress)
+            return Session(revisions, progress, taskId)
         }
         job?.cancel()
         val state = MutableStateFlow(Progress())
         progress = state
         key = requested
+        val task = DiagnosticTrace("reader.source.search.task.end", "search")
+        taskId = task.id
+        UsageLog.event("reader.source.search.task.start", "trace_id" to task.id, "book" to UsageLog.reference(book.id),
+            "sources" to revisions.size, "force" to force)
         job = scope.launch {
             try {
                 search(engine, book, currentName, revisions, force, state)
             } catch (e: CancellationException) {
+                task.outcome = "cancelled"
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                task.fail(e)
                 state.value = state.value.copy(searching = false, error = true)
             } finally {
                 // 其他阅读窗口发起了新一轮时，旧面板也要停止显示进度。
-                state.value = state.value.copy(searching = false)
+                val result = state.value
+                task["done"] = result.done
+                task["total"] = result.total
+                task["candidates"] = result.results.size
+                task.finish()
+                state.value = result.copy(searching = false, cancelled = task.outcome == "cancelled")
             }
             // 短时间内再开面板直接回放，包括超时的进度。之后释放整份结果，按库中有效期重新核对。
             delay(REPLAY_MS)
@@ -79,7 +94,7 @@ internal class SourceCandidateSearch(
                 progress = MutableStateFlow(Progress())
             }
         }
-        return Session(revisions, state)
+        return Session(revisions, state, task.id)
     }
 
     /** 登录和切线路不改来源版本，但原来的详情地址、请求变量可能已失效。 */
@@ -91,7 +106,7 @@ internal class SourceCandidateSearch(
             val previous = progress.value
             progress.value = previous.copy(
                 results = previous.results.filterNot { it.sourceId == sourceId },
-                searching = false,
+                searching = false, cancelled = previous.searching || previous.cancelled,
             )
             key = null
             progress = MutableStateFlow(Progress())
