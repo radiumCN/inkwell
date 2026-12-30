@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import com.radium.inkwell.util.UsageLog
+import com.radium.inkwell.util.DiagnosticTrace
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -33,12 +34,14 @@ sealed interface UpdateDownloadState {
         override val info: UpdateInfo,
         val progress: Float,
         val resumed: Boolean = false,
+        val traceId: Int = DiagnosticTrace.nextId(),
     ) : UpdateDownloadState
 
     data class ReadyToInstall(
         override val target: String,
         override val info: UpdateInfo,
         val apk: File,
+        val traceId: Int = DiagnosticTrace.nextId(),
     ) : UpdateDownloadState
 
     data class Failed(
@@ -81,16 +84,18 @@ class UpdateDownloader(
         }
         job?.cancel()
         val runId = SystemClock.elapsedRealtimeNanos()
+        val traceId = DiagnosticTrace.nextId()
         val initialProgress = updateManager.resumableProgress(direct, context.cacheDir)
         _state.value = UpdateDownloadState.Downloading(
             runId = runId,
+            traceId = traceId,
             target = target,
             info = info,
             progress = initialProgress,
             resumed = initialProgress > 0f,
         )
         UsageLog.event(
-            "update.download.start",
+            "update.download.start", "trace_id" to traceId,
             "version" to info.latestVersion,
             "size" to direct.size,
             "resumed" to (initialProgress > 0f),
@@ -100,19 +105,19 @@ class UpdateDownloader(
             val self = coroutineContext[Job]
             val t0 = SystemClock.elapsedRealtime()
             try {
-                val apk = updateManager.downloadAndVerify(direct, context.cacheDir) { p ->
+                val apk = updateManager.downloadAndVerify(direct, context.cacheDir, traceId) { p ->
                     updateProgress(self, runId, p)
                 }
                 val durationMs = SystemClock.elapsedRealtime() - t0
                 UsageLog.event(
-                    "update.download.finish",
+                    "update.download.finish", "trace_id" to traceId,
                     "version" to info.latestVersion,
                     "duration_ms" to durationMs,
                 )
                 synchronized(this@UpdateDownloader) {
                     if (job === self) {
                         job = null
-                        _state.value = UpdateDownloadState.ReadyToInstall(target, info, apk)
+                        _state.value = UpdateDownloadState.ReadyToInstall(target, info, apk, traceId)
                     }
                 }
             } catch (e: CancellationException) {
@@ -120,9 +125,9 @@ class UpdateDownloader(
             } catch (e: Exception) {
                 val savedProgress = updateManager.resumableProgress(direct, context.cacheDir)
                 UsageLog.event(
-                    "update.download.error",
+                    "update.download.error", "trace_id" to traceId,
                     "version" to info.latestVersion,
-                    "error" to e.javaClass.simpleName,
+                    "error" to if (e is SecurityException) "security" else DiagnosticTrace.category(e),
                     "saved_pct" to (savedProgress * 100).toInt(),
                 )
                 synchronized(this@UpdateDownloader) {
@@ -152,7 +157,7 @@ class UpdateDownloader(
     fun cancel(reason: String = "user") {
         val current = _state.value as? UpdateDownloadState.Downloading ?: return
         UsageLog.event(
-            "update.download.cancel",
+            "update.download.cancel", "trace_id" to current.traceId,
             "reason" to reason,
             "version" to current.info.latestVersion,
             "pct" to (current.progress * 100).toInt(),
@@ -179,7 +184,8 @@ class UpdateDownloader(
     }
 
     internal fun foregroundUnavailable(error: RuntimeException) {
-        UsageLog.event("update.download.foreground_failed", "error" to error.javaClass.simpleName)
+        UsageLog.event("update.download.foreground_failed", "error" to DiagnosticTrace.category(error),
+            "trace_id" to (_state.value as? UpdateDownloadState.Downloading)?.traceId)
     }
 
     @Synchronized

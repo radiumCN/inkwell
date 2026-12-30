@@ -50,6 +50,8 @@ import com.radium.inkwell.ui.components.topBarScroll
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import com.radium.inkwell.util.DiagnosticTrace
+import com.radium.inkwell.util.UsageLog
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -81,7 +83,31 @@ internal fun TranslationModelsScreen(onBack: () -> Unit) {
     CollectMessages(messages, snackbar)
 
     suspend fun readDownloadStates(): Map<TranslationModel, TranslationModelDownload>? {
-        val current = withContext(Dispatchers.IO) { runCatching { downloads.read() } }.getOrNull()
+        val result = withContext(Dispatchers.IO) { runCatching { downloads.read() } }
+        val current = result.getOrNull()
+        // 进度按秒回读，只记录任务状态变化。不记录系统下载编号、目录、文件名。
+        if (current == null && !readFailed) {
+            UsageLog.event("translation.model.read", "error" to result.exceptionOrNull()?.let(DiagnosticTrace::category))
+        } else if (current != null) {
+            for (model in TranslationModel.entries) {
+                val before = states?.get(model)
+                val after = current[model]
+                if (before?.status == after?.status && before?.id == after?.id &&
+                    before?.reason == after?.reason
+                ) continue
+                val status = when (after?.status) {
+                    null -> "missing"
+                    DownloadManager.STATUS_PENDING -> "pending"
+                    DownloadManager.STATUS_RUNNING -> "running"
+                    DownloadManager.STATUS_PAUSED -> "paused"
+                    DownloadManager.STATUS_SUCCESSFUL -> "downloaded"
+                    DownloadManager.STATUS_FAILED -> "failed"
+                    else -> "unknown"
+                }
+                UsageLog.event("translation.model.state", "model" to model.name, "status" to status,
+                    "reason" to after?.reason, "initial" to (states == null))
+            }
+        }
         // 只在进入页面时按已下载状态排序，防止下载完成后用户指下的模型突然换位。
         if (states == null && current != null) {
             modelGroups = translationModelGroups(current.filterValues { it.status == DownloadManager.STATUS_SUCCESSFUL }.keys)
@@ -101,11 +127,15 @@ internal fun TranslationModelsScreen(onBack: () -> Unit) {
         }
     }
 
-    fun runDownloadAction(model: TranslationModel, onError: String, action: () -> Unit) {
+    fun runDownloadAction(model: TranslationModel, operation: String, onError: String, action: () -> Unit) {
         if (actingOn != null) return
         actingOn = model
         scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching(action) }
+            val trace = DiagnosticTrace("translation.model.action", operation)
+            trace["model"] = model.name
+            val result = trace.record {
+                withContext(Dispatchers.IO) { runCatching(action) }.onFailure { trace.fail(it) }
+            }
             if (result.isFailure) messages.emit(onError)
             // 保持该行的操作状态，直到回读系统队列，避免刚提交就闪回「下载」。
             readDownloadStates()
@@ -161,7 +191,7 @@ internal fun TranslationModelsScreen(onBack: () -> Unit) {
                     state?.active == true -> removal = PendingModelRemoval(model, state.id, uninstall = false)
                     state?.status == DownloadManager.STATUS_SUCCESSFUL ->
                         removal = PendingModelRemoval(model, state.id, uninstall = true)
-                    else -> runDownloadAction(model, "无法开始下载，请重试") { downloads.start(model) }
+                    else -> runDownloadAction(model, "start", "无法开始下载，请重试") { downloads.start(model) }
                 }
             }
             modelGroups.forEach { (title, models) ->
@@ -209,7 +239,8 @@ internal fun TranslationModelsScreen(onBack: () -> Unit) {
             closeOnConfirm = true,
             onConfirm = {
                 removal = null
-                runDownloadAction(pending.model, "无法${confirmedAction}，请重试") {
+                runDownloadAction(pending.model, if (pending.uninstall) "uninstall" else "cancel",
+                    "无法${confirmedAction}，请重试") {
                     if (pending.uninstall) downloads.uninstall(pending.model, pending.id)
                     else downloads.cancel(pending.model, pending.id)
                 }

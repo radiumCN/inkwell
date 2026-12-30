@@ -41,7 +41,7 @@ internal object UsageLog {
         data class Clear(val result: CompletableDeferred<Unit>) : Command
     }
 
-    fun initialize(directory: File, version: String) = synchronized(lock) {
+    fun initialize(directory: File, version: String, build: Long? = null) = synchronized(lock) {
         if (initialized) return@synchronized
         val writer = UsageLogStore(directory)
         initialized = true
@@ -67,7 +67,7 @@ internal object UsageLog {
             }
             previous?.uncaughtException(thread, error)
         }
-        event("app.start", "version" to version)
+        event("app.start", "version" to version, "build" to build)
     }
 
     fun event(name: String, vararg fields: Pair<String, Any?>) = synchronized(lock) {

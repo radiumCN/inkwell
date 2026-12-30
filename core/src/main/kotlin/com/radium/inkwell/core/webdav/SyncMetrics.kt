@@ -13,7 +13,28 @@ class SyncMetrics(private val onChoice: ((bookId: String, decision: String) -> U
     var conflicts = 0
         private set
 
-    fun millis(stage: Stage): Long? = if (calls[stage.ordinal] == 0) null else nanos[stage.ordinal] / 1_000_000
+    private var replicaNanos = 0L
+    var replicaMerges = 0
+        private set
+    val replicaMergeMillis: Long get() = replicaNanos / 1_000_000
+
+    fun millis(stage: Stage): Long? {
+        if (calls[stage.ordinal] == 0) return null
+        val nested = if (stage == Stage.READ) replicaNanos else 0L
+        return (nanos[stage.ordinal] - nested).coerceAtLeast(0L) / 1_000_000
+    }
+
+    /** 旧格式副本边读边合并，这段时间嵌套在 READ 内，和最终的本机合并分开计时。 */
+    internal fun <T> mergeReplica(block: () -> T): T {
+        val start = System.nanoTime()
+        replicaMerges++
+        lastStage = Stage.MERGE
+        return try {
+            block().also { lastStage = Stage.READ }
+        } finally {
+            replicaNanos += System.nanoTime() - start
+        }
+    }
     suspend fun <T> read(block: suspend () -> T): T = measure(Stage.READ) { block() }
 
     internal inline fun <T> measure(stage: Stage, block: () -> T): T {

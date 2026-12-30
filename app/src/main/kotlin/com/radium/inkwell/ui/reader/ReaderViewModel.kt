@@ -541,6 +541,15 @@ class ReaderViewModel(
 
     /** 正在重试的图：连点几下「点按重试」只算一次 */
     private val retryingImages = HashSet<String>()
+    // 本地图先重新量尺寸，重排生成新框后才知道实际解码尺寸。只跟踪用户点过的图。
+    private val measuredRetries = mutableMapOf<String, DiagnosticTrace>()
+    private val decodeRetries = mutableMapOf<ReaderImageKey, DiagnosticTrace>()
+
+    private fun clearPendingDecodes() {
+        pendingDecodes.clear()
+        decodeRetries.values.forEach { it.outcome = "cancelled"; it.finish() }
+        decodeRetries.clear()
+    }
 
     internal val navigationLog = ReaderNavigationDiagnostics(viewModelScope, diagnosticBook)
     private fun trace(event: String, vararg fields: Pair<String, Any?>) {
@@ -586,7 +595,7 @@ class ReaderViewModel(
                     invalidateTextSearch()
                     neighborJob?.cancel()
                     decodeJob?.cancel()
-                    pendingDecodes.clear()
+                    clearPendingDecodes()
                     navigate(invalidate = true) { pendingTarget ?: position }
                 }
                 if (s.flipAnimation != previousSettings.flipAnimation) refreshNeighbors()
@@ -852,7 +861,7 @@ class ReaderViewModel(
             }
             // 上个会话（换源前）没取到的图不再记着：新会话里它们该有机会重新取；排着队等解码的是旧源的图，作废
             readerImages.forgetFailures()
-            pendingDecodes.clear()
+            clearPendingDecodes()
             // 零章节的书进了阅读器就是个死局：chapterCount == 0 时 ensurePaginated 的越界守卫
             // 静默返回 null，showPosition 直接 return —— 页面永远转圈，连报错出口都不给。
             // 网络书在上面 chapters 为空时会补抓一次目录，本地书走的是 else 分支，从前没有
@@ -987,7 +996,7 @@ class ReaderViewModel(
     fun onLayoutReady(facade: TextMeasureFacade, spec: LayoutSpec) {
         if (this.spec == spec && this.facade != null) return
         decodeJob?.cancel()
-        pendingDecodes.clear()
+        clearPendingDecodes()
         this.facade = facade
         this.spec = spec
         // 「正文显示图片」也在排版指纹里：开关一拨走到这里，按同一个字符偏移重排。
@@ -1408,7 +1417,7 @@ class ReaderViewModel(
         if (wasShortened != shortenChapterTitle(source)) {
             // 章首页的大标题需要重排，正文仍按原始标题占用的字符位置定位。
             decodeJob?.cancel()
-            pendingDecodes.clear()
+            clearPendingDecodes()
             navigate(invalidate = true) { pendingTarget ?: speechPosition ?: position }
         }
     }
@@ -1935,8 +1944,12 @@ class ReaderViewModel(
 
     // ---------- 查找正文 ----------
 
-    fun clearTextSearch() {
-        textSearchJob?.cancel()
+    private class SearchStopped(val reason: String) : CancellationException()
+
+    fun clearTextSearch() = resetTextSearch("cleared")
+
+    private fun resetTextSearch(reason: String) {
+        textSearchJob?.cancel(SearchStopped(reason))
         textSearchRevision++
         wholeBookSearchQuery = null
         missingTextUrls = emptyList()
@@ -1947,12 +1960,12 @@ class ReaderViewModel(
 
     private fun invalidateTextSearch() {
         if (_textSearch.value.total == 0) return
-        clearTextSearch()
+        resetTextSearch("invalidated")
         _textSearch.value = ReaderTextSearchState(invalidated = true)
     }
 
     fun findText(input: String, wholeBook: Boolean) {
-        clearTextSearch()
+        resetTextSearch("replaced")
         val query = input.trim()
         if (query.isEmpty() || query.length > MAX_READER_TEXT_QUERY) return
         searchText(query, wholeBook)
@@ -1965,7 +1978,7 @@ class ReaderViewModel(
         textSearchEpoch = epoch
         wholeBookSearchQuery = query.takeIf { wholeBook }
         missingTextUrls = emptyList()
-        textSearchJob?.cancel()
+        textSearchJob?.cancel(SearchStopped("replaced"))
         val indices = if (wholeBook) 0 until src.chapterCount else _state.value.chapterIndex.let { it..it }
         val net = src as? NetReaderBookSource
         val simplify = _state.value.settings.simplifyChinese
@@ -1979,59 +1992,84 @@ class ReaderViewModel(
                 total = indices.count(), scanned = scanned, missing = missing.size, failed = failed,
                 matches = matches.toList(), active = active, limited = limited,
             )
-            _textSearch.value = snapshot(active = true)
-            val displayQuery = if (simplify) withContext(Dispatchers.Default) { chineseConverter.toSimplified(query) } else query
-            for (index in indices) {
-                ensureActive()
-                val title = src.chapterTitle(index).orEmpty()
-                val url = net?.chapters?.getOrNull(index)?.url
-                val found = try {
-                    val raw = if (net != null) {
-                        url?.let { withContext(Dispatchers.IO) { contentCache.read(bookId, it) } }
-                    } else {
-                        src.loadChapter(index)
-                    }
-                    if (raw == null) {
-                        if (url == null) failed++ else missing.add(url)
-                        emptyList()
-                    } else {
-                        withContext(Dispatchers.Default) {
-                            val content = prepareChapter(loadPurified(raw, index, reportTimeout = false), title)
-                            val text = chapterText(title, content, simplify)
-                            readerTextMatches(
-                                text.content, index, text.title, query,
-                                limit = MAX_READER_TEXT_MATCHES + 1 - matches.size,
-                                simplifiedQuery = displayQuery,
-                            )
+            val scan = DiagnosticTrace("reader.text_search.end", if (wholeBook) "book" else "chapter")
+            try {
+                _textSearch.value = snapshot(active = true)
+                val displayQuery = if (simplify) withContext(Dispatchers.Default) { chineseConverter.toSimplified(query) } else query
+                for (index in indices) {
+                    ensureActive()
+                    val title = src.chapterTitle(index).orEmpty()
+                    val url = net?.chapters?.getOrNull(index)?.url
+                    val found = try {
+                        val raw = if (net != null) {
+                            url?.let { withContext(Dispatchers.IO) { contentCache.read(bookId, it) } }
+                        } else {
+                            src.loadChapter(index)
                         }
+                        if (raw == null) {
+                            if (url == null) failed++ else missing.add(url)
+                            emptyList()
+                        } else {
+                            withContext(Dispatchers.Default) {
+                                val content = prepareChapter(loadPurified(raw, index, reportTimeout = false), title)
+                                val text = chapterText(title, content, simplify)
+                                readerTextMatches(
+                                    text.content, index, text.title, query,
+                                    limit = MAX_READER_TEXT_MATCHES + 1 - matches.size,
+                                    simplifiedQuery = displayQuery,
+                                )
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failed++
+                        emptyList()
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    failed++
-                    emptyList()
+                    ensureActive()
+                    if (net != null && epoch != contentCache.epoch(bookId)) {
+                        scan.outcome = "cache_changed"
+                        invalidateTextSearch()
+                        return@launch
+                    }
+                    scanned++
+                    matches.addAll(found)
+                    if (matches.size > MAX_READER_TEXT_MATCHES) {
+                        matches.removeAt(matches.lastIndex)
+                        limited = true
+                        break
+                    }
+                    if (found.isNotEmpty() || scanned % 8 == 0) _textSearch.value = snapshot(active = true)
                 }
-                ensureActive()
-                if (net != null && epoch != contentCache.epoch(bookId)) {
-                    invalidateTextSearch()
-                    return@launch
+                missingTextUrls = missing.distinct()
+                _textSearch.value = snapshot(active = false)
+                _textSearchDestination.update { destination ->
+                    destination?.let {
+                        val index = matches.indexOf(it.match)
+                        if (index < 0) null else it.copy(matchNumber = index + 1, totalMatches = matches.size)
+                    }
                 }
-                scanned++
-                matches.addAll(found)
-                if (matches.size > MAX_READER_TEXT_MATCHES) {
-                    matches.removeAt(matches.lastIndex)
-                    limited = true
-                    break
+                scan.outcome = when {
+                    limited -> "limited"
+                    failed > 0 && failed == scanned -> "failed"
+                    missing.isNotEmpty() || failed > 0 -> "partial"
+                    else -> "ok"
                 }
-                if (found.isNotEmpty() || scanned % 8 == 0) _textSearch.value = snapshot(active = true)
-            }
-            missingTextUrls = missing.distinct()
-            _textSearch.value = snapshot(active = false)
-            _textSearchDestination.update { destination ->
-                destination?.let {
-                    val index = matches.indexOf(it.match)
-                    if (index < 0) null else it.copy(matchNumber = index + 1, totalMatches = matches.size)
-                }
+            } catch (e: CancellationException) {
+                scan.outcome = (e as? SearchStopped)?.reason ?: "cancelled"
+                throw e
+            } catch (e: Exception) {
+                scan.fail(e)
+                throw e
+            } finally {
+                scan["book"] = diagnosticBook
+                scan["total"] = indices.count()
+                scan["scanned"] = scanned
+                scan["missing"] = missing.size
+                scan["failed"] = failed
+                scan["hits"] = matches.size
+                scan["limited"] = limited
+                scan.finish()
             }
         }
     }
@@ -2141,12 +2179,16 @@ class ReaderViewModel(
         stopSpeech(returnToText = false)
         viewModelScope.launch {
             try {
-                replaceRules.createFromSelection(
-                    bookId = if (allBooks) "" else bookId,
-                    selected = text,
-                    replacement = replacement,
-                    matchSimplified = state.settings.simplifyChinese,
-                )
+                val save = DiagnosticTrace("purify.rule.save", "selection")
+                save["scope"] = if (allBooks) "global" else "book"
+                save.record {
+                    replaceRules.createFromSelection(
+                        bookId = if (allBooks) "" else bookId,
+                        selected = text,
+                        replacement = replacement,
+                        matchSimplified = state.settings.simplifyChinese,
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2194,26 +2236,67 @@ class ReaderViewModel(
     fun retryImage(box: PageItem.ImageBox) {
         val src = source ?: return
         val resourceId = box.resourceId
-        trace("image.retry", "image" to UsageLog.reference(resourceId), "chapter" to _state.value.chapterIndex)
+        val key = box.imageKey()
+        val retry = DiagnosticTrace("reader.image.retry.end", "request")
+        retry["book"] = diagnosticBook
+        retry["chapter"] = _state.value.chapterIndex
+        retry["image"] = UsageLog.reference(resourceId)
+        retry["origin"] = if (src is NetReaderBookSource) "network" else "local"
+        trace("image.retry", "trace_id" to retry.id, "image" to UsageLog.reference(resourceId),
+            "chapter" to _state.value.chapterIndex)
         if (src is NetReaderBookSource) {
-            val key = box.imageKey()
+            if (key in pendingDecodes) {
+                retry.outcome = "duplicate"
+                retry.finish()
+                return
+            }
+            retry.stage = "decode"
+            decodeRetries[key] = retry
             readerImages.allowRetry(key)
             updateImage(key, null, failed = false)
             pendingDecodes.add(key)
             startDecoding()
             return
         }
-        if (!retryingImages.add(resourceId)) return
+        if (!retryingImages.add(resourceId)) {
+            retry.outcome = "duplicate"
+            retry.finish()
+            return
+        }
         messageBus.emit("正在重新加载图片…")
         viewModelScope.launch {
+            var awaitingLayout = false
             try {
-                if (readerImages.retry(src, resourceId)) {
-                    if (src === source) navigate(invalidate = true) { pendingTarget ?: position }
-                } else {
+                retry.stage = "measure"
+                if (!readerImages.retry(src, resourceId, retry)) {
                     messageBus.emit("图片还是没加载出来")
+                } else if (src !== source) {
+                    retry.outcome = "source_changed"
+                } else {
+                    retry.stage = "layout"
+                    measuredRetries[resourceId] = retry
+                    awaitingLayout = true
+                    navigate(invalidate = true) { pendingTarget ?: position }
+                    val layout = navJob
+                    layout?.join()
+                    // imagesFor 可能已经把这次请求交给了真正的解码任务。
+                    if (resourceId in measuredRetries) {
+                        when {
+                            layout?.isCancelled == true -> retry.outcome = "cancelled"
+                            _state.value.failure != null -> retry.fail("layout")
+                            else -> retry.outcome = "not_visible"
+                        }
+                    }
                 }
+            } catch (e: CancellationException) {
+                retry.outcome = "cancelled"
+                throw e
+            } catch (e: Exception) {
+                retry.fail(e)
+                throw e
             } finally {
                 retryingImages.remove(resourceId)
+                if (!awaitingLayout || measuredRetries.remove(resourceId) != null) retry.finish()
             }
         }
     }
@@ -2245,6 +2328,19 @@ class ReaderViewModel(
             if (item !is PageItem.ImageBox || item.failed) continue
             val key = item.imageKey()
             val bmp = retained?.images?.get(item.bitmapKey) ?: readerImages.bitmap(key)
+            measuredRetries.remove(item.resourceId)?.let { retry ->
+                retry.stage = "decode"
+                when {
+                    bmp != null -> retry.outcome = "cached"
+                    readerImages.isUndecodable(key) -> retry.fail("blocked")
+                    key in decodeRetries -> retry.outcome = "duplicate"
+                    else -> {
+                        decodeRetries[key] = retry
+                        return@let
+                    }
+                }
+                retry.finish()
+            }
             if (bmp != null) {
                 (out ?: HashMap<Int, ImageBitmap>().also { out = it })[item.bitmapKey] = bmp
             } else if (readerImages.isUndecodable(key)) {
@@ -2265,10 +2361,12 @@ class ReaderViewModel(
             while (true) {
                 val src = source ?: break
                 val key = pendingDecodes.firstOrNull() ?: break
-                val bitmap = readerImages.decode(src, key, fit = src is NetReaderBookSource)
+                val retry = decodeRetries[key]
+                val bitmap = readerImages.decode(src, key, fit = src is NetReaderBookSource, retry = retry)
                 ensureActive()
                 if (src !== source) break
                 pendingDecodes.remove(key)
+                decodeRetries.remove(key)?.finish()
                 updateImage(key, bitmap, failed = bitmap == null && src is NetReaderBookSource)
             }
         }
@@ -2807,7 +2905,12 @@ class ReaderViewModel(
         loadId: Int? = null,
         operation: String = "load",
     ): ChapterContent {
-        val (content, timedOut) = purifyReaderContent(raw, book, bookId, replaceRules, chineseConverter, checkOnlineChapter)
+        // 全书搜索不逐章追踪。仅在本地书真实加载时观察删空，不改变原来的空章处理。
+        val localLoad = loadId != null && book?.let { it.type != BookType.NET } == true
+        val (content, timedOut) = purifyReaderContent(raw, book, bookId, replaceRules, chineseConverter,
+            checkOnlineChapter, onDeletion = if (localLoad) { deletion ->
+                tracePurifyDeletion(deletion, diagnosticBook, chapterIndex, "local_load", loadId)
+            } else null)
         // 邻章可能只是预载，净化超时等到该章实际显示时再提示。
         if (reportTimeout) {
             if (timedOut) trace("chapter.purify.timeout", "chapter" to chapterIndex, "load_id" to loadId,
@@ -2929,7 +3032,7 @@ class ReaderViewModel(
         }
         if (oldPage.chapterIndex != chapterIndex || oldPage.pageInChapter != displayIndex) {
             decodeJob?.cancel()
-            pendingDecodes.clear()
+            clearPendingDecodes()
         }
         val page = renderable(result, displayIndex) ?: return
         val dualSpread = if (dualPage) {
@@ -3571,6 +3674,7 @@ class ReaderViewModel(
     }
 
     override fun onCleared() {
+        clearPendingDecodes()
         trace("closed")
         speech.detach(speechListener)
         onReaderStopped()

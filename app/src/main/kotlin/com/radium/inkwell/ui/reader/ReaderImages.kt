@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.data.repo.NetReaderBookSource
+import com.radium.inkwell.util.DiagnosticTrace
 import com.radium.inkwell.util.UsageLog
 import com.radium.inkwell.reader.api.ReaderBookSource
 import com.radium.inkwell.reader.paginate.ImageInfo
@@ -127,9 +128,9 @@ internal class ReaderImages(private val book: String? = null) {
     }
 
     /** 点「重试」：忘掉失败记录、再取一次；返回这次取到没有 */
-    suspend fun retry(src: ReaderBookSource, resourceId: String): Boolean {
+    suspend fun retry(src: ReaderBookSource, resourceId: String, retry: DiagnosticTrace): Boolean {
         sizes.remove(resourceId)
-        val info = measureOne(src, resourceId)
+        val info = measureOne(src, resourceId, retry = retry)
         sizes.put(resourceId, info, failed = info == ImageInfo.Failed)
         return info is ImageInfo.Sized
     }
@@ -140,9 +141,11 @@ internal class ReaderImages(private val book: String? = null) {
         undecodable.forgetFailures()
     }
 
-    private suspend fun measureOne(src: ReaderBookSource, id: String, loadId: Int? = null): ImageInfo =
+    private suspend fun measureOne(
+        src: ReaderBookSource, id: String, loadId: Int? = null, retry: DiagnosticTrace? = null,
+    ): ImageInfo =
         permits.withPermit {
-            readAndDecode(src, id, "measure", loadId) { boundsOf(it) as? ImageInfo.Sized } ?: ImageInfo.Failed
+            readAndDecode(src, id, "measure", loadId, retry) { boundsOf(it) as? ImageInfo.Sized } ?: ImageInfo.Failed
         }
 
     /** 已经解好、正好是这个大小的位图；没有返回 null（调用方再去 [decode]） */
@@ -160,6 +163,7 @@ internal class ReaderImages(private val book: String? = null) {
         src: ReaderBookSource,
         key: ReaderImageKey,
         fit: Boolean,
+        retry: DiagnosticTrace? = null,
     ): ImageBitmap? {
         if (!hasImages) {
             hasImages = true
@@ -167,7 +171,7 @@ internal class ReaderImages(private val book: String? = null) {
         }
         bitmaps.get(key)?.let { return it }
         val (resourceId, width, height) = key
-        val bmp = readAndDecode(src, resourceId, "decode") {
+        val bmp = readAndDecode(src, resourceId, "decode", retry = retry) {
             if (fit) decodeFitted(it, width, height) else decodeSampled(it, width, height, exact = true)
         }
         if (bmp == null) {
@@ -192,9 +196,15 @@ internal class ReaderImages(private val book: String? = null) {
     }
 
     private suspend fun <T : Any> readAndDecode(
-        src: ReaderBookSource, id: String, phase: String, loadId: Int? = null, decode: (ByteArray) -> T?,
+        src: ReaderBookSource, id: String, phase: String, loadId: Int? = null,
+        retry: DiagnosticTrace? = null, decode: (ByteArray) -> T?,
     ): T? {
         var stage = "${phase}_read"
+        fun failed(reason: String) {
+            retry?.stage = stage
+            retry?.fail(reason)
+            failure(src, id, stage, reason, loadId)
+        }
         suspend fun read() = if (src is NetReaderBookSource) src.readImage(id) else src.loadImage(id)
         return try {
             // 查看大图沿用原请求时限。区分读取正常返回 null 和单张超时。
@@ -202,21 +212,21 @@ internal class ReaderImages(private val book: String? = null) {
             val bytes = if (phase == "viewer") read().also { returned = true }
                 else withTimeoutOrNull(IMAGE_TIMEOUT_MS) { read().also { returned = true } }
             if (bytes == null || bytes.isEmpty()) {
-                failure(src, id, stage, if (returned) "missing" else "timeout", loadId)
+                failed(if (returned) "missing" else "timeout")
                 return null
             }
             stage = phase
             withContext(Dispatchers.Default) { decode(bytes) }.also {
-                if (it == null) failure(src, id, phase, "invalid_image", loadId)
+                if (it == null) failed("invalid_image")
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            failure(src, id, stage, chapterFailureCategory(e), loadId)
+            failed(chapterFailureCategory(e))
             null
         } catch (_: OutOfMemoryError) {
             // 内存不足时日志自身也可能无法分配。
-            try { failure(src, id, stage, "out_of_memory", loadId) } catch (_: OutOfMemoryError) {}
+            try { failed("out_of_memory") } catch (_: OutOfMemoryError) {}
             null
         }
     }

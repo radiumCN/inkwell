@@ -24,7 +24,7 @@
 | `reader.image.failed / reader.image.retry` | 插图读取、尺寸测量、解码和查看大图失败的分类及手动重试 |
 | `offline.start / sample / failures / end` | 离线下载范围、首个错误、失败分布、进度及停止原因 |
 | `reader.chapter.load.network` | 前台网络章节的缓存读取、书源获取和落盘诊断 |
-| `reader.chapter.purify.empty` | 在线章节被用户规则删空时的执行阶段、作用范围、规则位置和剩余字符数 |
+| `reader.chapter.purify.empty` | 在线或本地章节被用户规则删空时的执行阶段、作用范围、规则位置和剩余字符数 |
 | `reader.chapter.purify.timeout / reader.chapter.recovery / reader.retry` | 净化超时降级、原失败和恢复动作与后续加载的关联 |
 | `purify.rules.import / purify.rules.toggle` | 导入成功后新增和更新数量、实际写入中启用的条数、启停请求涉及的条数。单条启停附带会话内规则引用 |
 | `reader.progress.restore / reader.progress.write` | 打开时库中位置和恢复位置、主动保存和退出刷盘的结果、跳过原因 |
@@ -49,6 +49,28 @@
 | `webdav.sync.result / webdav.book_files.result` | 同步和文件传输结果、耗时、失败类别，以及文件成功、隐藏跳过和失败数量 |
 | `webdav.sync.part / webdav.sync.progress` | 各同步部分的阶段耗时、写入冲突和阅读进度合并决策分布 |
 | `webdav.sync.choice` | 位置或来源有差异时的有限书籍样本和合并选择 |
+| `reader.text_search.end` | 本章或全书搜索耗时、扫描数、缺失数、失败数、命中数、截断与取消原因，不记录搜索词 |
+| `reader.image.retry / reader.image.retry.end` | 按 `trace_id` 关联点击和结果，区分读取、尺寸测量、重排与解码 |
+| `purify.import.preview / purify.import.result / purify.rule.save` | 规则读取、解析、比对、放弃或写入，以及保存时的校验和写入结果 |
+| `explore.page / explore.add` | 发现页首屏、翻页的返回和新增数量，以及加入书架的阶段和结果 |
+| `reader.speech.pause / resume / focus`、`translation.engine.install / translation.model.action / state / read` | 朗读暂停和恢复原因、音频焦点变化、翻译引擎安装交接、模型操作、状态变化和读取失败 |
+| `webdav.auth / connection / permission / auto.skip / backup.export / backup.read / backup.import / sync.replicas` | 授权、连接与权限、自动同步跳过原因、手动备份导入导出及远端副本合并耗时 |
+| `update.download.* / update.install / update.installed_copy` | 下载、缓存与校验、申请安装权限、交给系统安装器、确认本地安装包与已安装应用一致 |
+
+书内搜索的 `stage=chapter/book` 分别表示本章和全书。取消时保留已扫描的数量。
+插图重试按同一会话的 `image` 区分资源，重复点击各有自己的 `trace_id`。
+`duplicate` 表示已有请求在处理，`not_visible` 表示重排后未进入可见区域的解码流程。
+`decode_read` 失败时尚未取得图片数据，`decode` 成功表示已生成位图。
+
+规则导入按 `trace_id` 关联预览和确认。预览失败先看 `read/parse/compare`，
+预览成功后再看 `select` 阶段是否放弃或 `write` 阶段实际写入了多少条。
+规则保存区分 `validate` 与 `write`，不记录规则内容或导入地址。
+
+更新按 `trace_id` 关联下载和校验，`artifact=app/engine` 区分应用和翻译引擎。
+`integrity` 检查文件完整性，`signature` 校验安装包，`publish` 将通过校验的文件保存到本地缓存。
+`permission_required` 表示需要安装权限，`handed_off` 仅表示已交给系统安装器。
+实际运行版本以随后 `app.start` 中的版本和 `build` 为准。仅在清理缓存时发现匹配副本才有
+`update.installed_copy`，缺少该事件无法判定安装失败。
 
 书架追更只汇总本轮向用户展示的书籍，后台静默追更不单独留样。`total` 是计划处理数，
 `done` 为有更新、无更新、缺源、超时和其他失败的合计。后三种分别为 `missing`、`timeouts`、`failed`。
@@ -78,7 +100,9 @@
 朗读按 `trace_id` 关联，`connection` 区分引擎重连。换章或重连后记录首次有效 `onStart` 回调，
 `part=title/body` 区分该次起播的是章节标题还是正文，
 `since_start_ms` 从本次朗读开始累计，无法直接测量扬声器出声时间。按 `load_id` 可关联章节准备与
-`operation=speech` 的净化删空记录，`stage=fetch/render` 区分采集和阅读处理。正常朗读不逐句记录。
+`operation=speech/local_speech` 的净化删空记录，`stage=fetch/render` 区分采集和阅读处理。
+暂停和恢复记录控制来源，实际起播需对照 `first_start`。正常朗读不逐句记录。
+模型下载的 `action` 表示操作结果，`state` 记录首次观察和后续状态变化，排队成功不代表模型可用。
 翻译按面板会话的 `trace_id` 关联准备及各批次。批次区分当前请求和预取，记录缓存命中、新完成和失败的数量，
 `failed_stage` 标记首个失败环节。朗读、翻译和书源登录均不记录正文、译文、表单值或凭据。
 
@@ -129,6 +153,7 @@
 `on_target` 表示发布时是否还在目标章，不能证明画面已显示。
 
 - `stage=fetch` 是抓取时的通用规则。`rule_scope` 记录首个匹配原因，`global` 为不限范围，`source` 为命中来源，`title` 为命中书名。`stage=render`、`rule_scope=book` 是渲染时按书籍 ID 匹配的书内规则。
+- 本地书阅读和朗读分别使用 `operation=local_load/local_speech`。在 `stage=render` 依次检查适用的通用规则（不限范围或命中书名）和书内规则。仅在原文有内容且净化后为空时记录，保留原有的空章处理方式。书内搜索扫描不逐章上报。
 - `rule_row` 是当时「净化替换」清空搜索、选择全部筛选后的行号，包含关闭和本次未命中的规则。`rule_step` 是在本次适用且编译成功的 `rule_count` 条规则中的执行序号。两者均从 1 开始。导入文件的顺序可能不同。
 - `chars_before`、`chars_after` 为该步前后整章非空白 UTF-16 单元数，跨段、逐段和表格均按规则汇总。同一轮先删空、再生成文字又删空时，按顺序保留首次和最终一次。删空位置可以定位直接触发的规则，前序替换也可能参与。
 - `rule_ref` 用于对照用户提供的规则导出文件。将事件的 `session`、固定分隔串 `:rule:` 和导出 JSON 中十进制数字 `id` 直接拼接，按 UTF-8 计算 SHA-256，取小写十六进制前 16 位。仅对照该会话，规则编辑后同一 ID 也可能对应不同内容。日志不写入原始 ID、规则名、匹配式、替换串、作用范围原文或正文。
@@ -166,6 +191,9 @@
 WebDAV 同步区分手动、自动和备份前同步。文件传输区分备份与恢复，取消时保留已经处理的数量。
 失败分类仅记录类别或 HTTP 状态码。按 `sync_id` 关联总结果和 `books`、`native`、`tags` 各部分。
 每部分累计远端读取、本地准备、合并、应用和写回耗时，包含重试。未进入的阶段为 `null`，不足 1 毫秒为 `0`。
+多个远端副本的内部合并次数和耗时单列在 `webdav.sync.replicas`，已从 `read_ms` 扣除。
+`webdav.auto.skip` 对连续相同原因每分钟最多记录一次。手动导入可按 `trace_id` 从
+`webdav.backup.read` 追到 `webdav.backup.import`，区分文件读取、解码、合并、应用和保存基线。
 `last_stage` 是最后计时的阶段，不能单凭它判定故障位置。`conflicts` 统计 HTTP 412。
 仅在进度、来源或删除状态存在差异时记录合并决策。按更新时间、同时间决胜、本地文件、设备副本和删除分类。
 `source_changed` 表示两侧来源不同，可与决策计数重叠。重试可能再次统计同一书籍，这些计数不能当作去重书籍数。

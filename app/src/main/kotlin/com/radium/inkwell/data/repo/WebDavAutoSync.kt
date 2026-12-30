@@ -5,6 +5,7 @@ import com.radium.inkwell.core.webdav.WebDavClient
 import com.radium.inkwell.data.prefs.WebDavConfig
 import com.radium.inkwell.data.prefs.WebDavPrefs
 import com.radium.inkwell.util.LocalNetworkPermissionMissing
+import com.radium.inkwell.util.UsageLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -26,10 +27,19 @@ internal const val AUTO_SYNC_OOM_BACKOFF_MS = 24 * 60 * 60 * 1000L
 
 private val autoSyncMutex = Mutex()
 
-internal fun shouldRunAutoWebDavSync(config: WebDavConfig, now: Long): Boolean =
-    config.isConfigured && config.autoSync &&
-        config.autoSyncBackoffUntil <= now &&
-        now - config.lastSyncAt >= AUTO_SYNC_MIN_INTERVAL_MS
+private fun autoSyncSkip(config: WebDavConfig, now: Long): String? = when {
+    !config.isConfigured -> "unconfigured"
+    !config.autoSync -> "disabled"
+    config.autoSyncBackoffUntil > now -> "backoff"
+    now - config.lastSyncAt < AUTO_SYNC_MIN_INTERVAL_MS -> "interval"
+    else -> null
+}
+
+internal fun shouldRunAutoWebDavSync(config: WebDavConfig, now: Long): Boolean = autoSyncSkip(config, now) == null
+
+// 在 autoSyncMutex 内更新。频繁切前后台时同一原因每分钟最多记录一次。
+private var lastSkip: String? = null
+private var lastSkipAt = 0L
 
 /** 执行一次静默 WebDAV 同步，返回失败异常给系统调度器判断是否重试。 */
 internal suspend fun runAutoWebDavSync(koin: Koin): Throwable? {
@@ -40,7 +50,16 @@ internal suspend fun runAutoWebDavSync(koin: Koin): Throwable? {
             prefs = currentPrefs
             val config = currentPrefs.config.first()
             val now = System.currentTimeMillis()
-            if (!shouldRunAutoWebDavSync(config, now)) return@withLock null
+            val reason = autoSyncSkip(config, now)
+            if (reason != null) {
+                if (lastSkip != reason || now - lastSkipAt !in 0 until AUTO_SYNC_MIN_INTERVAL_MS) {
+                    UsageLog.event("webdav.auto.skip", "reason" to reason)
+                    lastSkip = reason
+                    lastSkipAt = now
+                }
+                return@withLock null
+            }
+            lastSkip = null
             koin.get<WebDavRepository>().sync(auto = true).exceptionOrNull()
         }
     } catch (e: CancellationException) {

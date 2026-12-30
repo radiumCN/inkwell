@@ -113,7 +113,7 @@ internal class ReaderSpeechBook(
             checkOnlineChapter = networkSource != null,
         ) { deletion ->
             trace["purified"] = true
-            tracePurifyDeletion(deletion, bookRef, index, "speech", loadId)
+            tracePurifyDeletion(deletion, bookRef, index, if (networkSource == null) "local_speech" else "speech", loadId)
         }
         if (purified.timedOut) trace["purify_timeout"] = true
         trace.stage = "prepare"
@@ -147,14 +147,14 @@ internal suspend fun purifyReaderContent(
 ): ReaderPurification {
     // 网络正文抓取时已应用通用规则。本地正文要在这里加上，以免漏过通用规则。
     val rules = if (book != null && book.type != BookType.NET) {
-        replaceRules.purifyForLocalBook(book.title) + replaceRules.purifyForBook(bookId)
+        replaceRules.localReaderRules(book.title, bookId, includeOrigin = onDeletion != null)
     } else replaceRules.purifyForBook(bookId, includeOrigin = checkOnlineChapter)
     if (rules.isEmpty()) return ReaderPurification(raw)
     return withContext(Dispatchers.Default) {
         try {
             val purifier = Purifier.lenient(rules)
             val project = { text: String -> projectSimplifiedText(text, chineseConverter::toSimplified) }
-            val cleaned = if (checkOnlineChapter && onDeletion != null) {
+            val cleaned = if (onDeletion != null) {
                 purifier.applyObserved(raw, PurifyStage.RENDER, project, onDeletion)
             } else if (checkOnlineChapter) {
                 purifier.applyChecked(raw, PurifyStage.RENDER, project)

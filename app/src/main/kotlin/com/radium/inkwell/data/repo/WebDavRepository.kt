@@ -263,6 +263,10 @@ class WebDavRepository(
                     "last_stage" to metrics.lastStage?.name?.lowercase(), "error_category" to category,
                     "duration_ms" to started.elapsedNow().inWholeMilliseconds, "conflicts" to metrics.conflicts,
                     *SyncMetrics.Stage.entries.map { it.name.lowercase() + "_ms" to metrics.millis(it) }.toTypedArray())
+                if (metrics.replicaMerges > 0) {
+                    UsageLog.event("webdav.sync.replicas", "sync_id" to syncId, "part" to part,
+                        "merges" to metrics.replicaMerges, "merge_ms" to metrics.replicaMergeMillis)
+                }
                 if (metrics.progress.isNotEmpty()) {
                     UsageLog.event("webdav.sync.progress", "sync_id" to syncId, "part" to part,
                         *metrics.progress.toList().toTypedArray())
@@ -511,18 +515,45 @@ class WebDavRepository(
         }
     }
 
-    suspend fun importNativeBackup(bytes: ByteArray, resolution: NativeResolution? = null) =
-        withWebDavMemoryGuard("原生备份导入") {
-            withContext(Dispatchers.IO) {
-                syncMutex.withLock {
-                    val remote = NativeBackupCodec.decode(bytes)
-                    val local = buildNativeBackup(localAnchorBase())
-                    val merged = NativeBackupMerge.merge(local, remote, resolution = resolution)
-                    check(applyNativeBackup(local, merged)) { "本机数据刚发生变化，请重试导入" }
-                    prefs.saveNativeBase(MANUAL_NATIVE_BASE, merged, false)
+    suspend fun importNativeBackup(
+        bytes: ByteArray, resolution: NativeResolution? = null, traceId: Int = DiagnosticTrace.nextId(),
+    ) {
+        val trace = DiagnosticTrace("webdav.backup.import", "lock", traceId)
+        trace["resolving"] = resolution != null
+        try {
+            withWebDavMemoryGuard("原生备份导入") {
+                withContext(Dispatchers.IO) {
+                    syncMutex.withLock {
+                        trace.stage = "decode"
+                        val remote = NativeBackupCodec.decode(bytes)
+                        trace.stage = "snapshot"
+                        val local = buildNativeBackup(localAnchorBase())
+                        trace.stage = "merge"
+                        val merged = NativeBackupMerge.merge(local, remote, resolution = resolution)
+                        trace.stage = "apply"
+                        check(applyNativeBackup(local, merged)) { "本机数据刚发生变化，请重试导入" }
+                        trace.stage = "save_base"
+                        prefs.saveNativeBase(MANUAL_NATIVE_BASE, merged, false)
+                    }
                 }
             }
+        } catch (e: CancellationException) {
+            trace.outcome = "cancelled"
+            throw e
+        } catch (e: NativeBackupConflict) {
+            trace.outcome = "conflict"
+            throw e
+        } catch (e: Exception) {
+            trace.fail(when {
+                e.containsOutOfMemoryError() -> "memory"
+                e.isBackupLimitExceeded() -> "limit"
+                else -> DiagnosticTrace.category(e)
+            })
+            throw e
+        } finally {
+            trace.finish()
         }
+    }
 
     internal suspend fun nativeAnchor(
         book: BookEntity,

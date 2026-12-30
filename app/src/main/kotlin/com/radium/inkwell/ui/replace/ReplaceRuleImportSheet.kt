@@ -56,12 +56,13 @@ internal fun ReplaceRuleImportSheet(
     onToggle: (String) -> Unit,
     onSelectAll: (Boolean) -> Unit,
     onConfirm: (List<ImportedPurifyRule>) -> Unit,
-    onDismiss: () -> Unit,
+    onDismiss: (confirmed: Boolean) -> Unit,
 ) {
     val selectable = remember(items) { items.count { it.selectable } }
     val chosen = items.filter { it.selectable && it.rule.id in selected }
+    val confirming = remember(items) { androidx.compose.runtime.mutableStateOf(false) }
     AppBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { onDismiss(confirming.value) },
         title = "导入净化规则",
         startAction = {
             AppIconButton(onClick = { dismiss() }) {
@@ -116,6 +117,7 @@ internal fun ReplaceRuleImportSheet(
                 text = if (chosen.isEmpty()) "导入" else "导入 ${chosen.size} 条",
                 onClick = {
                     val rules = chosen.map { it.rule }
+                    confirming.value = true
                     dismiss { onConfirm(rules) }
                 },
                 enabled = chosen.isNotEmpty(),

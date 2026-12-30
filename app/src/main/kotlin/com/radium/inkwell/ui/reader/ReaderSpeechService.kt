@@ -104,7 +104,7 @@ internal class ReaderSpeechService : Service() {
         .build()
     private val noisy = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) pause()
+            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) pause("noisy")
         }
     }
 
@@ -129,8 +129,8 @@ internal class ReaderSpeechService : Service() {
         )
         media = MediaSession(this, CHANNEL).apply {
             setCallback(object : MediaSession.Callback() {
-                override fun onPlay() = play()
-                override fun onPause() = pause()
+                override fun onPlay() = play("media")
+                override fun onPause() = pause("media")
                 override fun onStop() = finishPlayback()
                 override fun onSkipToPrevious() = step(-1)
                 override fun onSkipToNext() = step(1)
@@ -186,7 +186,7 @@ internal class ReaderSpeechService : Service() {
             }
             PREVIOUS -> step(-1)
             NEXT -> step(1)
-            TOGGLE -> if (owner?.state?.value?.let(::isPlayingOrPreparing) == true) pause() else play()
+            TOGGLE -> if (owner?.state?.value?.let(::isPlayingOrPreparing) == true) pause("notification") else play("notification")
             STOP -> finishPlayback()
         }
         // 进程被杀后点了、划掉残留的通知：新起的实例没有朗读在跟，上面几样都无事可做，别留一个空服务挂着
@@ -516,23 +516,25 @@ internal class ReaderSpeechService : Service() {
             timerJob = scope.launch {
                 delay(minutes * 60_000L)
                 owner?.state?.value?.let { publish(it.copy(timer = null)) }
-                pause()
+                pause("timer")
             }
         }
     }
 
     private fun onAudioFocusChange(change: Int) {
         if (!hasFocus) return
-        when (classifyAudioFocusChange(change)) {
+        val event = classifyAudioFocusChange(change)
+        trace("focus", "change" to event.name.lowercase(), "resume_pending" to resumeOnFocusGain)
+        when (event) {
             ReaderAudioFocusChange.GAIN -> if (resumeOnFocusGain) {
                 resumeOnFocusGain = false
-                play()
+                play("focus_gain")
             }
-            ReaderAudioFocusChange.LOSS -> pause()
+            ReaderAudioFocusChange.LOSS -> pause("focus_loss")
             ReaderAudioFocusChange.LOSS_TRANSIENT -> {
                 if (playWhenReady) {
                     resumeOnFocusGain = true
-                    pause(keepFocusRequest = true)
+                    pause("focus_transient", keepFocusRequest = true)
                 }
             }
             // setWillPauseWhenDucked(false) lets the system duck TTS while the notification plays.
@@ -542,7 +544,9 @@ internal class ReaderSpeechService : Service() {
         }
     }
 
-    fun play() {
+    fun play() = play("reader")
+
+    private fun play(reason: String) {
         val current = owner ?: return
         if (resumeOnFocusGain) return
         val state = current.state.value
@@ -551,6 +555,7 @@ internal class ReaderSpeechService : Service() {
             else -> Unit
         }
         val alreadyRequested = playWhenReady
+        if (!alreadyRequested) trace("resume", "reason" to reason, "status" to state.status.name.lowercase())
         if (state.status == SpeechStatus.ERROR) queue.resetRecovery()
         playWhenReady = true
         pausedJob?.cancel()
@@ -562,12 +567,13 @@ internal class ReaderSpeechService : Service() {
         }
     }
 
-    fun pause() = pause(keepFocusRequest = false)
+    fun pause() = pause("reader")
 
-    private fun pause(keepFocusRequest: Boolean) {
+    private fun pause(reason: String, keepFocusRequest: Boolean = false) {
         val current = owner ?: return
         if (!keepFocusRequest) releaseFocus()
         if (!playWhenReady) return
+        trace("pause", "reason" to reason, "status" to current.state.value.status.name.lowercase())
         playWhenReady = false
         val state = checkpoint(current)
         if (state.status == SpeechStatus.PLAYING || state.status == SpeechStatus.LOADING && engineTimeout == null) {
@@ -948,7 +954,7 @@ internal class ReaderSpeechService : Service() {
         } else if (reachedEnd && current.state.value.timer == 0) {
             publish(current.state.value.copy(timer = null))
             // 章末定时后继续时从下一章起播。
-            pause()
+            pause("chapter_timer")
             current.setTarget(next, 0)
         } else {
             seek(next, 0, autoplay)

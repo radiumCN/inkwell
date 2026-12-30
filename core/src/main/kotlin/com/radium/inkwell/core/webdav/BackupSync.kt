@@ -146,7 +146,9 @@ class BackupSync(
                 val incoming = file.value
                 if (file.own) own += file.name to incoming
                 val previous = remote
-                remote = if (previous == null) incoming else previous.withMerge(BackupMerger.merge(previous, incoming))
+                remote = if (previous == null) incoming else metrics.mergeReplica {
+                    previous.withMerge(BackupMerger.merge(previous, incoming))
+                }
             }
         }
         val current = metrics.measure(Stage.LOCAL) { local() }

@@ -49,10 +49,8 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
-        UsageLog.initialize(
-            filesDir.resolve("logs/usage"),
-            runCatching { packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() }.getOrDefault("unknown"),
-        )
+        val installed = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
+        UsageLog.initialize(filesDir.resolve("logs/usage"), installed?.versionName ?: "unknown", installed?.longVersionCode)
         appScope.launch(Dispatchers.IO) { tracePreviousExit() }
         val koin = startKoin {
             androidContext(this@InkwellApp)

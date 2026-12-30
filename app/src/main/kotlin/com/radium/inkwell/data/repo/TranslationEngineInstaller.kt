@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import com.radium.inkwell.update.DirectInstall
 import com.radium.inkwell.update.UpdateChecker
 import com.radium.inkwell.update.UpdateInstaller
+import com.radium.inkwell.util.DiagnosticTrace
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -24,7 +25,7 @@ internal class TranslationEngineInstaller(private val app: Context, private val 
     private val downloadLock = Mutex()
 
     @Suppress("DEPRECATION")
-    suspend fun download(onProgress: (Float) -> Unit): File = withContext(Dispatchers.IO) {
+    suspend fun download(traceId: Int = DiagnosticTrace.nextId(), onProgress: (Float) -> Unit): File = withContext(Dispatchers.IO) {
         downloadLock.withLock {
             if (cachedApk.isFile) {
                 if (runCatching { engine.verify(cachedApk) }.isSuccess) return@withLock cachedApk
@@ -46,12 +47,13 @@ internal class TranslationEngineInstaller(private val app: Context, private val 
             }
             installer.downloadAndVerify(
                 DirectInstall("${UpdateChecker.REPO_URL}/releases/download/$tag/$filename", sha, asset.size, cachedApk.name),
-                cache, maxBytes = MAX_APK_SIZE, onProgress = onProgress,
+                cache, maxBytes = MAX_APK_SIZE, traceId = traceId, translationEngine = true, onProgress = onProgress,
             )
         }
     }
 
-    fun install(context: Context, apk: File) = installer.install(context, apk)
+    fun install(context: Context, apk: File, traceId: Int) =
+        installer.install(context, apk, traceId = traceId, translationEngine = true)
 
     suspend fun clearInstalledDownload() = pruneInstalledDownloads()
 

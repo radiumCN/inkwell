@@ -9,6 +9,8 @@ import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import com.radium.inkwell.core.util.toHex
 import com.radium.inkwell.data.repo.sha256
+import com.radium.inkwell.util.DiagnosticTrace
+import com.radium.inkwell.util.UsageLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -67,10 +69,12 @@ class UpdateInstaller(
         } catch (_: PackageManager.NameNotFoundException) {
             return@pruneDownloads null
         }
-        info.applicationInfo?.sourceDir?.let { InstalledApk(File(it), info.lastUpdateTime) }
+        info.applicationInfo?.sourceDir?.let { InstalledApk(File(it), info.lastUpdateTime, info.longVersionCode, packageName != context.packageName) }
     }
 
-    internal class InstalledApk(val file: File, val installedAt: Long)
+    internal class InstalledApk(
+        val file: File, val installedAt: Long, val build: Long? = null, val translationEngine: Boolean = false,
+    )
 
     internal suspend fun pruneDownloads(
         cacheDir: File,
@@ -108,6 +112,8 @@ class UpdateInstaller(
                     if (installedHash == null) installedHash = current.file.sha256()
                     if (file.sha256() == installedHash) {
                         ensureActive()
+                        UsageLog.event("update.installed_copy", "build" to current.build,
+                            "artifact" to if (current.translationEngine) "engine" else "app")
                         file.delete()
                     }
                 } catch (_: IOException) {
@@ -144,15 +150,44 @@ class UpdateInstaller(
         cacheDir: File,
         maxBytes: Long = Long.MAX_VALUE,
         parallel: Boolean = false,
+        traceId: Int = DiagnosticTrace.nextId(),
+        translationEngine: Boolean = false,
         onProgress: (Float) -> Unit,
+    ): File {
+        val trace = DiagnosticTrace("update.download.verify", "queue", traceId)
+        trace["artifact"] = if (translationEngine) "engine" else "app"
+        return try {
+            downloadLocked(install, cacheDir, maxBytes, parallel, trace, onProgress)
+        } catch (e: CancellationException) {
+            trace.outcome = "cancelled"
+            throw e
+        } catch (e: Exception) {
+            trace.fail(when {
+                trace.stage == "integrity" -> "digest_mismatch"
+                trace.stage == "signature" && e is SecurityException -> "package_rejected"
+                e is NonResumableHttpException -> e.reason
+                else -> DiagnosticTrace.category(e)
+            })
+            throw e
+        } finally {
+            trace.finish()
+        }
+    }
+
+    private suspend fun downloadLocked(
+        install: DirectInstall, cacheDir: File, maxBytes: Long, parallel: Boolean,
+        trace: DiagnosticTrace, onProgress: (Float) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         downloadLock.withLock {
+            trace.stage = "cache"
             val out = outputFile(install, cacheDir)
             // 已落地的同版本安装包通过校验时直接复用（例如后台刚下完，或去系统页授完「安装未知应用」后再次点击）。
-            if (isVerifiedExisting(out, install)) {
+            if (isVerifiedExisting(out, install, trace)) {
+                trace.outcome = "cached"
                 onProgress(1f)
                 return@withLock out
             }
+            trace.stage = "prepare"
             val stagingDir = File(cacheDir, STAGING).apply { mkdirs() }
             val resumableTarget = stagingFileFor(install, cacheDir)
             val partial = resumableTarget ?: File.createTempFile("update-", ".apk", stagingDir)
@@ -162,6 +197,8 @@ class UpdateInstaller(
                 val request = Request.Builder().url(install.url).build()
                 val canResume = resumableTarget != null && install.size in 1L..maxBytes
                 val saved = if (canResume && partial.isFile) partial.length() else 0L
+                trace.stage = "transfer"
+                trace["resumed"] = saved in 1L..install.size
                 val actual = when {
                     saved in 1L..install.size -> {
                         val digest = if (saved == install.size) partial.sha256() else {
@@ -189,17 +226,20 @@ class UpdateInstaller(
                         withResponse(http.newCall(request)) { writeWhole(it, install, partial, maxBytes, onProgress) }
                     }
                 }
+                trace.stage = "integrity"
                 if (!actual.equals(install.sha256, ignoreCase = true)) {
                     keepPartialOnIoError = false
                     throw IOException("文件校验失败（sha256 不一致）")
                 }
                 try {
+                    trace.stage = "signature"
                     authenticity.verify(partial)
                 } catch (e: RuntimeException) {
                     keepPartialOnIoError = false
                     throw e
                 }
                 ensureActive()
+                trace.stage = "publish"
                 Files.move(partial.toPath(), out.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
                 succeeded = true
                 out
@@ -231,17 +271,26 @@ class UpdateInstaller(
             null
         }
 
-    private suspend fun isVerifiedExisting(file: File, install: DirectInstall): Boolean {
+    private suspend fun isVerifiedExisting(file: File, install: DirectInstall, trace: DiagnosticTrace): Boolean {
         if (!file.isFile || !SHA256.matches(install.sha256)) return false
-        if (install.size > 0L && file.length() != install.size) return false
+        if (install.size > 0L && file.length() != install.size) {
+            trace["cache_rejected"] = "size"
+            return false
+        }
         return try {
             if (!file.sha256().equals(install.sha256, ignoreCase = true)) {
+                trace["cache_rejected"] = "integrity"
                 file.delete()
                 return false
             }
+            trace.stage = "signature"
             authenticity.verify(file)
+            trace.stage = "cache"
             true
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
+            trace["cache_rejected"] = trace.stage
             file.delete()
             false
         }
@@ -528,11 +577,11 @@ class UpdateInstaller(
         if (!SHA256.matches(install.sha256)) return
         val serverEtag = response.header("ETag")?.trim()?.removeSurrounding("\"") ?: return
         if (SHA256.matches(serverEtag) && !serverEtag.equals(install.sha256, ignoreCase = true)) {
-            throw NonResumableHttpException("服务端已发布新版本，请重新检查更新")
+            throw NonResumableHttpException("服务端已发布新版本，请重新检查更新", "artifact_changed")
         }
     }
 
-    private class NonResumableHttpException(message: String) : IOException(message)
+    private class NonResumableHttpException(message: String, val reason: String = "http") : IOException(message)
     private class RetryFromStartException : IOException()
 
     private suspend fun copyBytes(
@@ -587,25 +636,37 @@ class UpdateInstaller(
      * 拉起系统安装器。
      * @return true 已拉起安装；false 没有「安装未知应用」权限（已跳去授权页，需用户授权后重试）。
      */
-    fun install(context: Context, apk: File): Boolean {
-        if (!context.packageManager.canRequestPackageInstalls()) {
-            context.startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    "package:${context.packageName}".toUri(),
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-            return false
-        }
-        // 复用书源导出用的同一个 FileProvider（authority = ${applicationId}.fileprovider）
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apk)
-        context.startActivity(
-            Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    fun install(
+        context: Context, apk: File, version: String? = null, traceId: Int = DiagnosticTrace.nextId(),
+        translationEngine: Boolean = false,
+    ): Boolean {
+        val trace = DiagnosticTrace("update.install", "permission", traceId)
+        trace["artifact"] = if (translationEngine) "engine" else "app"
+        trace["version"] = version
+        return trace.record {
+            if (!context.packageManager.canRequestPackageInstalls()) {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        "package:${context.packageName}".toUri(),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                trace.outcome = "permission_required"
+                return@record false
             }
-        )
-        return true
+            // 复用书源导出用的同一个 FileProvider（authority = ${applicationId}.fileprovider）
+            trace.stage = "provider"
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apk)
+            trace.stage = "installer"
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+            trace.outcome = "handed_off"
+            true
+        }
     }
 }
 

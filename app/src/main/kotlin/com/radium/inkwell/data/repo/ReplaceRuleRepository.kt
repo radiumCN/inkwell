@@ -65,8 +65,12 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
     fun purifyForLocalBook(bookTitle: String): List<PurifyRule> =
         currentRules.localRules(bookTitle)
 
-    private fun List<ReplaceRuleEntity>.localRules(bookTitle: String) =
-        selectRules {
+    /** 通用规则在前、书内规则在后，诊断行号来自同一份快照。 */
+    internal fun localReaderRules(bookTitle: String, bookId: String, includeOrigin: Boolean) =
+        currentRules.let { it.localRules(bookTitle, includeOrigin) + it.bookRules(bookId, includeOrigin) }
+
+    private fun List<ReplaceRuleEntity>.localRules(bookTitle: String, includeOrigin: Boolean = false) =
+        selectRules(includeOrigin) {
             if (it.bookId.isEmpty()) PurifyScope.match(it.scope, null, null, bookTitle) else null
         }
 

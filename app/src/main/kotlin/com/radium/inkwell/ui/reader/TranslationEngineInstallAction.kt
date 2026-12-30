@@ -15,6 +15,7 @@ import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.Dimens
 import java.io.IOException
 import kotlin.math.roundToInt
+import com.radium.inkwell.util.DiagnosticTrace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -39,18 +40,24 @@ internal fun TranslationEngineInstallAction(
             if (progress != null) return@AppTextButton
             progress = -1
             scope.launch {
+                val trace = DiagnosticTrace("translation.engine.install", "download")
                 try {
-                    val apk = installer.download { progress = (it * 100).roundToInt() }
+                    val apk = installer.download(trace.id) { progress = (it * 100).roundToInt() }
                     readyToInstall = true
-                    installer.install(context, apk)
+                    trace.stage = "handoff"
+                    trace.outcome = if (installer.install(context, apk, trace.id)) "handed_off" else "permission_required"
                 } catch (failure: CancellationException) {
+                    trace.outcome = "cancelled"
                     throw failure
                 } catch (failure: Exception) {
+                    trace.fail(if (trace.stage == "download" && failure is SecurityException) "package_rejected"
+                        else DiagnosticTrace.category(failure))
                     error = when (failure) {
                         is IOException, is SecurityException -> failure.message
                         else -> null
                     }?.takeIf { it.isNotBlank() } ?: "请检查网络或系统安装权限后重试"
                 } finally {
+                    trace.finish()
                     progress = null
                 }
             }
