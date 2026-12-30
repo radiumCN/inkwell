@@ -422,8 +422,11 @@ internal object SharedViewReaderBridge {
         }.getOrDefault(false)
 
         if (started) {
+            val bookRef = UsageLog.reference(bookId)
+            UsageLog.event("book.open", "book" to bookRef, "host" to "standalone")
             UsageLog.event(
                 "sharedview.open",
+                "book" to bookRef,
                 "space" to space.name,
                 "mode" to if (activeProxy != null) "view" else "bitmap",
                 "clipped" to captured.isPartiallyClipped,

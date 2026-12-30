@@ -12,7 +12,7 @@
 | --- | --- |
 | `app.start / foreground / background / crash` | 区分应用会话、前后台和崩溃。崩溃记录异常类型及最多 8 个栈帧，不记录异常消息 |
 | `app.previous_exit / app.memory.trim` | 系统报告的进程退出原因、内存样本和运行时内存回收级别 |
-| `navigation.go / back / pop_to / visible` | 页面跳转请求与当前页面，记录稳定页面名及栈深，不记录路由参数 |
+| `navigation.go / back / visible` | 页面跳转请求与当前页面，记录稳定页面名、前台宿主及栈深，不记录路由参数 |
 | `book.open / open.ignored` | 打开书籍及被重复打开保护拦截的操作 |
 | `ui.click` | 阅读菜单的目录、换源、设置，以及搜索、刷新、同步、提交反馈等关键操作 |
 | `reader.input` | 点按、滑动松手、动画开始、提交、回滚、中断、边界拦截、读屏翻页、滚动跨页 |
@@ -28,6 +28,7 @@
 | `reader.chapter.purify.timeout / reader.chapter.recovery / reader.retry` | 净化超时降级、原失败和恢复动作与后续加载的关联 |
 | `purify.rules.import / purify.rules.toggle` | 导入成功后新增和更新数量、实际写入中启用的条数、启停请求涉及的条数。单条启停附带会话内规则引用 |
 | `reader.progress.restore / reader.progress.write` | 打开时库中位置和恢复位置、主动保存和退出刷盘的结果、跳过原因 |
+| `reader.time.write / reader.bookmark.write` | 阅读时长落库失败的触发点和类别，书签添加、删除与撤销的实际结果 |
 | `reader.progress.replace` | 本地书文件替换的进度映射方式、书签计数与事务结果 |
 | `reader.source.search.end / change.request / change.end / auto.*` | 手动搜索结果、切换与撤销结果、自动探测各阶段淘汰数量和有限的失败样本 |
 | `feedback.collect.failed / feedback.append.result` | 初次收集失败、追加日志收集和上传结果。上传结果发生在快照之后，可在后续日志中查看 |
@@ -48,7 +49,11 @@
 | `bookshelf.import.request / batch / end` | 文件或目录导入入口、逐批处理数和最终结果 |
 | `bookshelf.folder_preview / folder_scan / folder_scan.result / folder_scan.end` | 目录预览、扫描入口、逐目录结果和本轮汇总 |
 | `bookshelf.migration.preview / start / end` | 迁移预览、选择数、新增、合并、缺源和失败计数 |
-| `source.check.*` | 书源校验开始、前台服务启动或失败、进度、完成与停止原因。进度在完成数变化时最多每 10 秒记录一次，只含计数，不含书源和关键词 |
+| `source.check.*` | 书源校验轮次、前台服务状态、进度、失败与重试阶段和停止原因。进度在完成数变化时最多每 10 秒记录一次 |
+| `source.trial` | 来源详情与修复草稿试读的入口、最后阶段、结果和耗时 |
+| `feedback.discussion` | 处理进展首屏与翻页的请求状态、响应解码、耗时和是否有后页 |
+| `tags.merge / tags.export / tags.import.preview / tags.import.result` | 标签合并、生成本机导出文件、导入预览和实际写入结果 |
+| `reader.poll.submit` | 投票的待提交记录、请求及回执处理结果，不记录投票选项、备注或凭证 |
 | `bookshelf.continue.cover` | 继续阅读卡片前景与背景共用的缩略图加载结果、来源（内存、磁盘或网络）和耗时。不含地址或书名，不代表屏幕实际呈现时刻 |
 | `update.check.result` | 手动、启动或单次中转检查的实际来源、渠道、结果和失败状态码。限流时记录判断依据及重试时间；403/429 仅记录是否有 GitHub 请求标记或边缘验证标记，不保存原始响应 |
 | `webdav.sync.result / webdav.book_files.result` | 同步和文件传输结果、耗时、失败类别，以及文件成功、隐藏跳过和失败数量 |
@@ -60,7 +65,7 @@
 | `reader.image.retry / reader.image.retry.end` | 按 `trace_id` 关联点击和结果，区分读取、尺寸测量、重排与解码 |
 | `purify.import.preview / purify.import.result / purify.rule.save` | 规则读取、解析、比对、放弃或写入，以及保存时的校验和写入结果 |
 | `explore.page / explore.add` | 发现页首屏、翻页的返回和新增数量，以及加入书架的阶段和结果 |
-| `reader.speech.pause / resume / focus`、`translation.engine.install / translation.model.action / state / read` | 朗读暂停和恢复原因、音频焦点变化、翻译引擎安装交接、模型操作、状态变化和读取失败 |
+| `reader.speech.pause / resume / resume.end / focus`、`translation.engine.install / translation.model.action / state / read` | 朗读暂停和恢复原因、首次有效恢复回调、音频焦点变化、翻译引擎安装交接、模型操作、状态变化和读取失败 |
 | `webdav.auth / connection / permission / auto.skip / backup.export / backup.read / backup.import / sync.replicas` | 授权、连接与权限、自动同步跳过原因、手动备份导入导出及远端副本合并耗时 |
 | `update.download.* / update.install / update.installed_copy` | 下载、缓存与校验、申请安装权限、交给系统安装器、确认本地安装包与已安装应用一致 |
 
@@ -94,6 +99,9 @@
 `search.source.timing` 记录来源请求准备、抓取及解析的耗时、解析出的条数和结果状态。准备包含生成搜索地址，
 抓取包含请求头、HTTP 重试、响应解码和登录检查。尚未进入的阶段为 `null`。来源仅用会话内摘要关联。
 每次搜索最多记录 12 个来源请求，小于等于 8 个来源时记录每个已结束的请求，来源较多时仅记录耗时至少 1 秒的请求。
+`navigation.visible` 的 `host=main/standalone` 表示主栈或独立阅读页。宿主恢复前台时重新上报栈顶，阅读页内打开翻译模型显示为 `translation_models`。
+SharedView 启动独立阅读页成功后，`book.open` 与 `sharedview.open` 携带相同的会话内匿名书籍引用。页面退出后异步写入的事件可能已经显示返回后的页面名。
+
 同一会话内按 `trace_id` 关联书架操作。移出书架先写库，彻底删除先清文件。
 `db_committed` 只表示书行事务已返回成功。`cleanup_books` 统计走完文件清理的书，`cleanup_skipped` 统计复查时已不符合条件的书。
 `deleted / skipped / failed` 按文件或目录计数，路径不属于应用或无法确认文件存在时计为跳过。中断时结合 `stage` 判断已完成的步骤。
@@ -120,16 +128,22 @@
 预览按 `trace_id` 关联同一次加载中的候选尝试和后续操作。先查 `index`、`source` 和 `stage`，
 再看详情耗时和目录条数。进入阅读或加入书架时可区分查重、换源、入架、定位及校验阶段。
 书源导入时，预览和确认写入或放弃共用一个 `trace_id`，各自计时，预览数量仅为预计值。
+批量校验按 `run_id` 对照 `source.check.start / stop / end`。停止请求与实际结束分开，`total` 是目标数，`done` 是处理完的数量，`saveFailed` 是写库失败数。
+`completed` 表示任务跑完，来源仍可能全部失效。`source.check.stages` 在存在失败或重试时按搜索、详情、目录、正文分别汇总。
+重试按发起前的失败阶段统计，最终失败按最后一次结果统计。没有进入阶段的失败计入 `other`。每轮重试、最终失败和保存失败合计最多保留 4 条 `source.check.sample`，仅含匿名来源引用和固定分类。
+单独试读按 `source.trial` 的 `repair` 区分草稿，`input_mode=direct/search` 区分直接试读与从搜索开始。日志不含关键词、网址、试读内容或报告原文。
 网页登录的 `session_saved` 仅表示会话已保存，续登的 `completed` 仅表示脚本执行完毕。是否认证成功还需结合后续请求判断。
 
 朗读按 `trace_id` 关联，`connection` 区分引擎重连。换章或重连后记录首次有效 `onStart` 回调，
 `part=title/body` 区分该次起播的是章节标题还是正文，
 `since_start_ms` 从本次朗读开始累计，无法直接测量扬声器出声时间。按 `load_id` 可关联章节准备与
 `operation=speech/local_speech` 的净化删空记录，`stage=fetch/render` 区分采集和阅读处理。
-暂停和恢复记录控制来源，实际起播需对照 `first_start`。正常朗读不逐句记录。
+同章恢复不会重复触发章节的 `first_start`。按朗读 `trace_id` 和 `resume_id` 对照 `resume` 与 `resume.end`。
+`started` 表示收到了当前引擎中仍在队列里的首个有效起播回调，耗时从恢复请求算起。25 秒没有回调记为 `timeout`，只结束诊断等待。
+再次暂停、失败或停止也会结束本次等待。定时暂停见 `pause` 的 `timer / chapter_timer`，停止见 `stop` 的 `reason`，可区分用户、媒体控制、通知、暂停超时、任务移除和服务销毁。正常朗读不逐句记录。
 模型下载的 `action` 表示操作结果，`state` 记录首次观察和后续状态变化，排队成功不代表模型可用。
 翻译按面板会话的 `trace_id` 关联准备及各批次。批次区分当前请求和预取，记录缓存命中、新完成和失败的数量，
-`failed_stage` 标记首个失败环节。朗读、翻译和书源登录均不记录正文、译文、表单值或凭据。
+`failed_stage` 标记首个失败环节。引擎连接失败时，`error` 可区分 `activation_failed / bind_rejected / connect_timeout / disconnected` 和组件状态。朗读、翻译和书源登录均不记录正文、译文、表单值或凭据。
 
 横向翻页的 `flip_id` 在当前翻页容器内递增，用于关联同一次翻页的渲染、收尾和提交。
 仿真模式的 `RENDER_SELECTED` 在选择或更换渲染方式时记录，`render` 区分双位图卷页、
@@ -203,6 +217,13 @@
 `progress.write` 的 `written` 表示数据库更新匹配到行，原位置未变时允许保留原阅读时间。
 `superseded` 表示写入顺序已过期，`guard_rejected` 表示数据库条件未匹配，不推断具体哪个条件失败。
 常规防抖及逐句朗读写入成功不逐次记录，取消防抖等待也不算写入失败。
+进度异常附带 `error` 分类，`trigger` 区分详情定位、试读入架、防抖、朗读、停止刷盘、页面释放和最终关闭。
+阅读时长只在写入失败时记录 `reader.time.write`，区分定期保存、停止、页面释放和最终关闭。
+书签按 `stage=add/delete/undo_add/undo_delete` 区分操作，重复插入记为 `duplicate`，找不到待删除记录记为 `missing`，不记录摘录。
+
+标签预览和确认写入共用 `trace_id`，按实际写入时的匹配结果判断，存在未匹配书籍时记为 `partial`。合并比较请求数和实际合并数，导出成功只表示本机文件已生成。
+反馈讨论按 `page=first/next` 区分首屏和翻页，保留配置、请求或解码失败及 HTTP 状态，不记录讨论内容、游标或凭证。
+投票响应与本机回执分开判断。若 `reader.poll.submit` 在 `receipt` 阶段失败，先查 `http_status`，即使服务器已接收，本机也可能尚未更新。
 
 前台网络章节另记缓存读取耗时和状态（命中、命中旧文字缓存、未找到、格式不兼容或读取未完成）。
 `fetch_wait_ms` 包含等待共享抓取和写缓存的时间，包含在 `acquire_ms` 内。
@@ -253,7 +274,7 @@ ANR、低内存、Java 崩溃、原生崩溃等依据系统原因分类。历史
 - 写入走有界后台队列，不在点击/翻页线程上写文件，不在绘制或动画逐帧回调中打日志。
 - 本地 4 个文件轮转，每个最多 256KiB，总计最多约 1MiB。首次写入、到期后再次写入以及导出时按事件时间清理满 7 天的记录。应用未运行时不执行后台删除。
 - 操作快照自身超时会提示收集失败。系统日志不可用时保留操作记录并在反馈包加入 `logcat-status.txt`，区分启动失败、拒绝、超时、异常退出和空快照。
-- 反馈和开发者手动导出的 `usage-events.jsonl` 最多 512 KiB，包含会话摘要和快照末行，导出前先排空此前已入队的事件。较旧系统日志仅取最近 3 天的文件尾部。
+- 反馈和开发者手动导出的 `usage-events.jsonl` 最多 512 KiB，包含会话摘要和快照末行，导出前先排空此前已入队的事件。反馈包仅取最近 3 天的系统日志文件尾部，开发者手动导出会复制现存录制文件。
 - 最后一条 `log.snapshot` 的 `fields` 给出本次进程累计的 `dropped`（队列满而丢弃的事件数）、`write_failures`（写入失败次数）和 `fields_dropped`（编码时舍弃的字段数，含随后未能入队的事件）。它们覆盖当前进程，不能用于判断历史会话是否完整。
 - 它用于还原最近的关键路径，无法保证所有操作的完整历史。容量轮转、队列溢出、系统强杀或断电可能丢失记录。
 - 上次写入被中断的半条记录会在再次写入前修复；ZIP 只导出完整事件行。

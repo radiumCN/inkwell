@@ -514,8 +514,8 @@ private fun ReaderScreenContent(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            viewModel.flushProgress()
-            viewModel.onReaderStopped()
+            viewModel.flushProgress(disposed = true)
+            viewModel.onReaderStopped(disposed = true)
         }
     }
 

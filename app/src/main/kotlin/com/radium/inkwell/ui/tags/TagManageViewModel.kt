@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.tags
 
+import com.radium.inkwell.util.DiagnosticTrace
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
@@ -227,11 +228,17 @@ class TagManageViewModel(
         targetTagName: String,
         clearSelectionAfter: Boolean = false,
     ) {
-        val sources = sourceTagIds.filter { it != targetTagId }
+        val sources = sourceTagIds.distinct().filter { it != targetTagId }
         if (sources.isEmpty()) return
         viewModelScope.launch {
             try {
-                tagRepo.mergeTags(sources, targetTagId)
+                val trace = DiagnosticTrace("tags.merge", "apply")
+                trace["requested"] = sources.size
+                trace.record {
+                    val merged = tagRepo.mergeTags(sources, targetTagId)
+                    trace["merged"] = merged
+                    if (merged < sources.size) trace.outcome = if (merged == 0) "missing" else "partial"
+                }
                 if (clearSelectionAfter) clearSelection()
                 messages.emit("已将 ${sources.size} 个标签合并至「$targetTagName」")
             } catch (e: CancellationException) {
@@ -246,9 +253,12 @@ class TagManageViewModel(
 
     fun exportTags(includeBookAssignments: Boolean) {
         viewModelScope.launch {
+            val trace = DiagnosticTrace("tags.export", "prepare")
+            trace["include_books"] = includeBookAssignments
             try {
                 val snap = snapshot.value
                 if (snap.allSections.isEmpty()) {
+                    trace.outcome = "empty"
                     messages.emit("还没有可导出的标签")
                     return@launch
                 }
@@ -291,60 +301,73 @@ class TagManageViewModel(
                     ungroupedTags = ungrouped,
                     bookAssignments = assignments,
                 )
+                trace["groups"] = groups.size
+                trace["assignments"] = assignments.size
+                trace.stage = "encode"
                 val text = withContext(Dispatchers.Default) { TagPortableCodec.encode(bundle) }
+                trace.stage = "write"
                 val file = writeExportFile(context, "inkwell-tags.json", text)
                 _exportFile.emit(file)
             } catch (e: CancellationException) {
+                trace.outcome = "cancelled"
                 throw e
             } catch (e: Exception) {
+                trace.fail(e)
                 messages.emit("导出失败：${e.message?.take(60) ?: "未知错误"}")
+            } finally {
+                trace.finish()
             }
         }
     }
 
-    fun importFromFile(uri: Uri) {
-        viewModelScope.launch {
-            try {
-                val text = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { it.readImportText(MAX_IMPORT_BYTES) }
-                        ?: error("无法读取文件")
-                }
-                prepareImport(text)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: TagPortableFormatException) {
-                messages.emit(e.message ?: "标签文件格式无效")
-            } catch (e: Exception) {
-                messages.emit("读取失败：${e.message?.take(60) ?: "未知错误"}")
-            }
+    private var previewTraceId = 0
+
+    fun importFromFile(uri: Uri) = readImport("file") {
+        withContext(Dispatchers.IO) {
+            context.contentResolver.openInputStream(uri)?.use { it.readImportText(MAX_IMPORT_BYTES) }
+                ?: error("无法读取文件")
         }
     }
 
-    fun importFromClipboard() {
+    fun importFromClipboard() = readImport("clipboard") {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
-        if (text.isNullOrBlank()) {
-            messages.emit("剪贴板是空的")
-            return
-        }
-        viewModelScope.launch {
-            try {
-                prepareImport(text)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: TagPortableFormatException) {
-                messages.emit(e.message ?: "剪贴板内容不是有效的标签 JSON")
-            } catch (e: Exception) {
-                messages.emit("解析失败：${e.message?.take(60) ?: "未知错误"}")
-            }
-        }
+        clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
     }
 
-    private suspend fun prepareImport(raw: String) {
-        val bundle = withContext(Dispatchers.Default) { TagPortableCodec.decode(raw) }
-        val visibleBooks = visibleShelfBooks()
-        val preview = tagRepo.previewPortableImport(bundle, visibleBooks)
-        _importPreview.value = preview
+    private fun readImport(origin: String, read: suspend () -> String?) {
+        viewModelScope.launch {
+            val trace = DiagnosticTrace("tags.import.preview", "read")
+            trace["origin"] = origin
+            try {
+                val raw = read()
+                if (origin == "clipboard" && raw.isNullOrBlank()) {
+                    trace.outcome = "empty"
+                    messages.emit("剪贴板是空的")
+                    return@launch
+                }
+                trace.stage = "decode"
+                val bundle = withContext(Dispatchers.Default) { TagPortableCodec.decode(raw.orEmpty()) }
+                trace.stage = "match"
+                val preview = tagRepo.previewPortableImport(bundle, visibleShelfBooks())
+                trace["matched"] = preview.matchedBookCount
+                trace["unmatched"] = preview.unmatchedBookCount
+                trace["new_tags"] = preview.newTagCount
+                previewTraceId = trace.id
+                _importPreview.value = preview
+            } catch (e: CancellationException) {
+                trace.outcome = "cancelled"
+                throw e
+            } catch (e: TagPortableFormatException) {
+                trace.fail("format")
+                messages.emit(e.message ?: if (origin == "file") "标签文件格式无效" else "剪贴板内容不是有效的标签 JSON")
+            } catch (e: Exception) {
+                trace.fail(e)
+                val action = if (origin == "file") "读取" else "解析"
+                messages.emit("${action}失败：${e.message?.take(60) ?: "未知错误"}")
+            } finally {
+                trace.finish()
+            }
+        }
     }
 
     fun dismissImportPreview() {
@@ -353,10 +376,20 @@ class TagManageViewModel(
 
     fun confirmImport() {
         val preview = _importPreview.value ?: return
+        val trace = DiagnosticTrace("tags.import.result", "apply", previewTraceId)
         _importPreview.value = null
         viewModelScope.launch {
             try {
-                val result = tagRepo.importPortable(preview.bundle, visibleShelfBooks())
+                val result = trace.record {
+                    tagRepo.importPortable(preview.bundle, visibleShelfBooks()).also {
+                        trace["groups"] = it.addedGroups
+                        trace["tags"] = it.addedTags
+                        trace["edges"] = it.addedEdges
+                        trace["linked"] = it.linkedBooks
+                        trace["unmatched"] = it.unmatchedBooks
+                        if (it.unmatchedBooks > 0) trace.outcome = "partial"
+                    }
+                }
                 val parts = buildList {
                     if (result.addedGroups > 0) add("新增 ${result.addedGroups} 个分组")
                     if (result.addedTags > 0) add("新增 ${result.addedTags} 个标签")

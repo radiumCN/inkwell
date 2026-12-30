@@ -45,6 +45,9 @@ data class SourceCheck(
     val respondMs: Long = 0,
     /** 网络瞬态失败允许在当前校验会话内重试一次，不写入数据库。 */
     val retryable: Boolean = false,
+    /** 仅供当前轮次的诊断汇总，不写入来源记录。 */
+    val step: CheckStep? = null,
+    val category: String? = null,
 )
 
 /** 校验进度；null = 没在校验 */

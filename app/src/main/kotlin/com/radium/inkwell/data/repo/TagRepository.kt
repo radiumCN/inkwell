@@ -262,14 +262,14 @@ class TagRepository(
      * Merges [sourceTagIds] into [targetTagId]: every book carrying any source tag receives a live
      * edge to [targetTagId], and the source tags + their edges are soft-deleted atomically.
      */
-    suspend fun mergeTags(sourceTagIds: Collection<String>, targetTagId: String) {
+    suspend fun mergeTags(sourceTagIds: Collection<String>, targetTagId: String): Int {
         val sources = sourceTagIds.distinct().filter { it != targetTagId }
-        if (sources.isEmpty()) return
-        db.withWriteTransaction {
+        if (sources.isEmpty()) return 0
+        return db.withWriteTransaction {
             val target = tagDao.getTagById(targetTagId)?.takeUnless { it.deleted }
                 ?: error("目标标签不存在")
             val liveSources = tagDao.getLiveTagsByIds(sources)
-            if (liveSources.isEmpty()) return@withWriteTransaction
+            if (liveSources.isEmpty()) return@withWriteTransaction 0
             val ts = now()
             val sourceEdges = tagDao.getLiveBookTagsForTagIds(liveSources.map { it.id })
             val affectedBookIds = sourceEdges.map { it.bookId }.distinct()
@@ -289,6 +289,7 @@ class TagRepository(
                 if (newTargetEdges.isNotEmpty()) tagDao.upsertBookTags(newTargetEdges)
             }
             softDeleteTagsLocked(liveSources, ts)
+            liveSources.size
         }
     }
 
@@ -453,8 +454,10 @@ class TagRepository(
 
             val desiredEdges = LinkedHashSet<Pair<String, String>>()
             val matchedBookIds = LinkedHashSet<String>()
+            var unmatched = 0
             for (assignment in bundle.bookAssignments) {
                 val book = matchVisibleBook(assignment.title, assignment.author, bookIndex)
+                if (book == null) unmatched++
                 for (ref in assignment.tags) {
                     val tag = ensureTag(ref.group, ref.name)
                     if (book != null) {
@@ -494,6 +497,7 @@ class TagRepository(
                 addedTags = addedTags,
                 linkedBooks = matchedBookIds.size,
                 addedEdges = addedEdges,
+                unmatchedBooks = unmatched,
             )
         }
     }
@@ -576,4 +580,5 @@ data class TagImportResult(
     val addedTags: Int,
     val linkedBooks: Int,
     val addedEdges: Int,
+    val unmatchedBooks: Int,
 )

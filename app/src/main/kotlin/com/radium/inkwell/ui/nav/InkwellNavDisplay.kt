@@ -25,7 +25,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import org.koin.compose.koinInject
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.prefs.FeedbackReceipt
@@ -178,11 +181,7 @@ fun InkwellNavDisplay(
             onPlayingBookOpened()
         }
     }
-    LaunchedEffect(backStack) {
-        snapshotFlow { backStack.lastOrNull() }.collect { route ->
-            UsageLog.screenVisible(route.diagnosticName(), backStack.size)
-        }
-    }
+    TrackVisibleScreen(backStack, "main")
 
     val confirmExit = koinInject<AppPrefs>().confirmExitState.collectAsStateWithLifecycle().value ?: false
     val activity = LocalActivity.current
@@ -649,5 +648,18 @@ private fun PanePlaceholder(text: String) {
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             textAlign = TextAlign.Center,
         )
+    }
+}
+
+/** 独立阅读页与主栈共用进程。只让已恢复的页面上报，返回时重新读取当前栈顶。 */
+@Composable
+internal fun TrackVisibleScreen(backStack: List<NavKey>, host: String) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, backStack, host) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            snapshotFlow { backStack.lastOrNull() to backStack.size }.collect { (route, depth) ->
+                if (route != null) UsageLog.screenVisible(route.diagnosticName(), depth, host)
+            }
+        }
     }
 }

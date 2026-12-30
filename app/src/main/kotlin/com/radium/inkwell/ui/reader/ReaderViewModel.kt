@@ -3159,7 +3159,7 @@ class ReaderViewModel(
         saveProgress()
         // 翻到一页 = 人在读。滚动越过页界也走这里
         readingClock.touch()
-        if (readingClock.pendingMillis >= ReadingClock.FLUSH_EVERY_MS) flushReadingTime()
+        if (readingClock.pendingMillis >= ReadingClock.FLUSH_EVERY_MS) flushReadingTime("interval")
         notifyIfUnpurified(chapterIndex)
         scheduleLegacyImageUpgrade(chapterIndex)
         // 滚动一次惯性就能甩过好几页，双栏步进为 2，临近章末提前预载邻章。
@@ -3603,7 +3603,8 @@ class ReaderViewModel(
     suspend fun commitToShelf() = withContext(NonCancellable) {
         val p = speechPosition ?: position
         val readAt = ProgressWriteOrder.next(bookId)
-        bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset, readAt, expectedLocalPath = book?.localPath)
+        bookRepo.saveProgress(bookId, p.chapterIndex, p.charOffset, readAt, expectedLocalPath = book?.localPath,
+            trigger = ProgressTrigger.TRIAL)
         bookRepo.commitToShelf(bookId)
         book = book?.copy(inShelf = true, deleted = false, removedFromShelf = false)
         _state.value = _state.value.copy(inShelf = true)
@@ -3639,8 +3640,8 @@ class ReaderViewModel(
     }
 
     /** 离开阅读页 / 进后台时立刻刷盘，避免防抖窗口里进程被杀丢进度 */
-    fun flushProgress() {
-        flushProgressJob()
+    fun flushProgress(disposed: Boolean = false) {
+        flushProgressJob(if (disposed) ProgressTrigger.DISPOSE else ProgressTrigger.FLUSH)
     }
 
     private fun flushProgressJob(trigger: ProgressTrigger = ProgressTrigger.FLUSH): Job? {
@@ -3678,21 +3679,30 @@ class ReaderViewModel(
     }
 
     /** 进后台 / 离开阅读页：收尾这一段并落库 */
-    fun onReaderStopped() {
+    fun onReaderStopped(disposed: Boolean = false) = endReading(if (disposed) "dispose" else "stop")
+
+    private fun endReading(trigger: String) {
         navigationLog.finish("stopped")
         trace("stopped", "chapter" to _state.value.chapterIndex, "page" to _state.value.pageInChapter)
         decodeJob?.cancel()
         readerImages.visible = false
         readingClock.stop()
-        flushReadingTime()
+        flushReadingTime(trigger)
     }
 
     /** 与 [flushProgress] 同一个理由用进程级作用域：页面销毁时 viewModelScope 已经取消，最后一段会写丢 */
-    private fun flushReadingTime() {
+    private fun flushReadingTime(trigger: String) {
         val millis = readingClock.drain()
         if (millis <= 0) return
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO + NonCancellable).launch {
-            readingStats.record(bookId, millis)
+            try {
+                readingStats.record(bookId, millis)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                trace("time.write", "trigger" to trigger, "outcome" to "failed", "error" to DiagnosticTrace.category(e))
+                throw e
+            }
         }
     }
 
@@ -3700,7 +3710,7 @@ class ReaderViewModel(
         clearPendingDecodes()
         trace("closed")
         speech.detach(speechListener)
-        onReaderStopped()
+        endReading("close")
         val finalWrite = flushProgressJob(ProgressTrigger.CLOSE)
         // 退场的 onDispose 也会刷盘，不能在释放阅读登记后再排进一笔旧版本的位置。
         skipProgressFlush = true

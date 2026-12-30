@@ -174,12 +174,13 @@ class SourceDetailViewModel internal constructor(
                 report.appendLine(line)
                 _state.update { it.copy(repair = it.repair?.copy(report = report.toString())) }
             }
+            val trace = trialTrace(repairing = true)
             try {
-                val candidate = withContext(Dispatchers.Default) { sourceRepo.prepareNativeRepair(original, repair.json) }
-                val verified = withTimeoutOrNull(TEST_TIMEOUT_MS) {
-                    testReading(candidate, repair.sample.trim(), repairing = true, step = ::step)
+                val candidate = trace.record {
+                    val parsed = withContext(Dispatchers.Default) { sourceRepo.prepareNativeRepair(original, repair.json) }
+                    if (tryReading(parsed, repair.sample.trim(), true, trace, ::step)) parsed else null
                 }
-                check(verified != null) { "试读超时，请重试" }
+                checkNotNull(candidate) { "试读超时，请重试" }
                 verifiedRepair = candidate
                 step("试读通过，可以保存修订 ${candidate.nativeRevision}")
             } catch (e: CancellationException) {
@@ -487,14 +488,19 @@ class SourceDetailViewModel internal constructor(
     fun testSearchChain() {
         val state = _state.value
         if (!state.loaded || state.missing || state.testing || state.repair != null) return
+        val trace = trialTrace(repairing = false)
         // 加载和保存修复时已在后台解析。取本次测试的快照，避免再解析整份 JSON。
         val rule = rule
         if (rule == null) {
+            trace.fail("invalid_rule")
+            trace.finish()
             messages.emit("规则解析失败: ${ruleError ?: "请检查原始规则"}")
             return
         }
         val input = state.testKeyword.trim()
         if (rule.search == null && input.isEmpty()) {
+            trace.outcome = "no_input"
+            trace.finish()
             messages.emit("这个来源不能搜索，请填一本书的网址")
             return
         }
@@ -507,30 +513,44 @@ class SourceDetailViewModel internal constructor(
                 report.appendLine(line)
                 _state.value = _state.value.copy(testReport = report.toString())
             }
-            val finished = withTimeoutOrNull(TEST_TIMEOUT_MS) {
-                try {
-                    testReading(rule, input, repairing = false, step = ::step)
-                } catch (e: CancellationException) {
-                    // 离开页面掐掉了冒烟，不是书源坏了 —— 别往报告里写一条「失败」
-                    throw e
-                } catch (e: Exception) {
-                    if (e is SourceLoginException) recordLoginDiagnostic(e.diagnostic.message)
-                    step("✘ 失败: ${e.message}")
-                }
+            try {
+                val finished = trace.record { tryReading(rule, input, false, trace, ::step) }
+                if (!finished) report.appendLine("✘ 超时: ${TEST_TIMEOUT_MS / 1000} 秒内没走完，卡在上面最后一步之后")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is SourceLoginException) recordLoginDiagnostic(e.diagnostic.message)
+                step("✘ 失败: ${e.message}")
             }
-            // 超时：withTimeoutOrNull 只在自己的超时上返回 null，离开页面的取消照样往外抛
-            if (finished == null) report.appendLine("✘ 超时: ${TEST_TIMEOUT_MS / 1000} 秒内没走完，卡在上面最后一步之后")
             _state.value = _state.value.copy(testing = false, testReport = report.toString())
         }
     }
 
-    private suspend fun testReading(rule: BookSourceRule, input: String, repairing: Boolean, step: (String) -> Unit) {
+    private fun trialTrace(repairing: Boolean) = DiagnosticTrace("source.trial", "prepare").apply {
+        this["source"] = UsageLog.reference(sourceId)
+        this["repair"] = repairing
+    }
+
+    private suspend fun tryReading(
+        rule: BookSourceRule, input: String, repairing: Boolean, trace: DiagnosticTrace, step: (String) -> Unit,
+    ): Boolean {
+        val completed = withTimeoutOrNull(TEST_TIMEOUT_MS) { testReading(rule, input, repairing, trace, step) }
+        if (completed == null) trace.fail("timeout")
+        return completed != null
+    }
+
+    private suspend fun testReading(
+        rule: BookSourceRule, input: String, repairing: Boolean, trace: DiagnosticTrace, step: (String) -> Unit,
+    ) {
         val fromUrl = rule.search == null || repairing && input.toHttpUrlOrNull() != null
+        trace["input_mode"] = if (fromUrl) "direct" else "search"
         val hit = if (fromUrl) {
             step("· 从样书网址开始，跳过搜索")
             null
         } else {
+            trace.stage = "search"
             val page = engine.search(rule, input)
+            trace["hits"] = page.items.size
             step("✔ 搜索: ${page.items.size} 条结果")
             val first = page.items.firstOrNull() ?: error("搜索无结果")
             step("  首条: ${first.title} / ${first.author ?: "?"}")
@@ -538,18 +558,24 @@ class SourceDetailViewModel internal constructor(
         }
         if (fromUrl && repairing) require(input.toHttpUrlOrNull() != null) { "请填写一本书的 HTTP(S) 网址" }
         val bookUrl = hit?.bookUrl ?: input
+        trace.stage = "detail"
         val (detail, toc) = netBookRepo.fetchDetailAndToc(
             rule, bookUrl, hit?.variables.orEmpty(), trackReadHealth = false,
         ) {
+            trace.stage = "toc"
             step("✔ 已完成详情阶段")
         }
+        trace.stage = "toc"
+        trace["chapters"] = toc.size
         step("✔ 目录: ${toc.size} 章${detail.title.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}")
         val first = toc.firstOrNull() ?: error("目录为空")
         val urls = toc.mapTo(HashSet()) { it.url }
         // 公告和作品相关章节可能没有正文，修复校验时再取一个目录中间的章节。
         val probes = if (repairing && toc.size > 1) listOf(first, toc[toc.size / 2]) else listOf(first)
         var failure: Exception? = null
-        for (chapter in probes) {
+        trace.stage = "content"
+        for ((index, chapter) in probes.withIndex()) {
+            trace["probes"] = index + 1
             step("  试读: ${chapter.title}")
             try {
                 val content = engine.getContent(
@@ -562,6 +588,7 @@ class SourceDetailViewModel internal constructor(
                     variables = detail.variables,
                 )
                 val paragraphs = content.elements.filterIsInstance<ContentElement.Paragraph>()
+                trace["paragraphs"] = paragraphs.size
                 check(!repairing || paragraphs.any { it.text.isNotBlank() }) { "正文为空" }
                 step("✔ 正文: ${paragraphs.size} 段文字")
                 step("  预览: ${paragraphs.take(2).joinToString(" / ") { it.text.take(40) }}")

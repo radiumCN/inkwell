@@ -80,6 +80,8 @@ internal class TranslationEnginePackage(private val context: Context) {
     }
 }
 
+internal class TranslationConnectionFailure(val reason: String, message: String) : IllegalStateException(message)
+
 internal class TranslationEngineClient(private val app: Context, private val activity: ComponentActivity? = null) {
     val enginePackage = TranslationEnginePackage(app)
     private var binding: Connection? = null
@@ -87,11 +89,12 @@ internal class TranslationEngineClient(private val app: Context, private val act
     suspend fun connect(): ITranslationEngine = withContext(Dispatchers.Main.immediate) {
         val current = binding ?: bind() ?: run {
             // HyperOS 等系统会拒绝用跨应用绑定启动组件。由前台阅读界面打开组件后再绑定。
-            check(activate()) { "无法启动翻译引擎，请在阅读界面重试" }
-            binding ?: bind() ?: error("系统阻止了翻译引擎启动，请重试")
+            if (!activate()) throw TranslationConnectionFailure("activation_failed", "无法启动翻译引擎，请在阅读界面重试")
+            binding ?: bind() ?: throw TranslationConnectionFailure("bind_rejected", "系统阻止了翻译引擎启动，请重试")
         }
         try {
-            withTimeoutOrNull(8_000) { current.ready.await() } ?: error("翻译引擎连接超时，请重试")
+            withTimeoutOrNull(8_000) { current.ready.await() }
+                ?: throw TranslationConnectionFailure("connect_timeout", "翻译引擎连接超时，请重试")
         } catch (error: Exception) {
             unbind(current)
             throw error
@@ -104,7 +107,7 @@ internal class TranslationEngineClient(private val app: Context, private val act
 
     private fun bind(): Connection? {
         val status = enginePackage.status()
-        check(status == TranslationEngineStatus.READY) { status.message }
+        if (status != TranslationEngineStatus.READY) throw TranslationConnectionFailure(status.name.lowercase(), status.message)
         val connection = Connection()
         binding = connection
         try {
@@ -145,7 +148,7 @@ internal class TranslationEngineClient(private val app: Context, private val act
         } catch (_: IllegalArgumentException) {
             // 系统可能在建立连接之前拒绝 bindService。
         }
-        connection.ready.completeExceptionally(IllegalStateException("翻译引擎连接已断开，请重试"))
+        connection.ready.completeExceptionally(TranslationConnectionFailure("disconnected", "翻译引擎连接已断开，请重试"))
     }
 
     private inner class Connection : ServiceConnection {

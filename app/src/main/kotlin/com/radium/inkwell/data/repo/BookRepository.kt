@@ -1000,23 +1000,27 @@ class BookRepository(
         if (changed > 0) "written" else "guard_rejected"
     }
 
-    enum class ProgressTrigger { DIRECT, DEBOUNCE, FLUSH, CLOSE, SPEECH }
+    enum class ProgressTrigger { DIRECT, DEBOUNCE, FLUSH, CLOSE, SPEECH, DISPOSE, DETAIL, TRIAL }
 
     // 只在主动写入、退出、冲突或失败时记位置。朗读逐句回调和常规翻页成功不刷屏。
     private suspend inline fun recordWrite(
         id: String, chapter: Int, offset: Int, trigger: ProgressTrigger, write: () -> String,
     ) {
         var outcome = "failed"
+        var error: String? = null
         try {
             outcome = write()
         } catch (e: CancellationException) {
             outcome = "cancelled"
             throw e
+        } catch (e: Exception) {
+            error = DiagnosticTrace.category(e)
+            throw e
         } finally {
             if (outcome != "written" || (trigger != ProgressTrigger.DEBOUNCE && trigger != ProgressTrigger.SPEECH)) {
                 UsageLog.event(
                     "reader.progress.write", "book" to UsageLog.reference(id), "chapter" to chapter,
-                    "offset" to offset, "trigger" to trigger.name.lowercase(), "outcome" to outcome,
+                    "offset" to offset, "trigger" to trigger.name.lowercase(), "outcome" to outcome, "error" to error,
                 )
             }
         }

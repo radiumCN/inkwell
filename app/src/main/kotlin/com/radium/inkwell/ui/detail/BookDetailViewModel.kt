@@ -649,7 +649,8 @@ class BookDetailViewModel(
         val readAt = ProgressWriteOrder.next(bookId)
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             withContext(NonCancellable) {
-                bookRepo.saveProgress(bookId, chapterIndex, 0, readAt, expectedLocalPath = originalPath)
+                bookRepo.saveProgress(bookId, chapterIndex, 0, readAt, expectedLocalPath = originalPath,
+                    trigger = BookRepository.ProgressTrigger.DETAIL)
             }
             _openReader.emit(Unit)
         }

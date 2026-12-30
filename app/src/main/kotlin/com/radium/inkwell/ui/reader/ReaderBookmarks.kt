@@ -1,6 +1,8 @@
 package com.radium.inkwell.ui.reader
 
 import com.radium.inkwell.data.db.dao.BookmarkDao
+import com.radium.inkwell.util.DiagnosticTrace
+import com.radium.inkwell.util.UsageLog
 import com.radium.inkwell.data.db.entity.BookmarkEntity
 import com.radium.inkwell.reader.paginate.PageSpec
 import com.radium.inkwell.reader.render.TextSelection
@@ -50,16 +52,16 @@ internal class ReaderBookmarks(
         _notice.compareAndSet(notice, null)
     }
 
-    private fun write(block: suspend () -> Unit) {
+    private fun write(action: String, block: suspend (DiagnosticTrace) -> Unit) {
         scope.launch {
-            writes.withLock {
-                try {
-                    block()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    _notice.value = BookmarkNotice("书签保存失败，请重试")
-                }
+            val trace = DiagnosticTrace("reader.bookmark.write", action)
+            trace["book"] = UsageLog.reference(bookId)
+            try {
+                trace.record { writes.withLock { block(trace) } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _notice.value = BookmarkNotice("书签保存失败，请重试")
             }
         }
     }
@@ -70,11 +72,12 @@ internal class ReaderBookmarks(
             return
         }
         if (mark.bookId != bookId) return
-        write {
+        write("add") { trace ->
             val duplicate = items.value.firstOrNull {
                 it.chapterIndex == mark.chapterIndex && it.charOffset == mark.charOffset && it.endOffset == mark.endOffset
             }
             if (duplicate != null || dao.insert(mark) == -1L) {
+                trace.outcome = "duplicate"
                 // 双击时保留第一次添加的撤销机会。
                 val added = _notice.value?.added
                 val repeated = added != null && (added.id == duplicate?.id ||
@@ -89,10 +92,12 @@ internal class ReaderBookmarks(
 
     fun delete(mark: BookmarkEntity) {
         if (mark.bookId != bookId) return
-        write {
+        write("delete") { trace ->
             // 失效条目的显示章号为 -1，撤销一定要还原库里那一行。
-            val original = stored.value.firstOrNull { it.id == mark.id } ?: return@write
-            if (dao.delete(bookId, original.id) > 0) {
+            val original = stored.value.firstOrNull { it.id == mark.id }
+            if (original == null || dao.delete(bookId, original.id) == 0) {
+                trace.outcome = "missing"
+            } else {
                 _notice.value = BookmarkNotice("已删除书签", deleted = original)
             }
         }
@@ -100,9 +105,11 @@ internal class ReaderBookmarks(
 
     fun undo(notice: BookmarkNotice) {
         if (!_notice.compareAndSet(notice, null)) return
-        write {
-            notice.added?.let { dao.delete(bookId, it.id) }
-            notice.deleted?.let { dao.insert(it) }
+        notice.added?.let { mark ->
+            write("undo_add") { if (dao.delete(bookId, mark.id) == 0) it.outcome = "missing" }
+        }
+        notice.deleted?.let { mark ->
+            write("undo_delete") { if (dao.insert(mark) == -1L) it.outcome = "duplicate" }
         }
     }
 }

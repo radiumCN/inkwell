@@ -1,5 +1,6 @@
 package com.radium.inkwell.data.repo
 
+import com.radium.inkwell.util.DiagnosticTrace
 import android.content.Context
 import android.os.SystemClock
 import androidx.datastore.core.DataStore
@@ -220,7 +221,12 @@ internal class ReaderPollRepository(
         }
     }
 
-    suspend fun submit(id: Long, option: Int, note: String): Int = withContext(Dispatchers.IO) {
+    suspend fun submit(id: Long, option: Int, note: String): Int {
+        val trace = DiagnosticTrace("reader.poll.submit", "pending")
+        return trace.record { sendBallot(id, option, note, trace) }
+    }
+
+    private suspend fun sendBallot(id: Long, option: Int, note: String, trace: DiagnosticTrace): Int = withContext(Dispatchers.IO) {
         // Persist the exact payload before sending so a lost receipt can be recovered after process death.
         val prefs = store.edit {
             check(it[enabledKey] != false)
@@ -231,9 +237,12 @@ internal class ReaderPollRepository(
                 it.remove(pendingNoticeShown)
             }
         }
+        trace.stage = "request"
         val body = requireNotNull(prefs[pendingBody]).toRequestBody("application/json".toMediaType())
         val req = Request.Builder().url("$baseUrl/api/v1/polls/$id/ballot").put(body).build()
         val code = http.newCall(req).execute().use { it.code }
+        trace["http_status"] = code
+        trace.stage = "receipt"
         when (code) {
             200, 201, 409, 410 -> finish(id)
             422 -> store.edit {
@@ -243,6 +252,14 @@ internal class ReaderPollRepository(
                     it.remove(pendingNoticeShown)
                 }
             }
+        }
+        when (code) {
+            200, 201 -> Unit
+            409 -> trace.outcome = "duplicate"
+            410 -> trace.outcome = "closed"
+            422 -> trace.fail("invalid")
+            429 -> trace.fail("rate_limited")
+            else -> trace.fail("http")
         }
         code
     }

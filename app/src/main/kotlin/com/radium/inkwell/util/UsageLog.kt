@@ -94,9 +94,9 @@ internal object UsageLog {
     fun ruleReference(exportId: Long): String = MessageDigest.getInstance("SHA-256")
         .digest("$session:rule:$exportId".toByteArray()).take(8).joinToString("") { "%02x".format(it) }
 
-    fun screenVisible(name: String, depth: Int) {
+    fun screenVisible(name: String, depth: Int, host: String = "main") {
         screen = name
-        event("navigation.visible", "depth" to depth)
+        event("navigation.visible", "depth" to depth, "host" to host)
     }
 
     // 只转换快照自身的超时。页面退出或上层作业取消仍按协程语义向上传递。

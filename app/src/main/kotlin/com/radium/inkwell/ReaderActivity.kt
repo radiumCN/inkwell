@@ -34,6 +34,7 @@ import com.radium.inkwell.ui.nav.PageSlideMode
 import com.radium.inkwell.ui.nav.PageSlideState
 import com.radium.inkwell.ui.nav.PageSlideTransform
 import com.radium.inkwell.ui.nav.ReaderRoute
+import com.radium.inkwell.ui.nav.TrackVisibleScreen
 import com.radium.inkwell.ui.nav.readerViewModel
 import com.radium.inkwell.ui.nav.ReaderTranslationModelsRoute
 import com.radium.inkwell.ui.nav.SharedViewReaderBridge
@@ -103,6 +104,7 @@ class ReaderActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnes
                 ProvidePopupStyle(popupStyle ?: PopupStyle.SOLID) {
                     val tocIndex = intent.getIntExtra(EXTRA_TOC_INDEX, -1).takeIf { it >= 0 }
                     val backStack = rememberNavBackStack(ReaderRoute(bookId, tocIndex, intent.getStringExtra(EXTRA_TOC_FILE)))
+                    TrackVisibleScreen(backStack, "standalone")
                     val readerOrientation = rememberReaderOrientation(reading = backStack.lastOrNull() is ReaderRoute)
                     val pageSlide = remember { PageSlideState() }
                     val gestures = LocalNavigationEventDispatcherOwner.current?.navigationEventDispatcher?.transitionState

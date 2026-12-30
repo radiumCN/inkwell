@@ -59,6 +59,35 @@ internal class ReaderSpeechService : Service() {
     private var owner: ReaderSpeech? = null
     private var preparingAt = 0L
     private var firstSpokenChapter: Int? = null
+    private var resumeSequence = 0
+    private var resumeStartedAt = 0L
+    private var resumeTimeout: Job? = null
+
+    // 同章恢复不会再触发 first_start。只等待当前引擎且仍在队列中的第一个 onStart。
+    private fun beginResume(reason: String, state: SpeechState) {
+        endResume("replaced")
+        val id = ++resumeSequence
+        resumeStartedAt = SystemClock.elapsedRealtime()
+        trace("resume", "resume_id" to id, "reason" to reason, "status" to state.status.name.lowercase())
+        resumeTimeout = scope.launch {
+            delay(UTTERANCE_START_TIMEOUT_NET_MS)
+            if (id == resumeSequence) endResume("timeout")
+        }
+    }
+
+    private fun endResume(outcome: String, reason: String? = null) {
+        val timeout = resumeTimeout ?: return
+        resumeTimeout = null
+        timeout.cancel()
+        trace("resume.end", "resume_id" to resumeSequence, "outcome" to outcome, "reason" to reason,
+            "chapter" to owner?.targetChapter, "duration_ms" to SystemClock.elapsedRealtime() - resumeStartedAt)
+    }
+
+    private fun traceStop(reason: String, save: Boolean) {
+        val current = owner ?: return
+        endResume("stopped", reason)
+        trace("stop", "reason" to reason, "status" to current.state.value.status.name.lowercase(), "save" to save)
+    }
 
     private fun trace(event: String, vararg fields: Pair<String, Any?>) {
         owner?.book?.trace(event, "connection" to engineSequence, *fields)
@@ -131,7 +160,7 @@ internal class ReaderSpeechService : Service() {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() = play("media")
                 override fun onPause() = pause("media")
-                override fun onStop() = finishPlayback()
+                override fun onStop() = finishPlayback(reason = "media")
                 override fun onSkipToPrevious() = step(-1)
                 override fun onSkipToNext() = step(1)
             }, handler)
@@ -148,6 +177,7 @@ internal class ReaderSpeechService : Service() {
                     if (owner == null) stopSelf(startId)
                     return START_NOT_STICKY
                 }
+                traceStop("replaced", save = true)
                 savePlaybackCheckpoint()
                 resetEngine()
                 owner?.let {
@@ -178,7 +208,7 @@ internal class ReaderSpeechService : Service() {
                         book.observeBook().collect { latest ->
                             val wasHidden = book.hidden
                             val previousTitle = book.title
-                            if (!book.updateBook(latest)) finishPlayback(savePosition = false)
+                            if (!book.updateBook(latest)) finishPlayback(savePosition = false, reason = "book_changed")
                             else if (wasHidden != book.hidden || previousTitle != book.title) publish(current.state.value)
                         }
                     }
@@ -187,7 +217,7 @@ internal class ReaderSpeechService : Service() {
             PREVIOUS -> step(-1)
             NEXT -> step(1)
             TOGGLE -> if (owner?.state?.value?.let(::isPlayingOrPreparing) == true) pause("notification") else play("notification")
-            STOP -> finishPlayback()
+            STOP -> finishPlayback(reason = "notification")
         }
         // 进程被杀后点了、划掉残留的通知：新起的实例没有朗读在跟，上面几样都无事可做，别留一个空服务挂着
         if (intent?.action != START && owner == null) stopSelf(startId)
@@ -331,6 +361,7 @@ internal class ReaderSpeechService : Service() {
     }
 
     private fun unavailableVoice(state: SpeechState, message: String? = null) {
+        endResume("failed", "voice")
         releaseFocus()
         publish(state.copy(status = SpeechStatus.NO_VOICE, pendingVoice = null, voiceError = message))
         leaveForeground()
@@ -346,6 +377,7 @@ internal class ReaderSpeechService : Service() {
             handler.post {
                 if (tts !== engine) return@post
                 val active = activateChunk(id) ?: return@post
+                endResume("started")
                 val current = owner
                 val chapter = current?.state?.value?.chapter?.index
                 if (chapter != null && firstSpokenChapter != chapter) {
@@ -555,7 +587,7 @@ internal class ReaderSpeechService : Service() {
             else -> Unit
         }
         val alreadyRequested = playWhenReady
-        if (!alreadyRequested) trace("resume", "reason" to reason, "status" to state.status.name.lowercase())
+        if (!alreadyRequested) beginResume(reason, state)
         if (state.status == SpeechStatus.ERROR) queue.resetRecovery()
         playWhenReady = true
         pausedJob?.cancel()
@@ -573,6 +605,7 @@ internal class ReaderSpeechService : Service() {
         val current = owner ?: return
         if (!keepFocusRequest) releaseFocus()
         if (!playWhenReady) return
+        endResume("paused", reason)
         trace("pause", "reason" to reason, "status" to current.state.value.status.name.lowercase())
         playWhenReady = false
         val state = checkpoint(current)
@@ -653,6 +686,7 @@ internal class ReaderSpeechService : Service() {
                             if (previous.chapter != null && previousOffset != null) {
                                 current.setTarget(previous.chapter.index, previousOffset)
                             }
+                            endResume("paused", "boundary")
                             playWhenReady = false
                             releaseFocus()
                             publish(previous.copy(status = SpeechStatus.PAUSED))
@@ -922,7 +956,7 @@ internal class ReaderSpeechService : Service() {
             try {
                 val toc = withTimeout(CHAPTER_LOAD_TIMEOUT_MS) { book.readToc() }
                 if (toc == null) {
-                    finishPlayback(savePosition = false)
+                    finishPlayback(savePosition = false, reason = "book_changed")
                     return@launch
                 }
                 val refreshedNext = current.refreshTocAtEnd(chapter, toc) ?: next
@@ -947,6 +981,7 @@ internal class ReaderSpeechService : Service() {
             else -> "seek"
         })
         if (next >= book.chapterCount) {
+            endResume("complete")
             resetEngine()
             publish(current.state.value.copy(status = SpeechStatus.COMPLETE, timer = null))
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -962,6 +997,7 @@ internal class ReaderSpeechService : Service() {
     }
 
     private fun fail(message: String, stage: String = "utterance") {
+        endResume("failed", stage)
         if (stage != "utterance") trace("error", "stage" to stage)
         val current = owner ?: return
         val state = checkpoint(current)
@@ -979,13 +1015,13 @@ internal class ReaderSpeechService : Service() {
         if (pausedJob?.isActive == true) return
         pausedJob = scope.launch {
             delay(PAUSED_TIMEOUT_MS)
-            finishPlayback()
+            finishPlayback(reason = "paused_timeout")
         }
     }
 
-    fun finishPlayback(notifyReader: Boolean = true, savePosition: Boolean = true) {
+    fun finishPlayback(notifyReader: Boolean = true, savePosition: Boolean = true, reason: String = "reader") {
         val current = owner ?: return
-        trace("stop", "status" to current.state.value.status.name.lowercase(), "save" to savePosition)
+        traceStop(reason, savePosition)
         if (savePosition) savePlaybackCheckpoint()
         owner = null
         if (activeSession.value === current) mutableActiveSession.value = null
@@ -1125,10 +1161,12 @@ internal class ReaderSpeechService : Service() {
             foreground = true
             true
         } catch (_: SecurityException) {
+            endResume("failed", "foreground")
             trace("error", "stage" to "foreground", "error" to "permission")
             current.update(current.state.value.copy(status = SpeechStatus.ERROR, error = "无法启动后台朗读"))
             false
         } catch (_: IllegalStateException) {
+            endResume("failed", "foreground")
             trace("error", "stage" to "foreground", "error" to "state")
             current.update(current.state.value.copy(status = SpeechStatus.ERROR, error = "无法启动后台朗读"))
             false
@@ -1187,10 +1225,11 @@ internal class ReaderSpeechService : Service() {
     )
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        finishPlayback()
+        finishPlayback(reason = "task_removed")
     }
 
     override fun onDestroy() {
+        traceStop(if (owner?.state?.value?.status == SpeechStatus.COMPLETE) "complete" else "destroyed", save = true)
         savePlaybackCheckpoint()
         owner?.let {
             it.service = null

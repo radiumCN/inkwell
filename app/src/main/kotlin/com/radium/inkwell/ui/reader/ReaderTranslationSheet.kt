@@ -25,6 +25,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.radium.inkwell.data.repo.InstalledTranslationModel
 import com.radium.inkwell.data.repo.ReaderTranslator
+import com.radium.inkwell.data.repo.TranslationConnectionFailure
 import com.radium.inkwell.data.repo.TranslationEngineInstaller
 import com.radium.inkwell.data.repo.TranslationEngineStatus
 import com.radium.inkwell.data.repo.TranslationLanguage
@@ -291,6 +292,8 @@ internal class ReaderTranslationSession(private val translator: ReaderTranslator
             TranslationResult.Ready(translator.translate(request) { stage = it })
         } catch (error: CancellationException) {
             throw error
+        } catch (error: TranslationConnectionFailure) {
+            TranslationResult.Failed(error.message ?: "翻译失败，请重试", stage, error.reason)
         } catch (error: IllegalStateException) {
             TranslationResult.Failed(error.message ?: "翻译失败，请重试", stage, DiagnosticTrace.category(error))
         } catch (error: Exception) {
