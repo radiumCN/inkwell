@@ -11,6 +11,7 @@ import com.radium.inkwell.core.model.ChapterRef
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.ImageBlob
 import com.radium.inkwell.core.model.TocEntry
+import com.radium.inkwell.core.parser.txt.TxtChapterSplitter.Catalog
 import com.radium.inkwell.core.util.toHex
 import java.io.File
 import java.io.InputStreamReader
@@ -54,7 +55,7 @@ class TxtParser(
      */
     override fun open(file: File): BookHandle {
         val title = file.nameWithoutExtension
-        val dir = cacheDir ?: return decode(file).let { (text, splits) -> MemoryTxtBook(title, text, splits) }
+        val dir = cacheDir ?: return decode(file).let { (text, catalog) -> MemoryTxtBook(title, text, catalog) }
         val cache = TxtCache(dir, file, splitConfig)
         val pin = ReaderFileCaches.text.pin(cache.keyFile)
         var cached: CachedTxtBookHandle? = null
@@ -65,24 +66,24 @@ class TxtParser(
                 if (hit != null) {
                     return CachedTxtBookHandle(title, hit.first, hit.second, pin).also { cached = it }
                 }
-                val (text, splits) = decode(file)
-                val body = cache.save(text, splits) ?: return MemoryTxtBook(title, text, splits)
-                return CachedTxtBookHandle(title, body, splits, pin).also { cached = it }
+                val (text, catalog) = decode(file)
+                val body = cache.save(text, catalog) ?: return MemoryTxtBook(title, text, catalog)
+                return CachedTxtBookHandle(title, body, catalog, pin).also { cached = it }
             }
         } finally {
             if (cached == null) pin.close()
         }
     }
 
-    private fun decode(file: File): Pair<String, List<TxtChapterSplitter.Split>> {
+    private fun decode(file: File): Pair<String, Catalog> {
         val text = try {
             readText(file)
         } catch (e: Exception) {
             throw BookParseException.Corrupted("读取文件失败: ${file.name}", e)
         }
-        val splits = TxtChapterSplitter.split(text, splitConfig)
-        if (splits.isEmpty()) throw BookParseException.Corrupted("空文件: ${file.name}", issue = BookParseException.Issue.EMPTY)
-        return text to splits
+        val catalog = TxtChapterSplitter.catalog(text, splitConfig)
+        if (catalog.splits.isEmpty()) throw BookParseException.Corrupted("空文件: ${file.name}", issue = BookParseException.Issue.EMPTY)
+        return text to catalog
     }
 
     override fun evictCache(file: File) {
@@ -158,9 +159,10 @@ private fun chapterContent(body: String, title: String): ChapterContent {
 /** 目录可以变，解码后的原文件坐标不变。旧书重建目录时两份索引共用同一份正文。 */
 abstract class TxtBookHandle internal constructor(
     title: String,
-    val splits: List<TxtChapterSplitter.Split>,
+    private val catalog: Catalog,
 ) : BookHandle {
 
+    val splits get() = catalog.splits
     override val metadata = BookMetadata(title = title)
 
     override val chapters: List<ChapterRef> =
@@ -178,23 +180,28 @@ abstract class TxtBookHandle internal constructor(
 
     internal abstract fun readRange(start: Int, end: Int): String
 
-    /** 旧分段只有在新规则识别出数字章名时才需要迁移。前言、卷名可能排在第一章之前。 */
-    val hasNumberedTitles: Boolean
-        get() = splits.firstOrNull { it.level > 0 && it.title != "前言" }
+    /** TXT1 还不认识“数字 空格 标题”。如果更早的规则已命中，旧目录则是评分前的首个候选。 */
+    val replacesFixedParts: Boolean
+        get() = catalog.previous.isEmpty() && splits.firstOrNull { it.level > 0 && it.title != "前言" }
             ?.let { TxtChapterSplitter.numberedTitle.matches(it.title) } == true
 
-    /** 复原 TXT1 默认分段，旧缓存被清理也能迁移。返回的视图与本句柄只需关闭一个。 */
-    fun fixedParts(): TxtBookHandle {
-        val parts = TxtChapterSplitter.fixedParts(splits.last().end, TxtChapterSplitter.Config().fallbackSliceChars, ::readRange)
-        return object : TxtBookHandle(metadata.title, parts) {
+    val previousSplits get() = catalog.previous
+
+    /** 旧视图与本句柄共享同一份正文，只需关闭一个。 */
+    fun previousCatalog(): TxtBookHandle {
+        val parts = previousSplits.ifEmpty {
+            check(replacesFixedParts)
+            TxtChapterSplitter.fixedParts(splits.last().end, TxtChapterSplitter.Config().fallbackSliceChars, ::readRange)
+        }
+        return object : TxtBookHandle(metadata.title, Catalog(parts)) {
             override fun readRange(start: Int, end: Int) = this@TxtBookHandle.readRange(start, end)
             override fun close() = this@TxtBookHandle.close()
         }
     }
 }
 
-private class MemoryTxtBook(title: String, private val text: String, splits: List<TxtChapterSplitter.Split>) :
-    TxtBookHandle(title, splits) {
+private class MemoryTxtBook(title: String, private val text: String, catalog: Catalog) :
+    TxtBookHandle(title, catalog) {
     override fun readRange(start: Int, end: Int) = text.substring(start, end)
     override fun close() {}
 }
@@ -209,9 +216,9 @@ private class MemoryTxtBook(title: String, private val text: String, splits: Lis
 private class CachedTxtBookHandle(
     title: String,
     textFile: File,
-    splits: List<TxtChapterSplitter.Split>,
+    catalog: Catalog,
     private val pin: FileBudget.Pin,
-) : TxtBookHandle(title, splits) {
+) : TxtBookHandle(title, catalog) {
 
     private val channel: FileChannel = FileChannel.open(textFile.toPath(), StandardOpenOption.READ)
 
@@ -268,21 +275,26 @@ internal class TxtCache(
         config.minMatches,
     ).joinToString(",")
 
-    private fun header(charCount: Long): String =
-        listOf(FORMAT, source.length(), source.lastModified(), escape(fingerprint), charCount).joinToString("\t")
+    // 正文只存一份。两组章数都写入头，避免残缺的旧目录被当成没有迁移需求。
+    private fun header(charCount: Long, current: Int, previous: Int): String =
+        listOf(FORMAT, source.length(), source.lastModified(), escape(fingerprint), charCount, current, previous)
+            .joinToString("\t")
 
-    fun load(): Pair<File, List<TxtChapterSplitter.Split>>? = try {
+    fun load(): Pair<File, Catalog>? = try {
         loadOrNull()
     } catch (_: Exception) {
         null
     }
 
-    private fun loadOrNull(): Pair<File, List<TxtChapterSplitter.Split>>? {
+    private fun loadOrNull(): Pair<File, Catalog>? {
         if (!indexFile.isFile || !textFile.isFile) return null
         val lines = indexFile.readLines(Charsets.UTF_8)
         val head = lines.firstOrNull()?.split('\t') ?: return null
         val chars = head.getOrNull(4)?.toLongOrNull() ?: return null
-        if (lines.first() != header(chars)) return null
+        val currentSize = head.getOrNull(5)?.toIntOrNull() ?: return null
+        val previousSize = head.getOrNull(6)?.toIntOrNull() ?: return null
+        if (currentSize !in 1 until lines.size || previousSize != lines.size - 1 - currentSize) return null
+        if (lines.first() != header(chars, currentSize, previousSize)) return null
         if (textFile.length() != chars * 2) return null
         val splits = lines.drop(1).map { line ->
             val parts = line.split('\t', limit = 4)
@@ -295,11 +307,11 @@ internal class TxtCache(
         }
         if (splits.isEmpty() || splits.any { it.start < 0 || it.end > chars || it.start > it.end }) return null
         ReaderFileCaches.touch(indexFile)
-        return textFile to splits
+        return textFile to Catalog(splits.subList(0, currentSize), splits.subList(currentSize, splits.size))
     }
 
     /** 写好返回正文文件；写不成（空间不够之类）清掉半成品、返回 null，调用方退回内存版 */
-    fun save(text: String, splits: List<TxtChapterSplitter.Split>): File? = try {
+    fun save(text: String, catalog: Catalog): File? = try {
         dir.mkdirs()
         writeAtomically(textFile) { out ->
             // 逐块把码元原样写出：不走编码器，代理对、孤立代理都一字不差，偏移才对得上
@@ -314,8 +326,8 @@ internal class TxtCache(
             }
         }
         val index = buildString {
-            append(header(text.length.toLong()))
-            for (s in splits) {
+            append(header(text.length.toLong(), catalog.splits.size, catalog.previous.size))
+            for (s in catalog.splits.asSequence() + catalog.previous.asSequence()) {
                 append('\n').append(s.level).append('\t').append(s.start).append('\t').append(s.end)
                 append('\t').append(escape(s.title))
             }
@@ -348,7 +360,7 @@ internal class TxtCache(
 
     private companion object {
         /** 缓存格式 / 解码与拆章逻辑的版本，见类注释 */
-        const val FORMAT = "TXT2"
+        const val FORMAT = "TXT3"
         const val CHUNK_CHARS = 64 * 1024
 
         fun md5(s: String): String =

@@ -1174,29 +1174,44 @@ class BookRepository(
             }
         }
 
-    private suspend fun startsWithFixedPart(id: String) =
-        chapterDao.get(id, 0)?.title == TxtChapterSplitter.fixedPartTitle(0)
+    /** 同章数也可能切在不同位置。只有旧目录每一项都与库中相符，才能套用旧坐标。 */
+    private suspend fun TxtBookHandle.storedPrevious(id: String): List<ChapterEntity>? {
+        val fixed = replacesFixedParts
+        if (!fixed && previousSplits.isEmpty()) return null
+        // 已升级的书只查一行，避免每次打开都再读取一遍整本的数据库目录。
+        if (fixed) {
+            if (chapterDao.get(id, 0)?.title != TxtChapterSplitter.fixedPartTitle(0)) return null
+        } else {
+            val difference = previousSplits.indices.firstOrNull { previousSplits[it].title != splits.getOrNull(it)?.title }
+                ?: previousSplits.size
+            if (chapterDao.get(id, difference)?.title != previousSplits.getOrNull(difference)?.title) return null
+        }
+        val rows = chapterDao.getByBook(id)
+        if (rows.isEmpty() || !fixed && rows.size != previousSplits.size) return null
+        for ((i, row) in rows.withIndex()) {
+            val title = if (fixed) TxtChapterSplitter.fixedPartTitle(i) else previousSplits[i].title
+            if (row.index != i || row.title != title) return null
+        }
+        return rows
+    }
 
-    /** 详情和阅读共用入口。按需检查旧分段书，不在启动时扫描书库。 */
+    /** 详情和阅读共用入口。按需检查目录，不在启动时扫描书库。 */
     internal suspend fun prepareTxtCatalog(id: String) = withContext(Dispatchers.IO) {
-        if (!startsWithFixedPart(id)) return@withContext
-        localImportMutex.withLock {
-            val book = bookDao.getById(id) ?: return@withLock
-            if (book.type != BookType.LOCAL_TXT || book.deleted || !book.hasLocalFile()) return@withLock
-            try {
-                openOriginal(book).use { parsed ->
-                    if (parsed !is TxtBookHandle || !parsed.hasNumberedTitles) return@use
-                    val old = chapterDao.getByBook(id)
-                    if (old.isEmpty() || old.withIndex().any { (i, row) ->
-                            row.index != i || row.title != TxtChapterSplitter.fixedPartTitle(i)
-                        }) return@use
+        val book = bookDao.getById(id) ?: return@withContext
+        if (book.type != BookType.LOCAL_TXT || book.deleted || !book.hasLocalFile()) return@withContext
+        try {
+            openOriginal(book).use { parsed ->
+                if (parsed !is TxtBookHandle) return@use
+                val old = parsed.storedPrevious(id) ?: return@use
+                localImportMutex.withLock {
+                    if (bookDao.getById(id) != book || chapterDao.getByBook(id) != old) return@use
                     if (book.localFileHash != null && File(checkNotNull(book.localPath)).sha256() != book.localFileHash) return@use
-                    val previous = parsed.fixedParts()
+                    val previous = parsed.previousCatalog()
                     if (previous.chapters.size != old.size) return@use
                     val dao = db.bookmarkDao()
                     val marks = dao.getByBook(id)
                     val rules = localRules.localRuleSnapshot(book.title, id)
-                    val next = remapTxtParts(book, previous, parsed, marks, rules) ?: return@use
+                    val next = remapTxtCatalog(book, previous, parsed, marks, rules) ?: return@use
                     val chapters = parsed.chapters.map { ChapterEntity(id, it.index, it.title) }
                     LocalRevisionSessions.replacing(id) {
                         db.withWriteTransaction {
@@ -1217,19 +1232,25 @@ class BookRepository(
                         }
                     }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // 事务未提交或有旧阅读会话占用时，继续按库中的旧分段阅读，下次再试。
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // 事务未提交或有旧阅读会话占用时，继续按库中的旧目录阅读，下次再试。
         }
     }
 
     /** 打开本地书文件或合订本（调用方负责 close）。 */
     suspend fun openLocal(book: BookEntity): BookHandle {
         if (book.type != BookType.LOCAL_SERIES) {
-            val fixed = book.type == BookType.LOCAL_TXT && startsWithFixedPart(book.id)
-            return openOriginal(book, fixed)
+            val handle = openOriginal(book)
+            if (handle !is TxtBookHandle) return handle
+            return try {
+                if (handle.storedPrevious(book.id) != null) handle.previousCatalog() else handle
+            } catch (e: Throwable) {
+                handle.close()
+                throw e
+            }
         }
         val volumes = readSeries(book)
         val originals = volumes.map { volume ->
@@ -1250,8 +1271,7 @@ class BookRepository(
         fun open(index: Int): BookHandle {
             // 已有合订本的全书位置按创建时的分卷章数累计，不随单本目录升级漂移。
             val count = volumes[index].chapterCount
-            val fixed = saved?.get(index)?.titles?.firstOrNull() == TxtChapterSplitter.fixedPartTitle(0)
-            val handle = openOriginal(originals[index], fixed, seriesCount = count.takeIf { saved == null })
+            val handle = openOriginal(originals[index], saved?.get(index)?.titles, count)
             if (handle.chapters.size == volumes[index].chapterCount) return handle
             handle.close()
             error("「${volumes[index].title}」目录已变更，请重新保存卷序")
@@ -1260,7 +1280,7 @@ class BookRepository(
         return LocalSeriesHandle(book, volumes, catalogs, ::open)
     }
 
-    private fun openOriginal(book: BookEntity, fixed: Boolean = false, seriesCount: Int? = null): BookHandle {
+    private fun openOriginal(book: BookEntity, savedTitles: List<String>? = null, seriesCount: Int? = null): BookHandle {
         // 有路径、文件却不在，和没有路径是一回事：从云备份恢复的书行带着原来的路径，
         // 书文件本身不进 Auto Backup（见 res/xml/data_extraction_rules.xml）。不拦的话报的是一串文件路径
         val file = book.localPath?.let(::File)?.takeIf { it.isFile } ?: error(
@@ -1269,10 +1289,17 @@ class BookRepository(
             else "这本书的原文件不在本机，可在 WebDAV 同步中恢复，或重新导入原文件",
         )
         val handle = parserRegistry.open(file)
-        val needParts = fixed || (seriesCount != null && seriesCount != handle.chapters.size)
-        if (!needParts || handle !is TxtBookHandle || !handle.hasNumberedTitles) return handle
+        if (seriesCount == null || handle !is TxtBookHandle) return handle
+        val usePrevious = when {
+            savedTitles == null -> handle.chapters.size != seriesCount &&
+                (handle.replacesFixedParts || handle.previousSplits.size == seriesCount)
+            handle.replacesFixedParts -> savedTitles.firstOrNull() == TxtChapterSplitter.fixedPartTitle(0)
+            else -> handle.previousSplits.size == seriesCount &&
+                savedTitles.indices.all { savedTitles[it] == handle.previousSplits[it].title }
+        }
+        if (!usePrevious) return handle
         return try {
-            handle.fixedParts()
+            handle.previousCatalog()
         } catch (e: Throwable) {
             handle.close()
             throw e

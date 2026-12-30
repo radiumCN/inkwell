@@ -144,10 +144,10 @@ internal suspend fun remapLocalRevision(
 internal data class TxtPositions(val chapter: Int, val offset: Int, val bookmarks: List<BookmarkEntity>)
 
 /**
- * 固定分段标题是额外插入的，原来的章名却在段落中。按原文件区间只拼与旧分段重叠的几章，
+ * 只拼与旧章区间重叠的新章。真实标题属于原文，固定分段标题和自动补的前言是额外插入的，
  * 在阅读器实际保存的坐标系中对齐，再把位置分配给各章。重复文字或跨章选段无法确认时保留旧目录。
  */
-internal suspend fun remapTxtParts(
+internal suspend fun remapTxtCatalog(
     book: BookEntity, before: TxtBookHandle, after: TxtBookHandle,
     marks: List<BookmarkEntity>, rules: List<PurifyRule>,
 ): TxtPositions? = withContext(Dispatchers.IO) {
@@ -161,7 +161,9 @@ internal suspend fun remapTxtParts(
     for ((part, anchors) in positions.groupBy { it.chapter }) {
         ensureActive()
         val range = before.splits.getOrNull(part) ?: return@withContext null
-        val previous = reader.text(before, part)
+        val old = reader.text(before, part)
+        val previous = if (after.replacesFixedParts || part == 0 && old.title == "前言") old
+            else RevisionText("", old.title + old.body, titleOnly = false)
         val first = after.splits.binarySearchBy(range.start) { it.start }.let {
             if (it >= 0) it else (-it - 2).coerceAtLeast(0)
         }
