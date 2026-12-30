@@ -26,6 +26,7 @@ internal fun tracePurifyDeletion(
     operation: String,
     loadId: Int? = null,
     switchId: Int? = null,
+    batchId: Int? = null,
 ) {
     val failure = generateSequence(error) { it.cause }.take(8).filterIsInstance<ChapterPurifiedException>()
         .firstOrNull() ?: return
@@ -35,7 +36,11 @@ internal fun tracePurifyDeletion(
         UsageLog.event(
             "reader.chapter.purify.empty",
             "book" to bookRef, "chapter" to chapter,
-            if (switchId == null) "load_id" to loadId else "switch_id" to switchId, "operation" to operation,
+            when {
+                batchId != null -> "batch_id" to batchId
+                switchId != null -> "switch_id" to switchId
+                else -> "load_id" to loadId
+            }, "operation" to operation,
             "stage" to failure.stage.name.lowercase(), "rule_scope" to origin?.scope?.name?.lowercase(),
             "rule_step" to deletion?.step, "rule_count" to failure.ruleCount, "rule_row" to origin?.row,
             "rule_ref" to origin?.let { UsageLog.ruleReference(PurifyRuleExport.legadoId(it.id)) },

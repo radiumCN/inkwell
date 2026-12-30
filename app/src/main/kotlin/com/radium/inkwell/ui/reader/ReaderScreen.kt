@@ -644,6 +644,35 @@ private fun ReaderScreenContent(
     }
 
     val activity = LocalActivity.current
+    val navigationLog = viewModel.navigationLog
+    LaunchedEffect(activity, view, navigationLog) {
+        val window = activity?.window ?: return@LaunchedEffect
+        if (!view.isHardwareAccelerated) return@LaunchedEffect
+        val refresh = view.display?.refreshRate?.takeIf { it > 0f } ?: 60f
+        val budget = (1_000_000_000L / refresh).toLong()
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val listener = android.view.Window.OnFrameMetricsAvailableListener { _, metrics, dropped ->
+            navigationLog.frame(metrics, dropped, budget)
+        }
+        var attached = false
+        try {
+            navigationLog.monitoring.collect { enabled ->
+                if (enabled && !attached) window.addOnFrameMetricsAvailableListener(listener, handler)
+                if (!enabled && attached) window.removeOnFrameMetricsAvailableListener(listener)
+                attached = enabled
+            }
+        } finally {
+            if (attached) window.removeOnFrameMetricsAvailableListener(listener)
+        }
+    }
+    if (pageUi.failure == null && !pageUi.loading && layout != null) {
+        pageUi.page?.spec?.let { spec ->
+            SideEffect { navigationLog.composed(view, spec) }
+        }
+    }
+    LaunchedEffect(overlay.menuVisible) {
+        if (!overlay.menuVisible) navigationLog.endSeek()
+    }
     BrightnessEffect((activity as? ReaderBrightnessHost)?.readerBrightness, session.settings.brightnessOverride)
     KeepScreenOnEffect(activity, session.settings.keepScreenOn)
     ReaderSystemBarsEffect(
@@ -1406,6 +1435,7 @@ private fun ReaderScreenContent(
                 showTextSearch = true
             },
             onSeekPercent = { viewModel.seekToPercent(it) },
+            onSeekFinished = navigationLog::endSeek,
             onUpdateSettings = { viewModel.updateSettings(it) },
             onPreviewSettings = { viewModel.previewSettings(it) },
             onCommitSettings = { viewModel.commitSettings() },

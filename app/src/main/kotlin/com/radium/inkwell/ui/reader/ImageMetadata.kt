@@ -49,6 +49,7 @@ internal suspend fun measureChapterImages(
     ids: Set<String>,
     cache: ImageMetadata<String, ImageInfo>,
     timeoutMs: Long = 20_000L,
+    onTimeout: (Int) -> Unit = {},
     measure: suspend (String) -> ImageInfo,
 ): Map<String, ImageInfo> {
     if (ids.isEmpty()) return emptyMap()
@@ -73,6 +74,7 @@ internal suspend fun measureChapterImages(
         }
     }
     if (finished == null) {
+        onTimeout(ids.size - result.size)
         // 超时的图片显示重试条，不用超时结果冲掉已量好的尺寸。
         for (id in missing) result.putIfAbsent(id, ImageInfo.Failed)
     }

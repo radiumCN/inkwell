@@ -198,6 +198,7 @@ internal fun ReaderMenu(
     onGotoTocEntry: (TocItem) -> Unit,
     onShowTextSearch: () -> Unit,
     onSeekPercent: (Float) -> Unit,
+    onSeekFinished: () -> Unit,
     onUpdateSettings: (ReaderSettings) -> Unit,
     onPreviewSettings: (ReaderSettings) -> Unit,
     onCommitSettings: () -> Unit,
@@ -515,6 +516,7 @@ internal fun ReaderMenu(
                                 chapterCount = session.chapterCount,
                                 onGotoChapter = onGotoChapter,
                                 onSeekPercent = onSeekPercent,
+                                onSeekFinished = onSeekFinished,
                             )
                             MenuActions(
                                 session = session,
@@ -713,6 +715,7 @@ private fun ChapterProgress(
     chapterCount: Int,
     onGotoChapter: (Int) -> Unit,
     onSeekPercent: (Float) -> Unit,
+    onSeekFinished: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val section = pageUi.epubSection
@@ -739,6 +742,7 @@ private fun ChapterProgress(
                 AppSlider(
                     value = if (pages > 1) pageUi.displayPageIndex.toFloat() / (pages - 1) else 0f,
                     onValueChange = onSeekPercent,
+                    onValueChangeFinished = onSeekFinished,
                     label = "章内进度",
                     enabled = pages > 1,
                     activeColor = scheme.primary,

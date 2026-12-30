@@ -75,11 +75,13 @@ class NetReaderBookSource(
      * 调 loadChapter —— 不合并的话同一章被并发抓两到四遍：白耗流量不说，JS 源要在 WebView 渲染锁上
      * 排队、限速源要排令牌，用户正等着的那一章被这些重复请求挤到超时，随后误触发自动换源、清缓存。
      */
+    private enum class WriteStatus { WRITTEN, HELD, INVALIDATED, ALREADY_UPDATED, IO_ERROR, DB_ERROR, FAILED }
+
     private data class FetchedChapter(
-        val chapter: ChapterContent,
+        val chapter: Result<ChapterContent>,
         val fetchMs: Long,
-        val cacheWriteMs: Long,
-        val cacheWritten: Boolean,
+        val cacheWriteMs: Long? = null,
+        val writeStatus: WriteStatus? = null,
     )
 
     private val loads = SingleFlight<Pair<String, Long>, FetchedChapter>(Dispatchers.IO)
@@ -91,6 +93,7 @@ class NetReaderBookSource(
         var fetchMs: Long? = null
         var cacheWriteMs: Long? = null
         var cacheWritten: Boolean? = null
+        var writeStatus: String? = null
     }
 
     /** 显式刷新必须绕过磁盘缓存和正在进行的普通加载；抓取失败不触碰原文。 */
@@ -131,7 +134,7 @@ class NetReaderBookSource(
 
     suspend fun cacheFreshChapter(url: String, content: ChapterContent, epoch: Long) {
         check(!cacheWritesHeld) { "正在切换来源" }
-        check(store(url, content, epoch)) { "来源或缓存已变化，请重新获取本章" }
+        check(store(url, content, epoch) == WriteStatus.WRITTEN) { "来源或缓存已变化，请重新获取本章" }
     }
 
     override suspend fun loadChapter(index: Int): ChapterContent = loadChapter(index, null)
@@ -167,25 +170,38 @@ class NetReaderBookSource(
         return try {
             val fetched = loads.run(url to epoch) {
                 val fetchStarted = TimeSource.Monotonic.markNow()
-                val content = fetchChapter(index, chapter, url, toc.urls, "load", loadId)
+                // 共享的是本次抓取的结果和耗时，每个等待方再原样抛出异常。取消不转成失败。
+                val content = try {
+                    fetchChapter(index, chapter, url, toc.urls, "load", loadId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    return@run FetchedChapter(Result.failure(e), fetchStarted.elapsedNow().inWholeMilliseconds)
+                }
                 val fetchMs = fetchStarted.elapsedNow().inWholeMilliseconds
                 val writeStarted = TimeSource.Monotonic.markNow()
                 // 章节已经抓到，空间不足等缓存写入错误不应触发换源。显式下载和刷新仍报告写入失败。
-                val written = try {
+                val status = try {
                     store(url, content, epoch)
                 } catch (_: IOException) {
-                    false
+                    WriteStatus.IO_ERROR
                 } catch (_: android.database.sqlite.SQLiteException) {
-                    false
+                    WriteStatus.DB_ERROR
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    return@run FetchedChapter(Result.failure(e), fetchMs,
+                        writeStarted.elapsedNow().inWholeMilliseconds, WriteStatus.FAILED)
                 }
-                FetchedChapter(content, fetchMs, writeStarted.elapsedNow().inWholeMilliseconds, written)
+                FetchedChapter(Result.success(content), fetchMs, writeStarted.elapsedNow().inWholeMilliseconds, status)
             }
             if (timing != null) {
                 timing.fetchMs = fetched.fetchMs
                 timing.cacheWriteMs = fetched.cacheWriteMs
-                timing.cacheWritten = fetched.cacheWritten
+                timing.cacheWritten = fetched.writeStatus?.let { it == WriteStatus.WRITTEN }
+                timing.writeStatus = fetched.writeStatus?.name?.lowercase()
             }
-            fetched.chapter
+            fetched.chapter.getOrThrow()
         } finally {
             if (fetchWaitStarted != null) timing.fetchWaitMs = fetchWaitStarted.elapsedNow().inWholeMilliseconds
         }
@@ -205,7 +221,7 @@ class NetReaderBookSource(
         onStage("fetch")
         val content = fetchChapter(index, chapter, url, toc.urls, "cache_upgrade")
         onStage("write")
-        return if (store(url, content, epoch, onlyTextOnly = true)) "ready" else "discarded"
+        return if (store(url, content, epoch, onlyTextOnly = true) == WriteStatus.WRITTEN) "ready" else "discarded"
     }
 
     override suspend fun prefetchChapter(index: Int) {
@@ -242,12 +258,13 @@ class NetReaderBookSource(
         content: ChapterContent,
         epoch: Long,
         onlyTextOnly: Boolean = false,
-    ): Boolean {
-        if (cacheWritesHeld) return false
+    ): WriteStatus {
+        if (cacheWritesHeld) return WriteStatus.HELD
         return withContext(Dispatchers.IO) {
             ensureActive()
-            if (cacheWritesHeld || !cache.writeIfEpoch(bookId, url, content, epoch, onlyTextOnly)) {
-                return@withContext false
+            if (cacheWritesHeld) return@withContext WriteStatus.HELD
+            if (!cache.writeIfEpoch(bookId, url, content, epoch, onlyTextOnly)) {
+                return@withContext if (cacheEpoch() != epoch) WriteStatus.INVALIDATED else WriteStatus.ALREADY_UPDATED
             }
             // 文件写入后可能已经被清理；不要给旧请求打新目录的缓存标记。
             if (cacheEpoch() == epoch) {
@@ -256,7 +273,7 @@ class NetReaderBookSource(
                     chapterDao.markCachedByUrl(bookId, url, cache.hasCurrent(bookId, url))
                 }
             }
-            true
+            WriteStatus.WRITTEN
         }
     }
 
@@ -268,18 +285,20 @@ class NetReaderBookSource(
      * 私网防护和超时都和正文同一套（地址同样出自书源规则，不可信），见 [BookSourceEngine.getImage]。
      * 取到就落盘；换源进行中不落（理由同 [cacheWritesHeld]）。取不到返回 null，阅读页排一条「点按重试」。
      */
-    override suspend fun loadImage(resourceId: String): ByteArray? = withContext(Dispatchers.IO) {
+    override suspend fun loadImage(resourceId: String): ByteArray? = try {
+        readImage(resourceId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    internal suspend fun readImage(resourceId: String): ByteArray? = withContext(Dispatchers.IO) {
         val epoch = cacheEpoch()
         cache.readImage(bookId, resourceId)?.let { return@withContext it }
         imageLoads.run(resourceId to epoch) {
-            try {
-                engine.getImage(rule, resourceId).also { bytes ->
-                    if (!cacheWritesHeld) cache.writeImageIfEpoch(bookId, resourceId, bytes, epoch)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
+            engine.getImage(rule, resourceId).also { bytes ->
+                if (!cacheWritesHeld) cache.writeImageIfEpoch(bookId, resourceId, bytes, epoch)
             }
         }
     }

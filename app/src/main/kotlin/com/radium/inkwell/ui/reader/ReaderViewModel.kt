@@ -532,7 +532,8 @@ class ReaderViewModel(
     private val purifySkipped: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /** 正文插图：排版前量尺寸、画的时候解码、看大图（见 [ReaderImages]） */
-    private val readerImages = ReaderImages()
+    private val diagnosticBook = UsageLog.reference(bookId)
+    private val readerImages = ReaderImages(diagnosticBook)
 
     /** 等着解码的图（按要的先后：当前页先、前后页后），见 [imagesFor]。只在主线程上碰 */
     private val pendingDecodes = LinkedHashSet<ReaderImageKey>()
@@ -541,7 +542,7 @@ class ReaderViewModel(
     /** 正在重试的图：连点几下「点按重试」只算一次 */
     private val retryingImages = HashSet<String>()
 
-    private val diagnosticBook = UsageLog.reference(bookId)
+    internal val navigationLog = ReaderNavigationDiagnostics(viewModelScope, diagnosticBook)
     private fun trace(event: String, vararg fields: Pair<String, Any?>) {
         UsageLog.event("reader.$event", "book" to diagnosticBook, *fields)
     }
@@ -736,7 +737,8 @@ class ReaderViewModel(
         )
 
     private suspend fun loadSession(verified: AutoSourceSwitcher.Probe? = null, manual: Boolean = false, switchId: Int? = null) {
-        trace("session.load.start", "switch_id" to switchId)
+        val op = navigationLog.begin("open")
+        trace("session.load.start", "switch_id" to switchId, "op_id" to op)
         var targetTitle: String? = null
         try {
             sessionReady = false
@@ -949,6 +951,7 @@ class ReaderViewModel(
             throw e
         } catch (e: Exception) {
             trace("session.load.failed", "error" to chapterFailureCategory(e), "switch_id" to switchId)
+            if (navigationLog.id == op) navigationLog.finish("session_failed")
             val failure = ChapterFailure(
                 e.message ?: "打开书籍失败",
                 targetTitle?.takeIf { it.isNotBlank() } ?: book?.pendingChapterTitle.orEmpty(),
@@ -1147,6 +1150,7 @@ class ReaderViewModel(
     private fun flipAcrossChapter(index: Int, forward: Boolean) {
         val cached = paginated[index]?.takeIf { it.complete && it.chapter.pages.isNotEmpty() }
         if (cached != null) {
+            navigationLog.chapter(index, if (forward) 0 else Int.MAX_VALUE, null)
             cancelNavigation()
             stopLegacyImageUpgrade()
             val dualPage = spec?.isDualPage == true
@@ -1230,6 +1234,7 @@ class ReaderViewModel(
         val state = _state.value
         if (state.epubSection != null) {
             state.toc.getOrNull(index)?.let(::jumpFromToc)
+                ?: navigationLog.chapter(state.chapterIndex, 0, index, "invalid_toc")
             return
         }
         jumpToChapterStart(index)
@@ -1248,7 +1253,10 @@ class ReaderViewModel(
         progressHeld = false
         releaseSpeechPosition()
         val target = ReadPosition(item.index, 0)
-        if (pendingTarget == target && pendingTocAnchor == anchor && navJob?.isActive == true) return
+        if (pendingTarget == target && pendingTocAnchor == anchor && navJob?.isActive == true) {
+            return navigationLog.chapter(item.index, 0, item.key, "pending")
+        }
+        navigationLog.chapter(item.index, 0, item.key)
         if (showPreviewAnchor(item.index, anchor)) return
         pendingTarget = target
         pendingTocAnchor = anchor
@@ -1277,6 +1285,7 @@ class ReaderViewModel(
     internal fun jumpToInternalLink(target: LinkTarget.Internal, fromLabel: String) {
         val state = _state.value
         if (sourceChanging || target.chapterIndex !in 0 until state.chapterCount) {
+            navigationLog.chapter(target.chapterIndex, 0, null, if (sourceChanging) "source_changing" else "out_of_range")
             messageBus.emit("目标章节不存在")
             return
         }
@@ -1287,6 +1296,7 @@ class ReaderViewModel(
         _jumpBackHint.value = hint
         progressHeld = false
         releaseSpeechPosition()
+        navigationLog.chapter(target.chapterIndex, 0, null)
         navigate(tocAnchor = target.anchor) { ReadPosition(target.chapterIndex, 0) }
     }
 
@@ -1295,6 +1305,7 @@ class ReaderViewModel(
         _jumpBackHint.value = jumpHistory.lastOrNull()
         progressHeld = false
         releaseSpeechPosition()
+        navigationLog.chapter(last.position.chapterIndex, last.position.charOffset, null)
         navigate { last.position }
     }
 
@@ -1354,6 +1365,7 @@ class ReaderViewModel(
         _textSearchDestination.value = null
         speechPosition = null
         _state.value = _state.value.copy(loading = paginated[target.chapterIndex] == null, scrollTransitionLoading = false)
+        navigationLog.chapter(target.chapterIndex, target.charOffset, null)
         navigate(bookmark = target) { ReadPosition(target.chapterIndex, target.charOffset) }
     }
 
@@ -1379,14 +1391,16 @@ class ReaderViewModel(
     fun gotoChapter(index: Int, charOffset: Int = 0) = gotoChapter(index, charOffset, retainScrollPage = false)
 
     private fun gotoChapter(index: Int, charOffset: Int, retainScrollPage: Boolean) {
-        trace("chapter.request", "chapter" to index, "offset" to charOffset)
         val count = _state.value.chapterCount
-        if (index !in 0 until count) return
+        if (index !in 0 until count) return navigationLog.chapter(index, charOffset, null, "out_of_range")
         progressHeld = false
         releaseSpeechPosition()
         val target = ReadPosition(index, charOffset)
         // 同一个目标还在路上（慢源上连点「下一章」）：接着等它，别取消重来 —— 否则每点一下超时就从头算
-        if (navJob?.isActive == true && navTarget == target) return
+        if (navJob?.isActive == true && navTarget == target) {
+            return navigationLog.chapter(index, charOffset, null, "pending")
+        }
+        navigationLog.chapter(index, charOffset, null)
         val s = _state.value
         val retain = retainScrollPage && s.settings.flipAnimation == FlipAnimation.SCROLL && s.page != null
         _state.value = s.copy(loading = retain || paginated[index] == null, scrollTransitionLoading = retain)
@@ -1401,18 +1415,20 @@ class ReaderViewModel(
     }
 
     fun seekToPercent(percent: Float) {
-        trace("seek", "percent" to (percent.coerceIn(0f, 1f) * 100).toInt())
         val s = _state.value
-        val result = paginated[s.chapterIndex] ?: return
+        val result = paginated[s.chapterIndex] ?: return navigationLog.seek(percent, "not_paginated")
         val chapter = result.chapter
         // 重排中的旧页码不适用于新的分页结果。
-        if (s.page?.spec !== chapter.pages.getOrNull(s.pageInChapter)) return
+        if (s.page?.spec !== chapter.pages.getOrNull(s.pageInChapter)) return navigationLog.seek(percent, "stale_page")
         val section = s.epubSection
         if (!result.complete) {
-            val chars = result.sectionWindow?.chars ?: return
+            val chars = result.sectionWindow?.chars ?: return navigationLog.seek(percent, "partial")
             // 只有整个逻辑章都排好了，滑块两端才是这个章节真正的首尾。
-            if (section == null || section.startOffset !in chars || section.endOffset - 1 !in chars) return
+            if (section == null || section.startOffset !in chars || section.endOffset - 1 !in chars) {
+                return navigationLog.seek(percent, "section_pending")
+            }
         }
+        navigationLog.seek(percent)
         progressHeld = false
         val fraction = percent.coerceIn(0f, 1f)
         val offset: Int
@@ -2118,6 +2134,7 @@ class ReaderViewModel(
     fun retryImage(box: PageItem.ImageBox) {
         val src = source ?: return
         val resourceId = box.resourceId
+        trace("image.retry", "image" to UsageLog.reference(resourceId), "chapter" to _state.value.chapterIndex)
         if (src is NetReaderBookSource) {
             val key = box.imageKey()
             readerImages.allowRetry(key)
@@ -2670,6 +2687,7 @@ class ReaderViewModel(
                 simplify == _state.value.settings.simplifyChinese && _state.value.failure == null
             ) {
                 Log.w(TAG, "第 ${target.chapterIndex} 章取不到分页结果，且排版环境已就绪")
+                navigationLog.finish("no_pages")
                 _state.value = _state.value.copy(
                     loading = false,
                     scrollTransitionLoading = false,
@@ -2887,11 +2905,18 @@ class ReaderViewModel(
         )
         val leftSection = if (page.spec === tocPage) section else pageSection(page, result)
         val rightSection = if (right?.spec === tocPage) section else pageSection(right, rightResult)
-        if (_state.value.chapterIndex != chapterIndex || _state.value.pageInChapter != displayIndex ||
-            _state.value.page?.spec !== page.spec || _state.value.rightPage?.spec !== right?.spec
-        ) {
-            trace("page.shown", "chapter" to chapterIndex, "page" to displayIndex, "pages" to result.chapter.pages.size, "offset" to offset)
-        }
+        navigationLog.shown(
+            page.spec, result.chapter.pages.size, offset,
+            when {
+                result.complete -> "complete"
+                result.sectionWindow != null -> "window"
+                else -> "partial"
+            },
+            section,
+            changed = oldPage.chapterIndex != chapterIndex || oldPage.pageInChapter != displayIndex ||
+                oldPage.pageCount != result.chapter.pages.size ||
+                oldPage.page?.spec !== page.spec || oldPage.rightPage?.spec !== right?.spec,
+        )
         position = ReadPosition(chapterIndex, offset)
         pendingTarget = null
         pendingTocAnchor = null
@@ -3070,7 +3095,8 @@ class ReaderViewModel(
         val netTiming = if (userFacing && acquiring) {
             NetReaderBookSource.LoadTiming()
         } else null
-        trace("chapter.load.start", "chapter" to chapterIndex, "user_facing" to userFacing, "load_id" to loadId)
+        trace("chapter.load.start", "chapter" to chapterIndex, "user_facing" to userFacing, "load_id" to loadId,
+            "op_id" to (if (userFacing) navigationLog.id else null))
         if (recovery != null) trace("chapter.recovery", "chapter" to chapterIndex, "load_id" to loadId,
             "failed_load_id" to recovery.loadId, "action" to recovery.action.name.lowercase(), "original" to (original != null))
         return try {
@@ -3111,7 +3137,7 @@ class ReaderViewModel(
             val displayTarget = text.offsets.toDisplay(notifyAfterChar)
             // 本地包可以同步取得尺寸；网络插图先留框，交给可见页的解码队列。
             val imageSizes = if (spec.showImages && src !is NetReaderBookSource) {
-                measureChapterStage({ imageMeasureMs = it }) { readerImages.measure(src, content) }
+                measureChapterStage({ imageMeasureMs = it }) { readerImages.measure(src, content, loadId) }
             } else emptyMap()
             val reservedImage = if (spec.showImages && src is NetReaderBookSource) {
                 ImageInfo.Reserved(content.elements.all { it is ContentElement.Image })
@@ -3189,6 +3215,7 @@ class ReaderViewModel(
             tracePurifyDeletion(e, diagnosticBook, chapterIndex, "load", loadId)
             Log.w(TAG, "第 $chapterIndex 章分页失败（userFacing=$userFacing）：$category")
             if (userFacing && src === source && spec == this@ReaderViewModel.spec && gen == tocGeneration) {
+                navigationLog.finish("load_failed")
                 lastReadableChapter = null
                 val url = (src as? NetReaderBookSource)?.chapters?.getOrNull(chapterIndex)?.url
                 discardOriginalChapter()
@@ -3229,7 +3256,8 @@ class ReaderViewModel(
                 trace("chapter.load.network", "chapter" to chapterIndex, "load_id" to loadId,
                     "cache_state" to netTiming.cacheState, "cache_read_ms" to netTiming.cacheReadMs,
                     "fetch_wait_ms" to netTiming.fetchWaitMs, "fetch_ms" to netTiming.fetchMs,
-                    "cache_write_ms" to netTiming.cacheWriteMs, "cache_written" to netTiming.cacheWritten)
+                    "cache_write_ms" to netTiming.cacheWriteMs, "cache_written" to netTiming.cacheWritten,
+                    "write_status" to netTiming.writeStatus)
             }
         }
     }
@@ -3461,6 +3489,7 @@ class ReaderViewModel(
 
     /** 进后台 / 离开阅读页：收尾这一段并落库 */
     fun onReaderStopped() {
+        navigationLog.finish("stopped")
         trace("stopped", "chapter" to _state.value.chapterIndex, "page" to _state.value.pageInChapter)
         decodeJob?.cancel()
         readerImages.visible = false

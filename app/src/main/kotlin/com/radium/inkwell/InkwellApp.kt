@@ -1,6 +1,8 @@
 package com.radium.inkwell
 
 import android.app.Application
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.ComponentCallbacks2
 import com.radium.inkwell.core.cache.ReaderFileCaches
 import com.radium.inkwell.data.repo.TranslationEngineInstaller
@@ -51,6 +53,7 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
             filesDir.resolve("logs/usage"),
             runCatching { packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() }.getOrDefault("unknown"),
         )
+        appScope.launch(Dispatchers.IO) { tracePreviousExit() }
         val koin = startKoin {
             androidContext(this@InkwellApp)
             modules(appModule)
@@ -165,10 +168,53 @@ class InkwellApp : Application(), SingletonImageLoader.Factory {
         )
     }
 
+    /** 只采集系统提供的结构化原因。历史可能已清除，不能从上次日志中断推断 ANR。 */
+    private fun tracePreviousExit() {
+        val exit = try {
+            getSystemService(ActivityManager::class.java)
+                .getHistoricalProcessExitReasons(packageName, 0, 8)
+                .firstOrNull { it.processName == Application.getProcessName() }
+        } catch (_: RuntimeException) {
+            UsageLog.event("app.previous_exit", "reason" to "unavailable")
+            return
+        }
+        val age = exit?.let { System.currentTimeMillis() - it.timestamp }
+        if (exit == null || age == null || age !in 0L..604_800_000L) {
+            UsageLog.event("app.previous_exit", "reason" to "no_recent_record")
+            return
+        }
+        val reason = when (exit.reason) {
+            ApplicationExitInfo.REASON_ANR -> "anr"
+            ApplicationExitInfo.REASON_LOW_MEMORY -> "low_memory"
+            ApplicationExitInfo.REASON_CRASH -> "crash"
+            ApplicationExitInfo.REASON_CRASH_NATIVE -> "native_crash"
+            ApplicationExitInfo.REASON_USER_REQUESTED -> "user_requested"
+            ApplicationExitInfo.REASON_USER_STOPPED -> "user_stopped"
+            ApplicationExitInfo.REASON_SIGNALED -> "signaled"
+            ApplicationExitInfo.REASON_EXIT_SELF -> "self"
+            ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "resource_usage"
+            ApplicationExitInfo.REASON_UNKNOWN -> "unknown"
+            else -> "other"
+        }
+        UsageLog.event("app.previous_exit", "reason" to reason, "reason_code" to exit.reason,
+            "age_ms" to age, "importance" to exit.importance, "pss_kb" to exit.pss, "rss_kb" to exit.rss)
+    }
+
+    private var lastTrimLevel = -1
+    private var lastTrimTime = 0L
+
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         ImageMemory.trim(level)
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN &&
+            (level != lastTrimLevel || now - lastTrimTime >= 60_000)
+        ) {
+            lastTrimLevel = level
+            lastTrimTime = now
+            UsageLog.event("app.memory.trim", "level" to level)
+        }
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         ) {
