@@ -22,6 +22,7 @@ import kotlinx.serialization.json.put
  * Callers supply fixed event/field names, numbers, enums and session-local references, never input/body text.
  */
 internal object UsageLog {
+    private const val MAX_FIELDS = 12
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
     private val session = UUID.randomUUID().toString().take(8)
@@ -29,6 +30,7 @@ internal object UsageLog {
     private val started = System.nanoTime()
     private val sequence = AtomicLong()
     private val dropped = AtomicLong()
+    private val fieldsDropped = AtomicLong()
     private val failures = AtomicLong()
     private val privateField = Regex("(?i)(?:^|_)(?:password|passwd|token|secret|authorization|cookie|query|text|content|title|url|uri|path|email|api[_-]?key)(?:_|$)")
     private val commands = Channel<Command>(512)
@@ -43,14 +45,21 @@ internal object UsageLog {
 
     fun initialize(directory: File, version: String, build: Long? = null) = synchronized(lock) {
         if (initialized) return@synchronized
-        val writer = UsageLogStore(directory)
+        val release = LogRelease(safeValue(version), build)
+        val writer = UsageLogStore(directory, release = release)
         initialized = true
         scope.launch {
             for (command in commands) {
                 when (command) {
                     is Command.Append -> runCatching { writer.append(command.line) }.onFailure { failures.incrementAndGet() }
-                    is Command.Snapshot -> runCatching { writer.snapshot() }
-                        .onSuccess { command.result.complete(it + encode("log.snapshot", arrayOf("dropped" to dropped.get(), "write_failures" to failures.get(), "window" to "recent_bounded_history")) + "\n") }
+                    is Command.Snapshot -> runCatching {
+                        val footer = encode("log.snapshot", arrayOf(
+                            "dropped" to dropped.get(), "write_failures" to failures.get(),
+                            "fields_dropped" to fieldsDropped.get(), "window" to "recent_bounded_history",
+                        ))
+                        writer.snapshot(footer = footer)
+                    }
+                        .onSuccess { command.result.complete(it) }
                         .onFailure { command.result.completeExceptionally(it) }
                     is Command.Clear -> runCatching { writer.clear() }
                         .onSuccess { command.result.complete(Unit) }
@@ -104,6 +113,9 @@ internal object UsageLog {
         event("log.cleared")
     }
 
+    private fun safeValue(value: Any?) =
+        FeedbackLogSanitizer.sanitize(value.toString()).replace('\n', ' ').replace('\r', ' ').take(96)
+
     private fun encode(name: String, fields: Array<out Pair<String, Any?>>): String = buildJsonObject {
         put("time", Instant.now().toString())
         put("session", session)
@@ -111,14 +123,19 @@ internal object UsageLog {
         put("elapsed_ms", (System.nanoTime() - started) / 1_000_000)
         put("event", name.take(64))
         put("screen", screen)
-        put("fields", buildJsonObject {
-            for ((key, value) in fields.take(12)) {
-                val safe = if (privateField.containsMatchIn(key)) "[未记录]" else {
-                    FeedbackLogSanitizer.sanitize(value.toString()).replace('\n', ' ').replace('\r', ' ').take(96)
-                }
-                put(key.take(32), safe)
+        val encoded = buildJsonObject {
+            for (index in 0 until minOf(fields.size, MAX_FIELDS)) {
+                val (key, value) = fields[index]
+                put(key.take(32), if (privateField.containsMatchIn(key)) "[未记录]" else safeValue(value))
             }
-        })
+        }
+        put("fields", encoded)
+        // 计数放在业务字段外，满 12 项时仍能看到。重复键和截短后重名也会丢失字段。
+        val omitted = fields.size - encoded.size
+        if (omitted > 0) {
+            put("fields_dropped", omitted)
+            fieldsDropped.addAndGet(omitted.toLong())
+        }
     }.toString()
 }
 
