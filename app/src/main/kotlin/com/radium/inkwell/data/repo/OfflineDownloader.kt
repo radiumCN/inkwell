@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -154,11 +155,13 @@ class OfflineDownloader(
         expectedEpoch: Long?,
         textOnly: Boolean,
     ) {
-        val epoch = cache.epoch(bookId)
+        // 换源在提交目录前会作废旧缓存。不能把新的缓存代次与事务提交前的旧来源配对。
+        val (epoch, book) = cache.maintenance.withLock {
+            cache.epoch(bookId) to bookRepo.getBook(bookId)
+        }
         if (expectedEpoch != null && epoch != expectedEpoch) {
             return stopEarly(bookId, "来源换了或缓存被清空，已停止", textOnly = true)
         }
-        val book = bookRepo.getBook(bookId)
         if (book == null || book.deleted || book.type != BookType.NET) return
         val saved = if (range == null && textUrls == null) {
             readPlan(bookId, textOnly)

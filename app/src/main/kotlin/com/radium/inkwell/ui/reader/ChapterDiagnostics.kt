@@ -1,6 +1,7 @@
 package com.radium.inkwell.ui.reader
 
 import com.radium.inkwell.core.source.EmptyChapterException
+import com.radium.inkwell.core.source.ChapterPurifiedException
 import com.radium.inkwell.core.source.PurifyTimeoutException
 import com.radium.inkwell.core.source.SourceException
 import com.radium.inkwell.core.source.SourceHttpClient.HttpStatusException
@@ -23,6 +24,7 @@ internal fun chapterFailureCategory(error: Throwable): String {
         causes.any { it is SocketTimeoutException } -> "network_timeout"
         causes.any { it is TimeoutCancellationException } -> "timeout"
         causes.any { it is UnknownHostException || it is SocketException || it is SSLException } -> "network"
+        causes.any { it is ChapterPurifiedException } -> "user_purified"
         causes.any { it is EmptyChapterException } -> "empty_chapter"
         causes.any { it is ImageOnlyChapterException } -> "image_only"
         causes.any { it is PurifyTimeoutException } -> "purify_timeout"

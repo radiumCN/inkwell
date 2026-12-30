@@ -607,7 +607,7 @@ private fun ReaderScreenContent(
         !translationModal &&
         overlay.sourceCandidates == null &&
         !overlay.autoChanging &&
-        pageUi.error == null &&
+        pageUi.failure == null &&
         !pageUi.loading &&
         spec != null &&
         selection == null &&
@@ -619,6 +619,7 @@ private fun ReaderScreenContent(
 
     // 预览直读还没上架：退出先问要不要加入，而不是默默留在书架上。
     val requestExit: () -> Unit = {
+        viewModel.stopAutoChangeSource()
         if (session.inShelf) onExit() else addShelfPrompt = true
     }
 
@@ -628,7 +629,7 @@ private fun ReaderScreenContent(
     BackHandler(
         enabled = !overlay.readerSheetOpen && !showTextSearch && !translationModal && (
             activeFootnote != null || overlay.menuVisible || selection != null || overlay.sourceCandidates != null ||
-                (!session.inShelf && !addShelfPrompt)
+                ((!session.inShelf || pageUi.failure != null) && !addShelfPrompt)
             ),
     ) {
         when {
@@ -638,7 +639,7 @@ private fun ReaderScreenContent(
             selection != null -> clearSelection()
             overlay.sourceCandidates != null -> viewModel.dismissSourcePanel()
             overlay.menuVisible -> viewModel.toggleMenu()
-            else -> addShelfPrompt = true
+            else -> requestExit()
         }
     }
 
@@ -671,7 +672,7 @@ private fun ReaderScreenContent(
         available = paperAccessible && bookmarks.notice == null && !overlay.changingSource && !overlay.autoChanging,
         speechActive = speechState.active,
         autoChanged = overlay.autoChangedTo != null,
-        refresh = refreshTargetInView && !pageUi.loading && pageUi.page != null && pageUi.error == null && !overlay.refreshingChapter,
+        refresh = refreshTargetInView && !pageUi.loading && pageUi.page != null && pageUi.failure == null && !overlay.refreshingChapter,
         searchResult = onSearchResultPage && !pageUi.loading,
         jumpBack = jumpBackHint != null && !onSearchResultPage,
         atBookEnd = pageUi.atBookEnd,
@@ -750,7 +751,7 @@ private fun ReaderScreenContent(
         )
         val quickAdjustEnabled = paperAccessible &&
             !overlay.autoChanging &&
-            pageUi.error == null &&
+            pageUi.failure == null &&
             !pageUi.loading &&
             layout != null
 
@@ -782,48 +783,23 @@ private fun ReaderScreenContent(
                 ),
         ) {
             when {
-                // 排在 error 前面：自动换源正是由报错触发的，底下那条 error 还挂着。
-                // 让用户对着"章节加载失败"干等，却不知道 App 其实正在替他找源 —— 那叫失联。
-                overlay.autoChanging || (overlay.changingSource && pageUi.error != null) -> Column(
-                    Modifier.align(Alignment.Center)
-                        .verticalScroll(rememberScrollState())
-                        .padding(Dimens.gapXXL),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    AppLoadingIndicator(color = Color(session.settings.theme.textColor))
-                    Spacer(Modifier.height(Dimens.gapXL))
-                    Text(
-                        if (overlay.changingSource) "正在切换来源…" else "正在自动换源…",
-                        color = Color(session.settings.theme.textColor),
-                        style = MiuixTheme.textStyles.body1,
-                        textAlign = TextAlign.Center,
-                    )
-                    if (!overlay.changingSource && overlay.autoChangeTotal > 0) {
-                        Spacer(Modifier.height(Dimens.gapS))
-                        Text(
-                            "已试 ${overlay.autoChangeDone}/${overlay.autoChangeTotal} 个来源",
-                            color = Color(session.settings.theme.footerColor),
-                            style = MiuixTheme.textStyles.footnote1,
-                        )
-                    }
-                    if (!overlay.changingSource) {
-                        Spacer(Modifier.height(Dimens.gapS))
-                        AppTextButton("手动换源", onClick = { viewModel.searchOtherSources() })
-                    }
-                }
-
-                pageUi.error != null -> {
-                    ErrorState(
-                        modifier = Modifier.align(Alignment.Center).verticalScroll(rememberScrollState()),
-                        title = "章节加载失败",
-                        message = checkNotNull(pageUi.error).removePrefix("章节加载失败: "),
-                        onRetry = viewModel::retry,
-                        secondaryLabel = if (session.isNetBook) "换源" else null,
-                        onSecondary = if (session.isNetBook) ({ viewModel.searchOtherSources() }) else null,
-                        tertiaryLabel = "退出阅读",
-                        onTertiary = requestExit,
-                    )
-                }
+                pageUi.failure != null && session.isNetBook -> ChapterRecoveryScreen(
+                    title = session.bookTitle,
+                    failure = checkNotNull(pageUi.failure),
+                    overlay = overlay,
+                    onStop = viewModel::stopAutoChangeSource,
+                    onRetry = viewModel::recoverChapter,
+                    onChoose = { viewModel.searchOtherSources() },
+                    onExit = requestExit,
+                )
+                pageUi.failure != null -> ErrorState(
+                    modifier = Modifier.align(Alignment.Center).verticalScroll(rememberScrollState()),
+                    title = "章节加载失败",
+                    message = checkNotNull(pageUi.failure).reason,
+                    onRetry = viewModel::retry,
+                    tertiaryLabel = "退出阅读",
+                    onTertiary = requestExit,
+                )
                 // 头 READER_SPLASH_DELAY_MS 内纸面保持干净（连转圈都不出），让展开动画那段不被打扰；
                 // 之后仍没就位才亮出封面 + 转圈。
                 (pageUi.loading && !scrollTransitionLoading) || layout == null -> {
@@ -1067,7 +1043,7 @@ private fun ReaderScreenContent(
                     }
                 }
             }
-            if (scrollTransitionLoading && layout != null && pageUi.error == null && !overlay.autoChanging) {
+            if (scrollTransitionLoading && layout != null && pageUi.failure == null && !overlay.autoChanging) {
                 DelayedChapterSpinner(Color(session.settings.theme.textColor), Modifier.align(Alignment.Center))
             }
         }

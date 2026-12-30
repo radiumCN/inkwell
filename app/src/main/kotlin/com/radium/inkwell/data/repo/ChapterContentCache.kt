@@ -248,6 +248,11 @@ class ChapterContentCache(private val root: File) {
                 }
                 if (element != null) elements.add(element)
             }
+            // 只剩版本行的截断文件无法排版，交给读取方重新请求。纯图片章仍然有效。
+            if (elements.isEmpty()) {
+                onIncompatible?.invoke()
+                return null
+            }
             touch(f)
             Entry(ChapterContent(elements), withImages = version != TEXT_ONLY_VERSION, lossless = version == FORMAT_VERSION)
         }
@@ -433,14 +438,35 @@ class ChapterContentCache(private val root: File) {
             val temporary = dir.resolve(TRANSIENT).isFile
             if (!includeProtected && !temporary) return false
             if (expected != Target(bookId, epoch(bookId), dir.lastModified(), temporary)) return false
-            val trash = root.resolve(TRASH + java.util.UUID.randomUUID())
-            pending(bookId).createNewFile()
-            Files.move(dir.toPath(), trash.toPath(), ATOMIC_MOVE)
-            invalidate(bookId)
-            trash
+            detach(bookId)?.directory ?: return false
         }
         if (!trash.deleteRecursively()) throw java.io.IOException("缓存待下次清理")
         return true
+    }
+
+    internal data class Detached(val directory: File, val epoch: Long)
+
+    /** 换源提交时只挪走旧目录、作废在途写入；目录里的文件由调用方在写事务结束后清理。 */
+    internal fun detach(bookId: String): Detached? = synchronized(epochLock) {
+        val dir = bookDir(bookId)
+        val trash = if (dir.isDirectory) {
+            val target = root.resolve(TRASH + java.util.UUID.randomUUID())
+            pending(bookId).createNewFile()
+            Files.move(dir.toPath(), target.toPath(), ATOMIC_MOVE)
+            target
+        } else null
+        // 第一章可能还没落盘，即使目录不存在，也不能接收之前发出的请求。
+        invalidate(bookId)
+        trash?.let { Detached(it, epoch(bookId)) }
+    }
+
+    /** 写事务回滚后，不能复活期间主动清掉的缓存，也不能覆盖另一轮请求新写的目录。 */
+    internal fun restoreDetached(bookId: String, detached: Detached) = synchronized(epochLock) {
+        val dir = bookDir(bookId)
+        if (epoch(bookId) == detached.epoch && !dir.exists()) {
+            Files.move(detached.directory.toPath(), dir.toPath(), ATOMIC_MOVE)
+            invalidate(bookId)
+        }
     }
 
     internal fun cleanTrash() {

@@ -2,6 +2,7 @@ package com.radium.inkwell.data.repo
 
 import android.util.Log
 import com.radium.inkwell.core.source.BookSourceRule
+import com.radium.inkwell.core.source.ChapterPurifiedException
 import com.radium.inkwell.data.db.dao.SourceReadHealthDao
 import com.radium.inkwell.data.db.entity.SourceReadHealthEntity
 import kotlinx.coroutines.CancellationException
@@ -73,6 +74,9 @@ class SourceReadHealth(
             record(rule, stage(), false)
             throw e
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: ChapterPurifiedException) {
+            // 本机净化规则删掉了文字，不能据此降低来源的可用性评分。
             throw e
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()

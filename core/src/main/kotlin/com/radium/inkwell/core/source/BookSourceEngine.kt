@@ -1,6 +1,7 @@
 package com.radium.inkwell.core.source
 
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.textOrNull
 import com.radium.inkwell.core.parser.html.HtmlToElements
 import com.radium.inkwell.core.source.js.StrResponse
 import kotlinx.coroutines.CancellationException
@@ -27,6 +28,10 @@ open class SourceException(message: String, cause: Throwable? = null) : Exceptio
 
 /** 区分正文提取为空和其他规则错误，不依赖含有章节地址的异常文案。 */
 class EmptyChapterException(chapterUrl: String) : SourceException("正文规则未匹配到内容: $chapterUrl")
+
+/** 仅供用户主动查看这次取得的原文。不能把被过滤的广告或提示页作为成功结果写入缓存。 */
+class ChapterPurifiedException(val original: RemoteChapterContent) :
+    SourceException("通用净化规则移除了本章全部文字")
 
 // ---- 结果模型 ----
 
@@ -124,6 +129,21 @@ data class RemoteChapter(
 data class RemoteChapterContent(
     val elements: List<ContentElement>,
 )
+
+/** 两种书源共用：只在通用规则删光文字时提供恢复入口，原文仍遵守书源自己的移除和替换规则。 */
+internal fun Purifier.applyUserRules(
+    sourceElements: List<ContentElement>,
+    projectSimplified: ((String) -> Purifier.TextProjection)?,
+): List<ContentElement> {
+    if (isEmpty) return sourceElements
+    val cleaned = apply(sourceElements, projectSimplified)
+    // 有时只剩插图，不能只检查列表是否为空。原本就是图片章的仍按图片章处理。
+    fun List<ContentElement>.hasText() = any { !it.textOrNull.isNullOrBlank() }
+    if (!cleaned.hasText() && sourceElements.hasText()) {
+        throw ChapterPurifiedException(RemoteChapterContent(sourceElements))
+    }
+    return cleaned
+}
 
 // ---- 调试插桩 ----
 
@@ -704,20 +724,25 @@ class BookSourceEngine(
             return@engineIo publicNative.content(source, chapterUrl, otherChapterUrls, globalPurify(source, bookTitle))
         }
         val rule = source.ruleContent ?: throw SourceException("来源「${source.name}」未配置正文规则")
-        val result = if (allowJsRender) {
-            withRenderFallback(source, "content") { render ->
-                collectContent(
-                    source, rule, chapterUrl, otherChapterUrls, chapterVariable, render,
-                    chapterTitle, chapterIndex, bookUrl, bookTitle, variables,
-                )
-            }
-        } else {
+        // 静态页可能只有被净化掉的广告，渲染后才能拿到正文。让另一种模式照常尝试，
+        // 两次都没有可读结果时再区分「通用净化删光了文字」和「正文规则没取到内容」。
+        var filtered: ChapterPurifiedException? = null
+        suspend fun attempt(render: Boolean) = try {
             collectContent(
-                source, rule, chapterUrl, otherChapterUrls, chapterVariable, render = false,
+                source, rule, chapterUrl, otherChapterUrls, chapterVariable, render,
                 chapterTitle, chapterIndex, bookUrl, bookTitle, variables,
             )
+        } catch (e: ChapterPurifiedException) {
+            filtered = e
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 回退请求本身失败时，保留上一次已经取得的原文供读者选择。
+            throw (filtered ?: e)
         }
-        result ?: throw EmptyChapterException(chapterUrl)
+        val result = if (allowJsRender) withRenderFallback(source, "content", ::attempt) else attempt(false)
+        result ?: throw (filtered ?: EmptyChapterException(chapterUrl))
     }
 
     /**
@@ -824,12 +849,13 @@ class BookSourceEngine(
                     key != currentPageKey && key !in visited && key !in stopAt
                 }
         }
-        // 净化超时（某条规则陷进灾难性回溯）就按未净化返回：净化只是清广告，
-        // 不能让它把"这章有广告"升级成"这章打不开"。
+        // 超时时只跳过尚未完成的净化，通用规则超时不能把书源已经删掉的广告带回来。
+        var sourceElements: List<ContentElement> = elements
         val purified = try {
-            userPurifier.apply(sourcePurifier.apply(elements), projectSimplified)
+            sourceElements = sourcePurifier.apply(elements)
+            userPurifier.applyUserRules(sourceElements, projectSimplified)
         } catch (_: PurifyTimeoutException) {
-            elements
+            sourceElements
         }
         return purified.takeIf { it.isNotEmpty() }?.let { RemoteChapterContent(it) }
     }

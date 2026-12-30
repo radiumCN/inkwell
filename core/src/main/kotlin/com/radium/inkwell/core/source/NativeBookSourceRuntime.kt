@@ -237,7 +237,7 @@ internal class NativeBookSourceRuntime(
             }
             url = rule.next?.url(root, response.finalUrl)
         }
-        val result = Purifier.lenient(userRules).apply(rule.purifier.apply(elements), projectSimplified)
+        val result = Purifier.lenient(userRules).applyUserRules(rule.purifier.apply(elements), projectSimplified)
         if (result.isEmpty()) throw EmptyChapterException(chapterUrl)
         return RemoteChapterContent(result)
     }

@@ -33,12 +33,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 
-/** 换源候选：书源名称 + 网址 */
-data class SourceOption(val id: String, val name: String)
-
 data class BookPreviewUiState(
     val loading: Boolean = true,
-    /** 详情/目录抓取失败；此时页面只能重试 */
+    /** 详情/目录抓取失败；允许重试或切换预览来源 */
     val error: String? = null,
     val sourceName: String = "",
     val title: String = "",
@@ -55,9 +52,8 @@ data class BookPreviewUiState(
      * 从前只看 [busy]，点「开始阅读」转的却是「加入书架」，像是点错了、又像是被偷偷加进了书架。
      */
     val busyForReading: Boolean = false,
-    /** 有这本书的所有书源（sourceId），供换源；当前用的是 currentSource */
-    /** 有这本书的所有书源（供换源）；带名称，光有网址没人认得出是哪个源 */
-    val sources: List<SourceOption> = emptyList(),
+    /** 与 [currentSource] 共用排好序的结果，保留来源名、网址和最新章，筛选时不改变原下标。 */
+    val sources: List<SearchResult> = emptyList(),
     val currentSource: Int = 0,
     /** 加载中的说明；试第二个源时换成「正在尝试其他书源」 */
     val loadingLabel: String = "正在获取详情与目录…",
@@ -84,7 +80,13 @@ object BookPreviewCandidates {
     }
 
     /** 「同一本书」的键，与书架/搜索合并用的是同一套（书名+作者） */
-    fun keyOf(r: SearchResult): String = "${r.title.trim()}|${r.author?.trim().orEmpty()}"
+    private fun keyOf(title: String, author: String?) = "${title.trim()}|${author?.trim().orEmpty()}"
+
+    fun keyOf(r: SearchResult): String = keyOf(r.title, r.author)
+
+    /** 仅用于自动换源排序。正文仍用当前启用的规则重新搜索、核对书名作者并试读目标章节。 */
+    internal fun sourceIds(title: String, author: String?): Set<String> =
+        get(keyOf(title, author)).orEmpty().mapTo(HashSet()) { it.sourceId }
 
     @Synchronized
     fun put(results: List<SearchResult>) {
@@ -127,10 +129,6 @@ class BookPreviewViewModel(
     private var sourceRevisions = emptyMap<String, Long>()
 
     private val result: SearchResult get() = ordered[current]
-
-    private fun sourceOptions() = ordered.map {
-        SourceOption(id = it.sourceId, name = it.sourceName.ifBlank { it.sourceId })
-    }
 
     private suspend fun selectedRule(sourceId: String) =
         sourceRevisions[sourceId]?.let { sourceRepo.candidateRule(sourceId, it) }
@@ -201,18 +199,18 @@ class BookPreviewViewModel(
                 listOf(current)
             }
             var lastError: String? = null
-            var lastRuleName = ""
             for (index in tryIndices) {
                 current = index
                 val r = ordered[index]
                 // 详情还没到手时先用搜索结果占位，页面不至于空着
                 _state.value = BookPreviewUiState(
                     loading = true,
+                    sourceName = r.sourceName,
                     title = r.title,
                     author = r.author.orEmpty(),
                     coverUrl = r.coverUrl,
                     intro = r.intro,
-                    sources = sourceOptions(),
+                    sources = ordered,
                     currentSource = current,
                     loadingLabel = if (index != tryIndices.first()) {
                         "正在尝试其他来源…"
@@ -223,10 +221,8 @@ class BookPreviewViewModel(
                 val rule = if (manualChoicePending) selectedRule(r.sourceId) else sourceRepo.getRule(r.sourceId)
                 if (rule == null) {
                     lastError = if (manualChoicePending) "来源已变更，请重新搜索" else "来源不存在或已被删除"
-                    lastRuleName = r.sourceName
                     continue
                 }
-                lastRuleName = rule.name
                 // 超时必须跟 fetch 脱钩：withTimeoutOrNull { fetch() } 会等被取消的 fetch
                 // 真正停下来。书源 JS / 灾难性正则不理会取消，这一等就是「一直加载」。
                 // 丢到旁边的 async 里，超时只取消 await，页面立刻试下一个；
@@ -275,8 +271,6 @@ class BookPreviewViewModel(
                         coverUrl = d.coverUrl ?: r.coverUrl,
                         intro = d.intro ?: r.intro,
                         chapters = toc,
-                        currentSource = current,
-                        sources = sourceOptions(),
                     ).withShelf()
                     return@launch
                 } catch (e: CancellationException) {
@@ -291,12 +285,12 @@ class BookPreviewViewModel(
             _state.value = BookPreviewUiState(
                 loading = false,
                 error = lastError ?: "加载失败",
-                sourceName = lastRuleName,
+                sourceName = r?.sourceName.orEmpty(),
                 title = r?.title.orEmpty(),
                 author = r?.author.orEmpty(),
                 coverUrl = r?.coverUrl,
                 intro = r?.intro,
-                sources = sourceOptions(),
+                sources = ordered,
                 currentSource = current,
             )
         }
@@ -328,7 +322,10 @@ class BookPreviewViewModel(
                     val rule = selectedRule(r.sourceId) ?: error("来源已变更，请重新搜索")
                     if (existing != null && (existing.sourceId != r.sourceId || existing.bookUrl != r.bookUrl)) {
                         check(s.switchOnRead) { "书架已更新，请重新确认来源" }
-                        netBookRepo.changeSource(existing, r, rule, preview = d to s.chapters).getOrThrow()
+                        netBookRepo.changeSource(
+                            existing, r, rule, preview = d to s.chapters,
+                            candidateRevision = sourceRevisions.getValue(r.sourceId),
+                        ).getOrThrow()
                     }
                 }
                 val bookId = existingId ?: netBookRepo.addToShelf(

@@ -1,7 +1,6 @@
 package com.radium.inkwell.data.repo
 
 import com.radium.inkwell.core.model.ChapterContent
-import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.source.BookSourceEngine
 import com.radium.inkwell.core.source.BookSourceRule
 import com.radium.inkwell.data.db.dao.ChapterDao
@@ -12,6 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import kotlin.time.TimeSource
 
 /** 网络书的阅读数据源：磁盘缓存优先，未命中走书源引擎抓取并落盘 */
@@ -131,11 +131,14 @@ class NetReaderBookSource(
         // 缓存以章节 URL 为 key：目录变动后序号会错位，按序号读会读出别的章节。
         // 读盘（含 MD5 计算）切到 IO：阅读器在主线程调用，翻章时别拿它掉帧。
         val cacheStarted = timing?.let { TimeSource.Monotonic.markNow() }
-        val epoch: Long
+        val epoch = cacheEpoch()
         var incompatible = false
+        var readFailed = false
         val cached = try {
-            epoch = cacheEpoch()
             withContext(Dispatchers.IO) { cache.readEntry(bookId, url) { incompatible = true } }
+        } catch (_: IOException) {
+            readFailed = true
+            null
         } finally {
             if (cacheStarted != null) timing.cacheReadMs = cacheStarted.elapsedNow().inWholeMilliseconds
         }
@@ -144,6 +147,7 @@ class NetReaderBookSource(
             return cached.content
         }
         timing?.cacheState = when {
+            readFailed -> "read_failed"
             incompatible -> "incompatible"
             else -> "miss"
         }
@@ -154,7 +158,14 @@ class NetReaderBookSource(
                 val content = fetchChapter(index, chapter, url, toc.urls)
                 val fetchMs = fetchStarted.elapsedNow().inWholeMilliseconds
                 val writeStarted = TimeSource.Monotonic.markNow()
-                val written = store(url, content, epoch)
+                // 章节已经抓到，空间不足等缓存写入错误不应触发换源。显式下载和刷新仍报告写入失败。
+                val written = try {
+                    store(url, content, epoch)
+                } catch (_: IOException) {
+                    false
+                } catch (_: android.database.sqlite.SQLiteException) {
+                    false
+                }
                 FetchedChapter(content, fetchMs, writeStarted.elapsedNow().inWholeMilliseconds, written)
             }
             if (timing != null) {

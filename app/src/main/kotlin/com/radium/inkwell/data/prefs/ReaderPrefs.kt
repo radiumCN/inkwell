@@ -265,6 +265,15 @@ class ReaderPrefs internal constructor(
         )
     }
 
+    /** 纯图片章的快捷入口，只动在线书这一项，不用失败时的排版快照覆盖其他偏好。 */
+    suspend fun enableOnlineImages() {
+        store.edit { p ->
+            if (p[Keys.SHOW_IMAGES] == true) return@edit
+            p[Keys.SHOW_IMAGES] = true
+            p[Keys.UPDATED_AT] = maxOf(System.currentTimeMillis(), (p[Keys.UPDATED_AT] ?: 0L) + 1)
+        }
+    }
+
     suspend fun update(settings: ReaderSettings, localBook: Boolean = false, bookId: String? = null) {
         store.edit { p ->
             val dark = darkActive.value

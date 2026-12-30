@@ -172,6 +172,8 @@ object Dimens {
     /** 进书 splash 居中显示的书封。3:4，比列表缩略图大一档，但**远不到铺满**（铺满会被拉糊） */
     val readerSplashCoverWidth = 120.dp
     val readerSplashCoverHeight = 160.dp
+    /** 章节恢复页四字操作的最小宽度，大字号或窄屏允许换行。 */
+    val readerRecoveryButtonMinWidth = 128.dp
     /** 顶栏 / 工具条搜索框高度 */
     val searchFieldHeight = 40.dp
     /** 对话框 / 表单行内紧凑输入高度（与搜索框同高） */
