@@ -160,17 +160,25 @@ object PurifyRuleImport {
  */
 object PurifyScope {
 
+    enum class Match { GLOBAL, SOURCE, TITLE, BOOK }
+
     fun parts(scope: String): List<String> =
         scope.split(',', '，', ';', '；').map { it.trim() }.filter { it.isNotEmpty() }
 
-    fun matches(scope: String, sourceId: String?, sourceName: String?, bookTitle: String): Boolean {
+    fun matches(scope: String, sourceId: String?, sourceName: String?, bookTitle: String): Boolean =
+        match(scope, sourceId, sourceName, bookTitle) != null
+
+    /** 按原顺序返回首个命中原因。诊断只使用类别，不保留匹配的内容。 */
+    fun match(scope: String, sourceId: String?, sourceName: String?, bookTitle: String): Match? {
         val parts = parts(scope)
-        if (parts.isEmpty()) return true
+        if (parts.isEmpty()) return Match.GLOBAL
         val book = RepeatedTitle.key(bookTitle)
-        return parts.any { p ->
-            sourceId?.contains(p, ignoreCase = true) == true ||
-                sourceName?.contains(p, ignoreCase = true) == true ||
-                (book.isNotEmpty() && RepeatedTitle.key(p) == book)
+        for (p in parts) {
+            if (sourceId?.contains(p, ignoreCase = true) == true ||
+                sourceName?.contains(p, ignoreCase = true) == true
+            ) return Match.SOURCE
+            if (book.isNotEmpty() && RepeatedTitle.key(p) == book) return Match.TITLE
         }
+        return null
     }
 }

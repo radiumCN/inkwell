@@ -104,7 +104,7 @@ val appModule = module {
             http = get(),
             scriptRuntime = get(),
             renderer = get(),
-            globalPurify = { source, bookTitle -> replaceRules.purifyFor(source, bookTitle) },
+            globalPurify = { source, bookTitle -> replaceRules.purifyFor(source, bookTitle, includeOrigin = true) },
             projectSimplified = { projectSimplifiedText(it, chinese::toSimplified) },
             sessionStore = get<SourceLoginSessions>(),
         )
@@ -118,7 +118,7 @@ val appModule = module {
             http = get(),
             renderer = get(),
             scriptRuntime = get(),
-            globalPurify = { source, bookTitle -> replaceRules.purifyFor(source, bookTitle) },
+            globalPurify = { source, bookTitle -> replaceRules.purifyFor(source, bookTitle, includeOrigin = true) },
             projectSimplified = { projectSimplifiedText(it, chinese::toSimplified) },
         )
     }

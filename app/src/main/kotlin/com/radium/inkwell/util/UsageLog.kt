@@ -77,6 +77,10 @@ internal object UsageLog {
     fun reference(id: String): String = MessageDigest.getInstance("SHA-256")
         .digest((referenceSalt + id).toByteArray()).take(6).joinToString("") { "%02x".format(it) }
 
+    /** 仅用于净化规则。可用同一条日志的 session 和用户提供的导出 JSON 数字 id 核对。 */
+    fun ruleReference(exportId: Long): String = MessageDigest.getInstance("SHA-256")
+        .digest("$session:rule:$exportId".toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+
     fun screenVisible(name: String, depth: Int) {
         screen = name
         event("navigation.visible", "depth" to depth)

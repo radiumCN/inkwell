@@ -12,8 +12,6 @@ import com.radium.inkwell.core.model.FootnoteRef
 import com.radium.inkwell.core.model.LinkTarget
 import com.radium.inkwell.core.source.BookSourceEngine
 import com.radium.inkwell.core.source.ChapterPurifiedException
-import com.radium.inkwell.core.source.RemoteChapterContent
-import com.radium.inkwell.core.model.textOrNull
 import com.radium.inkwell.core.source.SearchResult
 import com.radium.inkwell.core.source.SourceVariables
 import com.radium.inkwell.core.webdav.nativeTextHash
@@ -1709,6 +1707,7 @@ class ReaderViewModel(
             } catch (e: Exception) {
                 outcome = "failed"
                 errorType = chapterFailureCategory(e)
+                tracePurifyDeletion(e, diagnosticBook, chapterIndex, "cache_upgrade")
             } finally {
                 if (legacyImageUpgradeKey === key && outcome != "ready" && outcome != "not_needed") {
                     val retryDelay = if (outcome == "deferred") {
@@ -1793,6 +1792,7 @@ class ReaderViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "重新获取本章失败：${chapterFailureCategory(e)}")
+                tracePurifyDeletion(e, diagnosticBook, chapterIndex, "refresh")
                 if (source === src && tocGeneration == generation && !sourceChanging) {
                     val onTarget = _state.value.chapterIndex == chapterIndex
                     if (onTarget) _state.update { it.copy(chapterRefreshFailed = true) }
@@ -2677,8 +2677,13 @@ class ReaderViewModel(
      * 这一页立刻干净 —— 而这一页早就缓存好了，抓取时的净化再也不会跑到它头上。
      * 本地书没有「抓取时」，通用规则也只能在这里跑。
      */
-    private suspend fun loadPurified(raw: ChapterContent, chapterIndex: Int, reportTimeout: Boolean = true): ChapterContent {
-        val (content, timedOut) = purifyReaderContent(raw, book, bookId, replaceRules, chineseConverter)
+    private suspend fun loadPurified(
+        raw: ChapterContent,
+        chapterIndex: Int,
+        reportTimeout: Boolean = true,
+        checkOnlineChapter: Boolean = false,
+    ): ChapterContent {
+        val (content, timedOut) = purifyReaderContent(raw, book, bookId, replaceRules, chineseConverter, checkOnlineChapter)
         // 邻章可能只是预载，净化超时等到该章实际显示时再提示。
         if (reportTimeout) {
             if (timedOut) purifySkipped.add(chapterIndex) else purifySkipped.remove(chapterIndex)
@@ -3039,13 +3044,7 @@ class ReaderViewModel(
                 }
                 acquiring = false
                 val purified = if (original != null) raw else measureChapterStage({ purifyMs = it }) {
-                    val clean = loadPurified(raw, chapterIndex)
-                    // 通用规则在引擎里跑，书内规则在这里跑。两处都不能把删空的章节当成读取成功。
-                    if (src is NetReaderBookSource && clean !== raw &&
-                        clean.elements.none { !it.textOrNull.isNullOrBlank() } &&
-                        raw.elements.any { !it.textOrNull.isNullOrBlank() }
-                    ) throw ChapterPurifiedException(RemoteChapterContent(raw.elements))
-                    clean
+                    loadPurified(raw, chapterIndex, checkOnlineChapter = src is NetReaderBookSource)
                 }
                 // 关着图时，给纯图片章提供就地开启图片的入口。
                 // 看的是去掉重复标题**之前**：那一行标题也是字，从前它在时这一章不算空
@@ -3137,6 +3136,7 @@ class ReaderViewModel(
             val category = chapterFailureCategory(e)
             trace("chapter.load.failed", "chapter" to chapterIndex, "user_facing" to userFacing,
                 "load_id" to loadId, "error" to category)
+            tracePurifyDeletion(e, diagnosticBook, chapterIndex, "load", loadId)
             Log.w(TAG, "第 $chapterIndex 章分页失败（userFacing=$userFacing）：$category")
             if (userFacing && src === source && spec == this@ReaderViewModel.spec && gen == tocGeneration) {
                 lastReadableChapter = null
@@ -3289,8 +3289,9 @@ class ReaderViewModel(
                 } catch (e: CancellationException) {
                     // 换源/退出取消了预取。runCatching 会吞掉，循环继续往下章写，和清缓存打架。
                     throw e
-                } catch (_: Exception) {
+                } catch (e: Exception) {
                     // 预取失败不影响当前阅读，静默跳过
+                    tracePurifyDeletion(e, diagnosticBook, i, "prefetch")
                 }
             }
         }

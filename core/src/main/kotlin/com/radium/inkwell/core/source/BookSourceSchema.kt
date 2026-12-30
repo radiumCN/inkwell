@@ -361,7 +361,12 @@ data class PurifyRule(
     val replacement: String = "",
     val isRegex: Boolean = true,
     val matchSimplified: Boolean = false,
+    /** 仅随本次选中的用户规则传递。参与净化器缓存键，避免同内容的另一条规则复用错误的行号。 */
+    @Transient val origin: PurifyRuleOrigin? = null,
 )
+
+/** 执行时完整列表中的位置（从 1 开始）。id 只用于生成匿名引用，不能直接写入日志。 */
+data class PurifyRuleOrigin(val row: Int, val id: String, val scope: PurifyScope.Match)
 
 /** 发现页一项：显示名 + 地址（可含 {{page}}） */
 data class ExploreItem(val name: String, val url: String)

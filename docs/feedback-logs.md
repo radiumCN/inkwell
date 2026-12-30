@@ -19,6 +19,7 @@
 | `reader.flip.commit_requested / blocked / page.shown` | 翻页提交请求、无法翻页的原因及最终显示的章节、页码和字符偏移 |
 | `reader.chapter.request / seek / chapter.load.start / chapter.load.end / chapter.load.failed` | 跳章、拖动进度及章节加载（含预取）的结果与耗时 |
 | `reader.chapter.load.network` | 前台网络章节的缓存读取、书源获取和落盘诊断 |
+| `reader.chapter.purify.empty` | 在线章节被用户规则删空时的执行阶段、作用范围、规则位置和剩余字符数 |
 | `reader.chapter.cache_upgrade` | 正文已显示后，旧纯文字缓存的后台补全结果 |
 | `reader.session.load.* / menu.toggle / sheet / settings.apply / source.*` | 进书、阅读面板、设置与换源状态 |
 | `reader.settings.paper_selected / paper_applied` | 接收到的纸张选择与实际生效的主题切换，只记录主题 ID |
@@ -55,6 +56,16 @@
 阅读器净化（`purify_ms`）、图片尺寸测量（`image_measure_ms`）、等待分页锁（`paginate_wait_ms`）
 和分页（`paginate_ms`）。取消或失败时也记录已经进入的阶段。内存分页已命中时可以直接复用，
 无需发起章节加载。分页可先交付目标页，因此 `page.shown` 可能早于章节加载结束，也不能用于测量真实显示帧。
+
+遇到 `reader.chapter.load.failed` 的 `error=user_purified`，按同一 `session` 和 `load_id`
+查找 `reader.chapter.purify.empty`。正常加载和邻章预载的 `operation=load`。单独的预取
+（`prefetch`）、手动重新获取（`refresh`）和旧缓存补全（`cache_upgrade`）在抓取失败时
+按 `book`、`chapter` 和时间核对，`load_id` 为空。
+
+- `stage=fetch` 是抓取时的通用规则。`rule_scope` 记录首个匹配原因，`global` 为不限范围，`source` 为命中来源，`title` 为命中书名。`stage=render`、`rule_scope=book` 是渲染时按书籍 ID 匹配的书内规则。
+- `rule_row` 是当时「净化替换」清空搜索、选择全部筛选后的行号，包含关闭和本次未命中的规则。`rule_step` 是在本次适用且编译成功的 `rule_count` 条规则中的执行序号。两者均从 1 开始。导入文件的顺序可能不同。
+- `chars_before`、`chars_after` 为该步前后整章非空白 UTF-16 单元数，跨段、逐段和表格均按规则汇总。同一轮先删空、再生成文字又删空时，按顺序保留首次和最终一次。删空位置可以定位直接触发的规则，前序替换也可能参与。
+- `rule_ref` 用于对照用户提供的规则导出文件。将事件的 `session`、固定分隔串 `:rule:` 和导出 JSON 中十进制数字 `id` 直接拼接，按 UTF-8 计算 SHA-256，取小写十六进制前 16 位。仅对照该会话，规则编辑后同一 ID 也可能对应不同内容。日志不写入原始 ID、规则名、匹配式、替换串、作用范围原文或正文。
 
 前台网络章节另记缓存读取耗时和状态（命中、命中旧文字缓存、未找到、格式不兼容或读取未完成）。
 `fetch_wait_ms` 包含等待共享抓取和写缓存的时间，包含在 `acquire_ms` 内。

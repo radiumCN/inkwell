@@ -2,6 +2,7 @@ package com.radium.inkwell.ui.reader
 
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.source.Purifier
+import com.radium.inkwell.core.source.PurifyStage
 import com.radium.inkwell.core.source.PurifyTimeoutException
 import com.radium.inkwell.core.util.RepeatedTitle
 import com.radium.inkwell.data.db.entity.BookEntity
@@ -100,17 +101,23 @@ internal suspend fun purifyReaderContent(
     bookId: String,
     replaceRules: ReplaceRuleRepository,
     chineseConverter: IcuChineseConverter,
+    checkOnlineChapter: Boolean = false,
 ): ReaderPurification {
     // 网络正文抓取时已应用通用规则。本地正文要在这里加上，以免漏过通用规则。
     val rules = if (book != null && book.type != BookType.NET) {
         replaceRules.purifyForLocalBook(book.title) + replaceRules.purifyForBook(bookId)
-    } else replaceRules.purifyForBook(bookId)
+    } else replaceRules.purifyForBook(bookId, includeOrigin = checkOnlineChapter)
     if (rules.isEmpty()) return ReaderPurification(raw)
     return withContext(Dispatchers.Default) {
         try {
-            ReaderPurification(Purifier.lenient(rules).apply(raw) {
-                projectSimplifiedText(it, chineseConverter::toSimplified)
-            })
+            val purifier = Purifier.lenient(rules)
+            val project = { text: String -> projectSimplifiedText(text, chineseConverter::toSimplified) }
+            val cleaned = if (checkOnlineChapter) {
+                purifier.applyChecked(raw, PurifyStage.RENDER, project)
+            } else {
+                purifier.apply(raw, project)
+            }
+            ReaderPurification(cleaned)
         } catch (_: PurifyTimeoutException) {
             ReaderPurification(raw, timedOut = true)
         }

@@ -1,7 +1,7 @@
 package com.radium.inkwell.core.source
 
+import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
-import com.radium.inkwell.core.model.textOrNull
 import com.radium.inkwell.core.parser.html.HtmlToElements
 import com.radium.inkwell.core.source.js.StrResponse
 import kotlinx.coroutines.CancellationException
@@ -29,9 +29,19 @@ open class SourceException(message: String, cause: Throwable? = null) : Exceptio
 /** 区分正文提取为空和其他规则错误，不依赖含有章节地址的异常文案。 */
 class EmptyChapterException(chapterUrl: String) : SourceException("正文规则未匹配到内容: $chapterUrl")
 
-/** 仅供用户主动查看这次取得的原文。不能把被过滤的广告或提示页作为成功结果写入缓存。 */
-class ChapterPurifiedException(val original: RemoteChapterContent) :
-    SourceException("通用净化规则移除了本章全部文字")
+enum class PurifyStage { FETCH, RENDER }
+
+/** step 从 1 开始，只计算实际编译成功、参与本章净化的规则。 */
+data class PurifyDeletion(val step: Int, val origin: PurifyRuleOrigin?, val before: Long, val after: Long)
+
+/** 原文仅供用户主动查看。不能把被过滤的广告或提示页作为成功结果写入缓存。 */
+class ChapterPurifiedException(
+    val original: RemoteChapterContent,
+    val stage: PurifyStage,
+    val ruleCount: Int,
+    val firstDeletion: PurifyDeletion?,
+    val lastDeletion: PurifyDeletion?,
+) : SourceException("通用净化规则移除了本章全部文字")
 
 // ---- 结果模型 ----
 
@@ -136,13 +146,7 @@ internal fun Purifier.applyUserRules(
     projectSimplified: ((String) -> Purifier.TextProjection)?,
 ): List<ContentElement> {
     if (isEmpty) return sourceElements
-    val cleaned = apply(sourceElements, projectSimplified)
-    // 有时只剩插图，不能只检查列表是否为空。原本就是图片章的仍按图片章处理。
-    fun List<ContentElement>.hasText() = any { !it.textOrNull.isNullOrBlank() }
-    if (!cleaned.hasText() && sourceElements.hasText()) {
-        throw ChapterPurifiedException(RemoteChapterContent(sourceElements))
-    }
-    return cleaned
+    return applyChecked(ChapterContent(sourceElements), PurifyStage.FETCH, projectSimplified).elements
 }
 
 // ---- 调试插桩 ----

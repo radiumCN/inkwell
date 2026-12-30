@@ -65,7 +65,7 @@ object PurifyRuleExport {
      * 阅读认的数字 id。`legado:<数字>` 还原；其余取 id 的 SHA-1 前 52 位再加一 ——
      * 正数（0 在阅读和 [PurifyRuleImport] 里都当「没填」），也留在 JS 的安全整数里，经网页工具转一手不走样。
      */
-    internal fun legadoId(id: String): Long {
+    fun legadoId(id: String): Long {
         if (id.startsWith(LEGADO_PREFIX)) {
             id.removePrefix(LEGADO_PREFIX).toLongOrNull()?.takeIf { it > 0 }?.let { return it }
         }
