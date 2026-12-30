@@ -28,6 +28,8 @@ data class EpubSection(
     val pageCount: Int,
     val pageInSection: Int,
     val startOffset: Int,
+    /** 下一处目录锚点或正文末尾，不受当前已交付页数的限制。 */
+    val endOffset: Int,
     val previousKey: Int?,
     val nextKey: Int?,
 )
@@ -71,7 +73,9 @@ internal class EpubReaderNavigation(private val entries: List<TocItem>) {
         val items = byFile[chapter.chapterIndex] ?: return null
         if (items.size == 1) {
             val item = items.first()
-            return EpubSection(item, count, 0, chapter.pages.size, page, 0, adjacent(item, -1), adjacent(item, 1))
+            return EpubSection(
+                item, count, 0, chapter.pages.size, page, 0, chapter.totalChars, adjacent(item, -1), adjacent(item, 1),
+            )
         }
         if (lastFile != chapter.chapterIndex || lastOffsets !== chapter.anchorOffsets) {
             lastFile = chapter.chapterIndex
@@ -102,7 +106,7 @@ internal class EpubReaderNavigation(private val entries: List<TocItem>) {
         val last = next?.let { chapter.pageIndexFor(it - 1).coerceAtLeast(first) } ?: chapter.pages.lastIndex
         return EpubSection(
             point.entry, count, first, last - first + 1, page.coerceIn(first, last) - first,
-            if (index == 0) 0 else point.offset,
+            if (index == 0) 0 else point.offset, next ?: chapter.totalChars,
             adjacent(point.entry, -1), adjacent(point.entry, 1),
         )
     }

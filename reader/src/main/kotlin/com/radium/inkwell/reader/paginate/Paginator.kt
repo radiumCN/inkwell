@@ -16,6 +16,7 @@ import com.radium.inkwell.reader.measure.ResolvedTextStyle
 import com.radium.inkwell.reader.measure.RubyLayout
 import com.radium.inkwell.reader.measure.RubyParagraph
 import com.radium.inkwell.reader.measure.TextMeasureFacade
+import kotlinx.coroutines.runBlocking
 
 /**
  * 分页器：把章节段落流按视口贪心装箱成页。纯逻辑，只依赖 TextMeasureFacade。
@@ -32,6 +33,12 @@ import com.radium.inkwell.reader.measure.TextMeasureFacade
  */
 class Paginator(private val measurer: TextMeasureFacade) {
 
+    /**
+     * 由强制换页的章标题划出的完整区间，字符范围用展示坐标。目录跳到区间外时，
+     * 可直接用这轮排版的正文优先排目标章。完整结果不再保留正文引用。
+     */
+    class SectionWindow(val chars: IntRange, val title: String, val content: ChapterContent)
+
     /** 分页产物附带各元素的测量结果，供渲染层水合复用（保证测量渲染同源） */
     class Result(
         val chapter: PaginatedChapter,
@@ -47,6 +54,8 @@ class Paginator(private val measurer: TextMeasureFacade) {
         val footnotes: Map<String, FootnoteBody> = emptyMap(),
         /** 为 false 时第 0 页只是当前窗口的起点，不能从这里退到上一份文件。 */
         val includesStart: Boolean = true,
+        /** 普通首屏只排到某一页，不能据它推算章内百分比。 */
+        val sectionWindow: SectionWindow? = null,
     )
 
     /**
@@ -55,7 +64,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
      *   `Int.MAX_VALUE`（跳到章末）不中途回调，避免先闪第一页再跳最后一页。
      * @param isAbandoned 每排一段问一次：这次排版是不是已经作废了（视口 / 字号换了、调用方被取消）。
      *   是就立刻收手，返回 `complete = false` 的半截结果 —— 调用方得自己丢掉它，别当缓存。
-     *   排版是纯 CPU 循环、没有挂起点，协程取消对它无效：不问这一句的话，连点几下 A+，
+     *   正常排版是纯 CPU 循环，协程取消不会自动停下：不问这一句的话，连点几下 A+，
      *   每一档都要把整章排完、还一路占着测量锁，新字号排在它们后面干等。
      * @param images 每张图的尺寸或占位方式（只在 [LayoutSpec.showImages] 开着时问）。null = 不排这张。
      * @param displayTitle 用于排版和页眉的标题，可隐藏原始 [title] 中的卷名。正文偏移继续从原始标题末尾起算。
@@ -77,6 +86,29 @@ class Paginator(private val measurer: TextMeasureFacade) {
         notifyAnchor: String? = null,
         alignSpreads: Boolean = false,
         images: (ContentElement.Image) -> ImageInfo? = { null },
+    ): Result = runBlocking {
+        paginateInteractive(
+            chapterIndex, title, content, spec, notifyAfterChar, onPartial, isAbandoned, displayTitle,
+            textOffsets, sectionAnchors, notifyAnchor, alignSpreads, awaitIdle = {}, images = images,
+        )
+    }
+
+    /** 只有已交付完整章节窗口后的续排才允许挂起。首屏和普通分页不等用户停手。 */
+    suspend fun paginateInteractive(
+        chapterIndex: Int,
+        title: String,
+        content: ChapterContent,
+        spec: LayoutSpec,
+        notifyAfterChar: Int,
+        onPartial: ((Result) -> Unit)?,
+        isAbandoned: () -> Boolean,
+        displayTitle: String,
+        textOffsets: ChapterTextOffsets,
+        sectionAnchors: Set<String>,
+        notifyAnchor: String?,
+        alignSpreads: Boolean,
+        awaitIdle: suspend () -> Unit,
+        images: (ContentElement.Image) -> ImageInfo?,
     ): Result {
         val pageArtwork = (content.elements.singleOrNull() as? ContentElement.Image)
             ?.takeIf { it.isPageArtwork && spec.showImages }
@@ -130,7 +162,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
         var partialEmitted = false
         var startsAtBeginning = true
 
-        fun snapshot(complete: Boolean) = Result(
+        fun snapshot(complete: Boolean, sectionWindow: SectionWindow? = null) = Result(
             PaginatedChapter(
                 chapterIndex, displayTitle, pages.toList(), elementOffsets.last(), anchorOffsets, content.anchors,
             ),
@@ -142,6 +174,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
             textOffsets,
             content.footnotes,
             includesStart = complete || startsAtBeginning,
+            sectionWindow = sectionWindow,
         )
 
         fun sealPage(endOfChapter: Boolean) {
@@ -354,12 +387,13 @@ class Paginator(private val measurer: TextMeasureFacade) {
         }
 
         // 各段都从强制另起页的标题开始，前一段的剩余高度不会影响后一段。每个元素仍只测一次。
-        fun layoutRange(start: Int, end: Int): Boolean {
+        suspend fun layoutRange(start: Int, end: Int, background: Boolean = false): Boolean {
             startsAtBeginning = start == 0
             measuredThrough = start - 1
             nextElement = start
             for (idx in start until end) {
                 if (idx < nextElement) continue
+                if (background) awaitIdle()
                 if (isAbandoned() || !layoutElement(idx)) return false
             }
             sealPage(endOfChapter = true)
@@ -370,15 +404,16 @@ class Paginator(private val measurer: TextMeasureFacade) {
             if (!layoutRange(0, elements.size)) return snapshot(complete = false)
         } else {
             if (!layoutRange(window.first, window.last + 1)) return snapshot(complete = false)
-            val preview = snapshot(complete = false)
+            val chars = elementOffsets[window.first] until elementOffsets[window.last + 1]
+            val preview = snapshot(complete = false, sectionWindow = SectionWindow(chars, title, content))
             partialCb?.invoke(preview)
             // 原文位置和元素下标从未改变。前文排完只需接回已排好的页，并补上文件内的页码。
             if (window.first > 0) {
                 pages.clear()
-                if (!layoutRange(0, window.first)) return snapshot(complete = false)
+                if (!layoutRange(0, window.first, background = true)) return snapshot(complete = false)
                 for (page in preview.chapter.pages) pages += page.copy(pageIndexInChapter = pages.size)
             }
-            if (!layoutRange(window.last + 1, elements.size)) return snapshot(complete = false)
+            if (!layoutRange(window.last + 1, elements.size, background = true)) return snapshot(complete = false)
         }
         if (pages.isEmpty()) {
             // 空章节兜底：产出一个空页，游标语义不塌
@@ -390,7 +425,8 @@ class Paginator(private val measurer: TextMeasureFacade) {
     /** 先排在读章及前后各一章，让双栏可以跨章，读者也能立即前后翻。短文件沿用普通首屏回调。 */
     private fun sectionWindow(headings: Set<Int>, offsets: IntArray, target: Int): IntRange? {
         val starts = headings.toList()
-        val current = starts.indexOfLast { offsets[it] <= target }
+        // 简介与第一章共用进度条，停在简介时也把第二章一起交付。
+        val current = starts.indexOfLast { offsets[it] <= target }.coerceAtLeast(0)
         val start = starts.getOrNull(current - 1) ?: 0
         val end = starts.getOrNull(current + 2) ?: offsets.lastIndex
         if (start == 0 && end == offsets.lastIndex) return null

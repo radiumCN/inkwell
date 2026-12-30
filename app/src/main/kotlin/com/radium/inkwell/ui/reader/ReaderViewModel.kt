@@ -490,6 +490,17 @@ class ReaderViewModel(
     private val engineMutex = Mutex()
     /** 测量层不能并发；与 [engineMutex] 拆开，邻章排版不再堵住用户正在等的那一章的 IO */
     private val measureMutex = Mutex()
+    @Volatile private var lastPreviewInput: TimeSource.Monotonic.ValueTimeMark? = null
+
+    /** 拖动和连续跳章时先让双栏正文绘制。挂起续排协程，换字号或跳远章仍可立刻取消。 */
+    private suspend fun awaitPreviewIdle() {
+        while (true) {
+            val input = lastPreviewInput ?: return
+            val remaining = PREVIEW_IDLE_MS - input.elapsedNow().inWholeMilliseconds
+            if (remaining <= 0) return
+            delay(remaining)
+        }
+    }
 
     /** 「用户在等的那一次定位」，见 [navigate]。同一时刻只留一个 */
     private var navJob: Job? = null
@@ -1028,6 +1039,27 @@ class ReaderViewModel(
             "animation" to _state.value.settings.flipAnimation.name, *diagnostics.toTypedArray())
     }
 
+    /** 翻页、拖进度和点目录共用。操作已交付的页时保留本章续排，只打断尚未落地的跳转。 */
+    private fun showReadyPage(
+        result: Paginator.Result,
+        chapterIndex: Int,
+        page: Int,
+        keepOffset: Int? = null,
+        tocAnchor: String? = null,
+    ) {
+        val sameChapter = chapterIndex == result.chapter.chapterIndex
+        val inPreview = !result.complete && sameChapter
+        if (inPreview && result.sectionWindow != null && keepOffset != null) {
+            lastPreviewInput = TimeSource.Monotonic.markNow()
+        }
+        val resume = inPreview && (pendingTarget != null || navJob?.isActive != true)
+        if (!inPreview || resume) cancelNavigation()
+        if (!sameChapter) stopLegacyImageUpgrade()
+        showPage(chapterIndex, page, keepOffset, tocAnchor)
+        // 被打断的跳转已经取消了本章续排，按刚选中的位置补回来。
+        if (resume) navigate { position }
+    }
+
     fun flip(direction: FlipDirection) {
         trace("flip.commit_requested", "direction" to direction.name, "chapter" to _state.value.chapterIndex, "page" to _state.value.pageInChapter)
         progressHeld = false
@@ -1039,16 +1071,7 @@ class ReaderViewModel(
         }
         val chapter = result.chapter
         val dualPage = spec?.isDualPage == true
-        // 当前章还在后台续排，翻动已经交付的页不能取消它，否则到窗口末尾就再也翻不动。
-        fun turnTo(chapterIndex: Int, page: Int) {
-            val inPreview = !result.complete && chapterIndex == s.chapterIndex
-            val resume = inPreview && (pendingTarget != null || navJob?.isActive != true)
-            if (!inPreview || resume) cancelNavigation()
-            if (chapterIndex != s.chapterIndex) stopLegacyImageUpgrade()
-            showPage(chapterIndex, page)
-            // 若翻页打断了另一条跳转，它原先已经取消了本章的续排。
-            if (resume) navigate { position }
-        }
+        fun turnTo(chapterIndex: Int, page: Int) = showReadyPage(result, chapterIndex, page)
         if (dualPage) {
             val spread = resolveDualSpread(
                 left = PageSlot(s.chapterIndex, s.pageInChapter),
@@ -1208,9 +1231,29 @@ class ReaderViewModel(
         progressHeld = false
         releaseSpeechPosition()
         val target = ReadPosition(item.index, 0)
+        if (pendingTarget == target && pendingTocAnchor == anchor && navJob?.isActive == true) return
+        if (showPreviewAnchor(item.index, anchor)) return
         pendingTarget = target
         pendingTocAnchor = anchor
         navigate(tocAnchor = anchor) { target }
+    }
+
+    private fun showPreviewAnchor(index: Int, anchor: String): Boolean {
+        val s = _state.value
+        if (index != s.chapterIndex) return false
+        val result = paginated[index] ?: return false
+        val window = result.sectionWindow ?: return false
+        val chapter = result.chapter
+        if (s.page?.spec !== chapter.pages.getOrNull(s.pageInChapter)) return false
+        // 窗口外的偏移也能二分出页号（会被夹到首末页），先核对范围和实际的标题元素。
+        val offset = chapter.anchorOffsets[anchor] ?: return false
+        if (offset !in window.chars) return false
+        val element = chapter.anchorElements[anchor]?.plus(1) ?: return false
+        val page = chapter.pageIndexFor(offset)
+        if (chapter.pages[page].items.none { it is PageItem.TextSlice && it.isTitle && it.elementIndex == element }) return false
+        if (speech.state.value.active) speech.seek(index, offset)
+        showReadyPage(result, index, page, result.textOffsets.toOriginal(offset), anchor)
+        return true
     }
 
     /** 正文内目录页或交叉引用超链接跳转：记下跳转前位置供底部「返回原处」胶囊一键回跳。 */
@@ -1346,21 +1389,24 @@ class ReaderViewModel(
         val result = paginated[s.chapterIndex] ?: return
         val chapter = result.chapter
         // 重排中的旧页码不适用于新的分页结果。
-        if (!result.complete || s.page?.spec !== chapter.pages.getOrNull(s.pageInChapter)) return
+        if (s.page?.spec !== chapter.pages.getOrNull(s.pageInChapter)) return
+        val section = s.epubSection
+        if (!result.complete) {
+            val chars = result.sectionWindow?.chars ?: return
+            // 只有整个逻辑章都排好了，滑块两端才是这个章节真正的首尾。
+            if (section == null || section.startOffset !in chars || section.endOffset - 1 !in chars) return
+        }
         progressHeld = false
         val fraction = percent.coerceIn(0f, 1f)
-        // 进度条拖的是眼前这一章：还在路上的跳章（慢源上刚点的下一章）作废，否则它一落地就把人拽走
-        cancelNavigation()
-        val section = s.epubSection
         val offset: Int
         if (section != null) {
             // 同一页可同时有上一章的尾巴和本章标题，拖回第一格时仍落在本章标题。
             val page = section.firstPage + (fraction * (section.pageCount - 1) + 0.5f).toInt()
             offset = maxOf(chapter.pages[page].startCharOffset, section.startOffset)
-            showPage(s.chapterIndex, page, keepOffset = result.textOffsets.toOriginal(offset))
+            showReadyPage(result, s.chapterIndex, page, keepOffset = result.textOffsets.toOriginal(offset))
         } else {
             offset = (fraction * chapter.totalChars).toInt()
-            showPage(s.chapterIndex, chapter.pageIndexFor(offset))
+            showReadyPage(result, s.chapterIndex, chapter.pageIndexFor(offset))
         }
         if (speech.state.value.active) {
             speechPosition = null
@@ -2973,35 +3019,43 @@ class ReaderViewModel(
         } else null
         trace("chapter.load.start", "chapter" to chapterIndex, "user_facing" to userFacing, "load_id" to loadId)
         return try {
-            val title = src.chapterTitle(chapterIndex) ?: ""
-            // 正文开头和章节名重复的那一两行不排：排版自己会在章首排一个大标题（见 RepeatedTitle）。
-            // 放在净化之后：开头的广告行先被删掉，下面那行标题才会露到第一行来。
-            // 进度按章内字符偏移记，去掉一行标题旧进度往后挪十来个字，仍落在同一页，不另做迁移
-            val raw = replacement ?: original?.body ?: measureChapterStage({ acquireMs = it }) {
-                // 只把本次超时当成加载失败，正常取消仍须向上传递。
-                withTimeoutOrNull(CONTENT_TIMEOUT_MS) {
-                    if (src is NetReaderBookSource) src.loadChapter(chapterIndex, netTiming)
-                    else src.loadChapter(chapterIndex)
-                } ?: throw ContentTimeoutException()
+            // 同一份 EPUB 跳到窗口之外时换一个优先排版的章节，沿用解析、净化和繁简转换结果。
+            // 视口、来源或规则变更会清掉 paginated，正文与偏移表随对应的窗口一起失效。
+            val preview = paginated[chapterIndex]?.takeIf { replacement == null && userFacing }
+            val window = preview?.sectionWindow
+            val text = if (window != null) {
+                ReaderChineseText(window.title, window.content, preview.textOffsets)
+            } else {
+                val title = src.chapterTitle(chapterIndex) ?: ""
+                // 正文开头和章节名重复的那一两行不排：排版自己会在章首排一个大标题（见 RepeatedTitle）。
+                // 放在净化之后：开头的广告行先被删掉，下面那行标题才会露到第一行来。
+                // 进度按章内字符偏移记，去掉一行标题旧进度往后挪十来个字，仍落在同一页，不另做迁移
+                val raw = replacement ?: original?.body ?: measureChapterStage({ acquireMs = it }) {
+                    // 只把本次超时当成加载失败，正常取消仍须向上传递。
+                    withTimeoutOrNull(CONTENT_TIMEOUT_MS) {
+                        if (src is NetReaderBookSource) src.loadChapter(chapterIndex, netTiming)
+                        else src.loadChapter(chapterIndex)
+                    } ?: throw ContentTimeoutException()
+                }
+                acquiring = false
+                val purified = if (original != null) raw else measureChapterStage({ purifyMs = it }) {
+                    val clean = loadPurified(raw, chapterIndex)
+                    // 通用规则在引擎里跑，书内规则在这里跑。两处都不能把删空的章节当成读取成功。
+                    if (src is NetReaderBookSource && clean !== raw &&
+                        clean.elements.none { !it.textOrNull.isNullOrBlank() } &&
+                        raw.elements.any { !it.textOrNull.isNullOrBlank() }
+                    ) throw ChapterPurifiedException(RemoteChapterContent(raw.elements))
+                    clean
+                }
+                // 关着图时，给纯图片章提供就地开启图片的入口。
+                // 看的是去掉重复标题**之前**：那一行标题也是字，从前它在时这一章不算空
+                if (!spec.showImages && book?.type == BookType.NET &&
+                    purified.elements.isNotEmpty() && purified.elements.all { it is ContentElement.Image }
+                ) {
+                    throw ImageOnlyChapterException()
+                }
+                chapterText(title, prepareChapter(purified, title), simplify)
             }
-            acquiring = false
-            val purified = if (original != null) raw else measureChapterStage({ purifyMs = it }) {
-                val clean = loadPurified(raw, chapterIndex)
-                // 通用规则在引擎里跑，书内规则在这里跑。两处都不能把删空的章节当成读取成功。
-                if (src is NetReaderBookSource && clean !== raw &&
-                    clean.elements.none { !it.textOrNull.isNullOrBlank() } &&
-                    raw.elements.any { !it.textOrNull.isNullOrBlank() }
-                ) throw ChapterPurifiedException(RemoteChapterContent(raw.elements))
-                clean
-            }
-            // 关着图时，给纯图片章提供就地开启图片的入口。
-            // 看的是去掉重复标题**之前**：那一行标题也是字，从前它在时这一章不算空
-            if (!spec.showImages && book?.type == BookType.NET &&
-                purified.elements.isNotEmpty() && purified.elements.all { it is ContentElement.Image }
-            ) {
-                throw ImageOnlyChapterException()
-            }
-            val text = chapterText(title, prepareChapter(purified, title), simplify)
             val content = text.content
             // 与目录一样解析当前展示文字。分页仍接收完整标题和偏移映射。
             val displayTitle = if (shortenTitle) VolumeChapterTitle.parse(text.title)?.chapter ?: text.title else text.title
@@ -3032,12 +3086,13 @@ class ReaderViewModel(
                     measureChapterStage({ paginateMs = it }) {
                         withContext(Dispatchers.Default) {
                             val job = coroutineContext[Job]
-                            Paginator(facade).paginate(
+                            Paginator(facade).paginateInteractive(
                                 chapterIndex, text.title, content, spec,
                                 displayTitle = displayTitle,
                                 textOffsets = text.offsets,
                                 sectionAnchors = sectionAnchors,
                                 alignSpreads = alignSpreads,
+                                awaitIdle = ::awaitPreviewIdle,
                                 notifyAfterChar = if (userFacing) displayTarget else Int.MAX_VALUE,
                                 notifyAnchor = notifyAnchor?.takeIf { it in sectionAnchors },
                                 images = { reservedImage ?: imageSizes[it.resourceId] },
@@ -3400,6 +3455,7 @@ class ReaderViewModel(
 
         /** 进度写入防抖；离开阅读页走 [flushProgress] 兜住 */
         const val PROGRESS_DEBOUNCE_MS = 400L
+        const val PREVIEW_IDLE_MS = 120L
 
 
         /**
