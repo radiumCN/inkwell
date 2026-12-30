@@ -1187,15 +1187,22 @@ class ReaderViewModel(
     }
 
     internal fun startSpeech(context: Context) {
-        val page = _state.value.page ?: return
+        val state = _state.value
+        val page = state.page?.spec ?: return
         val book = book ?: return
         val source = source ?: return
-        if (sourceChanging || _state.value.loading || speech.state.value.active) return
+        if (sourceChanging || state.loading || speech.state.value.active) return
+        // 章首页也可能已经读到正文。保留当前页内的精确位置，双栏只接续同章右页。
+        val right = state.rightPage?.spec?.takeIf { it.chapterIndex == state.chapterIndex }
+        val offset = position.takeIf { it.chapterIndex == state.chapterIndex }
+            ?.let { paginated[it.chapterIndex]?.textOffsets?.toDisplay(it.charOffset) }
+            ?.takeIf { it in page.startCharOffset until (right?.endCharOffset ?: page.endCharOffset) }
+            ?: page.startCharOffset
         dismissMenu()
         val speechBook = ReaderSpeechBook(
-            book, source, _state.value.settings.simplifyChinese, bookRepo, replaceRules, chineseConverter,
+            book, source, state.settings.simplifyChinese, bookRepo, replaceRules, chineseConverter,
         )
-        speech.start(context, speechBook, _state.value.chapterIndex, page.spec.startCharOffset)
+        speech.start(context, speechBook, state.chapterIndex, offset)
     }
 
     internal fun endSpeech() {

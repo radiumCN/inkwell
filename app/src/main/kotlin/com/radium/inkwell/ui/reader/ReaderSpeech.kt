@@ -163,7 +163,7 @@ internal fun speechChapter(
     textOffsets: ChapterTextOffsets = ChapterTextOffsets.Identity,
     sourceChapter: ChapterEntity? = null,
 ): SpeechChapter {
-    // 和 Paginator 一样，标题占章内偏移，正文元素从 1 开始。
+    // 和 Paginator 一样，标题占元素 0 和 [0, title.length)，正文元素从 1 开始。
     var offset = title.length
     val paragraphs = buildList {
         content.elements.forEachIndexed { index, original ->
@@ -173,6 +173,10 @@ internal fun speechChapter(
                 add(SpeechParagraph(offset, index + 1, text, (element as? ContentElement.Paragraph)?.inlineImageSpaceOffsets().orEmpty()))
             }
             offset += element.charLength
+        }
+        // 纯图片章仍跳过。标题独立成段，让章首和跨章从标题起播，正文断点按原偏移恢复。
+        if (isNotEmpty() && hasSpeakableContent(title)) {
+            add(0, SpeechParagraph(offset = 0, elementIndex = 0, text = title))
         }
     }
     return SpeechChapter(index, title, paragraphs, textOffsets, sourceChapter)

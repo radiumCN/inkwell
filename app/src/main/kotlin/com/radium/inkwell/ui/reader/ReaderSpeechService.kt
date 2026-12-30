@@ -352,6 +352,7 @@ internal class ReaderSpeechService : Service() {
                     firstSpokenChapter = chapter
                     val book = current.book
                     trace("first_start", "chapter" to chapter,
+                        "part" to if (current.state.value.paragraph?.elementIndex == 0) "title" else "body",
                         "since_start_ms" to book?.let { (System.nanoTime() - it.started) / 1_000_000 },
                         "network_voice" to isNetworkVoice(current.state.value))
                 }

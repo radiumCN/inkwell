@@ -76,6 +76,7 @@
 网页登录的 `session_saved` 仅表示会话已保存，续登的 `completed` 仅表示脚本执行完毕。是否认证成功还需结合后续请求判断。
 
 朗读按 `trace_id` 关联，`connection` 区分引擎重连。换章或重连后记录首次有效 `onStart` 回调，
+`part=title/body` 区分该次起播的是章节标题还是正文，
 `since_start_ms` 从本次朗读开始累计，无法直接测量扬声器出声时间。按 `load_id` 可关联章节准备与
 `operation=speech` 的净化删空记录，`stage=fetch/render` 区分采集和阅读处理。正常朗读不逐句记录。
 翻译按面板会话的 `trace_id` 关联准备及各批次。批次区分当前请求和预取，记录缓存命中、新完成和失败的数量，
