@@ -7,6 +7,7 @@ import com.radium.inkwell.core.model.BookHandle
 import com.radium.inkwell.core.model.BookParserRegistry
 import com.radium.inkwell.core.util.htmlToPlainText
 import com.radium.inkwell.data.db.InkwellDb
+import com.radium.inkwell.util.DiagnosticTrace
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.db.entity.BookmarkEntity
@@ -201,9 +202,10 @@ internal class LocalBookUpdates(
     }
 
     /** 调用方已与本地导入、阅读和朗读互斥。先完整验证独立副本，最后一次事务切换所有引用。 */
-    suspend fun commit(item: LocalBookUpdate, chapter: Int) {
+    suspend fun commit(item: LocalBookUpdate, chapter: Int, trace: DiagnosticTrace) {
         require(chapter in item.chapters.indices && (item.mappedChapter == null || chapter == item.mappedChapter))
         val old = checkedBook(item)
+        trace.stage = "copy"
         val id = old.id
         val key = UUID.randomUUID().toString()
         val dir = File(context.filesDir, "books").apply { mkdirs() }
@@ -217,6 +219,7 @@ internal class LocalBookUpdates(
             val chapters: List<ChapterEntity>
             val intro: String?
             val coverPath: String?
+            trace.stage = "remap"
             parsers.openForReplacement(dest).use { after ->
                 check(after.chapters.map { it.title } == item.chapters) { "目录已变化，请重新检查" }
                 val verified = books.openLocal(old).use { before ->
@@ -232,6 +235,8 @@ internal class LocalBookUpdates(
                 }
             }
             val mapped = item.mapping
+            trace.stage = "transaction"
+            trace["commit"] = "unknown"
             db.withWriteTransaction {
                 val fresh = checkedBook(item)
                 check(rules.localRuleSnapshot(fresh.title, id) == mapped.ruleSnapshot) { "净化规则已变化，请重新检查" }
@@ -263,7 +268,9 @@ internal class LocalBookUpdates(
             // Room 在提交后也可能收到取消，不能靠是否抛异常决定清理哪一份。
             withContext(NonCancellable) {
                 part.delete()
-                if (bookDao.countByLocalPath(dest.absolutePath) == 0) {
+                val referenced = bookDao.countByLocalPath(dest.absolutePath) != 0
+                if (trace.stage == "transaction") trace["commit"] = if (referenced) "applied" else "rolled_back"
+                if (!referenced) {
                     parsers.evictCaches(dest)
                     dest.delete()
                     cover.delete()

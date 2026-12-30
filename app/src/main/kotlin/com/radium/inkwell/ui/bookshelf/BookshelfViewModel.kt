@@ -2,6 +2,7 @@ package com.radium.inkwell.ui.bookshelf
 
 import android.net.Uri
 import com.radium.inkwell.util.UsageLog
+import com.radium.inkwell.util.DiagnosticTrace
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.radium.inkwell.core.model.BookTagFilter
@@ -44,6 +45,40 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicInteger
+
+/** 各本的结果在 viewModelScope 主线程汇合。仅汇总展示给用户的这轮，不采集后台静默追更明细。 */
+private class ShelfRefreshLog {
+    val id = DiagnosticTrace.nextId()
+    private val start = System.nanoTime()
+    var total = 0
+    var updated = 0
+    var unchanged = 0
+    var missing = 0
+    var timeouts = 0
+    var failed = 0
+    private var finished = false
+
+    fun failure(error: Throwable) {
+        if (DiagnosticTrace.category(error) == "timeout") timeouts++ else failed++
+    }
+
+    fun finish(interrupted: String? = null) {
+        if (finished) return
+        finished = true
+        val errors = missing + timeouts + failed
+        val done = updated + unchanged + errors
+        val outcome = interrupted ?: when {
+            total == 0 -> "empty"
+            errors == total -> "failed"
+            errors > 0 -> "partial"
+            else -> "ok"
+        }
+        UsageLog.event("bookshelf.refresh.end", "trace_id" to id, "outcome" to outcome,
+            "total" to total, "done" to done, "updated" to updated, "unchanged" to unchanged,
+            "missing" to missing, "timeouts" to timeouts, "failed" to failed,
+            "duration_ms" to (System.nanoTime() - start) / 1_000_000)
+    }
+}
 
 /** 书架追更进度：PullToRefresh 转圈早收起后，靠这个告诉用户还在刷 */
 data class BookshelfRefreshProgress(
@@ -95,7 +130,8 @@ class BookshelfViewModel(
      * 隐藏区开着时它们本来就在眼前，和别的书一样计数。
      */
     fun refreshAll() {
-        UsageLog.event("ui.click", "action" to "bookshelf.refresh")
+        val log = ShelfRefreshLog()
+        UsageLog.event("ui.click", "action" to "bookshelf.refresh", "trace_id" to log.id)
         refreshJob?.cancel()
         _refreshing.value = true
         _refreshProgress.value = BookshelfRefreshProgress()
@@ -110,7 +146,9 @@ class BookshelfViewModel(
                     .filter { it.type == BookType.NET && !it.sourceId.isNullOrBlank() }
                     .sortedByDescending { maxOf(it.readAt, it.openedAt) }
                     .partition { showingHidden || !it.hidden }
+                log.total = books.size
                 if (books.isEmpty()) {
+                    log.finish()
                     messages.emit("书架上没有网络书")
                 } else {
                     val total = books.size
@@ -124,13 +162,14 @@ class BookshelfViewModel(
                         delay(REFRESH_INDICATOR_MS)
                         if (refreshJob === myJob) _refreshing.value = false
                     }
-                    val added = refreshTocs(books) { d ->
+                    val added = refreshTocs(books, log) { d ->
                         if (refreshJob === myJob) {
                             _refreshProgress.update {
                                 it.copy(done = d, total = total, running = true)
                             }
                         }
                     }
+                    log.finish()
                     val updatedBooks = added.count { it > 0 }
                     val totalChapters = added.sum()
                     messages.emit(
@@ -158,6 +197,9 @@ class BookshelfViewModel(
                 }
             }
         }
+        job.invokeOnCompletion { cause ->
+            log.finish(if (cause is CancellationException) "cancelled" else "failed")
+        }
         refreshJob = job
         job.start()
     }
@@ -168,6 +210,7 @@ class BookshelfViewModel(
      */
     private suspend fun refreshTocs(
         books: List<BookEntity>,
+        log: ShelfRefreshLog? = null,
         onDone: (Int) -> Unit = {},
     ): List<Int> = coroutineScope {
         val limiter = Semaphore(REFRESH_CONCURRENCY)
@@ -177,15 +220,35 @@ class BookshelfViewModel(
                 try {
                     limiter.withPermit {
                         val rule = book.sourceId?.let { sourceRepo.getRule(it) }
-                            ?: return@withPermit 0
+                        if (rule == null) {
+                            if (log != null) log.missing++
+                            return@withPermit 0
+                        }
                         // 单本失败/超时不能拖垮整轮 —— 几十本书里总有一两个源在抽风
-                        withTimeoutOrNull(TOC_REFRESH_TIMEOUT_MS) {
-                            netBookRepo.refreshToc(book, rule).getOrDefault(0)
-                        } ?: 0
+                        val result = withTimeoutOrNull(TOC_REFRESH_TIMEOUT_MS) {
+                            netBookRepo.refreshToc(book, rule)
+                        }
+                        if (result == null) {
+                            if (log != null) log.timeouts++
+                            return@withPermit 0
+                        }
+                        result.fold(
+                            onSuccess = { count ->
+                                if (log != null) {
+                                    if (count > 0) log.updated++ else log.unchanged++
+                                }
+                                count
+                            },
+                            onFailure = {
+                                log?.failure(it)
+                                0
+                            },
+                        )
                     }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    log?.failure(e)
                     0
                 } finally {
                     onDone(done.incrementAndGet())

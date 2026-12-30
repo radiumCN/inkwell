@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.collectLatest
 import android.util.Log
+import com.radium.inkwell.util.DiagnosticTrace
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.radium.inkwell.core.source.BookSourceEngine
@@ -242,8 +243,7 @@ class ExploreViewModel(
                     // 不先摘出来的话：用户每切一次分类就弹一条"加载失败"，而且这条僵尸协程还会把
                     // loading 抹成 false —— 新一轮明明在转圈，转圈却没了。
                     if (e is CancellationException) throw e
-                    // 抓取层已记下地址与异常链（SourceHttp），这里补上是哪个源、哪个分类、第几页
-                    Log.w(TAG, "发现页加载失败：来源「${source.name}」分类「${s.categories.getOrNull(s.categoryIndex)}」第 $page 页", e)
+                    Log.w(TAG, "发现页第 $page 页加载失败 ${DiagnosticTrace.category(e)}")
                     val reason = e.message?.take(80) ?: e.javaClass.simpleName
                     _state.value = _state.value.copy(
                         loading = false,

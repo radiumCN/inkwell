@@ -1,6 +1,7 @@
 package com.radium.inkwell.ui.search
 
 import android.util.Log
+import com.radium.inkwell.util.DiagnosticTrace
 import com.radium.inkwell.util.UsageLog
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.ViewModel
@@ -868,7 +869,7 @@ class SearchViewModel(
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                Log.w(TAG, "搜索测速写库失败", e)
+                Log.w(TAG, "搜索测速写库失败 ${DiagnosticTrace.category(e)}")
             }
         }
     }

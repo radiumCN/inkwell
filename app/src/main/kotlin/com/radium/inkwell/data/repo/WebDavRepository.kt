@@ -235,7 +235,11 @@ class WebDavRepository(
     }
 
     private inline fun <T> syncPart(syncId: Int, part: String, action: (SyncMetrics) -> T): T {
-        val metrics = SyncMetrics()
+        // 只在这次合并期间保留至多三本的最后一次选择。选择不代表写入成功。
+        val choices = linkedMapOf<String, String>()
+        val metrics = SyncMetrics { id, decision ->
+            if (choices.size < 3 || id in choices) choices[id] = decision
+        }
         val started = TimeSource.Monotonic.markNow()
         var outcome = "failed"
         var category: String? = null
@@ -262,6 +266,10 @@ class WebDavRepository(
                 if (metrics.progress.isNotEmpty()) {
                     UsageLog.event("webdav.sync.progress", "sync_id" to syncId, "part" to part,
                         *metrics.progress.toList().toTypedArray())
+                }
+                for ((id, decision) in choices) {
+                    UsageLog.event("webdav.sync.choice", "sync_id" to syncId, "part" to part,
+                        "book" to UsageLog.reference(id), "decision" to decision)
                 }
             }
         }
@@ -516,7 +524,10 @@ class WebDavRepository(
             }
         }
 
-    internal suspend fun nativeAnchor(book: BookEntity): NativeReadingAnchor? = withContext(Dispatchers.IO) {
+    internal suspend fun nativeAnchor(
+        book: BookEntity,
+        onReadFailure: (Exception) -> Unit = {},
+    ): NativeReadingAnchor? = withContext(Dispatchers.IO) {
         if (book.pendingChapterTitle != null || book.readAt <= 0 ||
             book.sourceId?.startsWith(NATIVE_SOURCE_ID_PREFIX) != true
         ) return@withContext null
@@ -528,7 +539,8 @@ class WebDavRepository(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            onReadFailure(e)
             null
         }
         // 基线也包含本机刚迁入、从未取过目录的书，缺少 URL 时仍由迁入章名定位。

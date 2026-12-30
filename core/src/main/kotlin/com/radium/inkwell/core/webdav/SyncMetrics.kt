@@ -1,7 +1,7 @@
 package com.radium.inkwell.core.webdav
 
 /** 单次同步串行累计。只保留阶段耗时、冲突计数和决策分布，不保留备份对象或地址。 */
-class SyncMetrics {
+class SyncMetrics(private val onChoice: ((bookId: String, decision: String) -> Unit)? = null) {
     enum class Stage { READ, LOCAL, MERGE, APPLY, WRITE }
 
     private val nanos = LongArray(Stage.entries.size)
@@ -44,6 +44,11 @@ class SyncMetrics {
             else -> "newer_remote"
         }
         decisions[reason] = (decisions[reason] ?: 0) + 1
-        if (!BackupMerger.sameSource(a, b)) decisions["source_changed"] = (decisions["source_changed"] ?: 0) + 1
+        val differentSource = !BackupMerger.sameSource(a, b)
+        if (differentSource) decisions["source_changed"] = (decisions["source_changed"] ?: 0) + 1
+        // 多副本归并的左右两侧不一定是本机和远端，避免误报。仅时间变化时也不留书籍样本。
+        if (!replica && !a.hidden && !b.hidden && !a.deleted && !b.deleted &&
+            (differentSource || a.readChapterIndex != b.readChapterIndex || a.readCharOffset != b.readCharOffset)
+        ) onChoice?.invoke(a.id, reason)
     }
 }

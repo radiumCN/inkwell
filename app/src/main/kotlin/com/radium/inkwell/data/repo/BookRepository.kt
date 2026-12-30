@@ -29,6 +29,7 @@ import com.radium.inkwell.data.db.entity.TocRow
 import com.radium.inkwell.data.db.entity.closestWithSameUrl
 import com.radium.inkwell.ui.bookshelf.DuplicateMerge
 import com.radium.inkwell.util.UsageLog
+import com.radium.inkwell.util.DiagnosticTrace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -64,14 +65,22 @@ class BookRepository(
 
     /** 与保存卷序、删除、补文件共用同一把锁，防止检查关联后又被新合订本引用。 */
     internal suspend fun replaceLocalBook(update: LocalBookUpdate, chapter: Int) = withContext(Dispatchers.IO) {
-        localImportMutex.withLock {
-            val id = update.book.id
-            for (path in bookDao.localSeriesPaths()) {
-                check(seriesFiles.read(path).none { it.bookId == id }) {
-                    "此书是合订本分卷，请先移除该卷或拆分合订本"
+        val id = update.book.id
+        val trace = DiagnosticTrace("reader.progress.replace", "check")
+        trace["book"] = UsageLog.reference(id)
+        trace["mapping"] = if (update.mappedChapter == null) "manual" else "automatic"
+        trace["bookmarks"] = update.bookmarkCount
+        trace["unresolved"] = update.unresolved
+        trace["commit"] = "not_started"
+        trace.record {
+            localImportMutex.withLock {
+                for (path in bookDao.localSeriesPaths()) {
+                    check(seriesFiles.read(path).none { it.bookId == id }) {
+                        "此书是合订本分卷，请先移除该卷或拆分合订本"
+                    }
                 }
+                LocalRevisionSessions.replacing(id) { localUpdates.commit(update, chapter, trace) }
             }
-            LocalRevisionSessions.replacing(id) { localUpdates.commit(update, chapter) }
         }
     }
 

@@ -81,8 +81,8 @@ val appModule = module {
             updateWebCookies = sessions::updateWebCookies,
             clearWebCookies = sessions::clearWebCookies,
             sessionStore = sessions,
-            logger = { warn, msg, e ->
-                if (warn) android.util.Log.w("SourceHttp", msg, e) else android.util.Log.d("SourceHttp", msg)
+            logger = { warn, msg, _ ->
+                if (warn) android.util.Log.w("SourceHttp", msg) else android.util.Log.d("SourceHttp", msg)
             },
         )
     }

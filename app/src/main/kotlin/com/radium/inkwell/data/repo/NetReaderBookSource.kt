@@ -97,11 +97,11 @@ class NetReaderBookSource(
     }
 
     /** 显式刷新必须绕过磁盘缓存和正在进行的普通加载；抓取失败不触碰原文。 */
-    suspend fun fetchFreshChapter(index: Int): ChapterContent {
+    suspend fun fetchFreshChapter(index: Int, loadId: Int? = null): ChapterContent {
         val toc = toc
         val chapter = toc.chapters.getOrNull(index) ?: error("章节不存在: $index")
         val url = chapter.url ?: error("章节缺少地址")
-        return fetchChapter(index, chapter, url, toc.urls, "refresh")
+        return fetchChapter(index, chapter, url, toc.urls, "refresh", loadId)
     }
 
     private suspend fun fetchChapter(

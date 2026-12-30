@@ -3,6 +3,7 @@ package com.radium.inkwell
 import android.content.Context
 import android.util.Log
 import com.radium.inkwell.data.repo.BookRepository
+import com.radium.inkwell.util.DiagnosticTrace
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -51,7 +52,7 @@ internal object ProfileSeed {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "夹具书导入失败", e)
+            Log.w(TAG, "夹具书导入失败 ${DiagnosticTrace.category(e)}")
         }
     }
 }

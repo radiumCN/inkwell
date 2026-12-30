@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import com.radium.inkwell.util.UsageLog
+import com.radium.inkwell.util.DiagnosticTrace
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.radium.inkwell.core.model.FootnoteBody
@@ -739,6 +740,8 @@ class ReaderViewModel(
         val op = navigationLog.begin("open")
         trace("session.load.start", "switch_id" to switchId, "op_id" to op)
         var targetTitle: String? = null
+        var tocRefresh = "not_needed"
+        var anchorCheck = "none"
         try {
             sessionReady = false
             originalChapter = null
@@ -788,7 +791,9 @@ class ReaderViewModel(
             // 规则已被删除时也能从本机目录标出要读的章节。
             targetTitle = chapters.getOrNull(b.readChapterIndex)?.title
             val syncedOffset = b.readCharOffset
-            val syncedAnchor = webDavRepo.nativeAnchor(b)
+            val syncedAnchor = webDavRepo.nativeAnchor(b) { error ->
+                anchorCheck = "base_failed_${DiagnosticTrace.category(error)}"
+            }
             var currentSourceName = ""
             val src = if (b.type == BookType.NET) {
                 val rule = b.sourceId?.let { sourceRepo.getRule(it) }
@@ -804,6 +809,7 @@ class ReaderViewModel(
                 if (chapters.isEmpty() || progressChapterMissing ||
                     rule.nativeRevision != null && b.tocUrl == null) {
                     val refreshed = netBookRepo.refreshToc(b, rule, syncedAnchor)
+                    tocRefresh = refreshed.exceptionOrNull()?.let(::chapterFailureCategory) ?: "ok"
                     if (chapters.isEmpty()) refreshed.getOrThrow()
                     if (refreshed.isSuccess) {
                         chapters = chapterDao.getByBook(bookId)
@@ -864,17 +870,31 @@ class ReaderViewModel(
                 progressOrigin = "sync_anchor"
                 val index = chapters.indexOfFirst { it.url == syncedAnchor.chapterUrl }
                 if (index >= 0) {
-                    val sameText = syncedAnchor.textHash != null && (syncedOffset == 0 || try {
-                        val body = loadPurified(src.loadChapter(index), index, reportTimeout = false)
-                        nativeTextHash(chapters[index].title, body.elements) == syncedAnchor.textHash
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        false
-                    })
+                    val sameText = when {
+                        syncedAnchor.textHash == null -> {
+                            anchorCheck = "no_hash"
+                            false
+                        }
+                        syncedOffset == 0 -> {
+                            anchorCheck = "chapter_start"
+                            true
+                        }
+                        else -> try {
+                            val body = loadPurified(src.loadChapter(index), index, reportTimeout = false)
+                            val matched = nativeTextHash(chapters[index].title, body.elements) == syncedAnchor.textHash
+                            anchorCheck = if (matched) "matched" else "changed"
+                            matched
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            anchorCheck = "read_failed_${chapterFailureCategory(e)}"
+                            false
+                        }
+                    }
                     position = ReadPosition(index, if (sameText) syncedOffset else 0)
                     progressHeld = !sameText && syncedOffset != 0
                 } else {
+                    anchorCheck = "chapter_missing"
                     position = ReadPosition(position.chapterIndex.coerceIn(0, src.chapterCount - 1), 0)
                     progressHeld = true
                 }
@@ -912,7 +932,8 @@ class ReaderViewModel(
             trace("progress.restore", "origin" to progressOrigin, "held" to progressHeld, "switch_id" to switchId,
                 "stored_chapter" to storedPosition.chapterIndex, "stored_offset" to storedPosition.charOffset,
                 "chapter" to position.chapterIndex, "offset" to position.charOffset,
-                "toc_target" to pendingTarget?.chapterIndex, "source" to b.sourceId?.let(UsageLog::reference))
+                "toc_target" to pendingTarget?.chapterIndex, "source" to b.sourceId?.let(UsageLog::reference),
+                "toc_refresh" to tocRefresh, "anchor_check" to anchorCheck)
             _state.value = _state.value.copy(
                 settings = initialSettingsForBook(),
                 bookTitle = b.displayTitle,
@@ -949,7 +970,8 @@ class ReaderViewModel(
             // 退出阅读/换源取消了这次进书，不是"打开失败"。吞掉会误触发自动换源、改掉用户的源。
             throw e
         } catch (e: Exception) {
-            trace("session.load.failed", "error" to chapterFailureCategory(e), "switch_id" to switchId)
+            trace("session.load.failed", "error" to chapterFailureCategory(e), "switch_id" to switchId,
+                "op_id" to op, "toc_refresh" to tocRefresh, "anchor_check" to anchorCheck)
             if (navigationLog.id == op) navigationLog.finish("session_failed")
             val failure = ChapterFailure(
                 e.message ?: "打开书籍失败",
@@ -1776,11 +1798,25 @@ class ReaderViewModel(
 
     /** 菜单与选字提示共用这条刷新路径，保留现有页面直到新正文抓取、净化和完整排版均成功。 */
     private fun refreshChapter(chapterIndex: Int) {
-        trace("chapter.refresh", "chapter" to chapterIndex)
-        val src = source as? NetReaderBookSource ?: return
+        val refresh = DiagnosticTrace("reader.chapter.refresh.end", "check")
+        refresh["book"] = diagnosticBook
+        refresh["chapter"] = chapterIndex
+        refresh["trigger"] = if (_globalRuleRefreshChapter.value == chapterIndex) "rule" else "menu"
+        trace("chapter.refresh", "chapter" to chapterIndex, "trace_id" to refresh.id)
+        fun ignored(reason: String) {
+            refresh.outcome = "ignored"
+            refresh["reason"] = reason
+            refresh.finish()
+        }
+        val src = source as? NetReaderBookSource ?: return ignored("no_network_source")
         val state = _state.value
-        if (state.refreshingChapter || sourceChanging || state.loading || state.page == null) return
-        val url = src.chapters.getOrNull(chapterIndex)?.url ?: return
+        if (state.refreshingChapter) return ignored("busy")
+        if (sourceChanging) return ignored("switching")
+        if (state.loading || state.page == null) return ignored("not_ready")
+        val url = src.chapters.getOrNull(chapterIndex)?.url ?: return ignored("chapter_missing")
+        val refreshLoadId = chapterLoadSequence.incrementAndGet()
+        refresh["load_id"] = refreshLoadId
+        refresh["cache_updated"] = false
         val generation = tocGeneration
         val cacheEpoch = src.cacheEpoch()
         val fromGlobalRule = _globalRuleRefreshChapter.compareAndSet(chapterIndex, null)
@@ -1788,31 +1824,41 @@ class ReaderViewModel(
         _state.update { it.copy(refreshingChapter = true, chapterRefreshFailed = false) }
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
+                refresh.stage = "wait"
                 val upgrade = legacyImageUpgradeJob
                 stopLegacyImageUpgrade()
                 upgrade?.join()
                 stopPrefetch()
-                val raw = withTimeoutOrNull(CONTENT_TIMEOUT_MS) { src.fetchFreshChapter(chapterIndex) }
+                refresh.stage = "fetch"
+                val raw = withTimeoutOrNull(CONTENT_TIMEOUT_MS) { src.fetchFreshChapter(chapterIndex, refreshLoadId) }
                     ?: throw ContentTimeoutException()
+                refresh.stage = "validate"
                 engineMutex.withLock {
                     // 抓取期间可能换源或插章：不把旧请求的结果写到新会话里。
                     if (source !== src || tocGeneration != generation || sourceChanging) {
+                        refresh.outcome = "discarded"
+                        refresh["reason"] = "source_or_toc_changed"
                         messageBus.emit("来源或目录已变化，请重新获取本章")
                         return@withLock
                     }
                     stopPrefetch()
                     val previous = paginated[chapterIndex]
                     val offset = if (position.chapterIndex == chapterIndex) position.charOffset else 0
-                    val result = ensurePaginated(chapterIndex, notifyAfterChar = offset, replacement = raw)
+                    refresh.stage = "paginate"
+                    val result = ensurePaginated(chapterIndex, notifyAfterChar = offset, replacement = raw,
+                        replacementLoadId = refreshLoadId)
                         ?: error("新正文暂时无法排版，请重试")
+                    refresh.stage = "write"
                     try {
                         src.cacheFreshChapter(url, raw, cacheEpoch)
+                        refresh["cache_updated"] = true
                     } catch (e: Exception) {
                         if (source === src && tocGeneration == generation) {
                             if (previous != null) paginated[chapterIndex] = previous else paginated.remove(chapterIndex)
                         }
                         throw e
                     }
+                    refresh.stage = "publish"
                     if (originalChapter?.url == url) originalChapter = null
                     invalidateTextSearch()
                     if (position.chapterIndex == chapterIndex && pendingTarget == null) {
@@ -1821,7 +1867,9 @@ class ReaderViewModel(
                             chapterIndex, result.chapter.pageIndexFor(result.textOffsets.toDisplay(latestOffset)),
                             keepOffset = latestOffset,
                         )
+                        refresh["on_target"] = true
                     } else {
+                        refresh["on_target"] = false
                         refreshNeighbors()
                     }
                     messageBus.emit("本章已更新，已尽量保留阅读位置")
@@ -1829,8 +1877,9 @@ class ReaderViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                refresh.fail(if (refresh.stage == "paginate") "no_layout" else chapterFailureCategory(e))
                 Log.w(TAG, "重新获取本章失败：${chapterFailureCategory(e)}")
-                tracePurifyDeletion(e, diagnosticBook, chapterIndex, "refresh")
+                tracePurifyDeletion(e, diagnosticBook, chapterIndex, "refresh", refreshLoadId)
                 if (source === src && tocGeneration == generation && !sourceChanging) {
                     val onTarget = _state.value.chapterIndex == chapterIndex
                     if (onTarget) _state.update { it.copy(chapterRefreshFailed = true) }
@@ -1845,6 +1894,11 @@ class ReaderViewModel(
                 _state.update { it.copy(refreshingChapter = false) }
                 preloadNeighbors(position.chapterIndex)
             }
+        }
+        job.invokeOnCompletion { cause ->
+            if (cause is CancellationException) refresh.outcome = "cancelled"
+            else if (cause != null) refresh.fail(cause)
+            refresh.finish()
         }
         chapterRefreshJob = job
         job.start()
@@ -2089,7 +2143,7 @@ class ReaderViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "保存选字替换规则失败", e)
+                Log.w(TAG, "保存选字替换规则失败 ${DiagnosticTrace.category(e)}")
                 messageBus.emit("规则保存失败，请重试")
                 return@launch
             }
@@ -2744,12 +2798,13 @@ class ReaderViewModel(
         reportTimeout: Boolean = true,
         checkOnlineChapter: Boolean = false,
         loadId: Int? = null,
+        operation: String = "load",
     ): ChapterContent {
         val (content, timedOut) = purifyReaderContent(raw, book, bookId, replaceRules, chineseConverter, checkOnlineChapter)
         // 邻章可能只是预载，净化超时等到该章实际显示时再提示。
         if (reportTimeout) {
             if (timedOut) trace("chapter.purify.timeout", "chapter" to chapterIndex, "load_id" to loadId,
-                "stage" to "render", "purifier" to "user", "operation" to "load")
+                "stage" to "render", "purifier" to "user", "operation" to operation)
             if (timedOut) purifySkipped.add(chapterIndex) else purifySkipped.remove(chapterIndex)
         }
         return content
@@ -3065,6 +3120,7 @@ class ReaderViewModel(
         notifyAnchor: String? = null,
         replacement: ChapterContent? = null,
         recovery: ChapterFailure? = null,
+        replacementLoadId: Int? = null,
     ): Paginator.Result? {
         if (replacement == null) paginated[chapterIndex]?.let { if (it.complete) return it }
         if (chapterIndex !in 0 until (_state.value.chapterCount)) return null
@@ -3079,7 +3135,8 @@ class ReaderViewModel(
         // 发起这次加载的协程（跳章时就是 navJob）。部分结果的 showPage 是另投递到主线程的，
         // 不随它取消 —— 这一跳已经被下一次取代的话，别再把人拽回被放弃的那一章
         val caller = currentCoroutineContext()[Job]
-        val loadId = chapterLoadSequence.incrementAndGet()
+        val loadId = replacementLoadId ?: chapterLoadSequence.incrementAndGet()
+        val operation = if (replacementLoadId != null) "refresh" else "load"
         val loadStarted = TimeSource.Monotonic.markNow()
         var loadOutcome = "discarded"
         var acquireMs: Long? = null
@@ -3119,7 +3176,8 @@ class ReaderViewModel(
                 }
                 acquiring = false
                 val purified = if (original != null) raw else measureChapterStage({ purifyMs = it }) {
-                    loadPurified(raw, chapterIndex, checkOnlineChapter = src is NetReaderBookSource, loadId = loadId)
+                    loadPurified(raw, chapterIndex, checkOnlineChapter = src is NetReaderBookSource,
+                        loadId = loadId, operation = operation)
                 }
                 // 关着图时，给纯图片章提供就地开启图片的入口。
                 // 看的是去掉重复标题**之前**：那一行标题也是字，从前它在时这一章不算空
@@ -3211,7 +3269,7 @@ class ReaderViewModel(
             val category = chapterFailureCategory(e)
             trace("chapter.load.failed", "chapter" to chapterIndex, "user_facing" to userFacing,
                 "load_id" to loadId, "error" to category)
-            tracePurifyDeletion(e, diagnosticBook, chapterIndex, "load", loadId)
+            tracePurifyDeletion(e, diagnosticBook, chapterIndex, operation, loadId)
             Log.w(TAG, "第 $chapterIndex 章分页失败（userFacing=$userFacing）：$category")
             if (userFacing && src === source && spec == this@ReaderViewModel.spec && gen == tocGeneration) {
                 navigationLog.finish("load_failed")

@@ -3,6 +3,8 @@ package com.radium.inkwell.ui.feedback
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.radium.inkwell.util.DiagnosticTrace
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -25,13 +27,31 @@ internal class TooManyFeedbackFiles : IOException()
 internal suspend fun Context.addFeedbackAttachments(
     current: List<FeedbackAttachment>,
     uris: List<Uri>,
-): List<FeedbackAttachment> = withContext(Dispatchers.IO) {
-    val newUris = uris.distinct().filter { uri -> current.none { it.uri == uri } }
-    if (current.size + newUris.size > MAX_FEEDBACK_FILES) throw TooManyFeedbackFiles()
-    val files = current + newUris.map { readFeedbackAttachment(it) }
-    val total = files.sumOf { (it.sizeBytes ?: 0).coerceAtMost(MAX_FEEDBACK_FILE_BYTES + 1) }
-    if (total > MAX_FEEDBACK_FILE_BYTES) throw FeedbackFilesTooLarge()
-    files
+    reply: Boolean = false,
+): List<FeedbackAttachment> {
+    val trace = DiagnosticTrace("feedback.attachment.result", "read")
+    trace["reply"] = reply
+    trace["picked"] = uris.size
+    return try {
+        withContext(Dispatchers.IO) {
+            val newUris = uris.distinct().filter { uri -> current.none { it.uri == uri } }
+            if (current.size + newUris.size > MAX_FEEDBACK_FILES) throw TooManyFeedbackFiles()
+            val files = current + newUris.map { readFeedbackAttachment(it) }
+            val total = files.sumOf { (it.sizeBytes ?: 0).coerceAtMost(MAX_FEEDBACK_FILE_BYTES + 1) }
+            if (total > MAX_FEEDBACK_FILE_BYTES) throw FeedbackFilesTooLarge()
+            trace["added"] = newUris.size
+            trace["files"] = files.size
+            files
+        }
+    } catch (e: CancellationException) {
+        trace.outcome = "cancelled"
+        throw e
+    } catch (e: Exception) {
+        trace.fail(feedbackFailure(e))
+        throw e
+    } finally {
+        trace.finish()
+    }
 }
 
 internal fun Context.readFeedbackAttachment(uri: Uri): FeedbackAttachment {
