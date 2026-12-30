@@ -128,6 +128,10 @@ import androidx.compose.ui.platform.LocalContext
 import com.radium.inkwell.util.BiometricAuth
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import com.radium.inkwell.data.repo.ImportDiagnostic
+import top.yukonga.miuix.kmp.basic.SnackbarDuration
+import top.yukonga.miuix.kmp.basic.SnackbarResult
 import com.radium.inkwell.ui.components.Motion
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
@@ -186,6 +190,7 @@ fun BookshelfScreen(
     /** 欢迎页的「从 WebDAV 恢复」与「用户协议」 */
     onOpenWebDav: () -> Unit,
     onOpenDisclaimer: () -> Unit,
+    onImportFeedback: (ImportDiagnostic?) -> Unit,
     /**
      * 隐藏区收起了（✕、长按收摊、切后台自动收起都算），带上此刻隐藏的书 id。
      * 宽屏右栏若正开着其中一本的详情，由导航层关掉 —— 书架这一栏管不到旁边那一栏。
@@ -321,6 +326,17 @@ fun BookshelfScreen(
     var showUpdateSources by remember { mutableStateOf(false) }
     val snackbar = rememberAppSnackbarHostState()
     CollectMessages(viewModel.messages, snackbar)
+    val review = viewModel.importReview
+    val lastFailure by review.latest.collectAsStateWithLifecycle()
+    val importDetails by review.review.collectAsStateWithLifecycle()
+    LaunchedEffect(review, snackbar) {
+        review.notices.collectLatest { notice ->
+            val report = notice.report ?: return@collectLatest
+            if (snackbar.showSnackbar(notice.message, "查看明细", duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) {
+                review.open(report)
+            }
+        }
+    }
     val requireAuth by viewModel.hiddenRequireAuth.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val duplicateHint by viewModel.duplicateHint.collectAsStateWithLifecycle()
@@ -433,6 +449,7 @@ fun BookshelfScreen(
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris -> viewModel.importBooks(uris) }
+    val reselect = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), review::reselected)
     val folderLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri -> uri?.let(viewModel::scanFolder) }
@@ -466,6 +483,8 @@ fun BookshelfScreen(
         expanded = importMenuAt == anchor,
         onDismiss = { importMenuAt = null },
         onPickFiles = ::launchImport,
+        lastFailure = lastFailure,
+        onFailures = review::open,
         onManageFolders = { showWatchedFolders = true },
         onCheckUpdates = { showUpdateSources = true },
         onPickFolder = { folderLauncher.launch(null) },
@@ -1338,8 +1357,20 @@ fun BookshelfScreen(
 
     if (showWatchedFolders) {
         WatchedFoldersSheet(watchedFolders, viewModel::setWatchedFolderEnabled, viewModel::removeWatchedFolder,
+            onFailures = review::open,
             onScan = { viewModel.scanWatchedFolders(manual = true) }, scanning = scanningFolders,
             onDismiss = { showWatchedFolders = false })
+    }
+
+    importDetails?.let { state ->
+        ImportFailureSheet(
+            state, importing, onDismiss = review::dismiss, onRetry = { review.retry(it) },
+            onReselect = { key ->
+                review.selecting(key)
+                reselect.launch(localBookMimeTypes())
+            },
+            onFeedback = onImportFeedback,
+        )
     }
 
     folderImport?.let { state ->

@@ -31,6 +31,7 @@ import com.radium.inkwell.ui.bookshelf.DuplicateMerge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -229,17 +230,26 @@ class BookRepository(
         checkUpdates: Boolean = false,
         folder: String = "",
     ): Result<LocalImportResult> = withContext(Dispatchers.IO) {
+        val attempt = ImportAttempt(ImportMethod.EXTERNAL)
         try {
-            val displayName = selectedDisplayName ?: context.contentResolver.queryDisplayName(uri)
-                ?: "book_${System.currentTimeMillis()}.txt"
-            val review = if (checkUpdates) UpdateFile(uri, displayName, folder) else null
-            Result.success(importUri(uri, displayName, initialGroup, review = review))
+            val entry = if (selectedDisplayName == null) context.contentResolver.importEntry(uri).copy(folder = folder)
+                else FolderBook(uri, selectedDisplayName, folder, 0, FolderBooks.formatOf(selectedDisplayName).orEmpty())
+            Result.success(importDocument(entry, initialGroup, checkUpdates, attempt))
         } catch (e: CancellationException) {
             // 用户离开导入页 —— 这是取消，不是「导入失败」
             throw e
         } catch (e: Exception) {
+            attempt.failure(e).log()
             Result.failure(e)
         }
+    }
+
+    internal suspend fun importDocument(
+        entry: FolderBook, initialGroup: String?, checkUpdates: Boolean, attempt: ImportAttempt,
+    ): LocalImportResult {
+        attempt.format = FolderBooks.formatOf(entry.name) ?: throw ImportException(ImportProblem.FORMAT_MISMATCH)
+        val review = if (checkUpdates) UpdateFile(entry.uri, entry.name, entry.folder) else null
+        return importUri(entry.uri, entry.name, initialGroup, review = review, attempt = attempt, size = entry.size)
     }
 
     internal suspend fun importShelfFile(item: ShelfImportItem): LocalImportResult {
@@ -250,10 +260,26 @@ class BookRepository(
     private suspend fun importUri(
         uri: Uri, displayName: String, initialGroup: String? = null, migration: ShelfImportItem? = null,
         review: UpdateFile? = null,
-    ) = importCopy(displayName, initialGroup, migration, review) { dest ->
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            dest.outputStream().use { input.copyTo(it) }
-        } ?: error("无法读取所选文件")
+        attempt: ImportAttempt? = null, size: Long = 0L,
+    ) = importCopy(displayName, initialGroup, migration, review, attempt) { dest ->
+        // 提供方重启时可能返回 null，云端文件尚未就绪时可能只读到前半段。重新打开一次，
+        // 每次都截断临时副本，避免把半本 TXT 当成成功，或让 EPUB 解析器误报压缩包损坏。
+        var expected = size
+        repeat(2) { index ->
+            attempt?.stage = ImportStage.OPEN
+            val copied = context.contentResolver.openInputStream(uri)?.use { input ->
+                attempt?.stage = ImportStage.COPY
+                dest.outputStream().use { input.copyTo(it) }
+            }
+            if (copied != null && copied >= expected && (copied > 0 || index == 1)) return@importCopy
+            if (index == 1) throw ImportException(
+                if (copied == null) ImportProblem.READ_FAILED else ImportProblem.INCOMPLETE_COPY,
+            )
+            attempt?.reopenCount = 1
+            delay(200)
+            // 选择文件至确认导入之间，用户可能换成了更短的新版本。
+            if (copied != null) context.contentResolver.importEntry(uri).size.takeIf { it > 0 }?.let { expected = it }
+        }
     }
 
     /**
@@ -279,14 +305,15 @@ class BookRepository(
         initialGroup: String? = null,
         migration: ShelfImportItem? = null,
         review: UpdateFile? = null,
-        copy: (File) -> Unit,
+        attempt: ImportAttempt? = null,
+        copy: suspend (File) -> Unit,
     ): LocalImportResult = localImportMutex.withLock {
         val bookId = UUID.randomUUID().toString()
         val ext = displayName.substringAfterLast('.', "txt").lowercase()
         val dest = File(booksDir(), "$bookId.$ext")
         try {
             copy(dest)
-            insertCopiedLocal(dest, displayName, bookId, ext, initialGroup, migration = migration, review = review)
+            insertCopiedLocal(dest, displayName, bookId, ext, initialGroup, migration = migration, review = review, attempt = attempt)
         } catch (e: Exception) {
             // 回滚本身要写库，取消之后的挂起调用会直接抛 —— 不顶住的话一样什么都没清
             withContext(NonCancellable) { rollbackImport(dest, bookId) }
@@ -387,7 +414,9 @@ class BookRepository(
         verifyMetadata: Boolean = false,
         migration: ShelfImportItem? = null,
         review: UpdateFile? = null,
+        attempt: ImportAttempt? = null,
     ): LocalImportResult {
+        attempt?.stage = ImportStage.PARSE
         val handle = if (restore != null) parserRegistry.openForReplacement(dest) else parserRegistry.open(dest)
         return handle.use { book ->
             val now = System.currentTimeMillis()
@@ -404,6 +433,7 @@ class BookRepository(
             }
             var coverFile: File? = null
             val coverPath = book.metadata.cover?.let { cover ->
+                attempt?.stage = ImportStage.COVER
                 val f = File(coversDir(), "$bookId.img")
                 f.writeBytes(cover.data)
                 coverFile = f
@@ -449,13 +479,17 @@ class BookRepository(
             }
 
             // 普通导入按书名和作者去重。仅有一侧缺作者的 TXT，必须由同名且唯一的哈希确认。
+            attempt?.stage = ImportStage.MATCH
             val key = bookKey(title, author)
             suspend fun candidates() = localBooksByKey(
                 title, author, includeRemoved = true, includeTxt = type == BookType.LOCAL_TXT,
             )
             val matches = candidates()
             val exact = matches.filter { bookKey(it.title, it.author) == key }
-            val onShelf = exact.firstOrNull { it.inShelf && it.hasLocalFile() } ?: exact.firstOrNull { it.inShelf }
+            // 同名云端占位可能有多个格式。保留已有本地副本优先规则，补文件只选同格式占位。
+            val onShelf = exact.firstOrNull { it.inShelf && it.hasLocalFile() }
+                ?: exact.firstOrNull { it.inShelf && it.type == type }
+                ?: exact.firstOrNull { it.inShelf }
             fun discardCopy() {
                 parserRegistry.evictCaches(dest)
                 dest.delete()
@@ -481,13 +515,14 @@ class BookRepository(
                 sameFile.singleOrNull()
             } else null
             // 先识别已有原件，避免把补占位或重新加入的 TXT 当成另一位作者的更新。
-            val original = txtMatch ?: if (review != null) {
+            val original = txtMatch ?: if (review != null || (migration == null && onShelf?.hasLocalFile() != true)) {
                 val identical = exact.filter { it.type == type && it.localFileHash == hash }
                 identical.firstOrNull { it.inShelf && it.hasLocalFile() } ?: identical.singleOrNull()
             } else null
             if (review != null && original == null) {
                 val targets = matches.filter { it.isLocalOriginal() && !it.hidden && it.type == type && it.hasLocalFile() }
                 if (targets.isNotEmpty()) {
+                    attempt?.stage = ImportStage.COMPARE
                     val result = localUpdates.compare(review, dest, book, title, author, targets, hash)
                     discardCopy()
                     return@use result
@@ -522,14 +557,14 @@ class BookRepository(
                 null
             }
             // 补文件、入架和合并迁移进度必须一起提交。失败时不能留下复活的隐藏书或半条占位。
+            attempt?.stage = ImportStage.SAVE
             db.withWriteTransaction {
-                val fresh = existing?.let { checkNotNull(bookDao.getById(it.id)) }
+                val fresh = existing?.let { bookDao.getById(it.id) }
                 if (existing != null) {
-                    check(
-                        fresh != null && !fresh.deleted && fresh.hasSameReadingSource(existing) &&
-                            fresh.localFileHash == existing.localFileHash && fresh.hasLocalFile() == useExistingFile &&
-                            bookKey(fresh.title, fresh.author) == bookKey(existing.title, existing.author)
-                    ) { "书架条目已变更，请重新选择文件" }
+                    if (fresh == null || fresh.deleted || !fresh.hasSameReadingSource(existing) ||
+                        fresh.localFileHash != existing.localFileHash || fresh.hasLocalFile() != useExistingFile ||
+                        bookKey(fresh.title, fresh.author) != bookKey(existing.title, existing.author)
+                    ) throw ImportException(ImportProblem.SHELF_CHANGED, "书架条目已变更，请重新选择文件")
                 }
                 if (migration != null) {
                     check(migration.status == ShelfImportStatus.READY && migration.book.isLocal)
@@ -566,9 +601,9 @@ class BookRepository(
                     else -> fresh
                 }
                 val linked = if (useExistingFile) row else {
-                    check(row.localFileHash == null || row.localFileHash == hash) { "文件内容与书架上的原书不同" }
+                    if (row.localFileHash != null && row.localFileHash != hash) throw ImportException(ImportProblem.ORIGINAL_MISMATCH)
                     if (fresh != null && migration == null) {
-                        check(row.type == type) { "文件格式与书架上的原书不同" }
+                        if (row.type != type) throw ImportException(ImportProblem.ORIGINAL_MISMATCH)
                         verifyOriginal(row, title, author, hash, chapters)
                     }
                     row.copy(
@@ -605,12 +640,11 @@ class BookRepository(
             check(canRestoreOtherVersion(existing)) { "旧书架缺少版本和目录信息，请从书籍详情选择原文件" }
         }
         val originalAuthor = if (existing.type == BookType.LOCAL_TXT) existing.author else author
-        check(
-            bookKey(title, originalAuthor) == bookKey(existing.title, existing.author) &&
-                existing.readChapterIndex in chapters.indices &&
-                (existing.totalChapters == 0 || existing.totalChapters == chapters.size) &&
-                (previous.isEmpty() || previous.map { it.title } == chapters.map { it.title }),
-        ) { "书名、作者或目录与原书不同，请检查所选文件" }
+        if (bookKey(title, originalAuthor) != bookKey(existing.title, existing.author) ||
+            existing.readChapterIndex !in chapters.indices ||
+            (existing.totalChapters != 0 && existing.totalChapters != chapters.size) ||
+            (previous.isNotEmpty() && previous.map { it.title } != chapters.map { it.title })
+        ) throw ImportException(ImportProblem.ORIGINAL_MISMATCH, "书名、作者或目录与原书不同，请检查所选文件")
     }
 
     /**

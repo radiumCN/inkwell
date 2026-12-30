@@ -9,6 +9,7 @@ import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.prefs.FeedbackReceipt
 import com.radium.inkwell.data.repo.FeedbackRepository
 import com.radium.inkwell.data.repo.FeedbackResult
+import com.radium.inkwell.data.repo.ImportDiagnostic
 import com.radium.inkwell.ui.components.MessageBus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -115,7 +116,7 @@ class FeedbackViewModel(
         )
     }
 
-    fun submit() {
+    fun submit(diagnostic: ImportDiagnostic? = null) {
         val s = _state.value
         // 双击会建出两个 issue，而且是在公开仓库里 —— 拦住
         if (!s.canSubmit) return
@@ -145,6 +146,8 @@ class FeedbackViewModel(
                 if (s.attachLogs) {
                     _state.value = _state.value.copy(collectingLogs = true)
                     try {
+                        // 本次选择的失败可能已超出滚动窗口。仅在勾选日志后补写一次，保留诊断编号。
+                        diagnostic?.log(event = "bookshelf.import.feedback")
                         logs = recorder.exportForFeedback()
                     } catch (e: CancellationException) {
                         throw e

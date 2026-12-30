@@ -81,7 +81,7 @@ class TxtParser(
             throw BookParseException.Corrupted("读取文件失败: ${file.name}", e)
         }
         val splits = TxtChapterSplitter.split(text, splitConfig)
-        if (splits.isEmpty()) throw BookParseException.Corrupted("空文件: ${file.name}")
+        if (splits.isEmpty()) throw BookParseException.Corrupted("空文件: ${file.name}", issue = BookParseException.Issue.EMPTY)
         return text to splits
     }
 

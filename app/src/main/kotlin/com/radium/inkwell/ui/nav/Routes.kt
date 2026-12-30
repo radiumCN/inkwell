@@ -106,6 +106,10 @@ data object WebDavSettingsRoute : NavKey
 @Serializable
 data object FeedbackRoute : NavKey
 
+/** 只传脱敏的诊断信息，不让本地文件名、目录或授权 URI 进入返回栈。 */
+@Serializable
+data class ImportFeedbackRoute(val diagnostic: com.radium.inkwell.data.repo.ImportDiagnostic) : NavKey
+
 @Serializable
 data object FeedbackHistoryRoute : NavKey
 
@@ -138,7 +142,7 @@ internal fun NavKey?.diagnosticName(): String = when (this) {
     is AboutSettingsRoute -> "about"
     is ThemeSettingsRoute -> "theme_settings"
     is WebDavSettingsRoute -> "webdav"
-    is FeedbackRoute -> "feedback"
+    is FeedbackRoute, is ImportFeedbackRoute -> "feedback"
     is FeedbackHistoryRoute -> "feedback_history"
     is FeedbackDiscussionRoute -> "feedback_discussion"
     is DisclaimerRoute -> "disclaimer"

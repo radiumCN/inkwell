@@ -13,8 +13,6 @@ import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.data.repo.FolderBook
 import com.radium.inkwell.data.repo.FolderBooks
 import com.radium.inkwell.data.repo.LocalFolderScanner
-import com.radium.inkwell.data.repo.LocalImportResult
-import com.radium.inkwell.data.repo.LocalBookUpdate
 import com.radium.inkwell.data.repo.TagRepository
 import com.radium.inkwell.ui.components.MessageBus
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -671,41 +669,29 @@ class BookshelfViewModel(
     val importing: StateFlow<Boolean> = _importing.asStateFlow()
     internal val migration = ShelfMigration(viewModelScope, shelfImporter, _importing)
 
+    internal val importReview = ImportReviewController(viewModelScope, folderLibrary, messages, localUpdates, _importing)
+
     fun importBooks(uris: List<Uri>) {
         UsageLog.event("bookshelf.import.request", "count" to uris.size)
-        if (uris.isEmpty() || _importing.value) return
+        if (uris.isEmpty() || !_importing.compareAndSet(false, true)) return
         viewModelScope.launch {
-            _importing.value = true
-            var ok = 0
-            var skipped = 0
-            var failed = 0
-            var lastError: String? = null
-            val updates = mutableListOf<LocalBookUpdate>()
-            uris.forEach { uri ->
-                bookRepo.importLocalBook(uri, checkUpdates = true)
-                    .onSuccess {
-                        when (it) {
-                            is LocalImportResult.Added -> ok++
-                            is LocalImportResult.AlreadyOnShelf -> if (it.updates.isEmpty()) skipped++ else updates += it.updates
-                        }
-                    }
-                    .onFailure { failed++; lastError = it.message }
-            }
-            _importing.value = false
-            UsageLog.event("bookshelf.import.end", "added" to ok, "skipped" to skipped, "failed" to failed)
-            if (updates.isNotEmpty()) {
-                localUpdates.present(updates, if (ok + skipped + failed > 0) "新增 $ok 本，跳过 $skipped 本，失败 $failed 本" else "")
-                return@launch
-            }
-            messages.emit(
-                when {
-                    failed == 0 && skipped == 0 -> "已导入 $ok 本"
-                    failed == 0 && ok == 0 -> if (skipped == 1) "这本书已在书架" else "这些书已在书架"
-                    failed == 0 -> "已导入 $ok 本，跳过 $skipped 本（已在书架）"
-                    ok == 0 && skipped == 0 -> "导入失败: $lastError"
-                    else -> "导入 $ok 本，跳过 $skipped 本，失败 $failed 本"
+            try {
+                val result = folderLibrary.importFiles(uris)
+                UsageLog.event("bookshelf.import.end", "added" to result.added, "skipped" to result.skipped, "failed" to result.failed)
+                val message = when {
+                    result.failed > 0 || result.reviews > 0 -> result.counts
+                    result.skipped == 0 -> "已导入 ${result.added} 本"
+                    result.added == 0 -> if (result.skipped == 1) "这本书已在书架" else "这些书已在书架"
+                    else -> "${result.counts}（已在书架）"
                 }
-            )
+                importReview.present(result, message)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit(e.message?.take(80) ?: "导入失败，请稍后重试")
+            } finally {
+                _importing.value = false
+            }
         }
     }
 
@@ -720,7 +706,7 @@ class BookshelfViewModel(
             _scanningFolders.value = true
             try {
                 val results = folderLibrary.scan(manual)
-                results.forEach(messages::emit)
+                results.sortedBy { it.report != null }.forEach(importReview::notify)
                 if (manual && results.isEmpty()) messages.emit("扫描完成，没有新书")
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) { messages.emit("扫描目录失败：${e.message?.take(80)}")
@@ -754,7 +740,7 @@ class BookshelfViewModel(
                     state.treeUri, state.folderName, selected, state.books, grouped, watch, state.truncated,
                 )
                 val summary = result.message + if (watch) "；已开启目录自动扫描" else ""
-                if (result.updates.isEmpty()) messages.emit(summary) else localUpdates.present(result.updates, summary)
+                importReview.present(result, summary)
                 if (watch) scanWatchedFolders()
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) { messages.emit("导入目录失败：${e.message?.take(80)}")

@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.data.prefs.FeedbackReceipt
 import com.radium.inkwell.data.repo.FeedbackRepository
+import com.radium.inkwell.data.repo.ImportDiagnostic
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppSnackbarHost
 import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
@@ -62,6 +63,7 @@ fun FeedbackScreen(
     onOpenHistory: () -> Unit,
     onOpenDiscussion: (FeedbackReceipt) -> Unit,
     viewModel: FeedbackViewModel,
+    diagnostic: ImportDiagnostic? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = rememberAppSnackbarHostState()
@@ -127,7 +129,8 @@ fun FeedbackScreen(
                         CompactTextArea(
                             value = state.content,
                             onValueChange = viewModel::setContent,
-                            placeholder = "遇到了什么问题",
+                            placeholder = diagnostic?.let { "导入 ${it.format} 时提示「${it.reason}」，请补充操作步骤" }
+                                ?: "遇到了什么问题",
                             isError = state.overLimit,
                             readOnly = state.submitting || state.pending,
                         )
@@ -193,13 +196,26 @@ fun FeedbackScreen(
             SectionHeader("问题定位")
             SettingGroup {
                 SwitchRow(
-                    title = "附带运行日志，帮助定位问题",
+                    title = if (diagnostic == null) "附带运行日志，帮助定位问题" else "附带运行日志",
                     checked = state.attachLogs,
                     onCheckedChange = viewModel::setAttachLogs,
                     enabled = !state.submitting && !state.pending,
-                    position = SettingGroupPosition.Alone,
+                    position = if (diagnostic != null && state.attachLogs) SettingGroupPosition.First else SettingGroupPosition.Alone,
                 )
+                if (diagnostic != null && state.attachLogs) {
+                    SettingBlock {
+                        Column(verticalArrangement = Arrangement.spacedBy(Dimens.gapXS)) {
+                            Text("本次导入记录 · ${diagnostic.id}", style = MiuixTheme.textStyles.body2, fontWeight = FontWeight.Medium)
+                            Text(
+                                "${diagnostic.format} · ${diagnostic.stage.label} · ${diagnostic.problem.title}\n" +
+                                    "${diagnostic.method.label} · 已重试 ${diagnostic.retries} 次 · ${diagnostic.durationMs} ms",
+                                style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                    }
+                }
             }
+            if (diagnostic != null) SettingFootnote("导入诊断记录不含文件名、路径或正文。")
             SettingFootnote("包含最近的页面切换、关键操作、翻页及系统日志，经过基础脱敏，可能仍包含书名等信息；仅供开发者排查，不公开，上传后保留 30 天。本地操作日志限量保存最多 7 天；未开启日志记录时，系统日志仅提供当前可获取的快照。")
             if (state.pending) {
                 SettingFootnote("提交结果待确认，请勿重复提交。请保留提交编号：${state.requestId}，供开发者排查。")
@@ -212,7 +228,7 @@ fun FeedbackScreen(
                     state.submitting -> "正在提交"
                     else -> "提交"
                 },
-                onClick = viewModel::submit,
+                onClick = { viewModel.submit(diagnostic) },
                 enabled = state.canSubmit,
                 loading = state.submitting,
                 // 和卡片左右对齐（从前比卡宽一截）

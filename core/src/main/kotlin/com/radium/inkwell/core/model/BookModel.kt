@@ -235,5 +235,12 @@ interface BookParser {
 sealed class BookParseException(message: String, cause: Throwable? = null) : Exception(message, cause) {
     class DrmProtected(message: String) : BookParseException(message)
     class UnsupportedFeature(message: String) : BookParseException(message)
-    class Corrupted(message: String, cause: Throwable? = null) : BookParseException(message, cause)
+    class Corrupted(
+        message: String,
+        cause: Throwable? = null,
+        val issue: Issue = Issue.DAMAGED,
+    ) : BookParseException(message, cause)
+
+    /** 供导入诊断使用。异常原文可能包含私有文件名，不能用作日志或展示文本。 */
+    enum class Issue { DAMAGED, FORMAT, EMPTY, EPUB_CONTAINER, EPUB_PACKAGE, EPUB_SPINE, EPUB_ARCHIVE }
 }

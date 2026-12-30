@@ -6,7 +6,10 @@ class BookParserRegistry(private val parsers: List<BookParser>) {
 
     fun open(file: File): BookHandle {
         val parser = parsers.firstOrNull { it.sniff(file) }
-            ?: throw BookParseException.Corrupted("无法识别的文件格式: ${file.name}")
+            ?: throw BookParseException.Corrupted(
+                "无法识别的文件格式: ${file.name}",
+                issue = if (file.length() == 0L) BookParseException.Issue.EMPTY else BookParseException.Issue.FORMAT,
+            )
         return parser.open(file)
     }
 

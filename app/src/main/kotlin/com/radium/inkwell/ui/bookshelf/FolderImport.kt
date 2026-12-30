@@ -25,6 +25,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import com.radium.inkwell.data.repo.FolderBook
 import com.radium.inkwell.data.repo.LocalFolderScanner
+import com.radium.inkwell.data.repo.ImportReport
+import com.radium.inkwell.data.repo.report
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppBottomSheet
 import com.radium.inkwell.ui.components.AppDropdownMenu
@@ -63,6 +65,8 @@ internal fun ImportBooksMenu(
     onDismiss: () -> Unit,
     onPickFiles: () -> Unit,
     onPickFolder: () -> Unit,
+    lastFailure: ImportReport?,
+    onFailures: (ImportReport) -> Unit,
     onPickBackup: () -> Unit,
     onManageFolders: () -> Unit,
     onCheckUpdates: () -> Unit,
@@ -70,7 +74,7 @@ internal fun ImportBooksMenu(
     AppDropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        items = listOf(
+        items = listOfNotNull(
             AppMenuItem(
                 "选择文件",
                 onClick = {
@@ -87,6 +91,14 @@ internal fun ImportBooksMenu(
                 },
                 summary = "把文件夹里的书都找出来（含子文件夹）",
             ),
+            lastFailure?.let { report ->
+                AppMenuItem(
+                    "导入失败明细",
+                    onClick = { onDismiss(); onFailures(report) },
+                    summary = "最近导入有 ${report.failures.size} 个文件待处理",
+                    emphasized = true,
+                )
+            },
             AppMenuItem(
                 "检查本地更新",
                 onClick = { onDismiss(); onCheckUpdates() },
@@ -298,10 +310,14 @@ internal fun WatchedFoldersSheet(
     onToggle: (String, Boolean) -> Unit,
     onRemove: (String) -> Unit,
     onScan: () -> Unit,
+    onFailures: (ImportReport) -> Unit,
     scanning: Boolean,
     onDismiss: () -> Unit,
 ) {
-    AppBottomSheet(onDismissRequest = onDismiss, title = "自动扫描目录") {
+    AppBottomSheet(
+        onDismissRequest = onDismiss, title = "自动扫描目录",
+        startAction = { AppIconButton({ dismiss() }) { Icon(AppIcons.Close, "关闭") } },
+    ) {
         Column(Modifier.fillMaxWidth()) {
             CardViewport(
                 modifier = Modifier.weight(1f, fill = false).heightIn(max = Dimens.sheetListMaxHeight),
@@ -320,6 +336,14 @@ internal fun WatchedFoldersSheet(
                                 onCheckedChange = { onToggle(folder.uri, it) },
                                 position = SettingGroupPosition.First,
                             )
+                            if (folder.failures.isNotEmpty()) {
+                                SettingRow(
+                                    title = "导入失败明细",
+                                    value = "${folder.failures.size} 个文件",
+                                    onClick = { dismiss { onFailures(folder.report()) } },
+                                    position = SettingGroupPosition.Middle,
+                                )
+                            }
                             SettingRow(
                                 title = "移除目录（保留已导入的书）",
                                 destructive = true,
@@ -329,13 +353,13 @@ internal fun WatchedFoldersSheet(
                         }
                     }
                     if (folders.isNotEmpty()) item {
-                        SettingFootnote("回到应用时只扫描已开启的目录。点「立即扫描」可重新检查目录。暂停或移除目录会保留书籍与阅读进度。")
+                        SettingFootnote("回到应用时只扫描已开启的目录，同一文件失败后不会反复提醒。点「立即扫描」可重新检查。暂停或移除目录会保留书籍与阅读进度。")
                     }
                 }
             }
             PrimaryButton(
                 text = if (scanning) "正在扫描…" else "立即扫描",
-                onClick = onScan,
+                onClick = { dismiss(onScan) },
                 enabled = !scanning && folders.any { it.enabled },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = cardMargin(), vertical = Dimens.gapM),
             )

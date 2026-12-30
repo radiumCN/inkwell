@@ -93,6 +93,7 @@ internal fun GlassDropdownPopup(
     items: List<DropdownItem>,
     onDismissRequest: () -> Unit,
     enableWindowBackdrop: Boolean = true,
+    emphasizedIndex: Int = -1,
     onDismissFinished: () -> Unit = {},
 ) {
     // 锚点留在页面。展开到完全退场期间只锁定宿主，取样源和材质跟随实时状态。
@@ -128,6 +129,7 @@ internal fun GlassDropdownPopup(
             scheme = scheme,
             textStyles = textStyles,
             items = currentItems,
+            emphasizedIndex = emphasizedIndex,
             style = currentPopupStyle,
             onDismissRequest = { latestDismissRequest() },
             onDismissFinished = finishDismiss,
@@ -172,7 +174,7 @@ internal fun GlassDropdownPopup(
                             optionSize = items.size,
                             isSelected = item.selected,
                             index = index,
-                            dropdownColors = colors,
+                            dropdownColors = if (index == emphasizedIndex) material.dropdownColors(true) else colors,
                             enabled = item.enabled,
                             onSelectedIndexChange = { i ->
                                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
@@ -208,6 +210,7 @@ private fun OverlayGlassDropdownPopup(
     scheme: Colors,
     textStyles: TextStyles,
     items: List<DropdownItem>,
+    emphasizedIndex: Int,
     style: PopupStyle,
     onDismissRequest: () -> Unit,
     onDismissFinished: () -> Unit,
@@ -233,6 +236,7 @@ private fun OverlayGlassDropdownPopup(
     val latestDismissRequest by rememberUpdatedState(onDismissRequest)
     val latestDismissFinished by rememberUpdatedState(onDismissFinished)
     val latestItems by rememberUpdatedState(items)
+    val latestEmphasis by rememberUpdatedState(emphasizedIndex)
     val latestOnItemClick by rememberUpdatedState(onItemClick)
 
     LaunchedEffect(show) {
@@ -397,7 +401,7 @@ private fun OverlayGlassDropdownPopup(
                                     optionSize = latestItems.size,
                                     isSelected = item.selected,
                                     index = index,
-                                    dropdownColors = dropdownColors,
+                                    dropdownColors = if (index == latestEmphasis) material.dropdownColors(true) else dropdownColors,
                                     enabled = item.enabled,
                                     onSelectedIndexChange = { i -> latestOnItemClick(i) },
                                 )
@@ -511,9 +515,9 @@ private fun rememberDropdownMaterial(scheme: Colors, style: PopupStyle, overlay:
     ) { scheme.dropdownMaterial(style, overlay) }
 
 @Composable
-private fun DropdownMaterial.dropdownColors() = DropdownDefaults.dropdownColors(
-    contentColor = content,
-    summaryColor = summary,
+private fun DropdownMaterial.dropdownColors(emphasized: Boolean = false) = DropdownDefaults.dropdownColors(
+    contentColor = if (emphasized) accent else content,
+    summaryColor = if (emphasized) accent else summary,
     containerColor = Color.Transparent,
     selectedContentColor = accent,
     selectedSummaryColor = accent,

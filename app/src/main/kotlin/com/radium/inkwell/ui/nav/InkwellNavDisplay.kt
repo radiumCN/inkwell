@@ -332,6 +332,22 @@ fun InkwellNavDisplay(
             NavDisplay.predictivePopTransitionSpec { transition(PageSlideMode.Predictive) }
     }
 
+    @Composable
+    fun FeedbackEntry(route: androidx.navigation3.runtime.NavKey) {
+        FeedbackScreen(
+            onBack = { nav.back() },
+            onOpenHistory = { nav.go(FeedbackHistoryRoute) },
+            onOpenDiscussion = { receipt ->
+                if (backStack.lastOrNull() == route) {
+                    nav.go(FeedbackHistoryRoute)
+                    nav.go(FeedbackDiscussionRoute(receipt.issue, receipt.url, receipt.title))
+                }
+            },
+            viewModel = koinViewModel<FeedbackViewModel>(),
+            diagnostic = (route as? ImportFeedbackRoute)?.diagnostic,
+        )
+    }
+
     NavDisplay(
         backStack = backStack,
         onBack = { nav.back() },
@@ -387,6 +403,9 @@ fun InkwellNavDisplay(
                     onOpenTagManage = { nav.go(TagManageRoute) },
                     onOpenWebDav = { nav.go(WebDavSettingsRoute) },
                     onOpenDisclaimer = { nav.go(DisclaimerRoute) },
+                    onImportFeedback = { diagnostic ->
+                        nav.go(diagnostic?.let(::ImportFeedbackRoute) ?: FeedbackRoute)
+                    },
                     // 只管宽屏：右栏就在收好的书架旁边，还摊着隐藏书的详情一眼就露了。
                     // 窄屏的详情是整页盖在书架上的，和从隐藏区点开的阅读页一样，读完自己回来
                     onHiddenCollapsed = { ids -> if (dualPane) nav.closeBookDetail(ids) },
@@ -566,20 +585,8 @@ fun InkwellNavDisplay(
                 val vm = koinViewModel<WebDavViewModel>()
                 WebDavSettingsScreen(onBack = { nav.back() }, viewModel = vm)
             }
-            entry<FeedbackRoute>(metadata = NavPaneGroup.SETTINGS.extra) {
-                val vm = koinViewModel<FeedbackViewModel>()
-                FeedbackScreen(
-                    onBack = { nav.back() },
-                    onOpenHistory = { nav.go(FeedbackHistoryRoute) },
-                    onOpenDiscussion = { receipt ->
-                        if (backStack.lastOrNull() == FeedbackRoute) {
-                            nav.go(FeedbackHistoryRoute)
-                            nav.go(FeedbackDiscussionRoute(receipt.issue, receipt.url, receipt.title))
-                        }
-                    },
-                    viewModel = vm,
-                )
-            }
+            entry<FeedbackRoute>(metadata = NavPaneGroup.SETTINGS.extra) { FeedbackEntry(it) }
+            entry<ImportFeedbackRoute> { FeedbackEntry(it) }
             entry<FeedbackHistoryRoute> {
                 val prefs = koinInject<AppPrefs>()
                 val receipts by prefs.feedbackReceipts.collectAsStateWithLifecycle(initialValue = emptyList())
