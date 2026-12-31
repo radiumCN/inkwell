@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.TimeSource
 
 /** 网络书的阅读数据源：磁盘缓存优先，未命中走书源引擎抓取并落盘 */
@@ -280,27 +281,52 @@ class NetReaderBookSource(
     }
 
     /** 同一张图同时只取一次：本章排版、邻章预载、看大图可能一起要它 */
-    private val imageLoads = SingleFlight<Pair<String, Long>, ByteArray?>(Dispatchers.IO)
+    private val imageLoads = SingleFlight<Pair<String, Long>, ImageRead>(Dispatchers.IO)
+
+    internal class ImageRead(val bytes: ByteArray, val writeEpoch: Long? = null) {
+        // 正文和大图共享下载，各自解码。只有首个成功的调用方负责写盘。
+        val writeClaimed = AtomicBoolean()
+    }
 
     /**
      * 正文插图：先看缓存（离线也看得到读过的图），没有再经引擎取 —— 带上来源的请求头、防盗链时补 Referer、
      * 私网防护和超时都和正文同一套（地址同样出自书源规则，不可信），见 [BookSourceEngine.getImage]。
-     * 取到就落盘；换源进行中不落（理由同 [cacheWritesHeld]）。取不到返回 null，阅读页排一条「点按重试」。
+     * 直接取字节的调用方先验证图片。阅读页使用 [readImage]，等实际解码成功后才写盘。
      */
     override suspend fun loadImage(resourceId: String): ByteArray? = try {
-        readImage(resourceId)
+        withContext(Dispatchers.IO) {
+            val image = readImage(resourceId)
+            if (!cache.acceptsImage(image.bytes)) return@withContext null
+            cacheDecodedImage(resourceId, image)
+            image.bytes
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
         null
     }
 
-    internal suspend fun readImage(resourceId: String): ByteArray? = withContext(Dispatchers.IO) {
-        val epoch = cacheEpoch()
-        cache.readImage(bookId, resourceId)?.let { return@withContext it }
-        imageLoads.run(resourceId to epoch) {
-            engine.getImage(rule, resourceId).also { bytes ->
-                if (!cacheWritesHeld) cache.writeImageIfEpoch(bookId, resourceId, bytes, epoch)
+    /** 手动重试跳过旧磁盘副本。仍然合并同代的在途下载，不会与普通读取共享一次磁盘命中。 */
+    internal suspend fun readImage(resourceId: String, bypassCache: Boolean = false): ImageRead =
+        withContext(Dispatchers.IO) {
+            val epoch = cacheEpoch()
+            if (!bypassCache) {
+                cache.readImage(bookId, resourceId)?.let { return@withContext ImageRead(it) }
+            }
+            imageLoads.run(resourceId to epoch) {
+                val writeEpoch = epoch.takeUnless { cacheWritesHeld }
+                ImageRead(engine.getImage(rule, resourceId), writeEpoch)
+            }
+        }
+
+    internal suspend fun cacheDecodedImage(resourceId: String, image: ImageRead) {
+        val epoch = image.writeEpoch ?: return
+        withContext(Dispatchers.IO) {
+            if (cacheWritesHeld || !image.writeClaimed.compareAndSet(false, true)) return@withContext
+            try {
+                cache.writeImageIfEpoch(bookId, resourceId, image.bytes, epoch)
+            } catch (_: IOException) {
+                // 缓存写入失败不影响本次已经解码的图片。
             }
         }
     }

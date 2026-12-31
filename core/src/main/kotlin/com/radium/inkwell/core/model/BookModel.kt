@@ -17,6 +17,13 @@ class ImageBlob(
     val mimeType: String? = null,
 )
 
+/** 仅用于插图诊断，不携带书内路径或记录内容。 */
+enum class ImageReadFailure(val code: String) {
+    RECORD_OUT_OF_RANGE("record_out_of_range"),
+    EMPTY_RECORD("empty_record"),
+    UNRECOGNIZED_RECORD("unrecognized_record"),
+}
+
 /** 逻辑目录条目；chapterIndex 指向物理章节列表下标 */
 @kotlinx.serialization.Serializable
 data class TocEntry(
@@ -212,6 +219,8 @@ interface BookHandle : Closeable {
     val toc: List<TocEntry>
     fun loadChapter(index: Int): ChapterContent
     fun loadResource(resourceId: String): ImageBlob?
+    fun loadResource(resourceId: String, onFailure: (ImageReadFailure) -> Unit): ImageBlob? =
+        loadResource(resourceId)
     /** 跨文件尾注按需解析（如 EPUB `notes.xhtml#fn1`）；默认不支持返回 null。 */
     fun resolveFootnote(noteId: String): FootnoteBody? = null
 }

@@ -4,12 +4,14 @@ import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.InlineImage
 import com.radium.inkwell.core.model.asParagraph
+import com.radium.inkwell.core.parser.html.isChapterCommentResource
 import com.radium.inkwell.core.util.toHex
 import com.radium.inkwell.data.db.dao.CacheChapter
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
@@ -31,7 +33,11 @@ internal const val TEXT_ONLY_UPGRADE_INTERVAL_MS = 10 * 60 * 1000L
  * 正文里的插图另存在书目录下的 `img/`（[readImage] / [writeImage]），按图片地址的 MD5 命名：
  * 跟着书一起清（换源、删书、清缓存），离线也看得到读过的图。
  */
-class ChapterContentCache(private val root: File) {
+class ChapterContentCache(
+    private val root: File,
+    /** 应用注入平台图片解码器，裸文件缓存仅判断非空。 */
+    private val imageProbe: (InputStream) -> Boolean = { it.read() != -1 },
+) {
 
     private val digest = ThreadLocal.withInitial { MessageDigest.getInstance("MD5") }
 
@@ -236,7 +242,7 @@ class ChapterContentCache(private val root: File) {
                     line.isBlank() -> null
                     line == DIVIDER -> ContentElement.Divider
                     line.startsWith(IMG_PREFIX) -> line.substring(IMG_PREFIX.length).trim()
-                        .takeIf { it.isNotEmpty() }
+                        .takeIf { it.isNotEmpty() && !isChapterCommentResource(it) }
                         ?.let { ContentElement.Image(it) }
                     // 标题只认 `H<数字>:`。从前是「H 开头且含冒号」，会把 "He said: ..." 这类
                     // 英文段落误判成标题、冒号前整段丢失。
@@ -271,13 +277,25 @@ class ChapterContentCache(private val root: File) {
     private fun imageFile(bookId: String, imageUrl: String): File =
         File(File(bookDir(bookId), IMAGE_DIR), key(imageUrl))
 
-    internal fun hasImage(bookId: String, imageUrl: String): Boolean = imageFile(bookId, imageUrl).length() > 0
+    internal fun acceptsImage(bytes: ByteArray): Boolean = bytes.isNotEmpty() && imageProbe(bytes.inputStream())
+
+    internal fun hasImage(bookId: String, imageUrl: String): Boolean {
+        val file = imageFile(bookId, imageUrl)
+        if (!file.isFile) return false
+        return try {
+            file.inputStream().use(imageProbe)
+        } catch (_: java.io.IOException) {
+            false
+        }
+    }
 
     /** 读过的插图。命中同样续命（自动清理按「多久没碰过」算，见 [pruneBehindProgress]） */
     fun readImage(bookId: String, imageUrl: String): ByteArray? {
         val f = imageFile(bookId, imageUrl)
         if (!f.isFile) return null
         val bytes = runCatching { f.readBytes() }.getOrNull() ?: return null
+        // 旧版本可能把 HTTP 200 的错误页或接口 JSON 存进图片缓存。跳过坏副本且不续期。
+        if (!acceptsImage(bytes)) return null
         touch(f)
         return bytes
     }
@@ -290,9 +308,10 @@ class ChapterContentCache(private val root: File) {
         val tmp = File.createTempFile("img", ".part", target.parentFile)
         try {
             tmp.writeBytes(bytes)
-            if (!tmp.renameTo(target)) {
-                target.delete()
-                if (!tmp.renameTo(target)) target.writeBytes(bytes)
+            try {
+                Files.move(tmp.toPath(), target.toPath(), REPLACE_EXISTING, ATOMIC_MOVE)
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), target.toPath(), REPLACE_EXISTING)
             }
         } finally {
             if (tmp.exists()) tmp.delete()
@@ -660,7 +679,9 @@ private data class CachedText(
     val images: List<CachedInlineImage> = emptyList(),
 ) {
     fun toContent(): ContentElement = level?.let { ContentElement.Heading(it, text) }
-        ?: ContentElement.Paragraph(text, images.map { it.toContent() })
+        ?: ContentElement.Paragraph(text, images.mapNotNull {
+            if (isChapterCommentResource(it.url, it.alt)) null else it.toContent()
+        })
 }
 
 @Serializable

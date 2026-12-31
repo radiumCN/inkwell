@@ -70,7 +70,13 @@ val appModule = module {
     single { com.radium.inkwell.data.prefs.AppPrefs(androidContext()) }
     single { com.radium.inkwell.util.RunLogRecorder(androidContext()) }
     single { KeyEventBus() }
-    single { ChapterContentCache(java.io.File(androidContext().filesDir, "cache")) }
+    single {
+        ChapterContentCache(java.io.File(androidContext().filesDir, "cache")) { stream ->
+            val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeStream(stream, null, options)
+            options.outWidth > 0 && options.outHeight > 0
+        }
+    }
 
     // 抓取日志接到 logcat：成功 debug、失败/重试 warn。开发者模式的运行日志录的就是 logcat
     single { SourceLoginSessions(androidContext()) }

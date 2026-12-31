@@ -8,6 +8,8 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.ImageReadFailure
+import com.radium.inkwell.data.repo.LocalReaderBookSource
 import com.radium.inkwell.data.repo.NetReaderBookSource
 import com.radium.inkwell.util.DiagnosticTrace
 import com.radium.inkwell.util.UsageLog
@@ -205,20 +207,30 @@ internal class ReaderImages(private val book: String? = null) {
             retry?.fail(reason)
             failure(src, id, stage, reason, loadId)
         }
-        suspend fun read() = if (src is NetReaderBookSource) src.readImage(id) else src.loadImage(id)
+        var localFailure: ImageReadFailure? = null
+        var networkImage: NetReaderBookSource.ImageRead? = null
+        suspend fun read() = when (src) {
+            is NetReaderBookSource -> src.readImage(id, bypassCache = retry != null).also { networkImage = it }.bytes
+            is LocalReaderBookSource -> src.readImage(id) { localFailure = it }
+            else -> src.loadImage(id)
+        }
         return try {
             // 查看大图沿用原请求时限。区分读取正常返回 null 和单张超时。
             var returned = false
             val bytes = if (phase == "viewer") read().also { returned = true }
                 else withTimeoutOrNull(IMAGE_TIMEOUT_MS) { read().also { returned = true } }
             if (bytes == null || bytes.isEmpty()) {
-                failed(if (returned) "missing" else "timeout")
+                failed(if (returned) localFailure?.code ?: "missing" else "timeout")
                 return null
             }
             stage = phase
-            withContext(Dispatchers.Default) { decode(bytes) }.also {
-                if (it == null) failed("invalid_image")
+            val result = withContext(Dispatchers.Default) { decode(bytes) }
+            if (result == null) {
+                failed("invalid_image")
+            } else if (src is NetReaderBookSource) {
+                networkImage?.let { src.cacheDecodedImage(id, it) }
             }
+            result
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

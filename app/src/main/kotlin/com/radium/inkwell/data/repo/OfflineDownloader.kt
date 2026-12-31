@@ -325,7 +325,7 @@ internal suspend fun ChapterContentCache.cacheOfflineImages(
         try {
             val bytes = fetch(url)
             currentCoroutineContext().ensureActive()
-            if (bytes.isEmpty()) {
+            if (!acceptsImage(bytes)) {
                 onFailure(null, stage)
                 complete = false
                 continue
