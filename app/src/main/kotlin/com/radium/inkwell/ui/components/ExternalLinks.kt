@@ -26,7 +26,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  *
  * 不能裸调 `startActivity(ACTION_VIEW)`：设备上没有能处理链接的应用（没装浏览器、被停用、
  * 被家长控制藏起来）时它抛 [ActivityNotFoundException]，整个 App 当场崩 —— 而点的只是
- * 「开源地址」「查看进展」这种无关紧要的链接。个别 ROM 上目标 Activity 不让外部调起，
+ * 「源码地址」「查看进展」这种无关紧要的链接。个别 ROM 上目标 Activity 不让外部调起，
  * 抛的是 [SecurityException]，同样接住。
  *
  * **用户点链接别直接调它**，走 [rememberExternalLinkOpener]（先弹窗问一句、把链接亮出来）。只有已经在确认弹窗里的那一步
@@ -60,7 +60,7 @@ class ExternalLinkOpener internal constructor(private val pending: MutableState<
 /**
  * 点链接跳出 App 前先问一句：「打开外部链接」，正文把**完整的链接**亮出来，确认了才交给浏览器。
  *
- * 为什么要问：点一行「官网」「开源地址」就直接被甩进浏览器，人还没看清要去哪儿就离开了 App；
+ * 为什么要问：点一行「官网」「源码地址」就直接被甩进浏览器，人还没看清要去哪儿就离开了 App；
  * 反馈进展等链接的地址来自服务端，先让人看一眼域名，也免得被带去一个不认识的站点。
  *
  * 弹窗由这里自己挂（调用方不用管显示状态），转屏后还在。拉不起浏览器时回调 [onNoBrowser]，

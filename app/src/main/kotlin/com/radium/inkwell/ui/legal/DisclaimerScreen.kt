@@ -244,7 +244,7 @@ fun DisclaimerScreen(onBack: () -> Unit) {
             }
             if (visible < count) return@Column
             SettingFootnote(
-                "本页与开源仓库中的 DISCLAIMER.md 同文。长按文字可以选中复制。",
+                "本页与源码仓库中的 DISCLAIMER.md 同文。长按文字可以选中复制。",
                 modifier = Modifier.padding(top = Dimens.gapL),
             )
             // 文字按钮自带 gapM 的左右内边距：往左让出这一截，字和上面的脚注对齐
@@ -377,7 +377,7 @@ private fun loadDisclaimer(context: Context): String =
     runCatching {
         context.assets.open(ASSET_PATH).bufferedReader(Charsets.UTF_8).use { it.readText() }
     }.getOrElse {
-        "暂时无法加载声明全文。请查阅开源仓库中的 DISCLAIMER.md。"
+        "暂时无法加载声明全文。请查阅源码仓库中的 DISCLAIMER.md。"
     }
 
 private const val ASSET_PATH = "legal/disclaimer.txt"

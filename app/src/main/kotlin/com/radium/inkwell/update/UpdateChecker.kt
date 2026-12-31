@@ -21,7 +21,7 @@ enum class UpdateChannel(val label: String) {
     BETA("测试版"),
 }
 
-/** 从 GitHub Releases 检查更新（仓库 = 本项目开源地址） */
+/** 从 GitHub Releases 检查更新（仓库 = 本项目源码地址） */
 class UpdateChecker(
     private val http: OkHttpClient = OkHttpClient(),
     private val repo: String = REPO,

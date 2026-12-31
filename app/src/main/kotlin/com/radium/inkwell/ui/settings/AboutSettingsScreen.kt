@@ -111,7 +111,7 @@ fun AboutSettingsScreen(
     val scope = rememberCoroutineScope()
     val developerMode = appPrefs.developerModeState.collectAsStateWithLifecycle().value ?: false
     val messages = remember { MessageBus() }
-    // 官网、开源地址：先问一句再跳去浏览器（见 rememberExternalLinkOpener）
+    // 官网、源码地址：先问一句再跳去浏览器（见 rememberExternalLinkOpener）
     val links = rememberExternalLinkOpener { messages.emit(NO_BROWSER_MESSAGE) }
     val snackbar = rememberAppSnackbarHostState()
     CollectMessages(messages, snackbar)
@@ -254,8 +254,9 @@ fun AboutSettingsScreen(
                         position = SettingGroupPosition.First,
                     )
                     SettingRow(
-                        title = "开源许可",
-                        value = "MIT License",
+                        title = "源码许可",
+                        value = "MITNC-1.1",
+                        onClick = { links.open("${UpdateChecker.REPO_URL}/blob/main/LICENSE") },
                         position = SettingGroupPosition.Middle,
                     )
                     SettingRow(
@@ -265,7 +266,7 @@ fun AboutSettingsScreen(
                         position = SettingGroupPosition.Middle,
                     )
                     SettingRow(
-                        title = "开源地址",
+                        title = "源码地址",
                         value = UpdateChecker.REPO_URL,
                         onClick = { links.open(UpdateChecker.REPO_URL) },
                         position = SettingGroupPosition.Last,
