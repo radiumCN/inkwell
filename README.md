@@ -1,6 +1,8 @@
 # 墨水 Inkwell · 安卓小说阅读器
 
-墨水是一款免费、无广告的 Android 小说阅读器，源码公开，采用 [MITNC-1.1](LICENSE) 许可。无需注册就能离线阅读 TXT、EPUB、MOBI 和 AZW3 电子书。支持仿真翻页、中文朗读和 WebDAV 进度同步，也可以从「阅读」（Legado）迁移书架。
+墨水 Inkwell 是一款免费无广告的 Android 小说阅读器。想找能接着读原有小说的 **Legado 替代品**？墨水可以从「开源阅读」（Legado）的 ZIP 备份迁移文本小说、分组和阅读进度，也支持导入部分 Legado 文本来源。
+
+无需注册即可离线阅读 TXT、EPUB、MOBI 和 AZW3，支持仿真翻页、中文朗读和 WebDAV 同步。安卓版源码公开，当前采用 [MITNC-1.1](LICENSE) 许可。
 
 [墨水官网](https://book.skylark.run/) · [下载安卓稳定版 APK](https://book.skylark.run/android) · [GitHub Releases](https://github.com/radiumCN/inkwell/releases) · [使用教程](https://book.skylark.run/guide)
 
@@ -23,9 +25,15 @@
 | 锁屏听书 | 安装中文离线音色，在阅读页点「朗读」。[离线朗读和定时停止](https://book.skylark.run/guide/read-aloud) |
 | 在平板或网页版接着读 | [用 WebDAV 同步书架和进度](https://book.skylark.run/guide/webdav)。本地书原件需单独备份，使用网页书架需要登录。 |
 
-还在选阅读器？[对比墨水、Legado 和 KOReader](https://book.skylark.run/guide/open-source-readers)，看看哪款适合你常读的书。
+## 墨水适合替代「阅读」（Legado）吗？
 
-Inkwell is a free, source-available Android ebook reader with no ads. Read offline, listen with text-to-speech and sync your progress via WebDAV. Built with Kotlin and Jetpack Compose.
+如果你在追一部长篇小说，先用备份试迁一本，按章名和正文找回进度，再试着打开下一章。只有来源 JSON 时，可以导入规则，书架和阅读进度要从 ZIP 备份恢复。
+
+墨水不迁移账号、登录状态和章节缓存。漫画、音频和文件来源不在兼容范围内，依赖特定脚本的文本来源也需要逐一验证。查看 [Legado 替代品与兼容性指南](https://book.skylark.run/guide/legado-alternatives)。
+
+**在找开源阅读软件？** 墨水当前的 MITNC-1.1 许可对授权对象有限制。若你要求符合开源定义的许可，可先[比较 KOReader、Readest 和墨水的用途与许可](https://book.skylark.run/guide/open-source-readers)。
+
+Inkwell is a free, ad-free, source-available Android ebook reader built with Kotlin and Jetpack Compose. As a Legado alternative for text novels, it can import bookshelves and reading progress from Legado backups. It supports offline reading, text-to-speech and WebDAV sync.
 
 ## ✨ 功能特性
 
