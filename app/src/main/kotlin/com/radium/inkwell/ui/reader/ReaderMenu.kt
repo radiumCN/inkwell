@@ -730,7 +730,7 @@ private fun ChapterProgress(
                 color = scheme.onSurface,
                 onClick = { previous?.let(onGotoChapter) },
             )
-            if (pages == 1) {
+            if (pages == 1 && pageUi.pendingChapterProgress == null) {
                 Text(
                     "本章 1 页",
                     style = MiuixTheme.textStyles.body2,
@@ -740,11 +740,12 @@ private fun ChapterProgress(
                 )
             } else {
                 AppSlider(
-                    value = if (pages > 1) pageUi.displayPageIndex.toFloat() / (pages - 1) else 0f,
+                    value = pageUi.pendingChapterProgress
+                        ?: if (pages > 1) pageUi.displayPageIndex.toFloat() / (pages - 1) else 0f,
                     onValueChange = onSeekPercent,
                     onValueChangeFinished = onSeekFinished,
                     label = "章内进度",
-                    enabled = pages > 1,
+                    enabled = pages > 1 || pageUi.pendingChapterProgress != null,
                     activeColor = scheme.primary,
                     height = Dimens.sliderCompact,
                     modifier = Modifier.weight(1f).padding(horizontal = Dimens.gapS),
@@ -770,7 +771,9 @@ private fun ChapterProgress(
 }
 
 private fun progressLabel(page: ReaderPageUi, chapterCount: Int): String = buildString {
-    if (page.displayPageCount > 1) append("本章 ${page.displayPageIndex + 1} / ${page.displayPageCount} 页 · ")
+    if (page.pendingChapterProgress == null && page.displayPageCount > 1) {
+        append("本章 ${page.displayPageIndex + 1} / ${page.displayPageCount} 页 · ")
+    }
     append("全书 ${"%.1f".format(bookProgressPercent(page, chapterCount))}%")
 }
 

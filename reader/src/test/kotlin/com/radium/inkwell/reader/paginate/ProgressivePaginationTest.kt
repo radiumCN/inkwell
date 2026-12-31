@@ -1,5 +1,6 @@
 package com.radium.inkwell.reader.paginate
 
+import com.radium.inkwell.core.model.BookParagraphStyle
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.reader.measure.MeasuredParagraph
@@ -158,5 +159,113 @@ class ProgressivePaginationTest {
         assertEquals(1, m.restores)
         assertSame(handle, cold.renderHandle)
         assertEquals(1, m.restores)
+    }
+
+    @Test fun coldJumpMeasuresAroundTargetBeforeThePrefixAndThenRestoresCanonicalPages() = runTest {
+        val book = chapter(2000)
+        val target = 108000
+        for (layout in listOf(spec, spec.copy(spread = DualPageLayout(540f, 0f, 0f, 540f, 540)))) {
+            val m = Counting()
+            var callsAtFirst = 0
+            val baseline = Paginator(m).paginate(0, "第一章", book, layout, target, { callsAtFirst = m.calls })
+            val fresh = Counting()
+            val previews = mutableListOf<Paginator.Result>()
+            var atPreview = 0
+            val result = Paginator(fresh).paginateInteractive(
+                0, "第一章", book, layout, target, { part ->
+                    atPreview = fresh.calls
+                    previews += part
+                    assertFalse(part.complete)
+                    assertFalse(part.includesStart)
+                    assertTrue(part.sectionWindow?.provisional == true)
+                    assertTrue(target in part.sectionWindow.chars)
+                    val page = part.chapter.pageIndexFor(target)
+                    val visible = part.chapter.pages[page]
+                    assertTrue(target in visible.startCharOffset until visible.endCharOffset)
+                    assertTrue(page > 0 && page + (if (layout.isDualPage) 3 else 1) < part.chapter.pages.size)
+                    assertTrue(part.measured.keys.min() > 1700)
+                }, { false }, "第一章", ChapterTextOffsets.Identity, emptySet(), null, false, {}, { null },
+                onMorePages = { more ->
+                    assertTrue(more.sectionWindow?.provisional == true)
+                    val first = previews.single().chapter.pages
+                    assertTrue(more.chapter.pages.size > first.size)
+                    assertEquals(first, more.chapter.pages.take(first.size))
+                }, previewDeepJump = true,
+            )
+            println("dual=${layout.isDualPage} first=$callsAtFirst -> $atPreview full=${fresh.calls}")
+            assertEquals(1, previews.size)
+            assertTrue(atPreview < 40 && callsAtFirst > 1750)
+            assertEquals(2001, fresh.calls)
+            assertTrue(result.complete && result.includesStart)
+            assertEquals(null, result.sectionWindow)
+            assertEquals(baseline.chapter, result.chapter)
+            assertTrue(result.elementOffsets.contentEquals(baseline.elementOffsets))
+            for ((i, mp) in previews.single().measured) assertSame(mp, result.measured[i])
+        }
+    }
+
+    @Test fun jumpAtAnImageBoundaryUsesTheFollowingTextAndCanBeCancelledBeforePrefixIo() = runTest {
+        val text = chapter(500).elements
+        val book = ChapterContent(listOf(ContentElement.Image("cover")) + text.take(420) +
+            listOf(ContentElement.Image("a"), ContentElement.Image("b")) + text.drop(420))
+        val m = Counting()
+        val offset = 420 * 60
+        var delivered = false
+        val result = Paginator(m).paginateInteractive(
+            0, "", book, spec.copy(showImages = true), offset, { part ->
+                assertTrue(part.sectionWindow?.provisional == true)
+                assertEquals(offset, part.elementOffsets[424])
+                assertTrue(424 in part.measured)
+                delivered = true
+            }, { delivered }, "", ChapterTextOffsets.Identity, emptySet(), null, false,
+            {}, { error("不应提前读取前文的图片") }, previewDeepJump = true,
+        )
+        assertTrue(delivered)
+        assertFalse(result.complete)
+    }
+
+    @Test fun shortJumpsAlignedSpreadsEndSentinelAndGroupsKeepNormalPagination() = runTest {
+        val spread = spec.copy(spread = DualPageLayout(540f, 0f, 0f, 540f, 540))
+        for ((layout, offset) in listOf(spec to 1200, spread to 24000, spec to Int.MAX_VALUE, spec to 30040)) {
+            var events = 0
+            val result = Paginator(Counting()).paginateInteractive(
+                0, "", content, layout, offset, {
+                    events++
+                    assertTrue(it.includesStart)
+                    assertSame(content, it.sectionWindow?.content)
+                }, { false }, "", ChapterTextOffsets.Identity, emptySet(), null, layout.isDualPage,
+                {}, { null }, previewDeepJump = true,
+            )
+            assertEquals(if (offset >= 30000) 0 else 1, events)
+            assertTrue(result.complete)
+        }
+        val grouped = content.elements.toMutableList()
+        grouped[400] = (grouped[400] as ContentElement.Paragraph).copy(
+            bookStyle = BookParagraphStyle(keepGroup = 1),
+        )
+        val book = ChapterContent(grouped)
+        val full = Paginator(Counting()).paginateInteractive(
+            0, "", book, spec, 24000, { assertTrue(it.includesStart) }, { false }, "",
+            ChapterTextOffsets.Identity, emptySet(), null, false, {}, { null }, previewDeepJump = true,
+        )
+        assertEquals(Paginator(FakeTextMeasureFacade()).paginate(0, "", book, spec).chapter, full.chapter)
+    }
+
+    @Test fun inParagraphLinkTargetsUseDisplayOffsetsAndOutOfBoundsLinksWait() = runTest {
+        for (local in listOf(28, 61)) {
+            val book = content.copy(anchors = mapOf("link" to 450), anchorOffsets = mapOf("link" to local))
+            var callbacks = 0
+            val full = Paginator(Counting()).paginateInteractive(
+                0, "", book, spec, Int.MAX_VALUE, { partial ->
+                    callbacks++
+                    val target = 450 * 60 + local
+                    assertTrue(target in partial.sectionWindow!!.chars)
+                    assertEquals(partial.chapter.pageIndexFor(target), partial.chapter.pageIndexForAnchor("link"))
+                }, { false }, "", ChapterTextOffsets.Identity, emptySet(), "link", false, {}, { null },
+                previewDeepJump = true,
+            )
+            assertTrue(full.complete)
+            assertEquals(if (local == 28) 1 else 0, callbacks)
+        }
     }
 }

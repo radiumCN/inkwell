@@ -181,6 +181,8 @@ data class ReaderUiState(
     val chapterCount: Int = 0,
     val pageInChapter: Int = 0,
     val pageCount: Int = 0,
+    /** 仅排出一部分时，进度按文字偏移计算，页码等完整分页再显示。 */
+    val pendingChapterProgress: Float? = null,
     val page: RenderablePage? = null,
     /** 双栏对开时的右页（章末奇数页时可顺接下一章首页）；单栏或全书末页时为 null。 */
     val rightPage: RenderablePage? = null,
@@ -287,6 +289,7 @@ data class ReaderPageUi(
     val epubSection: EpubSection? = null,
     val leftEpubSection: EpubSection? = null,
     val rightEpubSection: EpubSection? = null,
+    val pendingChapterProgress: Float? = null,
 ) {
     val error: String? get() = failure?.let { listOfNotNull(it.reason, it.status).joinToString("\n") }
 }
@@ -331,7 +334,7 @@ private fun ReaderUiState.toPage() = ReaderPageUi(
     chapterTitle, chapterIndex, pageInChapter, pageCount,
     page, rightPage, rightChapterTitle, rightPageCount, prevPage, prevRightPage, nextPage, nextRightPage,
     hasPrev, hasNext, loading, scrollTransitionLoading, failure, atBookEnd, pageLayout, tocPosition,
-    afterNextPage, epubSection, leftEpubSection, rightEpubSection,
+    afterNextPage, epubSection, leftEpubSection, rightEpubSection, pendingChapterProgress,
 )
 
 private fun ReaderUiState.toSession() = ReaderSessionUi(
@@ -1466,7 +1469,28 @@ class ReaderViewModel(
         // 重排中的旧页码不适用于新的分页结果。
         if (s.page?.spec !== chapter.pages.getOrNull(s.pageInChapter)) return navigationLog.seek(percent, "stale_page")
         val section = s.epubSection
+        val fraction = percent.coerceIn(0f, 1f)
         if (!result.complete) {
+            if (section == null && s.pendingChapterProgress != null) {
+                val display = (fraction * chapter.totalChars).toInt().coerceIn(0, chapter.totalChars - 1)
+                val original = result.textOffsets.toOriginal(display)
+                navigationLog.seek(percent)
+                progressHeld = false
+                if (speech.state.value.active) {
+                    speechPosition = null
+                    speech.seek(s.chapterIndex, display)
+                }
+                val page = chapter.pageIndexFor(display)
+                val spec = chapter.pages[page]
+                if (display in spec.startCharOffset until spec.endCharOffset) {
+                    showReadyPage(result, s.chapterIndex, page, keepOffset = original)
+                } else {
+                    // 滑块可在首屏显示时直接拖到远处。新位置替代旧续排，不能把它夹到预览最后一页。
+                    lastPreviewInput = TimeSource.Monotonic.markNow()
+                    navigate { ReadPosition(s.chapterIndex, original) }
+                }
+                return
+            }
             val chars = result.sectionWindow?.chars ?: return navigationLog.seek(percent, "partial")
             // 只有整个逻辑章都排好了，滑块两端才是这个章节真正的首尾。
             if (section == null || section.startOffset !in chars || section.endOffset - 1 !in chars) {
@@ -1475,7 +1499,6 @@ class ReaderViewModel(
         }
         navigationLog.seek(percent)
         progressHeld = false
-        val fraction = percent.coerceIn(0f, 1f)
         val offset: Int
         if (section != null) {
             // 同一页可同时有上一章的尾巴和本章标题，拖回第一格时仍落在本章标题。
@@ -2146,16 +2169,16 @@ class ReaderViewModel(
         _textSearchDestination.value = null
         navigate {
             if (revision != textSearchRevision || sourceChanging) return@navigate position
-            val result = ensurePaginated(match.position.chapterIndex, userFacing = true, notifyAfterChar = Int.MAX_VALUE)
-            if (revision != textSearchRevision || sourceChanging) return@navigate position
-            val selection = match.selection
-            val currentText = result?.measured?.get(selection.elementIndex)?.text
-            val start = result?.elementOffsets?.getOrNull(selection.elementIndex)
-            if (result != null && start != null &&
-                (source !is NetReaderBookSource || epoch == contentCache.epoch(bookId)) &&
-                currentText?.regionMatches(selection.start, selection.text, 0, selection.text.length) == true
-            ) {
+            fun verify(result: Paginator.Result): ReadPosition? {
+                if (revision != textSearchRevision || sourceChanging ||
+                    (source is NetReaderBookSource && epoch != contentCache.epoch(bookId))
+                ) return null
+                val selection = match.selection
+                val currentText = result.measured[selection.elementIndex]?.text ?: return null
+                val start = result.elementOffsets.getOrNull(selection.elementIndex) ?: return null
+                if (!currentText.regionMatches(selection.start, selection.text, 0, selection.text.length)) return null
                 val destination = match.position.copy(charOffset = start + selection.start)
+                if (!result.complete && destination != match.position) return null
                 val highlight = match.copy(position = destination)
                 _textMatch.value = highlight
                 _textSearchDestination.value = ReaderTextSearchDestination(
@@ -2165,8 +2188,16 @@ class ReaderViewModel(
                     delay(5_000)
                     if (_textMatch.value === highlight) _textMatch.value = null
                 }
-                destination.copy(charOffset = result.textOffsets.toOriginal(destination.charOffset))
-            } else {
+                return destination.copy(charOffset = result.textOffsets.toOriginal(destination.charOffset))
+            }
+            var shown = false
+            val result = ensurePaginated(
+                match.position.chapterIndex, userFacing = true, searchOffset = match.position.charOffset,
+                acceptPreview = { partial -> (verify(partial) != null).also { shown = it } },
+            )
+            // 在窗口上已经可以翻页。后续整章只能按当前的阅读位置接续。
+            if (revision != textSearchRevision || sourceChanging || shown) return@navigate position
+            result?.let(::verify) ?: run {
                 invalidateTextSearch()
                 messageBus.emit("正文已变化，请重新查找")
                 position
@@ -2866,7 +2897,8 @@ class ReaderViewModel(
         val result = ensurePaginated(
             target.chapterIndex,
             userFacing = true,
-            notifyAfterChar = if (tocAnchor == null && bookmark == null) target.charOffset else Int.MAX_VALUE,
+            notifyAfterChar = if (tocAnchor == null) target.charOffset else Int.MAX_VALUE,
+            acceptPreview = bookmark?.let { mark -> { partial -> partial.acceptsBookmarkPosition(mark) } },
             notifyAnchor = tocAnchor?.takeUnless { speech.state.value.active },
             recovery = recovery,
         ) ?: run {
@@ -2901,6 +2933,12 @@ class ReaderViewModel(
                 target.chapterIndex, result.chapter.pageIndexFor(current),
                 keepOffset = position.charOffset, tocAnchor = _state.value.tocPosition?.jumpedAnchor,
             )
+            if (bookmark != null && position == target) {
+                _state.value.page?.let { page ->
+                    _bookmarkLanding.value = BookmarkLanding(page.spec, result.bookmarkHighlight(page, bookmark))
+                }
+                if (speech.state.value.active) speech.seek(target.chapterIndex, current)
+            }
             preloadNeighbors(target.chapterIndex)
             return
         }
@@ -3135,6 +3173,7 @@ class ReaderViewModel(
             page.spec, result.chapter.pages.size, offset,
             when {
                 result.complete -> "complete"
+                result.sectionWindow?.provisional == true -> if (result.includesStart) "partial" else "target"
                 result.sectionWindow != null -> "window"
                 else -> "partial"
             },
@@ -3172,6 +3211,9 @@ class ReaderViewModel(
             chapterRefreshFailed = _state.value.chapterRefreshFailed && _state.value.chapterIndex == chapterIndex,
             pageInChapter = displayIndex,
             pageCount = result.chapter.pages.size,
+            pendingChapterProgress = if (!result.complete && section == null && result.chapter.totalChars > 0) {
+                (result.textOffsets.toDisplay(offset).toFloat() / result.chapter.totalChars).coerceIn(0f, 1f)
+            } else null,
             page = page,
             rightPage = right,
             rightChapterTitle = rightSection.displayTitle(rightChapterTitle),
@@ -3293,6 +3335,8 @@ class ReaderViewModel(
         replacement: ChapterContent? = null,
         recovery: ChapterFailure? = null,
         replacementLoadId: Int? = null,
+        searchOffset: Int? = null,
+        acceptPreview: ((Paginator.Result) -> Boolean)? = null,
     ): Paginator.Result? {
         if (replacement == null) paginated[chapterIndex]?.let { if (it.complete) return it }
         if (chapterIndex !in 0 until (_state.value.chapterCount)) return null
@@ -3363,7 +3407,8 @@ class ReaderViewModel(
             val content = text.content
             // 与目录一样解析当前展示文字。分页仍接收完整标题和偏移映射。
             val displayTitle = if (shortenTitle) VolumeChapterTitle.parse(text.title)?.chapter ?: text.title else text.title
-            val displayTarget = text.offsets.toDisplay(notifyAfterChar)
+            // 搜索位置已经是显示坐标，进度和书签保存的是原文坐标。
+            val displayTarget = searchOffset ?: text.offsets.toDisplay(notifyAfterChar)
             // 本地插图排到时再分批读尺寸。网络插图先留框，交给可见页的解码队列。
             val imageSizes = if (spec.showImages && src !is NetReaderBookSource) {
                 readerImages.chapterSizes(src, content, loadId)
@@ -3400,7 +3445,8 @@ class ReaderViewModel(
                                 alignSpreads = alignSpreads,
                                 awaitIdle = ::awaitPreviewIdle,
                                 notifyAfterChar = if (userFacing) displayTarget else Int.MAX_VALUE,
-                                notifyAnchor = notifyAnchor?.takeIf { it in sectionAnchors },
+                                previewDeepJump = userFacing && replacement == null,
+                                notifyAnchor = notifyAnchor,
                                 images = { image ->
                                     reservedImage ?: imageSizes?.let { sizes ->
                                         sizes.cached(image.resourceId) ?: lease.withoutMeasurement {
@@ -3428,14 +3474,16 @@ class ReaderViewModel(
                                 },
                                 onPartial = { partial ->
                                     val anchorOffset = notifyAnchor?.let(partial.chapter.anchorOffsets::get)
-                                    val offset = anchorOffset?.let(partial.textOffsets::toOriginal) ?: notifyAfterChar
+                                    val offset = (anchorOffset ?: searchOffset)?.let(partial.textOffsets::toOriginal)
+                                        ?: notifyAfterChar
                                     val page = partial.chapter.pageIndexFor(anchorOffset ?: displayTarget)
                                     val first = if (spec.isDualPage && alignSpreads) page - page % 2 else page
                                     partial.prepareScreen(first, if (spec.isDualPage) 2 else 1, job)
                                     // 窗口和完整结果的页号不同，分页表和界面必须在主线程一起切换。
                                     viewModelScope.launch(Dispatchers.Main) {
                                         if (caller?.isActive == false || stale() ||
-                                            (replacement == null && paginated[chapterIndex]?.complete == true)
+                                            (replacement == null && paginated[chapterIndex]?.complete == true) ||
+                                            acceptPreview?.invoke(partial) == false
                                         ) return@launch
                                         paginated[chapterIndex] = partial
                                         showPage(chapterIndex, page, keepOffset = offset, tocAnchor = notifyAnchor)

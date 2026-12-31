@@ -142,23 +142,29 @@ internal fun Paginator.Result.hasPageBookmark(
     firstVisible == null || start == firstVisible || (includeSelections && start > firstVisible)
 }
 
-/**
- * 仅跳转时核对单段摘录。正文更新或净化规则删去前文后，优先取离原位置最近的完全匹配。
- * 短词、跨段或已转简的摘录无法可靠比对，保留原位置。
- */
-internal fun Paginator.Result.relocateBookmark(mark: BookmarkEntity): BookmarkEntity {
+/** 有单段摘录且原位置不匹配时，等整章可供查找后再显示，避免先闪过一个错误位置。 */
+internal fun Paginator.Result.acceptsBookmarkPosition(mark: BookmarkEntity): Boolean {
     val text = mark.excerpt
-    if (!complete || elementOffsets.size < 2 || mark.chapterIndex != chapter.chapterIndex ||
-        mark.endOffset <= mark.charOffset || text.length < 4 || '\n' in text
-    ) return mark
+    if (elementOffsets.size < 2 || mark.chapterIndex != chapter.chapterIndex) return false
+    if (mark.endOffset <= mark.charOffset || text.length < 4 || '\n' in text) return true
     val old = textOffsets.toDisplay(mark.charOffset)
     // 常态只检查目标页。插图可与正文共用起始偏移，不能简单按偏移二分查元素。
-    val page = chapter.pages.getOrNull(chapter.pageIndexFor(old)) ?: return mark
+    val page = chapter.pages.getOrNull(chapter.pageIndexFor(old)) ?: return false
     for (item in page.items) {
         if (item !is PageItem.TextSlice) continue
         val i = item.elementIndex
-        if (measured[i]?.text?.regionMatches(old - textBase(i), text, 0, text.length) == true) return mark
+        if (measured[i]?.text?.regionMatches(old - textBase(i), text, 0, text.length) == true) return true
     }
+    return false
+}
+
+/** 正文更新或净化规则删去前文后，优先取离原位置最近的完全匹配。 */
+internal fun Paginator.Result.relocateBookmark(mark: BookmarkEntity): BookmarkEntity {
+    if (!complete || elementOffsets.size < 2 || mark.chapterIndex != chapter.chapterIndex ||
+        chapter.pages.isEmpty() || acceptsBookmarkPosition(mark)
+    ) return mark
+    val text = mark.excerpt
+    val old = textOffsets.toDisplay(mark.charOffset)
     var nearest = old
     var distance = Int.MAX_VALUE
     for ((index, paragraph) in measured) {

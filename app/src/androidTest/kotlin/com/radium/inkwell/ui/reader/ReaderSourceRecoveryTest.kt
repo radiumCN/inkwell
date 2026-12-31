@@ -12,6 +12,7 @@ import com.radium.inkwell.core.source.SourceHttpClient
 import com.radium.inkwell.data.db.InkwellDb
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
+import com.radium.inkwell.data.db.entity.BookmarkEntity
 import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.repo.AutoSourceSwitcher
 import com.radium.inkwell.data.repo.BookRepository
@@ -28,6 +29,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +52,83 @@ import org.koin.core.context.GlobalContext
 @RunWith(AndroidJUnit4::class)
 class ReaderSourceRecoveryTest {
     @Test fun missingSourceCanBeReplacedBeforeTheFirstChapterLoads() = recoverBook()
+
+    @Test fun seekDuringPaginationPreservesTheReadersNextTurn() = jumpWhilePaginating(Jump.SLIDER)
+    @Test fun searchDuringPaginationChecksTheMatchBeforeShowingIt() = jumpWhilePaginating(Jump.SEARCH)
+    @Test fun bookmarkDuringPaginationLandsOnTheVerifiedExcerpt() = jumpWhilePaginating(Jump.BOOKMARK)
+
+    private enum class Jump { SLIDER, SEARCH, BOOKMARK }
+
+    private fun jumpWhilePaginating(jump: Jump) {
+        val bookId = UUID.randomUUID().toString()
+        val started = CompletableDeferred<Unit>()
+        val resumed = CompletableDeferred<Unit>()
+        val allowJump = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val prefixVisits = AtomicInteger()
+        val body = buildString {
+            repeat(500) { append("<p>第$it 段，" + "我把信放回口袋里。".repeat(6) + "</p>") }
+        }
+        try {
+            recoverBook(body, bookId = bookId, wrap = { facade ->
+                object : TextMeasureFacade {
+                    override fun measureParagraph(text: String, style: ResolvedTextStyle, widthPx: Int) =
+                        facade.measureParagraph(text, style, widthPx).also {
+                            if (text.startsWith("第40 段") && prefixVisits.incrementAndGet() == 1) {
+                                started.complete(Unit)
+                                check(allowJump.await(10, TimeUnit.SECONDS))
+                            } else if (text.startsWith("第0 段") && started.isCompleted) {
+                                resumed.complete(Unit)
+                                check(finish.await(10, TimeUnit.SECONDS))
+                            }
+                        }
+                }
+            }) { vm ->
+                started.await()
+                val match = if (jump == Jump.SLIDER) null else {
+                    withContext(Dispatchers.Main) { vm.findText("第450 段", wholeBook = false) }
+                    vm.textSearch.first { !it.active && it.total == 1 }.matches.single()
+                }
+                when (jump) {
+                    Jump.SLIDER -> withContext(Dispatchers.Main) { vm.seekToPercent(0.9f) }
+                    Jump.SEARCH -> withContext(Dispatchers.Main) { vm.openTextMatch(checkNotNull(match)) }
+                    Jump.BOOKMARK -> {
+                        val offset = checkNotNull(match).position.charOffset
+                        val mark = BookmarkEntity(
+                            bookId = bookId, chapterIndex = 0, chapterUrl = "https://test.invalid/chapter",
+                            chapterTitle = "归途", charOffset = offset, endOffset = offset + match.selection.text.length,
+                            excerpt = match.selection.text,
+                        )
+                        vm.bookmarks.add(mark)
+                        vm.bookmarks.items.first { marks -> marks.any { it.id == mark.id } }
+                        withContext(Dispatchers.Main) { vm.openBookmark(mark) }
+                    }
+                }
+                allowJump.countDown()
+                resumed.await()
+                val target = vm.page.first { (it.pendingChapterProgress ?: 0f) > .89f }
+                assertEquals(90f, bookProgressPercent(target, 1), .25f)
+                assertTrue(checkNotNull(target.page).measured.keys.min() > 400)
+                if (jump == Jump.SEARCH) assertEquals(match, vm.textMatch.value)
+                if (jump == Jump.BOOKMARK) {
+                    finish.countDown()
+                    val landing = vm.bookmarkLanding.first { it != null }
+                    assertEquals(match?.selection?.text, landing?.selection?.text)
+                    return@recoverBook
+                }
+                val next = checkNotNull(target.nextPage).spec.startCharOffset
+                withContext(Dispatchers.Main) { vm.flip(FlipDirection.FORWARD) }
+                vm.page.first { it.page?.spec?.startCharOffset == next }
+                finish.countDown()
+                val full = vm.page.first { it.pendingChapterProgress == null && it.pageCount > target.pageCount }
+                val page = checkNotNull(full.page).spec
+                assertTrue(next in page.startCharOffset until page.endCharOffset)
+            }
+        } finally {
+            allowJump.countDown()
+            finish.countDown()
+        }
+    }
 
     @Test fun flippingDuringPaginationKeepsTheSecondPageWhenTheRestArrives() {
         val paused = CompletableDeferred<Unit>()
@@ -89,6 +168,7 @@ class ReaderSourceRecoveryTest {
 
     private fun recoverBook(
         body: String = "<p>我把信放回口袋里。</p>",
+        bookId: String = UUID.randomUUID().toString(),
         wrap: (TextMeasureFacade) -> TextMeasureFacade = { it },
         onReady: suspend (ReaderViewModel) -> Unit = {},
     ) = runBlocking {
@@ -96,7 +176,7 @@ class ReaderSourceRecoveryTest {
         val koin = GlobalContext.get()
         val prefs = koin.get<AppPrefs>()
         val book = BookEntity(
-            id = UUID.randomUUID().toString(), type = BookType.NET, title = "来信", author = "山川",
+            id = bookId, type = BookType.NET, title = "来信", author = "山川",
             sourceId = "https://missing.invalid", bookUrl = "https://missing.invalid/book",
             pendingChapterTitle = "归途", addedAt = 1L, updatedAt = 1L,
         )

@@ -34,10 +34,13 @@ import kotlinx.coroutines.runBlocking
 class Paginator(private val measurer: TextMeasureFacade) {
 
     /**
-     * 由强制换页的章标题划出的完整区间，字符范围用展示坐标。目录跳到区间外时，
-     * 可直接用这轮排版的正文优先排目标章。完整结果不再保留正文引用。
+     * 优先交付的区间，字符范围用展示坐标。跳到区间外时可复用已解析的正文。
+     * [provisional] 表示只排出了部分正文，不能当成真实章节或把页号拼进完整结果。
      */
-    class SectionWindow(val chars: IntRange, val title: String, val content: ChapterContent)
+    class SectionWindow(
+        val chars: IntRange, val title: String, val content: ChapterContent,
+        val provisional: Boolean = false,
+    )
 
     /** 分页产物附带各元素的测量结果，供渲染层水合复用（保证测量渲染同源） */
     class Result(
@@ -93,7 +96,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
         )
     }
 
-    /** 只有已交付完整章节窗口后的续排等用户停手。插图尺寸在实际排到该图时请求。 */
+    /** [previewDeepJump] 允许先交付目标附近的临时页。完整结果始终按原来的章首边界计算。 */
     suspend fun paginateInteractive(
         chapterIndex: Int,
         title: String,
@@ -110,6 +113,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
         awaitIdle: suspend () -> Unit,
         images: suspend (ContentElement.Image) -> ImageInfo?,
         onMorePages: ((Result) -> Unit)? = null,
+        previewDeepJump: Boolean = false,
     ): Result {
         val pageArtwork = (content.elements.singleOrNull() as? ContentElement.Image)
             ?.takeIf { it.isPageArtwork && spec.showImages }
@@ -151,15 +155,28 @@ class Paginator(private val measurer: TextMeasureFacade) {
         val failedImageLabel by lazy(LazyThreadSafetyMode.NONE) {
             measurer.measureParagraph(IMAGE_FAILED_LABEL, spec.failedLabelStyle(), spec.contentWidthPx)
         }
-        // 插图或段内锚点还要按页内元素精确定位，沿用完整结果，避免先跳到同偏移的另一页。
+        // 纯文字的段内锚点可以直接使用展示偏移。插图可能和下一页同偏移，等完整结果按元素定位。
         val target = notifyAnchor?.takeIf { id ->
             val index = content.anchors[id] ?: return@takeIf false
-            index + 1 in headings && (content.anchorOffsets[id] ?: 0) == 0
+            val offset = content.anchorOffsets[id] ?: 0
+            val paragraph = elements.getOrNull(index + 1) as? ContentElement.Paragraph
+            (index + 1 in headings && offset == 0) || (previewDeepJump && headings.isEmpty() &&
+                paragraph != null && paragraph.inlineImages.isEmpty() && offset in paragraph.text.indices)
         }?.let(anchorOffsets::get) ?: notifyAfterChar
         val partialCb = onPartial.takeIf { target != Int.MAX_VALUE }
         val window = if (partialCb != null && headings.isNotEmpty() && !(spec.isDualPage && alignSpreads)) {
             sectionWindow(headings, elementOffsets, target)
         } else null
+        // 有强制换页标题时使用真实的章节边界。普通长章按正文偏移二分，跳过不占字符的图。
+        val focus = if (previewDeepJump && partialCb != null && headings.isEmpty() &&
+            target in 1 until elementOffsets.last() && !(spec.isDualPage && alignSpreads)
+        ) {
+            val index = elementOffsets.indexOfText(target)
+            index.takeIf { it >= MIN_JUMP_ELEMENTS || (it >= 8 && target >= MIN_JUMP_CHARS) }
+        } else null
+        var previewStart = elements.size
+        var previewEnd = 0
+        var preparingPreview = false
         var partialEmitted = false
         var nextDelivery = Int.MAX_VALUE
         var startsAtBeginning = true
@@ -179,6 +196,14 @@ class Paginator(private val measurer: TextMeasureFacade) {
             sectionWindow = sectionWindow,
         )
 
+        // 首屏出来就拖进度时，后一次跳转可以直接沿用这份正文，省掉重新读盘、净化和繁简转换。
+        fun textPreview(): Result {
+            val reusable = previewDeepJump && headings.isEmpty() &&
+                (preparingPreview || elements.size > MIN_JUMP_ELEMENTS || elementOffsets.last() >= MIN_JUMP_CHARS)
+            val range = if (reusable) pages.first().startCharOffset until pages.last().endCharOffset else null
+            return snapshot(false, range?.let { SectionWindow(it, title, content, provisional = true) })
+        }
+
         fun sealPage(endOfChapter: Boolean) {
             if (!cursor.isEmpty) {
                 val page = cursor.seal(chapterIndex, pages.size, keepTrailingGap = !endOfChapter)
@@ -189,15 +214,15 @@ class Paginator(private val measurer: TextMeasureFacade) {
                 cursor = PageCursor(spec)
                 // 双栏只交付左页会让右栏空到整份文件排完。文件末尾不足两页时直接使用完整结果。
                 val readyPage = pages.lastIndex - if (spec.isDualPage) 1 else 0
-                if (window == null && partialCb != null && !partialEmitted &&
+                if (!preparingPreview && window == null && partialCb != null && !partialEmitted &&
                     readyPage >= 0 && target < pages[readyPage].endCharOffset
                 ) {
                     partialEmitted = true
-                    partialCb(snapshot(complete = false))
+                    partialCb(textPreview())
                     // 先交下一屏，再按页数倍增。快照要复制页和测量表，逐页发布会退化为平方开销。
                     if (onMorePages != null) nextDelivery = pages.size + if (spec.isDualPage) 2 else 1
                 } else if (!endOfChapter && pages.size == nextDelivery && onMorePages != null) {
-                    onMorePages(snapshot(complete = false))
+                    onMorePages(textPreview())
                     nextDelivery = pages.size * 2
                 }
             }
@@ -267,7 +292,9 @@ class Paginator(private val measurer: TextMeasureFacade) {
                         // 组后留白可以落在页外，不应为了它把恰好能放下的整组推走。
                         if (height > 0f && height <= spec.contentHeightPx && !cursor.fits(height)) seal()
                     }
-                    val mp = if (idx <= measuredThrough) measured[idx] else measureBody(element)?.also { measured[idx] = it }
+                    val mp = if (idx <= measuredThrough || (idx >= previewStart && idx < previewEnd)) {
+                        measured[idx]
+                    } else measureBody(element)?.also { measured[idx] = it }
                     if (mp != null) {
                         cursor.ensureGap(topGap(element.bookStyle))
                         placeParagraph(idx, element.text.length, mp, spec, cursor, charOffset,
@@ -393,6 +420,69 @@ class Paginator(private val measurer: TextMeasureFacade) {
             return true
         }
 
+        // 只在独立的普通段落之间切入，避免拆开表格、标题、整组保留的双语段落。
+        // 从目标往前量出约一屏，再用同一套装页逻辑向后排，直到有足够的相邻页。
+        suspend fun previewAt(index: Int): Boolean {
+            fun paragraph(i: Int) = (elements.getOrNull(i) as? ContentElement.Paragraph)
+                ?.takeIf { it.bookStyle?.keepGroup == null }
+            val selected = paragraph(index) ?: return true
+            if (isAbandoned()) return false
+            if (selected.text.isBlank()) return true
+            val columns = if (spec.isDualPage) 2 else 1
+            previewStart = index
+            previewEnd = index + 1
+            val center = measureBody(selected) ?: return true
+            measured[index] = center
+            var precedingHeight = 0f
+            while (precedingHeight < spec.contentHeightPx * columns &&
+                index - previewStart < MAX_PREVIEW_PARAGRAPHS
+            ) {
+                val before = paragraph(previewStart - 1) ?: break
+                if (isAbandoned()) return false
+                previewStart--
+                val mp = measureBody(before) ?: continue
+                measured[previewStart] = mp
+                precedingHeight += mp.lineBottom(mp.lineCount - 1) - mp.lineTop(0) + bottomGap(before.bookStyle)
+            }
+            if (previewStart <= 1) return true
+            startsAtBeginning = false
+            preparingPreview = true
+            var i = previewStart
+            while (i < elements.size && i - index < MAX_PREVIEW_PARAGRAPHS && paragraph(i) != null) {
+                if (isAbandoned() || !layoutElement(i)) return false
+                i++
+                previewEnd = maxOf(previewEnd, i)
+                val ready = pages.size - 2 * columns
+                if (ready >= 0 && pages[ready].endCharOffset > target) break
+            }
+            if (isAbandoned()) return false
+            if (i == elements.size) sealPage(endOfChapter = true)
+            val last = pages.lastOrNull()
+            if (last != null && target in pages.first().startCharOffset until last.endCharOffset) {
+                partialEmitted = true
+                partialCb?.invoke(textPreview())
+                // 先让读者看到目标屏，再补足连续翻页需要的几屏，避免后面只能等章首排过来。
+                if (onMorePages != null && i < elements.size) {
+                    val firstCount = pages.size
+                    while (i < elements.size && i - index < MAX_PREVIEW_PARAGRAPHS &&
+                        pages.size < firstCount + 4 * columns && paragraph(i) != null
+                    ) {
+                        if (isAbandoned() || !layoutElement(i)) return false
+                        i++
+                        previewEnd = i
+                    }
+                    if (i == elements.size) sealPage(endOfChapter = true)
+                    if (isAbandoned()) return false
+                    if (pages.size > firstCount) onMorePages(textPreview())
+                }
+            }
+            // 局部起点并非整章的真实页首。仅复用测量数据，从章首重新装页，绝不人为插入硬分页。
+            pages.clear()
+            cursor = PageCursor(spec)
+            preparingPreview = false
+            return true
+        }
+
         // 各段都从强制另起页的标题开始，前一段的剩余高度不会影响后一段。每个元素仍只测一次。
         suspend fun layoutRange(start: Int, end: Int, background: Boolean = false): Boolean {
             startsAtBeginning = start == 0
@@ -408,7 +498,8 @@ class Paginator(private val measurer: TextMeasureFacade) {
         }
 
         if (window == null) {
-            if (!layoutRange(0, elements.size)) return snapshot(complete = false)
+            if (focus != null && !previewAt(focus)) return snapshot(complete = false)
+            if (!layoutRange(0, elements.size, background = partialEmitted)) return snapshot(complete = false)
         } else {
             if (!layoutRange(window.first, window.last + 1)) return snapshot(complete = false)
             val chars = elementOffsets[window.first] until elementOffsets[window.last + 1]
@@ -550,6 +641,9 @@ class Paginator(private val measurer: TextMeasureFacade) {
 
     private companion object {
         const val KEEP_WITH_NEXT_LINES = 2
+        const val MIN_JUMP_ELEMENTS = 64
+        const val MIN_JUMP_CHARS = 8192
+        const val MAX_PREVIEW_PARAGRAPHS = 64
         val defaults = ReaderSettings()
     }
 
@@ -604,6 +698,17 @@ class Paginator(private val measurer: TextMeasureFacade) {
         firstLineIndentEm = 0f,
         justify = false,
     )
+}
+
+/** 查找覆盖目标字符的最后一个起点。相同偏移可能对应多张插图或空段。 */
+private fun IntArray.indexOfText(offset: Int): Int {
+    var low = 0
+    var high = lastIndex
+    while (low + 1 < high) {
+        val mid = (low + high) ushr 1
+        if (this[mid] <= offset) low = mid else high = mid
+    }
+    return low
 }
 
 /** 当前正在装配的页 */

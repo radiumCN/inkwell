@@ -136,6 +136,7 @@ fun PageInfoBar(
         pageUi.rightPage,
         pageUi.rightPageCount,
         pageUi.pageCount,
+        pageUi.pendingChapterProgress,
         pageUi.epubSection,
         pageUi.rightEpubSection,
         session.chapterCount,
@@ -153,7 +154,7 @@ fun PageInfoBar(
     val slotData = PageInfoSlotData(
         bookTitle = session.bookTitle,
         chapterTitle = pageUi.chapterTitle,
-        pageLabel = "$leftPageNum / $leftPageTotal",
+        pageLabel = if (pageUi.pendingChapterProgress != null) "…" else "$leftPageNum / $leftPageTotal",
         progressLabel = "${"%.1f".format(bookPercent)}%",
         time = time,
         battery = battery,
@@ -185,7 +186,7 @@ fun PageInfoBar(
             val rightSlotData = if (rightPageNum != null) {
                 slotData.copy(
                     chapterTitle = pageUi.rightChapterTitle.ifEmpty { pageUi.chapterTitle },
-                    pageLabel = "$rightPageNum / $rightPageTotal",
+                    pageLabel = if (pageUi.pendingChapterProgress != null) "…" else "$rightPageNum / $rightPageTotal",
                 )
             } else {
                 slotData.copy(pageLabel = "")
@@ -662,6 +663,9 @@ internal fun bookProgressPercent(page: ReaderPageUi, chapterCount: Int): Float {
         return ((section.entry.key + fraction) / section.count * 100f).coerceIn(0f, 100f)
     }
     if (chapterCount <= 0) return 0f
+    page.pendingChapterProgress?.let { fraction ->
+        return ((page.chapterIndex + fraction) / chapterCount * 100f).coerceIn(0f, 100f)
+    }
     val right = page.rightPage
     if (right != null) {
         val rightTotal = page.rightPageCount.takeIf { it > 0 } ?: page.pageCount

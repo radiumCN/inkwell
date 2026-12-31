@@ -22,6 +22,7 @@ import com.radium.inkwell.reader.api.ReaderSettings
 import com.radium.inkwell.reader.api.ReaderTheme
 import com.radium.inkwell.reader.measure.ComposeTextMeasureFacade
 import com.radium.inkwell.reader.measure.ResolvedTextStyle
+import com.radium.inkwell.reader.paginate.ChapterTextOffsets
 import com.radium.inkwell.reader.paginate.ImageInfo
 import com.radium.inkwell.reader.paginate.LayoutSpec
 import com.radium.inkwell.reader.paginate.PageItem
@@ -35,6 +36,7 @@ import com.radium.inkwell.reader.render.drawPageItems
 import com.radium.inkwell.reader.render.selectionHandlePosition
 import com.radium.inkwell.reader.render.selectWordAt
 import kotlin.math.roundToInt
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
@@ -47,6 +49,43 @@ class ReaderHanJustificationTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val facade = ComposeTextMeasureFacade(createFontFamilyResolver(context), Density(1f))
     private val style = ResolvedTextStyle(32f, 48f, "system", 2f)
+
+    @Test
+    fun coldJumpUsesFreshMeasurersAndMatchesEveryFinalPage() = runBlocking {
+        val chapter = ChapterContent(List(2000) { i ->
+            val id = (0..3).map { (0x4e00 + ((i shr (4 * it)) and 15)).toChar() }.joinToString("")
+            ContentElement.Paragraph(id + "春夏秋冬".repeat(14))
+        })
+        val spec = LayoutSpec(1080, 2400, 72f, 84f, 72f, 84f, 78f, 54f, 54f, 86.4f, 32.4f,
+            firstLineIndentEm = 0f, density = 3f)
+        val target = 108000
+        val sequential = mutableListOf<Long>()
+        val focused = mutableListOf<Long>()
+        suspend fun run(focus: Boolean): Paginator.Result {
+            val engine = Paginator(ComposeTextMeasureFacade(createFontFamilyResolver(context), Density(3f)))
+            val start = System.nanoTime()
+            return engine.paginateInteractive(
+                0, "第一章", chapter, spec, target, { partial ->
+                    val page = partial.chapter.pages[partial.chapter.pageIndexFor(target)]
+                    assertTrue(target in page.startCharOffset until page.endCharOffset)
+                    for (item in page.items) {
+                        if (item is PageItem.TextSlice) partial.measured.getValue(item.elementIndex).renderHandle
+                    }
+                    (if (focus) focused else sequential) += (System.nanoTime() - start) / 1000
+                }, { false }, "第一章", ChapterTextOffsets.Identity, emptySet(), null, false, {}, { null },
+                previewDeepJump = focus,
+            )
+        }
+        repeat(3) { round ->
+            val a = run(round % 2 != 0)
+            val b = run(round % 2 == 0)
+            assertEquals(a.chapter, b.chapter)
+        }
+        assertEquals(3, sequential.size)
+        assertEquals(3, focused.size)
+        Log.i("InkwellJump", "target=$target sequential_us=$sequential focus_us=$focused")
+        Unit
+    }
 
     @Test
     fun reusingMetricsForVerticalReflowProducesTheSamePagesAsFreshMeasurement() {
