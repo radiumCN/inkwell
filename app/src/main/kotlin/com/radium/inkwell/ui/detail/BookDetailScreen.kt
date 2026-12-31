@@ -15,9 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
@@ -58,7 +56,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImagePainter
 import com.radium.inkwell.ui.nav.BookLaunchSource
 import com.radium.inkwell.ui.nav.CoverAnchor
+import com.radium.inkwell.ui.nav.CoverSlot
+import com.radium.inkwell.ui.nav.rememberCoverAnchor
 import com.radium.inkwell.ui.nav.SharedViewReaderBridge
+import com.radium.inkwell.ui.reader.EpubTocTarget
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
@@ -107,16 +108,18 @@ import kotlin.math.sin
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.radium.inkwell.ui.bookshelf.SeriesEditorDialog
+import com.radium.inkwell.ui.bookshelf.LocalUpdateSheet
+import com.radium.inkwell.data.repo.localBookMimeTypes
 import com.radium.inkwell.ui.bookshelf.SeriesEditorVolume
 import com.radium.inkwell.ui.bookshelf.ShelfTagsSheet
 import com.radium.inkwell.ui.components.AppAlertDialog
 import com.radium.inkwell.ui.components.AppFormField
-import com.radium.inkwell.ui.components.LocalDialogConfirm
 import com.radium.inkwell.ui.components.LocalPopupGlass
 import com.radium.inkwell.ui.tags.VisibleTagItem
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import com.radium.inkwell.ui.components.animationsEnabled
 import top.yukonga.miuix.kmp.basic.Icon
@@ -129,7 +132,7 @@ internal fun bookDetailBarColor(listState: LazyListState): Color =
 
 @Composable
 fun BookDetailScreen(
-    onRead: (BookLaunchSource) -> Unit,
+    onRead: (BookLaunchSource, EpubTocTarget?) -> Unit,
     onBack: () -> Unit,
     onOpenTagManage: () -> Unit = {},
     /** 宽屏 list-detail 并排时隐藏返回；窄屏仍显示 */
@@ -146,11 +149,15 @@ fun BookDetailScreen(
     val savingSeries by viewModel.savingSeries.collectAsStateWithLifecycle()
     val coverEditor by viewModel.coverEditor.collectAsStateWithLifecycle()
     var showSeriesMenu by remember { mutableStateOf(false) }
+    var showLocalMenu by remember { mutableStateOf(false) }
     var confirmSplit by remember { mutableStateOf(false) }
     var showTagEditor by remember { mutableStateOf(false) }
     var showRatingDialog by remember { mutableStateOf(false) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::recoverLocalFile)
+    }
+    val replacementPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(viewModel::checkReplacement)
     }
     val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let(viewModel::selectLocalCover)
@@ -158,7 +165,7 @@ fun BookDetailScreen(
     val snackbar = rememberAppSnackbarHostState()
     CollectMessages(viewModel.messages, snackbar)
     val book = state.book
-    val coverAnchor = remember(book?.id, book?.displayCoverPath) { CoverAnchor() }
+    val coverAnchor = rememberCoverAnchor(book?.id, book?.displayCoverPath, CoverSlot.Detail)
     val hiddenAnchor by SharedViewReaderBridge.hiddenAnchor.collectAsStateWithLifecycle()
     val windowSize = LocalWindowInfo.current.containerSize
     val density = LocalDensity.current
@@ -166,7 +173,7 @@ fun BookDetailScreen(
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val barCoverPx = remember { floatArrayOf(0f, 0f) }
     var autoReadConsumed by rememberSaveable(autoRead, book?.id) { mutableStateOf(false) }
-    val launchRead: () -> Unit = {
+    val launchRead: (EpubTocTarget?) -> Unit = { target ->
         if (autoRead) autoReadConsumed = true
         val current = state.book
         val source = if (current != null) {
@@ -183,12 +190,12 @@ fun BookDetailScreen(
         } else {
             BookLaunchSource.Center
         }
-        onRead(source)
+        onRead(source, target)
     }
     val latestLaunchRead by rememberUpdatedState(launchRead)
-    // 点目录：进度写完才进阅读器（见 BookDetailViewModel.openChapter）
+    // 普通章节先写进度再打开。EPUB 直接交给阅读器按原始目录项解析锚点。
     LaunchedEffect(Unit) {
-        viewModel.openReader.collect { latestLaunchRead() }
+        viewModel.openReader.collect { latestLaunchRead(null) }
     }
     // 外部文件和继续播放没有现成的书架封面锚点。先让详情页完成一次真实布局，
     // 再从详情封面启动 SharedView，避免用屏幕中心的假起点破坏一镜到底。
@@ -197,7 +204,7 @@ fun BookDetailScreen(
         repeat(12) {
             if (coverAnchor.boundsInWindow() != null && !autoReadConsumed) {
                 autoReadConsumed = true
-                latestLaunchRead()
+                latestLaunchRead(null)
                 return@LaunchedEffect
             }
             withFrameNanos { }
@@ -205,7 +212,7 @@ fun BookDetailScreen(
         // ROM 不支持或封面迟迟没有布局时仍走现有降级路径，保证导入 / 继续播放可用。
         if (!autoReadConsumed) {
             autoReadConsumed = true
-            latestLaunchRead()
+            latestLaunchRead(null)
         }
     }
     var renaming by rememberSaveable(book?.id) { mutableStateOf(false) }
@@ -232,10 +239,10 @@ fun BookDetailScreen(
         }
     }
     val chapters = state.chapters
-    var tocReversed by rememberSaveable { mutableStateOf(false) }
-    val shownChapters = remember(chapters, tocReversed) {
-        if (tocReversed) chapters.asReversed() else chapters
-    }
+    val epubToc = state.epubToc
+    val chapterCount = epubToc?.size ?: chapters.size
+    val (tocReversed, setTocReversed) = rememberSaveable { mutableStateOf(false) }
+    fun reverseIfNeeded(index: Int) = if (tocReversed) chapterCount - 1 - index else index
     val refreshing = state.refreshing
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -249,6 +256,8 @@ fun BookDetailScreen(
         if (renaming && book != null) {
             EditBookInfoDialog(
                 book = book,
+                suggestAuthors = viewModel::suggestAuthors,
+                onRemoveRecent = viewModel::removeRecentAuthor,
                 onDismiss = { renaming = false },
                 onSave = { title, author ->
                     viewModel.updateBookInfo(title, author)
@@ -278,8 +287,10 @@ fun BookDetailScreen(
                 onDismiss = viewModel::closeCoverEditor,
             )
         }
+        LocalUpdateSheet(viewModel.localUpdates)
         AppScaffold(
             deferBarBlur = rememberBarBlurDeferral(listState),
+            maxContentWidth = androidx.compose.ui.unit.Dp.Unspecified,
             topBar = {
                 // 双栏布局里详情页是右侧面板，没有返回键。
                 // 顶栏是页面底色的玻璃：停在顶部时它糊的就是头部最上面那截封面，从上往下渐渐变清、化进头部（见 barBlur）
@@ -292,6 +303,19 @@ fun BookDetailScreen(
                         null
                     },
                     actions = {
+                        if (book != null && book.inShelf && !book.deleted && !book.hidden &&
+                            book.type in BookType.LOCAL_TXT..BookType.LOCAL_MOBI && !state.missingLocalFile) {
+                            Box {
+                                AppIconButton(onClick = { showLocalMenu = true }) {
+                                    Icon(AppIcons.More, contentDescription = "本地书籍操作")
+                                }
+                                AppDropdownMenu(
+                                    expanded = showLocalMenu,
+                                    onDismissRequest = { showLocalMenu = false },
+                                    items = listOf(AppMenuItem("替换本地文件", onClick = { replacementPicker.launch(localBookMimeTypes()) })),
+                                )
+                            }
+                        }
                         if (book?.type == BookType.LOCAL_SERIES) {
                             Box {
                                 AppIconButton(onClick = { showSeriesMenu = true }, enabled = !savingSeries) {
@@ -346,9 +370,7 @@ fun BookDetailScreen(
             }
 
             // 当前章在目录里的位置由 ViewModel 在后台算好正序下标，倒序时 O(1) 映射，避免主线程 O(N) 扫描。
-            val currentPos = if (state.currentChapterPos < 0) -1
-            else if (tocReversed) shownChapters.lastIndex - state.currentChapterPos
-            else state.currentChapterPos
+            val currentPos = if (state.currentChapterPos < 0) -1 else reverseIfNeeded(state.currentChapterPos)
             val cachedCount = state.cachedCount
             // 只让开两侧：内容滚到玻璃顶栏与手势条下面（见 AppScaffold）。顶栏高度不进 contentPadding，
             // 而是垫在头部的**封面底里面**（Header 的 topInset）—— 封面一直铺到顶栏底下，顶栏糊的就是它，
@@ -370,11 +392,14 @@ fun BookDetailScreen(
                         hideCover = hiddenAnchor === coverAnchor,
                         titleModifier = reveal.title,
                         topInset = padding.calculateTopPadding(),
-                        chapterCount = chapters.size.takeIf { it > 0 } ?: b.totalChapters,
-                        currentTitle = shownChapters.getOrNull(currentPos)?.title,
+                        chapterCount = chapterCount.takeIf { it > 0 } ?: b.totalChapters,
+                        currentTitle = epubToc?.getOrNull(state.currentChapterPos)?.title
+                            ?: chapters.getOrNull(state.currentChapterPos)?.title,
                         cachedCount = cachedCount,
                         download = download,
-                        onRead = if (state.missingLocalFile) ({ filePicker.launch(arrayOf("*/*")) }) else launchRead,
+                        onRead = {
+                            if (state.missingLocalFile) filePicker.launch(arrayOf("*/*")) else launchRead(null)
+                        },
                         missingLocalFile = state.missingLocalFile,
                         recovering = recovering,
                         onStartDownload = viewModel::startDownload,
@@ -402,10 +427,10 @@ fun BookDetailScreen(
                     // 分组小标题，和设置页、书源页的一样（从前是 16sp 的一行字 + 分隔线）
                     SectionHeader(
                         // 章节表还没读到时先用书行上记的章数，别闪一下「共 0 章」
-                        "目录 · 共 ${if (state.chaptersLoaded) chapters.size else b.totalChapters} 章",
+                        "目录 · 共 ${if (state.chaptersLoaded) chapterCount else b.totalChapters} 章",
                         // 读到第 1500 章时当前章虽然高亮，从前得手动滑很远才看得到。不在进页时自动滚过去：
                         // 那会把封面、简介和「继续阅读」推出屏幕。上面留两行，看得出前后是哪几章
-                        trailing = if (chapters.size > 1 || currentPos >= 0) {
+                        trailing = if (chapterCount > 1 || currentPos >= 0) {
                             {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     if (currentPos >= 0 && !currentVisible) {
@@ -416,8 +441,8 @@ fun BookDetailScreen(
                                             }
                                         })
                                     }
-                                    if (chapters.size > 1) {
-                                        TocOrderButton(reversed = tocReversed, onToggle = { tocReversed = !tocReversed })
+                                    if (chapterCount > 1) {
+                                        TocOrderButton(reversed = tocReversed, onToggle = { setTocReversed(!tocReversed) })
                                     }
                                 }
                             }
@@ -429,7 +454,7 @@ fun BookDetailScreen(
                 when {
                     // 还在读章节表：留白，别先画「没有章节」再换成目录
                     !state.chaptersLoaded -> Unit
-                    refreshing && chapters.isEmpty() -> {
+                    refreshing && chapterCount == 0 -> {
                         item {
                             Column(
                                 Modifier
@@ -447,7 +472,7 @@ fun BookDetailScreen(
                             }
                         }
                     }
-                    chapters.isEmpty() -> {
+                    chapterCount == 0 -> {
                         item {
                             Column(
                                 Modifier
@@ -472,16 +497,27 @@ fun BookDetailScreen(
                     }
                     else -> {
                         // 整个目录装进一张卡（灰底白卡，同书架列表、搜索结果），从前是一章一张小卡、卡间留缝
-                        itemsIndexed(shownChapters, key = { _, it -> it.index }) { i, chapter ->
-                            val current = chapter.index == b.readChapterIndex && b.readAt > 0
+                        // 同一份正文可有多个锚点。列表 key 和点击目标都用正序目录下标。
+                        items(chapterCount, key = { i ->
+                            val index = reverseIfNeeded(i)
+                            if (epubToc != null) index else chapters[index].index
+                        }) { i ->
+                            val index = reverseIfNeeded(i)
+                            val entry = epubToc?.get(index)
                             ChapterListItem(
-                                title = chapter.title,
-                                selected = current,
+                                title = entry?.title ?: chapters[index].title,
+                                titleIndent = Dimens.gapM * (entry?.level ?: 0).coerceIn(0, 4),
+                                selected = i == currentPos,
                                 enabled = !state.missingLocalFile,
                                 // 读过的变灰：一眼看出读到哪、后面还剩多少（同阅读页的目录面板）
-                                read = b.readAt > 0 && chapter.index < b.readChapterIndex,
-                                onClick = { viewModel.openChapter(chapter.index) },
-                                modifier = Modifier.groupedCardItem(i, shownChapters.size),
+                                read = if (entry != null) index < state.currentChapterPos
+                                    else b.readAt > 0 && chapters[index].index < b.readChapterIndex,
+                                onClick = {
+                                    // 用渲染这一项时的书行。点击回调执行时，最新状态可能已经换了文件。
+                                    if (entry != null) launchRead(EpubTocTarget(index, b.localPath?.substringAfterLast('/')))
+                                    else viewModel.openChapter(chapters[index].index, b.localPath)
+                                },
+                                modifier = Modifier.groupedCardItem(i, chapterCount),
                             )
                         }
                     }
@@ -507,6 +543,8 @@ fun BookDetailScreen(
 @Composable
 private fun EditBookInfoDialog(
     book: BookEntity,
+    suggestAuthors: (Flow<String>) -> Flow<AuthorSuggestions>,
+    onRemoveRecent: (String) -> Unit,
     onDismiss: () -> Unit,
     onSave: (customTitle: String?, customAuthor: String?) -> Unit,
 ) {
@@ -514,77 +552,54 @@ private fun EditBookInfoDialog(
     var authorDraft by rememberSaveable(book.id) { mutableStateOf(book.displayAuthor) }
     AppAlertDialog(
         title = "编辑书籍信息",
+        bodyMaxHeight = Dimens.sheetEditorMaxHeight,
         confirmText = "保存",
         confirmEnabled = titleDraft.isNotBlank(),
         closeOnConfirm = true,
         onDismissRequest = onDismiss,
         onConfirm = {
             val resolvedTitle = titleDraft.trim().takeUnless { it == book.title }
-            val trimmedAuthor = authorDraft.trim()
-            val resolvedAuthor = when {
-                trimmedAuthor.isEmpty() && book.author.isEmpty() -> null
-                trimmedAuthor == book.author -> null
-                else -> trimmedAuthor
-            }
-            onSave(resolvedTitle, resolvedAuthor)
+            // 原作者也可能是刚选中的候选。保留选择给最近记录，写库时由 BookDao 去掉与原值相同的覆盖。
+            onSave(resolvedTitle, authorDraft.trim())
         },
     ) {
         val focus = remember { FocusRequester() }
-        val confirm = LocalDialogConfirm.current
         LaunchedEffect(Unit) {
             withFrameNanos { }
             focus.requestFocus()
         }
-        AppFormField(
-            modifier = Modifier.focusRequester(focus),
-            value = titleDraft,
-            onValueChange = { titleDraft = it },
-            label = "显示书名",
-            placeholder = "输入书名",
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-            trailingIcon = {
-                if (titleDraft.isNotEmpty()) AppIconButton(onClick = { titleDraft = "" }) {
-                    Icon(AppIcons.Clear, contentDescription = "清空书名")
-                }
-            },
-        )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "原书名　${book.title}",
-                modifier = Modifier.weight(1f),
-                style = MiuixTheme.textStyles.footnote1,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        Column {
+            AppFormField(
+                modifier = Modifier.focusRequester(focus),
+                value = titleDraft,
+                onValueChange = { titleDraft = it },
+                label = "显示书名",
+                placeholder = "输入书名",
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                trailingIcon = {
+                    if (titleDraft.isNotEmpty()) AppIconButton(onClick = { titleDraft = "" }) {
+                        Icon(AppIcons.Clear, contentDescription = "清空书名")
+                    }
+                },
             )
-            AppTextButton("恢复原名", onClick = { titleDraft = book.title }, enabled = titleDraft != book.title)
-        }
-        Spacer(Modifier.height(Dimens.gapS))
-        AppFormField(
-            value = authorDraft,
-            onValueChange = { authorDraft = it },
-            label = "作者名称",
-            placeholder = "输入作者名（可选）",
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { confirm() }),
-            trailingIcon = {
-                if (authorDraft.isNotEmpty()) AppIconButton(onClick = { authorDraft = "" }) {
-                    Icon(AppIcons.Clear, contentDescription = "清空作者")
-                }
-            },
-        )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (book.author.isNotBlank()) "原作者　${book.author}" else "仅修改显示名称与作者，不影响查重与换源",
-                modifier = Modifier.weight(1f),
-                style = MiuixTheme.textStyles.footnote1,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (book.author.isNotBlank()) {
-                AppTextButton("恢复原值", onClick = { authorDraft = book.author }, enabled = authorDraft != book.author)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "原书名　${book.title}",
+                    modifier = Modifier.weight(1f).padding(start = Dimens.gapM),
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                AppTextButton("恢复原名", onClick = { titleDraft = book.title }, enabled = titleDraft != book.title)
             }
+            BookAuthorField(
+                book = book,
+                value = authorDraft,
+                onValueChange = { authorDraft = it },
+                suggestAuthors = suggestAuthors,
+                onRemoveRecent = onRemoveRecent,
+            )
         }
     }
 }
@@ -779,7 +794,7 @@ private fun Header(
                             width = Dimens.coverDetailWidth,
                             height = Dimens.coverDetailHeight,
                         )
-                        .graphicsLayer { alpha = if (hideCover) 0f else 1f }
+                        .graphicsLayer { alpha = if (hideCover || coverAnchor.inFlight) 0f else 1f }
                         .onPlaced { coverAnchor.coordinates = it },
                     placeholderChars = 8,
                     fixedSize = DpSize(Dimens.coverDetailWidth, Dimens.coverDetailHeight),

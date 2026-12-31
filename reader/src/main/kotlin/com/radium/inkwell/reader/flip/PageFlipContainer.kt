@@ -55,14 +55,18 @@ import com.radium.inkwell.reader.measure.MeasuredParagraph
 import com.radium.inkwell.reader.paginate.LayoutSpec
 import com.radium.inkwell.reader.paginate.PageItem
 import com.radium.inkwell.reader.paginate.PageSpec
+import com.radium.inkwell.reader.paginate.SpreadSide
 import com.radium.inkwell.reader.render.DialogueHighlight
 import com.radium.inkwell.reader.render.PageAnnotationHit
 import com.radium.inkwell.reader.render.PageCanvas
+import com.radium.inkwell.reader.render.SpreadCanvas
+import com.radium.inkwell.reader.render.SpreadPages
 import com.radium.inkwell.reader.render.TextSelection
 import com.radium.inkwell.reader.render.RenderablePage
 import com.radium.inkwell.reader.render.annotationAt
 import com.radium.inkwell.reader.render.drawPage
 import com.radium.inkwell.reader.render.drawPageContent
+import com.radium.inkwell.reader.render.drawSpreadSpineHairline
 import com.radium.inkwell.reader.render.imageAt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -77,11 +81,14 @@ class FlipController {
     }
 }
 
-/** 收尾被打断时本地挪一格 prev/cur/next，等 ViewModel 换页追上再丢。 */
+/** 收尾被打断时本地挪一格 prev/cur/next（双栏成对挪动），等 ViewModel 换页追上再丢。 */
 private data class HeldPages(
     val current: RenderablePage?,
+    val currentRight: RenderablePage?,
     val prev: RenderablePage?,
+    val prevRight: RenderablePage?,
     val next: RenderablePage?,
+    val nextRight: RenderablePage?,
 )
 
 /**
@@ -114,13 +121,21 @@ fun PageFlipContainer(
     /** 点击分区：哪一格翻上一页、下一页、开菜单。见 [TapZones] */
     tapZones: TapZones = TapZones.DEFAULT,
     modifier: Modifier = Modifier,
+    /** 双栏对开时的右页与相邻对开右页；单栏模式下均为 null。 */
+    currentRight: RenderablePage? = null,
+    prevRight: RenderablePage? = null,
+    nextRight: RenderablePage? = null,
     /** 长按选中的文字；只在静止态（没在翻页）才可能非空。非空时不接程序化翻页 */
     selection: TextSelection? = null,
+    /** 双栏下选区所属的栏。 */
+    selectionSide: SpreadSide? = null,
     /**
      * 只画不拦的高亮（朗读到的那一段）。和 [selection] 分开：从前朗读高亮也从 selection 传进来，
      * 被当成「正在选字」，菜单上滑动翻页、音量键这些程序化翻页全被拦下
      */
     highlight: TextSelection? = null,
+    /** 双栏下朗读高亮所属的栏。 */
+    highlightSide: SpreadSide? = null,
     /** 对白样式随正文一起绘制，翻动中的两页也保留。 */
     dialogue: DialogueHighlight? = null,
     /** 是否绘制电子书原书 CSS 文字颜色。 */
@@ -162,8 +177,11 @@ fun PageFlipContainer(
     val inFlightCommitDir = remember { arrayOf<FlipDirection?>(null) }
     var heldPages by remember { mutableStateOf<HeldPages?>(null) }
     val currentLatest = rememberUpdatedState(current)
+    val currentRightLatest = rememberUpdatedState(currentRight)
     val prevLatest = rememberUpdatedState(prev)
+    val prevRightLatest = rememberUpdatedState(prevRight)
     val nextLatest = rememberUpdatedState(next)
+    val nextRightLatest = rememberUpdatedState(nextRight)
     val canFlipLatest by rememberUpdatedState(canFlip)
     val onCommitLatest by rememberUpdatedState(onCommit)
     fun trace(
@@ -185,8 +203,11 @@ fun PageFlipContainer(
     // 底下露出来的就是一张白纸，字闪一下才出来。
     val held = heldPages?.takeUnless { current?.spec != null && current.spec == it.current?.spec }
     val shownCurrent = held?.current ?: current
+    val shownCurrentRight = if (held == null) currentRight else held.currentRight
     val shownPrev = if (held == null) prev else held.prev
+    val shownPrevRight = if (held == null) prevRight else held.prevRight
     val shownNext = if (held == null) next else held.next
+    val shownNextRight = if (held == null) nextRight else held.nextRight
 
     // 松手速度越快，收尾动画越短（更跟手）；范围 [minMs, maxMs]
     fun settleDuration(velocity: Float, minMs: Int, maxMs: Int): Int {
@@ -214,11 +235,18 @@ fun PageFlipContainer(
 
     fun holdAfterCommit(dir: FlipDirection) {
         val cur = currentLatest.value
+        val curR = currentRightLatest.value
         val prv = prevLatest.value
+        val prvR = prevRightLatest.value
         val nxt = nextLatest.value
+        val nxtR = nextRightLatest.value
         val shifted = when (dir) {
-            FlipDirection.FORWARD -> nxt?.let { HeldPages(current = it, prev = cur, next = null) }
-            FlipDirection.BACKWARD -> prv?.let { HeldPages(current = it, prev = null, next = cur) }
+            FlipDirection.FORWARD -> nxt?.let {
+                HeldPages(current = it, currentRight = nxtR, prev = cur, prevRight = curR, next = null, nextRight = null)
+            }
+            FlipDirection.BACKWARD -> prv?.let {
+                HeldPages(current = it, currentRight = prvR, prev = null, prevRight = null, next = cur, nextRight = curR)
+            }
         }
         if (shifted != null) heldPages = shifted
     }
@@ -241,7 +269,7 @@ fun PageFlipContainer(
             else -> width
         }
         try {
-            if (effectiveAnim == FlipAnimation.CURL) {
+            if (effectiveAnim == FlipAnimation.CURL && !layout.isDualPage) {
                 // 后翻用相对位移（downX 为折叠原点），目标要换算回绝对触点。
                 val target = when {
                     commit && dir == FlipDirection.FORWARD -> forwardCurlEndX(width)
@@ -520,13 +548,20 @@ fun PageFlipContainer(
                             }
                             FlipReleaseBeforeSlop.Tap -> {
                                 val idle = !startedDuringFlip && direction == null
-                                val activePage = heldPages?.current ?: currentLatest.value
+                                val activeLayout = layoutLatest.value
+                                val dual = activeLayout.spread
+                                val hitSide = dual?.hitSide(down.position.x)
+                                val activePage = when (hitSide) {
+                                    SpreadSide.RIGHT -> heldPages?.currentRight ?: currentRightLatest.value
+                                    else -> heldPages?.current ?: currentLatest.value
+                                }
+                                val hitLayout = if (hitSide != null) activeLayout.columnLayout(hitSide) else activeLayout
                                 val hit = if (!idle) null else onImageTapLatest.value?.let {
-                                    activePage?.imageAt(down.position.x, down.position.y, layoutLatest.value)
+                                    activePage?.imageAt(down.position.x, down.position.y, hitLayout)
                                 }
                                 val consumedByImage = hit != null && onImageTapLatest.value?.invoke(hit) == true
                                 val annotationHit = if (!idle || consumedByImage) null else onAnnotationTapLatest.value?.let {
-                                    activePage?.annotationAt(down.position.x, down.position.y, layoutLatest.value)
+                                    activePage?.annotationAt(down.position.x, down.position.y, hitLayout)
                                 }
                                 val consumedByAnnotation = annotationHit != null &&
                                     onAnnotationTapLatest.value?.invoke(annotationHit) == true
@@ -582,7 +617,45 @@ fun PageFlipContainer(
             },
     ) {
         val painted = selection ?: highlight
-        when (effectiveAnim) {
+        if (layout.isDualPage) {
+            val curSpread = SpreadPages(shownCurrent, shownCurrentRight)
+            val prevSpread = SpreadPages(shownPrev, shownPrevRight)
+            val nextSpread = SpreadPages(shownNext, shownNextRight)
+            when (effectiveAnim) {
+                FlipAnimation.NONE, FlipAnimation.SCROLL -> SpreadCanvas(
+                    spread = curSpread, layout = layout, theme = theme,
+                    selection = selection, selectionSide = selectionSide,
+                    highlight = highlight, highlightSide = highlightSide,
+                    dialogue = dialogue, showBookTextColor = showBookTextColor,
+                )
+                FlipAnimation.SLIDE -> DualSlideLayers(
+                    curSpread, prevSpread, nextSpread, layout, theme, direction, offset, size.width.toFloat(),
+                    selection = selection, selectionSide = selectionSide,
+                    highlight = highlight, highlightSide = highlightSide,
+                    dialogue = dialogue, showBookTextColor = showBookTextColor,
+                )
+                FlipAnimation.COVER -> DualCoverLayers(
+                    curSpread, prevSpread, nextSpread, layout, theme, direction, offset, size.width.toFloat(),
+                    selection = selection, selectionSide = selectionSide,
+                    highlight = highlight, highlightSide = highlightSide,
+                    dialogue = dialogue, showBookTextColor = showBookTextColor,
+                )
+                FlipAnimation.CURL -> DualCurlLayer(
+                    current = curSpread, prev = prevSpread, next = nextSpread,
+                    layout = layout, theme = theme, direction = direction,
+                    gesturesEnabled = gesturesEnabled,
+                    offset = offset,
+                    cornerBottom = cornerBottom,
+                    pinTouchY = flatSwipe,
+                    size = size,
+                    flipId = flipId,
+                    onTrace = { traceLatest.value(it) },
+                    selection = selection, selectionSide = selectionSide,
+                    highlight = highlight, highlightSide = highlightSide,
+                    dialogue = dialogue, showBookTextColor = showBookTextColor,
+                )
+            }
+        } else when (effectiveAnim) {
             // 滚动模式根本不该走到这里 —— 它是另一条渲染路径，由 ReaderScreen 分流。
             // 万一走到了（比如设置迁移遗漏），静态画当前页，总好过崩溃或白屏。
             FlipAnimation.NONE, FlipAnimation.SCROLL ->
@@ -865,3 +938,251 @@ internal class CurlPageKey(
 }
 
 private fun RenderablePage.curlKey() = CurlPageKey(spec, measured, images, failedImages)
+
+@Composable
+private fun DualSlideLayers(
+    current: SpreadPages,
+    prev: SpreadPages,
+    next: SpreadPages,
+    layout: LayoutSpec,
+    theme: ReaderTheme,
+    direction: FlipDirection?,
+    offset: MutableFloatState,
+    width: Float,
+    selection: TextSelection? = null,
+    selectionSide: SpreadSide? = null,
+    highlight: TextSelection? = null,
+    highlightSide: SpreadSide? = null,
+    dialogue: DialogueHighlight? = null,
+    showBookTextColor: Boolean = true,
+) {
+    when (direction) {
+        null -> SpreadCanvas(
+            current, layout, theme,
+            selection = selection, selectionSide = selectionSide,
+            highlight = highlight, highlightSide = highlightSide,
+            dialogue = dialogue, showBookTextColor = showBookTextColor,
+        )
+        FlipDirection.FORWARD -> {
+            SpreadCanvas(current, layout, theme, Modifier.graphicsLayer { translationX = offset.floatValue }, dialogue = dialogue, showBookTextColor = showBookTextColor)
+            SpreadCanvas(next, layout, theme, Modifier.graphicsLayer { translationX = offset.floatValue + width }, dialogue = dialogue, showBookTextColor = showBookTextColor)
+        }
+        FlipDirection.BACKWARD -> {
+            SpreadCanvas(current, layout, theme, Modifier.graphicsLayer { translationX = offset.floatValue }, dialogue = dialogue, showBookTextColor = showBookTextColor)
+            SpreadCanvas(prev, layout, theme, Modifier.graphicsLayer { translationX = offset.floatValue - width }, dialogue = dialogue, showBookTextColor = showBookTextColor)
+        }
+    }
+}
+
+@Composable
+private fun DualCoverLayers(
+    current: SpreadPages,
+    prev: SpreadPages,
+    next: SpreadPages,
+    layout: LayoutSpec,
+    theme: ReaderTheme,
+    direction: FlipDirection?,
+    offset: MutableFloatState,
+    width: Float,
+    selection: TextSelection? = null,
+    selectionSide: SpreadSide? = null,
+    highlight: TextSelection? = null,
+    highlightSide: SpreadSide? = null,
+    dialogue: DialogueHighlight? = null,
+    showBookTextColor: Boolean = true,
+) {
+    when (direction) {
+        null -> SpreadCanvas(
+            current, layout, theme,
+            selection = selection, selectionSide = selectionSide,
+            highlight = highlight, highlightSide = highlightSide,
+            dialogue = dialogue, showBookTextColor = showBookTextColor,
+        )
+        FlipDirection.FORWARD -> {
+            SpreadCanvas(next, layout, theme, dialogue = dialogue, showBookTextColor = showBookTextColor)
+            SpreadCanvas(
+                current, layout, theme,
+                Modifier.graphicsLayer { translationX = offset.floatValue }.edgeShadow(),
+                dialogue = dialogue, showBookTextColor = showBookTextColor,
+            )
+        }
+        FlipDirection.BACKWARD -> {
+            SpreadCanvas(current, layout, theme, dialogue = dialogue, showBookTextColor = showBookTextColor)
+            SpreadCanvas(
+                prev, layout, theme,
+                Modifier.graphicsLayer { translationX = offset.floatValue - width }.edgeShadow(),
+                dialogue = dialogue, showBookTextColor = showBookTextColor,
+            )
+        }
+    }
+}
+
+private data class DualSideKey(val side: SpreadSide, val pageKey: CurlPageKey)
+
+@Composable
+private fun DualCurlLayer(
+    current: SpreadPages,
+    prev: SpreadPages,
+    next: SpreadPages,
+    layout: LayoutSpec,
+    theme: ReaderTheme,
+    direction: FlipDirection?,
+    gesturesEnabled: Boolean,
+    offset: MutableFloatState,
+    cornerBottom: Boolean,
+    pinTouchY: Boolean,
+    size: IntSize,
+    flipId: Int,
+    onTrace: (ReaderTrace) -> Unit,
+    selection: TextSelection? = null,
+    selectionSide: SpreadSide? = null,
+    highlight: TextSelection? = null,
+    highlightSide: SpreadSide? = null,
+    dialogue: DialogueHighlight? = null,
+    showBookTextColor: Boolean = true,
+) {
+    val dual = layout.spread
+    if (dual == null || size.width <= 1 || size.height <= 1 || (!gesturesEnabled && direction == null)) {
+        SpreadCanvas(
+            current, layout, theme,
+            selection = selection, selectionSide = selectionSide,
+            highlight = highlight, highlightSide = highlightSide,
+            dialogue = dialogue, showBookTextColor = showBookTextColor,
+        )
+        return
+    }
+    val renderer = remember(size, dual.spineX) {
+        DualCurlRenderer(size.width.toFloat(), size.height.toFloat(), dual.spineX)
+    }
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val leftLayout = remember(layout) { layout.columnLayout(SpreadSide.LEFT) }
+    val rightLayout = remember(layout) { layout.columnLayout(SpreadSide.RIGHT) }
+
+    // 按 (栏位, 页指纹) 缓存各单叶录制图层，连翻时复用的页无需重绘。
+    val slotEntries = buildMap<DualSideKey, Pair<SpreadSide, RenderablePage>> {
+        current.left?.let { put(DualSideKey(SpreadSide.LEFT, it.curlKey()), SpreadSide.LEFT to it) }
+        current.right?.let { put(DualSideKey(SpreadSide.RIGHT, it.curlKey()), SpreadSide.RIGHT to it) }
+        prev.left?.let { put(DualSideKey(SpreadSide.LEFT, it.curlKey()), SpreadSide.LEFT to it) }
+        prev.right?.let { put(DualSideKey(SpreadSide.RIGHT, it.curlKey()), SpreadSide.RIGHT to it) }
+        next.left?.let { put(DualSideKey(SpreadSide.LEFT, it.curlKey()), SpreadSide.LEFT to it) }
+        next.right?.let { put(DualSideKey(SpreadSide.RIGHT, it.curlKey()), SpreadSide.RIGHT to it) }
+    }
+    val recordings = slotEntries.mapValues { (slotKey, pair) ->
+        val (side, page) = pair
+        val colLayout = if (side == SpreadSide.LEFT) leftLayout else rightLayout
+        key(slotKey, colLayout, theme, dialogue, showBookTextColor, size, density, layoutDirection) {
+            val layer = rememberGraphicsLayer()
+            remember(layer) {
+                CurlPageRecording(layer) {
+                    layer.record(density, layoutDirection, size) {
+                        drawCurlPage(page, colLayout, theme, dialogue, showBookTextColor)
+                    }
+                }
+            }
+        }
+    }
+
+    if (direction == null) {
+        LaunchedEffect(recordings) {
+            for (recording in recordings.values) {
+                if (!recording.isPrepared) withFrameNanos { recording.prepare() }
+            }
+        }
+        SpreadCanvas(
+            current, layout, theme,
+            selection = selection, selectionSide = selectionSide,
+            highlight = highlight, highlightSide = highlightSide,
+            dialogue = dialogue, showBookTextColor = showBookTextColor,
+        )
+        return
+    }
+
+    val fromRight = direction == FlipDirection.FORWARD
+    val targetSpread = if (fromRight) next else prev
+    val grip = CurlGrip(cornerBottom, pinTouchY)
+    val missingReason = when {
+        current.left == null -> "front_page_unavailable"
+        targetSpread.left == null -> "under_page_unavailable"
+        else -> null
+    }
+    val pending = remember(flipId) { missingReason } ?: missingReason
+    if (pending != null) {
+        LaunchedEffect(flipId, pending) {
+            onTrace(
+                ReaderTrace(
+                    ReaderTrace.Action.RENDER_SELECTED, direction, flipId,
+                    ReaderTrace.Render.CURL_PENDING_PAGE, pending, curlGrip = grip,
+                ),
+            )
+        }
+        SpreadCanvas(
+            current, layout, theme,
+            selection = selection, selectionSide = selectionSide,
+            highlight = highlight, highlightSide = highlightSide,
+            dialogue = dialogue, showBookTextColor = showBookTextColor,
+        )
+        return
+    }
+
+    // 前翻：左底 curLeft 静止，右底露 nextRight，翻叶正面 curRight，翻叶背面正向绘 nextLeft。
+    // 后翻：右底 curRight 静止，左底露 prevLeft，翻叶正面 curLeft，翻叶背面正向绘 prevRight。
+    val staticPage = if (fromRight) current.left else current.right
+    val revealedPage = if (fromRight) next.right else prev.left
+    val frontPage = if (fromRight) current.right else current.left
+    val backPage = if (fromRight) next.left else prev.right
+
+    val staticSide = if (fromRight) SpreadSide.LEFT else SpreadSide.RIGHT
+    val revealedSide = if (fromRight) SpreadSide.RIGHT else SpreadSide.LEFT
+    val frontSide = if (fromRight) SpreadSide.RIGHT else SpreadSide.LEFT
+    val backSide = if (fromRight) SpreadSide.LEFT else SpreadSide.RIGHT
+
+    val staticRec = staticPage?.let { recordings[DualSideKey(staticSide, it.curlKey())] }
+    val revealedRec = revealedPage?.let { recordings[DualSideKey(revealedSide, it.curlKey())] }
+    val frontRec = frontPage?.let { recordings[DualSideKey(frontSide, it.curlKey())] }
+    val backRec = backPage?.let { recordings[DualSideKey(backSide, it.curlKey())] }
+
+    LaunchedEffect(flipId) {
+        onTrace(
+            ReaderTrace(ReaderTrace.Action.RENDER_SELECTED, direction, flipId, ReaderTrace.Render.CURL_LAYERS, curlGrip = grip),
+        )
+    }
+
+    val drawing = remember(
+        renderer, staticRec, revealedRec, frontRec, backRec, fromRight, cornerBottom, pinTouchY,
+        offset, layout, theme, dialogue, showBookTextColor,
+    ) {
+        Modifier.drawWithCache {
+            val staticLayer = staticRec?.prepare()
+            val revealedLayer = revealedRec?.prepare()
+            val frontLayer = frontRec?.prepare()
+            val backLayer = backRec?.prepare()
+            onDrawBehind {
+                val tx = if (fromRight) size.width + offset.floatValue else offset.floatValue
+                drawIntoCanvas { canvas ->
+                    val native = canvas.nativeCanvas
+                    val hardware = native.isHardwareAccelerated
+                    fun drawSlot(layer: GraphicsLayer?, page: RenderablePage?, side: SpreadSide) {
+                        if (page == null) return
+                        if (hardware && layer != null) drawLayer(layer)
+                        else drawCurlPage(page, if (side == SpreadSide.LEFT) leftLayout else rightLayout, theme, dialogue, showBookTextColor)
+                    }
+                    renderer.draw(
+                        canvas = native,
+                        touchX = tx,
+                        fromRight = fromRight,
+                        cornerBottom = cornerBottom,
+                        pinTouchY = pinTouchY,
+                        paperColor = theme.background.toInt(),
+                        drawStaticSide = { drawSlot(staticLayer, staticPage, staticSide) },
+                        drawRevealedSide = { drawSlot(revealedLayer, revealedPage, revealedSide) },
+                        drawLeafFront = { drawSlot(frontLayer, frontPage, frontSide) },
+                        drawLeafBack = { drawSlot(backLayer, backPage, backSide) },
+                    )
+                    drawSpreadSpineHairline(dual.spineX, layout, theme)
+                }
+            }
+        }
+    }
+    Spacer(Modifier.fillMaxSize().then(drawing))
+}

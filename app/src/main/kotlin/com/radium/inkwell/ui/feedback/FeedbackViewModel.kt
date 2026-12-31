@@ -9,6 +9,7 @@ import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.prefs.FeedbackReceipt
 import com.radium.inkwell.data.repo.FeedbackRepository
 import com.radium.inkwell.data.repo.FeedbackResult
+import com.radium.inkwell.data.repo.ImportDiagnostic
 import com.radium.inkwell.ui.components.MessageBus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import com.radium.inkwell.util.RunLogRecorder
+import com.radium.inkwell.util.LogSnapshotTimeout
 import com.radium.inkwell.util.UsageLog
 import java.io.File
 import java.util.UUID
@@ -51,6 +53,7 @@ class FeedbackViewModel(
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(FeedbackUiState())
+    private val attempts = FeedbackAttempts("submit")
     val state: StateFlow<FeedbackUiState> = _state.asStateFlow()
     val messages = MessageBus()
     private val replyNonce = "${UUID.randomUUID()}${UUID.randomUUID()}".replace("-", "")
@@ -115,12 +118,13 @@ class FeedbackViewModel(
         )
     }
 
-    fun submit() {
+    fun submit(diagnostic: ImportDiagnostic? = null) {
         val s = _state.value
         // 双击会建出两个 issue，而且是在公开仓库里 —— 拦住
         if (!s.canSubmit) return
+        val trace = attempts.begin(s.requestId, s.attachments.size)
         UsageLog.event("ui.click", "action" to "feedback.submit", "attach_logs" to s.attachLogs,
-            "attachment_count" to s.attachments.size)
+            "attachment_count" to s.attachments.size, "trace_id" to trace.id)
         _state.value = s.copy(submitting = true)
         viewModelScope.launch {
             var logs: File? = null
@@ -129,13 +133,17 @@ class FeedbackViewModel(
                 if (s.attachments.isNotEmpty()) {
                     _state.value = _state.value.copy(packingAttachments = true)
                     try {
-                        withContext(Dispatchers.IO) { attachments = context.packFeedbackAttachments(s.attachments) }
+                        withContext(Dispatchers.IO) {
+                            attachments = trace.archiveStep("pack") { context.packFeedbackAttachments(s.attachments) }
+                        }
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: FeedbackFilesTooLarge) {
+                    } catch (e: FeedbackFilesTooLarge) {
+                        trace.fail(feedbackFailure(e))
                         messages.emit("附件合计最多 ${MAX_FEEDBACK_FILE_MIB} MiB，可裁短录屏或减少文件")
                         return@launch
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        trace.fail(feedbackFailure(e))
                         messages.emit("无法读取附件，请移除后重新选择")
                         return@launch
                     } finally {
@@ -145,17 +153,25 @@ class FeedbackViewModel(
                 if (s.attachLogs) {
                     _state.value = _state.value.copy(collectingLogs = true)
                     try {
-                        logs = recorder.exportForFeedback()
+                        // 本次选择的失败可能已超出滚动窗口。仅在勾选日志后补写一次，保留诊断编号。
+                        diagnostic?.log(event = "bookshelf.import.feedback")
+                        withContext(Dispatchers.IO) {
+                            logs = trace.archiveStep("collect") { recorder.exportForFeedback() }
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        UsageLog.event("feedback.collect.failed", "error" to e.javaClass.simpleName)
-                        messages.emit("日志收集失败，可取消勾选后提交反馈")
+                        val timeout = e is LogSnapshotTimeout
+                        trace.fail(feedbackFailure(e))
+                        UsageLog.event("feedback.collect.failed", "trace_id" to trace.id,
+                            "error" to if (timeout) "timeout" else "export_failed")
+                        messages.emit(if (timeout) "日志收集超时，请重试或取消勾选后提交反馈" else "日志收集失败，可取消勾选后提交反馈")
                         return@launch
                     } finally {
                         _state.value = _state.value.copy(collectingLogs = false)
                     }
                 }
+                trace.stage = "submit"
                 val result = repo.submit(
                     content = s.content.trim(),
                     contact = s.contact.trim().takeIf { it.isNotEmpty() },
@@ -168,23 +184,24 @@ class FeedbackViewModel(
                     replyNonce = replyNonce,
                     attachments = attachments,
                 )
-                UsageLog.event("feedback.result", "outcome" to when (result) {
-                    is FeedbackResult.Success -> "success"
-                    FeedbackResult.Pending -> "pending"
-                    is FeedbackResult.NetworkError -> "network_error"
-                    is FeedbackResult.RateLimited -> "rate_limited"
-                    else -> "rejected"
-                })
+                trace.outcome = result.diagnosticOutcome()
                 when (result) {
                     is FeedbackResult.Success -> {
                         val title = s.content.trim().lineSequence().first().take(60)
                         val receipt = FeedbackReceipt(result.issue, result.url, title, result.replyToken)
+                        trace.stage = "receipt"
                         try {
                             val saved = withContext(NonCancellable) { appPrefs.addFeedbackReceipt(receipt) }
+                            trace["receipt"] = when {
+                                !saved -> "credential_failed"
+                                result.replyToken.isNullOrBlank() -> "no_credential"
+                                else -> "saved"
+                            }
                             if (!saved) messages.emit("反馈已提交，本机回复凭证保存失败")
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
+                            trace["receipt"] = "save_failed"
                             messages.emit("反馈已提交，本机记录保存失败")
                         }
                         _state.value = _state.value.copy(submitted = receipt)
@@ -208,7 +225,14 @@ class FeedbackViewModel(
                     is FeedbackResult.NetworkError ->
                         messages.emit("提交失败：${result.message ?: "网络异常"}")
                 }
+            } catch (e: CancellationException) {
+                if (trace.outcome == "success") trace["receipt"] = "unconfirmed" else trace.outcome = "cancelled"
+                throw e
+            } catch (e: Exception) {
+                trace.fail(feedbackFailure(e))
+                throw e
             } finally {
+                trace.finish()
                 logs?.delete()
                 attachments?.delete()
                 _state.value = _state.value.copy(submitting = false, collectingLogs = false)

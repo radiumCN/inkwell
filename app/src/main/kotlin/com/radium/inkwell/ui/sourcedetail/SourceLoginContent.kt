@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -25,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -44,13 +46,16 @@ import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppMenuItem
 import com.radium.inkwell.ui.components.AppToolbar
 import com.radium.inkwell.ui.components.BackButton
+import com.radium.inkwell.ui.components.ContentListDefaults
+import com.radium.inkwell.ui.components.ContentListItem
 import com.radium.inkwell.ui.components.Dimens
 import com.radium.inkwell.ui.components.ErrorState
 import com.radium.inkwell.ui.components.PickerOption
 import com.radium.inkwell.ui.components.PrimaryButton
-import com.radium.inkwell.ui.components.SecondaryButton
 import com.radium.inkwell.ui.components.SettingGroupPosition
+import com.radium.inkwell.ui.components.SettingRow
 import com.radium.inkwell.ui.components.SpinnerSettingRow
+import com.radium.inkwell.ui.components.SwitchRow
 import com.radium.inkwell.ui.components.ToolbarTitle
 import com.radium.inkwell.ui.components.blockTouchesBelow
 import org.json.JSONTokener
@@ -63,34 +68,64 @@ internal fun SourceLoginFields(
     form: SourceLoginForm,
     busy: Boolean,
     onChange: (String, String) -> Unit,
-    onSubmit: (String?) -> Unit,
+    onSubmit: (String?, Boolean) -> Unit,
 ) {
     form.fields.forEach { field ->
         val value = form.values[field.name].orEmpty()
         val command = field.command
+        val choices = field.choices
+        val title = field.displayName
         when {
             field.isLabel || (field.isButton && command == null) ->
-                Text(field.name, style = MiuixTheme.textStyles.body2)
-            field.isButton -> SecondaryButton(
-                text = field.name, onClick = { onSubmit(command) },
-                enabled = !busy, modifier = Modifier.fillMaxWidth(),
+                Text(title, style = MiuixTheme.textStyles.body2)
+            // 一个手势只能执行一个动作。菜单里的退出等操作用 isLongClick 区分提示和实际提交。
+            field.isButton -> ContentListItem(
+                onClick = { onSubmit(command, false) },
+                onLongClick = { onSubmit(command, true) },
+                enabled = !busy,
+                minHeight = Dimens.buttonMinHeight,
+                colors = ContentListDefaults.colors(containerColor = MiuixTheme.colorScheme.secondaryVariant),
+                corners = ContentListDefaults.Corners,
+            ) {
+                Text(
+                    title, modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center, style = MiuixTheme.textStyles.button,
+                )
+            }
+            field.isToggle && choices == listOf("false", "true") -> SwitchRow(
+                title = title,
+                checked = value == "true",
+                onCheckedChange = { onChange(field.name, it.toString()) },
+                position = SettingGroupPosition.Alone,
+                enabled = !busy,
             )
-            field.choices.isNotEmpty() -> SpinnerSettingRow(
-                title = field.name,
-                options = field.choices.map { PickerOption(it, it) },
+            // 阅读的 toggle 可以轮换三条以上线路，还可以拿图标做值，不能转成布尔开关。
+            field.isToggle && choices.isNotEmpty() -> SettingRow(
+                title = title,
+                value = value,
+                position = SettingGroupPosition.Alone,
+                onClick = if (busy) null else ({
+                    onChange(field.name, choices[(choices.indexOf(value) + 1) % choices.size])
+                }),
+            )
+            field.isSelect || choices.isNotEmpty() -> SpinnerSettingRow(
+                title = title,
+                options = choices.map { PickerOption(it, it) },
                 selectedId = value,
                 onSelect = { onChange(field.name, it.id) },
                 // 已经在「来源登录」那张卡里：不再自己套一张卡
                 position = SettingGroupPosition.Alone,
                 enabled = !busy,
             )
-            else -> {
-                val password = field.type.equals("password", ignoreCase = true)
+            // 脚本会把整套登录控件替换成注册表单。不能按位置复用上一组的焦点和密码语义。
+            else -> key(field.name, field.type) {
+                val password = field.isPassword
                 AppFormField(
                     value = value,
                     onValueChange = { onChange(field.name, it) },
-                    label = field.name,
-                    placeholder = field.placeholder,
+                    // 动态标题可能含回填内容，或声称密码会明文显示。密码框只用字段名。
+                    label = if (password) field.name else title,
+                    placeholder = field.inputHint,
                     enabled = !busy,
                     keyboardOptions = if (password) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default,
                     visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
@@ -98,9 +133,9 @@ internal fun SourceLoginFields(
             }
         }
     }
-    if (form.canSubmit) {
+    if (form.canSubmit || form.webLogin) {
         PrimaryButton(
-            text = "确认", onClick = { onSubmit(null) }, enabled = !busy,
+            text = if (form.webLogin) "网页登录" else "确认", onClick = { onSubmit(null, false) }, enabled = !busy,
             loading = busy, modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -114,15 +149,23 @@ internal fun SourceLoginBrowser(
     onBack: () -> Unit,
     onDone: (url: String, html: String, userAgent: String, status: Int) -> Unit,
 ) {
-    var desktopMode by remember(page) { mutableStateOf(page.desktopMode) }
+    var mode by remember(page) { mutableStateOf(page.mode) }
     var menuOpen by remember(page) { mutableStateOf(false) }
-    var webView by remember(page, desktopMode) { mutableStateOf<WebView?>(null) }
-    var rendererGone by remember(page, desktopMode) { mutableStateOf(false) }
-    var currentUrl by remember(page, desktopMode) { mutableStateOf(page.url) }
-    var ready by remember(page, desktopMode) { mutableStateOf(false) }
-    var pageError by remember(page, desktopMode) { mutableStateOf<String?>(null) }
-    var httpStatus by remember(page, desktopMode) { mutableStateOf<Int?>(null) }
+    var webView by remember(page, mode) { mutableStateOf<WebView?>(null) }
+    var rendererGone by remember(page, mode) { mutableStateOf(false) }
+    var currentUrl by remember(page, mode) { mutableStateOf(page.url) }
+    var ready by remember(page, mode) { mutableStateOf(false) }
+    var pageError by remember(page, mode) { mutableStateOf<String?>(null) }
+    var httpStatus by remember(page, mode) { mutableStateOf<Int?>(null) }
     val host = currentUrl.sourceLoginHttpUrl()?.host.orEmpty()
+    // 验证页可能返回 4xx/5xx，完成验证后在原文档里替换内容。初始响应仍交给来源脚本，
+    // 但不能让这条历史状态一直占着已正常显示的网页。新导航会取消前一条提示。
+    LaunchedEffect(page, mode, ready, httpStatus, pageError) {
+        val status = httpStatus
+        if (ready && status != null && pageError == null) {
+            snackbar.showSnackbar("打开网页时收到 HTTP $status")
+        }
+    }
     fun reload() {
         ready = false
         pageError = null
@@ -136,6 +179,7 @@ internal fun SourceLoginBrowser(
     AppScaffold(
         avoidIme = true,
         blurBars = false,
+        maxContentWidth = androidx.compose.ui.unit.Dp.Unspecified,
         topBar = {
             AppToolbar(
                 navigationIcon = { BackButton(onBack) },
@@ -169,23 +213,18 @@ internal fun SourceLoginBrowser(
                         AppDropdownMenu(
                             expanded = menuOpen,
                             onDismissRequest = { menuOpen = false },
-                            items = listOf(
-                                AppMenuItem("刷新", onClick = ::reload, enabled = webView != null),
-                                AppMenuItem(
-                                    if (desktopMode) "恢复来源默认网页" else "请求桌面网站",
-                                    onClick = { desktopMode = !desktopMode },
-                                ),
-                            ),
-                        )
-                    }
-                },
-                bottomContent = {
-                    httpStatus?.takeIf { pageError == null }?.let { status ->
-                        Text(
-                            "网页返回 HTTP $status",
-                            modifier = Modifier.padding(horizontal = Dimens.screenPadding, vertical = Dimens.gapS),
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            items = buildList {
+                                add(AppMenuItem("刷新", onClick = ::reload, enabled = webView != null))
+                                if (mode != LoginWebMode.SOURCE) {
+                                    add(AppMenuItem("恢复来源默认网页", onClick = { mode = LoginWebMode.SOURCE }))
+                                }
+                                if (mode != LoginWebMode.MOBILE && page.userAgent != SourceHttpClient.DEFAULT_UA) {
+                                    add(AppMenuItem("请求手机网站", onClick = { mode = LoginWebMode.MOBILE }))
+                                }
+                                if (mode != LoginWebMode.DESKTOP) {
+                                    add(AppMenuItem("请求桌面网站", onClick = { mode = LoginWebMode.DESKTOP }))
+                                }
+                            },
                         )
                     }
                 },
@@ -196,7 +235,7 @@ internal fun SourceLoginBrowser(
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             // 从登录入口重开，站点才能按新 UA 选路由。Profile 继续使用这个来源自己的会话。
-            if (!rendererGone) key(page, desktopMode) {
+            if (!rendererGone) key(page, mode) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { context ->
@@ -210,7 +249,13 @@ internal fun SourceLoginBrowser(
                             settings.allowContentAccess = false
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                             // 默认和抓取同一个 UA，供绑定 UA 的会话使用。
-                            settings.userAgentString = if (desktopMode) SourceHttpClient.LEGADO_UA else page.userAgent
+                            settings.userAgentString = when (mode) {
+                                LoginWebMode.SOURCE -> page.userAgent
+                                LoginWebMode.MOBILE -> SourceHttpClient.DEFAULT_UA
+                                LoginWebMode.DESKTOP -> SourceHttpClient.LEGADO_UA
+                            }
+                            settings.useWideViewPort = mode != LoginWebMode.SOURCE
+                            settings.loadWithOverviewMode = mode == LoginWebMode.DESKTOP
                             settings.displayZoomControls = false
                             webViewClient = object : GuardedWebViewClient({ failed ->
                                 if (webView === failed) {
@@ -230,8 +275,9 @@ internal fun SourceLoginBrowser(
                                     val writerLogin = target?.sourceOrigin()?.toString() == FANQIE_ORIGIN &&
                                         target.encodedPath.trimEnd('/') == FANQIE_WRITER_LOGIN_PATH
                                     // 作家登录页还有桌面最小宽度。缩放整页，让右侧表单落在屏幕内。
-                                    val wideViewport = desktopMode || writerLogin
-                                    view.settings.useWideViewPort = wideViewport
+                                    val wideViewport = mode == LoginWebMode.DESKTOP || writerLogin
+                                    // 手机模式按站点声明的 viewport 排版，桌面模式保留整页缩放。
+                                    view.settings.useWideViewPort = wideViewport || mode == LoginWebMode.MOBILE
                                     view.settings.loadWithOverviewMode = wideViewport
                                     view.settings.builtInZoomControls = wideViewport
                                     currentUrl = url

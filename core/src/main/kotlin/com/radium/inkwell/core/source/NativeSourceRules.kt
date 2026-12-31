@@ -135,7 +135,7 @@ internal object NativeSourceCompiler {
         if (parts?.second?.let { it.webView || it.inkwellSearch != null || it.method !in setOf(null, "GET", "POST") } == true) {
             return false
         }
-        return resolveUrl(source.baseUrl, parts?.first ?: static).toHttpUrlOrNull() != null
+        return resolveUrl(source.relativeBaseUrl, parts?.first ?: static).toHttpUrlOrNull() != null
     }
 
     private fun compileRules(raw: List<String?>, list: Boolean): Map<String, RuleNode>? = buildMap {

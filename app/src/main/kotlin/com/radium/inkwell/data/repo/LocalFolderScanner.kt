@@ -2,6 +2,7 @@ package com.radium.inkwell.data.repo
 
 import android.content.Context
 import android.net.Uri
+import android.os.Bundle
 import android.provider.DocumentsContract
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -19,6 +20,8 @@ data class FolderBook(
     val size: Long,
     /** 「TXT」「EPUB」「MOBI」「AZW3」，见 [FolderBooks.formatOf] */
     val format: String,
+    /** 部分文档提供方不给修改时间，仍可用文件大小判断变化。 */
+    val lastModified: Long? = null,
 )
 
 /**
@@ -29,6 +32,8 @@ data class FolderScan(
     val books: List<FolderBook>,
     val truncated: Boolean,
 )
+
+internal class FolderLoadingException : IllegalStateException("目录仍在加载，请稍后重试")
 
 /**
  * 「选择文件夹」导入：把系统文件夹选择器（SAF 文档树）给的文件夹连同子文件夹走一遍，找出认得的书。
@@ -49,13 +54,21 @@ class LocalFolderScanner(private val context: Context) {
         val folderName = displayName(DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId))
             ?: rootId.substringAfterLast(':').substringAfterLast('/').ifEmpty { "所选文件夹" }
         val books = ArrayList<FolderBook>()
+        val bookIds = HashSet<String>()
+        val visitedDirs = HashSet<String>()
         suspend fun visit(docId: String, path: List<String>): List<Pair<String, String>>? {
             currentCoroutineContext().ensureActive()
+            if (!visitedDirs.add(docId)) return emptyList()
             val subDirs = ArrayList<Pair<String, String>>()
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
             val cursor = context.contentResolver.query(children, COLUMNS, null, null, null)
                 ?: error("无法读取文件夹，请检查目录是否仍然可用")
             cursor.use { c ->
+                // 提供方可以先返回空列表或部分子项。任一子目录还没列完，都不能据此判定文件已删除。
+                val extras = c.extras ?: Bundle.EMPTY
+                check(extras.getString(DocumentsContract.EXTRA_ERROR).isNullOrBlank()) { "无法完整读取目录，请稍后重试" }
+                if (extras.getBoolean(DocumentsContract.EXTRA_LOADING)) throw FolderLoadingException()
+                val modifiedIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
                 while (c.moveToNext()) {
                     val id = c.getString(0) ?: continue
                     val name = c.getString(1) ?: continue
@@ -66,6 +79,8 @@ class LocalFolderScanner(private val context: Context) {
                             if (!name.startsWith('.')) subDirs += id to name
                         else -> {
                             val format = FolderBooks.formatOf(name) ?: continue
+                            // 同一文档可能出现在多个子目录，只导入一次。不同文档即使同名也要分别处理。
+                            if (!bookIds.add(id)) continue
                             if (books.size >= maxBooks) return null
                             books += FolderBook(
                                 uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, id),
@@ -73,6 +88,8 @@ class LocalFolderScanner(private val context: Context) {
                                 folder = path.joinToString(" / "),
                                 size = if (c.isNull(3)) 0L else c.getLong(3),
                                 format = format,
+                                lastModified = if (modifiedIndex < 0 || c.isNull(modifiedIndex)) null
+                                    else c.getLong(modifiedIndex),
                             )
                             onProgress(books.size)
                         }
@@ -103,6 +120,7 @@ class LocalFolderScanner(private val context: Context) {
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
             DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
         )
     }
 }

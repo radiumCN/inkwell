@@ -1,7 +1,10 @@
 package com.radium.inkwell.core.parser.txt
 
+import com.radium.inkwell.core.source.detect.ChapterTitles
+import kotlin.math.log2
+
 /**
- * txt 拆章：多套内置规则逐一评估，命中最多且分布合理者胜出；
+ * txt 拆章：自定义规则优先，其余按全书分布、编号连续性和标题特征择优；
  * 全部失败则按固定字数强切。产出的是字符区间（相对全文解码后的字符串）。
  */
 object TxtChapterSplitter {
@@ -26,35 +29,129 @@ object TxtChapterSplitter {
     val SPECIAL = Regex("""^\s*(序章?|楔子|引子|番外\S{0,10}|尾声|后记|终章|終章)\s*\S{0,20}\s*$""")
     val EN = Regex("""^\s*Chapter\s+([0-9]+|[IVXLCivxlc]+)\b.{0,40}$""")
     val NUMERIC = Regex("""^\s*[(（]?[0-9零一二三四五六七八九十百]{1,6}[)）、.．]\s*\S{0,25}\s*$""")
+    internal val numberedTitle = Regex("""([0-9]{1,6})[ \t　]+(\S.*)""")
 
-    private val candidateRules = listOf(
-        listOf(CHAPTER, VOLUME, SPECIAL),   // 主规则：章 + 卷 + 特殊章
-        listOf(EN),
-        listOf(NUMERIC),
-    )
+    /** 只在胜出规则变化时附带旧目录，供已导入书校验和迁移位置。 */
+    internal data class Catalog(val splits: List<Split>, val previous: List<Split> = emptyList())
 
-    fun split(text: String, config: Config = Config()): List<Split> {
-        // 超过标题长度上限的行永远不可能是标题，扫描时就不收
+    fun split(text: String, config: Config = Config()): List<Split> = catalog(text, config).splits
+
+    internal fun catalog(text: String, config: Config): Catalog {
         val lines = scanLines(text, config.maxTitleLength)
-
         config.customPattern?.let { custom ->
             val hits = lines.filter { custom.matches(it.content) }
-            if (hits.isNotEmpty()) return buildSplits(text, hits, emptySet())
+            if (hits.isNotEmpty()) return Catalog(buildSplits(text, hits, emptySet()))
         }
 
-        for (rules in candidateRules) {
-            val main = rules.first()
-            val hits = lines.filter { line -> rules.any { it.matches(line.content) } }
-            val mainHits = hits.count { main.matches(it.content) }
-            if (mainHits >= config.minMatches && distributionSane(hits, text.length)) {
-                val volumeLines = if (VOLUME in rules) {
-                    hits.filter { VOLUME.matches(it.content) }.map { it.start }.toSet()
-                } else emptySet()
-                return buildSplits(text, hits, volumeLines)
+        // 只扫一轮短行。卷名和特殊章参与建目录，不充当章节数、连续性或分布的证据。
+        val chinese = mutableListOf<Line>()
+        val extras = mutableListOf<Line>()
+        val volumes = hashSetOf<Int>()
+        val english = mutableListOf<Line>()
+        val punctuated = mutableListOf<Line>()
+        val numbered = mutableListOf<Line>()
+        for (line in lines) {
+            val content = line.content
+            when (content.first()) {
+                '第' -> when {
+                    CHAPTER.matches(content) -> chinese.add(line)
+                    VOLUME.matches(content) -> {
+                        extras.add(line)
+                        volumes.add(line.start)
+                    }
+                }
+                'C' -> if (EN.matches(content)) english.add(line)
+                in '0'..'9' -> {
+                    if (NUMERIC.matches(content)) punctuated.add(line)
+                    else {
+                        val match = numberedTitle.matchEntire(content) ?: continue
+                        if (match.groupValues[2].any(Char::isLetter)) numbered.add(line)
+                    }
+                }
+                in "(（零一二三四五六七八九十百" -> if (NUMERIC.matches(content)) punctuated.add(line)
+                else -> if (SPECIAL.matches(content)) extras.add(line)
             }
         }
 
-        return fallbackSplit(text, config.fallbackSliceChars)
+        val candidates = mutableListOf<Candidate>()
+        fun add(main: List<Line>, explicit: Boolean, extra: List<Line> = emptyList()) {
+            if (main.isEmpty() || main.size < config.minMatches ||
+                text.length / (main.size + extra.size) < MIN_SPACING) return
+            candidates += Candidate(main, extra, explicit)
+        }
+        // 同分时沿用旧优先级。第一组达标的候选也是 TXT1 / TXT2 的旧目录。
+        add(chinese, true, extras)
+        add(english, true)
+        add(punctuated, false)
+        val titles = numberedChapters(numbered, config.minMatches)
+        if (titles.isNotEmpty()) add(titles, false, extras.filter { it.start in volumes })
+
+        fun build(candidate: Candidate): List<Split> {
+            val hits = if (candidate.extra.isEmpty()) candidate.main
+                else (candidate.main + candidate.extra).sortedBy { it.start }
+            return buildSplits(text, hits, volumes)
+        }
+        val best = candidates.maxByOrNull { it.score(text.length) }
+        if (best != null) {
+            val prior = candidates.first()
+            return Catalog(build(best), if (prior === best) emptyList() else build(prior))
+        }
+        if (text.isBlank()) return Catalog(emptyList())
+        return Catalog(fixedParts(text.length, config.fallbackSliceChars) { start, end -> text.substring(start, end) })
+    }
+
+    private const val MIN_SPACING = 200
+
+    private class Candidate(val main: List<Line>, val extra: List<Line>, val explicit: Boolean) {
+        /**
+         * 章距、覆盖和连续性各占约三成。每段覆盖最多计两倍平均章长，避免一串目录行靠
+         * 最后一段超长正文拿满分。数量按倍增给分，防止正文中密集的编号列表压过明确章名。
+         */
+        fun score(length: Int): Double {
+            val cap = 2.0 * length / main.size
+            var covered = 0.0
+            var spaced = 0
+            var consecutive = 0
+            var comparable = 0
+            var isolated = 0
+            var last: Int? = null
+            for ((i, line) in main.withIndex()) {
+                val gap = (main.getOrNull(i + 1)?.start ?: length) - line.start
+                covered += minOf(gap.toDouble(), cap)
+                if (i < main.lastIndex && gap >= MIN_SPACING) spaced++
+                if (line.isolated()) isolated++
+                val number = line.number()
+                if (last != null && number != null) {
+                    comparable++
+                    if (number == last + 1) consecutive++
+                }
+                last = number
+            }
+            val sequence = if (comparable == 0) 0.5 else consecutive.toDouble() / comparable
+            val spacing = spaced.toDouble() / maxOf(1, main.lastIndex)
+            val support = 4 * log2(main.size.toDouble())
+            val titleFormat = if (explicit) 8 else 0
+            return 30 * covered / length + 25 * spacing + 25 * sequence +
+                10.0 * isolated / main.size + support + titleFormat
+        }
+    }
+
+    // “01 章名”也可能是年份、金额或列表。先排除低可信候选，再与其他格式一起评分。
+    private fun numberedChapters(candidates: List<Line>, minMatches: Int): List<Line> {
+        val minimum = maxOf(3, minMatches)
+        if (candidates.size < minimum) return emptyList()
+        val numbers = IntArray(candidates.size) { candidates[it].content.takeWhile(Char::isDigit).toString().toInt() }
+        if (numbers.all { it in 1800..2199 }) return emptyList()
+        fun consecutive(i: Int) = i in 1..numbers.lastIndex && numbers[i] == numbers[i - 1] + 1
+        if (numbers.indices.count(::consecutive) * 4 < (numbers.size - 1) * 3) return emptyList()
+        val titles = candidates.filterIndexed { i, _ ->
+            // 允许中间单个错号、重号，不凭编号去重或修改原书标题。
+            consecutive(i) || consecutive(i + 1) || (i > 0 && i < numbers.lastIndex &&
+                numbers[i + 1] == numbers[i - 1] + 2)
+        }
+        if (titles.size < minimum) return emptyList()
+        val spaced = (1..titles.lastIndex).count { titles[it].start - titles[it - 1].start >= MIN_SPACING }
+        return if (spaced * 2 > titles.lastIndex) titles else emptyList()
     }
 
     /**
@@ -66,6 +163,31 @@ object TxtChapterSplitter {
     private class Line(private val text: String, val start: Int, private val from: Int, private val to: Int) {
         val content: CharSequence get() = java.nio.CharBuffer.wrap(text, from, to)
         fun title(): String = text.substring(from, to)
+
+        fun number(): Int? {
+            val s = title()
+            if (s.startsWith('第')) return ChapterTitles.numberOf(s)
+            if (s.startsWith("Chapter")) return EN.matchEntire(s)?.groupValues?.get(1)?.toIntOrNull()
+            val digits = s.trimStart('(', '（').takeWhile { it in "0123456789零一二三四五六七八九十百" }
+            return digits.toIntOrNull() ?: ChapterTitles.parseNumber(digits)
+        }
+
+        /** 章名前后都另起空行，文件边界也算。 */
+        fun isolated(): Boolean {
+            var i = start - 2
+            while (i >= 0 && text[i] != '\n') {
+                if (!text[i].isWhitespace()) return false
+                i--
+            }
+            i = text.indexOf('\n', to)
+            if (i < 0) return true
+            i++
+            while (i < text.length && text[i] != '\n') {
+                if (!text[i].isWhitespace()) return false
+                i++
+            }
+            return true
+        }
     }
 
     /**
@@ -88,12 +210,6 @@ object TxtChapterSplitter {
         return lines
     }
 
-    /** 命中标题分布检查：平均章长不小于 200 字，防止把对话列表当章节 */
-    private fun distributionSane(hits: List<Line>, totalLength: Int): Boolean {
-        if (hits.isEmpty()) return false
-        return totalLength / hits.size >= 200
-    }
-
     private fun buildSplits(text: String, hits: List<Line>, volumeStarts: Set<Int>): List<Split> {
         val splits = mutableListOf<Split>()
         // 第一个标题前的内容作为"前言"章（判空白不必先把这一大段拷出来）
@@ -113,21 +229,20 @@ object TxtChapterSplitter {
         return splits
     }
 
-    private fun fallbackSplit(text: String, sliceChars: Int): List<Split> {
-        if (text.isBlank()) return emptyList()
+    fun fixedPartTitle(index: Int) = "第 ${index + 1} 部分"
+
+    internal fun fixedParts(length: Int, sliceChars: Int, read: (Int, Int) -> String): List<Split> {
         val splits = mutableListOf<Split>()
         var start = 0
-        var index = 1
-        while (start < text.length) {
-            var end = (start + sliceChars).coerceAtMost(text.length)
-            if (end < text.length) {
+        while (start < length) {
+            var end = (start + sliceChars).coerceAtMost(length)
+            if (end < length) {
                 // 在目标点之后找最近的换行，别把段落切碎
-                val nl = text.indexOf('\n', end)
-                end = if (nl in end until end + 2000) nl + 1 else end
+                val nl = read(end, minOf(length, end + 2000)).indexOf('\n')
+                if (nl >= 0) end += nl + 1
             }
-            splits += Split("第 $index 部分", start, end)
+            splits += Split(fixedPartTitle(splits.size), start, end)
             start = end
-            index++
         }
         return splits
     }

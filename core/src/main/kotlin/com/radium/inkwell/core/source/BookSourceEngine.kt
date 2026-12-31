@@ -1,5 +1,6 @@
 package com.radium.inkwell.core.source
 
+import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.parser.html.HtmlToElements
 import com.radium.inkwell.core.source.js.StrResponse
@@ -24,6 +25,23 @@ import kotlin.time.TimeSource
 
 /** 书源业务错误（规则未配置/规则不匹配等） */
 open class SourceException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/** 区分正文提取为空和其他规则错误，不依赖含有章节地址的异常文案。 */
+class EmptyChapterException(chapterUrl: String) : SourceException("正文规则未匹配到内容: $chapterUrl")
+
+enum class PurifyStage { FETCH, RENDER }
+
+/** step 从 1 开始，只计算实际编译成功、参与本章净化的规则。 */
+data class PurifyDeletion(val step: Int, val origin: PurifyRuleOrigin?, val before: Long, val after: Long)
+
+/** 原文仅供用户主动查看。不能把被过滤的广告或提示页作为成功结果写入缓存。 */
+class ChapterPurifiedException(
+    val original: RemoteChapterContent,
+    val stage: PurifyStage,
+    val ruleCount: Int,
+    val firstDeletion: PurifyDeletion?,
+    val lastDeletion: PurifyDeletion?,
+) : SourceException("通用净化规则移除了本章全部文字")
 
 // ---- 结果模型 ----
 
@@ -120,7 +138,20 @@ data class RemoteChapter(
 /** 正文；图片元素的 resourceId 为绝对 URL */
 data class RemoteChapterContent(
     val elements: List<ContentElement>,
+    /** 只描述本次抓取的降级，不随正文缓存。 */
+    val timedOutPurifier: TimedOutPurifier? = null,
 )
+
+enum class TimedOutPurifier { SOURCE, USER }
+
+/** 两种书源共用：只在通用规则删光文字时提供恢复入口，原文仍遵守书源自己的移除和替换规则。 */
+internal fun Purifier.applyUserRules(
+    sourceElements: List<ContentElement>,
+    projectSimplified: ((String) -> Purifier.TextProjection)?,
+): List<ContentElement> {
+    if (isEmpty) return sourceElements
+    return applyChecked(ChapterContent(sourceElements), PurifyStage.FETCH, projectSimplified).elements
+}
 
 // ---- 调试插桩 ----
 
@@ -162,6 +193,7 @@ class BookSourceEngine(
     private val renderer: PageRenderer? = null,
     private val sessionStore: SourceSessionStore? = null,
     private val projectSimplified: ((String) -> Purifier.TextProjection)? = null,
+    private val onLoginRenewal: ((String, String, Long) -> Unit)? = null,
 ) {
 
     private val jsHttp = com.radium.inkwell.core.source.js.EngineJsHttp(http)
@@ -185,7 +217,9 @@ class BookSourceEngine(
      * 绑定走协程上下文元素而不是 set/remove：block 里第一次挂起后恢复到哪根 IO 线程
      * 不由我们定，裸 ThreadLocal 会在换线程后失联（详见 [EngineJsHttp.bindingTo]）。
      */
-    private suspend fun <T> engineIo(source: BookSourceRule, block: suspend () -> T): T =
+    private suspend fun <T> engineIo(
+        source: BookSourceRule, loginRequest: Boolean = false, block: suspend () -> T,
+    ): T =
         withContext(Dispatchers.IO) {
             val sessionId = source.loginSessionId
             // 脚本请求没写 UA 时发的：和页面请求同一个（请求头是脚本的也跑一遍 —— 晋江这类 `java.getWebViewUA()` 要的是手机页，
@@ -200,6 +234,18 @@ class BookSourceEngine(
                 loginHeaderNames = { evaluator.loginHeaders(source.id, sessionId).keys },
                 // 没有登录入口的来源，存下的头页面请求是处处带的（见 sourceRequestHeaders），脚本请求也一样
                 allowsLoginOrigin = { url -> sessionId == null || allowsLoginOrigin(source, url, sessionId) },
+                // 登录动作里的 ajax 依赖来源的 Origin、Referer 和随 Cookie 变化的请求头。
+                // 只给来源自身的同源请求，且与 UA 共用重入保护，避免 header 内的请求递归求值。
+                loginDefaults = if (!loginRequest) null else { url ->
+                    val origin = source.baseUrl.toHttpUrlOrNull()?.sourceOrigin()
+                    if (origin == null || url.toHttpUrlOrNull()?.sourceOrigin() != origin ||
+                        !computingUa.compareAndSet(false, true)
+                    ) emptyMap() else try {
+                        requestHeaders(source, url, emptyMap(), urlContext(source, varsOf(source))).all
+                    } finally {
+                        computingUa.set(false)
+                    }
+                },
                 userAgent = {
                     when {
                         scriptUa.isInitialized() -> scriptUa.value
@@ -221,8 +267,12 @@ class BookSourceEngine(
                 }
             }
         }
-    suspend fun getLoginForm(source: BookSourceRule): SourceLoginForm = engineIo(source) {
-        evaluator.loginForm(source, urlContext(source, varsOf(source)))
+    suspend fun getLoginForm(
+        source: BookSourceRule,
+        edits: Map<String, String> = emptyMap(),
+        updates: Map<String, String> = emptyMap(),
+    ): SourceLoginForm = engineIo(source) {
+        evaluator.loginForm(source, urlContext(source, varsOf(source)), edits, updates)
     }
 
     /**
@@ -237,18 +287,28 @@ class BookSourceEngine(
             .getOrElse { if (it is CancellationException) throw it else null }
             ?: source.defaultUserAgent
 
+    /** 直接打开的网页被取消时返回 false，表单保留原来的线路。 */
     suspend fun submitLogin(
         source: BookSourceRule,
         values: Map<String, String>,
         action: String? = null,
         interaction: SourceLoginInteraction? = null,
-    ) = engineIo(source) {
+        changedOption: String? = null,
+        longClick: Boolean = false,
+    ): Boolean = engineIo(source, loginRequest = true) {
         // 不加锁：网页登录是等人操作，可能几分钟，锁着的话这个来源的抓取全排在后面。登录本身的串行在 runLogin 里
         val context = urlContext(source, varsOf(source))
         val url = action?.toHttpUrlOrNull()
-        if (url != null && interaction != null) interaction.openBrowser(url.toString(), source.name)
-        else evaluator.runLogin(source, context, values, action, interaction)
+        if (url != null && interaction != null) {
+            if (interaction.openBrowser(url.toString(), source.name) == null) return@engineIo false
+            if (changedOption != null) {
+                evaluator.runLogin(source, context, values, null, interaction, changedOption)
+            }
+        } else {
+            evaluator.runLogin(source, context, values, action, interaction, changedOption, longClick)
+        }
         invalidateLoginPages(source)
+        true
     }
 
     fun invalidateLoginPages(source: BookSourceRule) {
@@ -372,7 +432,7 @@ class BookSourceEngine(
     ): RemoteBookDetail =
         engineIo(source) {
             if (source.publicNative != null) return@engineIo publicNative.detail(source, bookUrl).detail
-            val url = resolveUrl(source.baseUrl, bookUrl)
+            val url = resolveUrl(source.relativeBaseUrl, bookUrl)
             // 详情页解析不出来也不判死：书名/作者在搜索结果里早就拿到了，详情页只是「有就覆盖」。
             // 真正决定这本书能不能读的是目录 —— 让下一步去报错，那才是有信息量的错误。
             // Legado 里 ruleBookInfo 可缺省（详情页即目录页），缺省时直接用详情页地址当目录地址。
@@ -517,7 +577,7 @@ class BookSourceEngine(
         val urlless = mutableListOf<Triple<String, String, String>>()
         val seenChap = HashSet<String>()
         val pending = ArrayDeque<String>()
-        resolveUrl(source.baseUrl, tocUrl).takeIf { it.isNotBlank() }?.let { pending.add(it) }
+        resolveUrl(source.relativeBaseUrl, tocUrl).takeIf { it.isNotBlank() }?.let { pending.add(it) }
         val visited = HashSet<String>()
         var pages = 0
         // 目录级变量表：书级变量打底，chapterList / nextTocUrl 上的 java.put、@put 也写在这里。
@@ -673,20 +733,25 @@ class BookSourceEngine(
             return@engineIo publicNative.content(source, chapterUrl, otherChapterUrls, globalPurify(source, bookTitle))
         }
         val rule = source.ruleContent ?: throw SourceException("来源「${source.name}」未配置正文规则")
-        val result = if (allowJsRender) {
-            withRenderFallback(source, "content") { render ->
-                collectContent(
-                    source, rule, chapterUrl, otherChapterUrls, chapterVariable, render,
-                    chapterTitle, chapterIndex, bookUrl, bookTitle, variables,
-                )
-            }
-        } else {
+        // 静态页可能只有被净化掉的广告，渲染后才能拿到正文。让另一种模式照常尝试，
+        // 两次都没有可读结果时再区分「通用净化删光了文字」和「正文规则没取到内容」。
+        var filtered: ChapterPurifiedException? = null
+        suspend fun attempt(render: Boolean) = try {
             collectContent(
-                source, rule, chapterUrl, otherChapterUrls, chapterVariable, render = false,
+                source, rule, chapterUrl, otherChapterUrls, chapterVariable, render,
                 chapterTitle, chapterIndex, bookUrl, bookTitle, variables,
             )
+        } catch (e: ChapterPurifiedException) {
+            filtered = e
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 回退请求本身失败时，保留上一次已经取得的原文供读者选择。
+            throw (filtered ?: e)
         }
-        result ?: throw SourceException("正文规则未匹配到内容: $chapterUrl")
+        val result = if (allowJsRender) withRenderFallback(source, "content", ::attempt) else attempt(false)
+        result ?: throw (filtered ?: EmptyChapterException(chapterUrl))
     }
 
     /**
@@ -698,7 +763,7 @@ class BookSourceEngine(
      */
     suspend fun getImage(source: BookSourceRule, imageUrl: String): ByteArray = engineIo(source) {
         val split = splitUrlOptions(imageUrl)
-        val url = resolveUrl(source.baseUrl, split?.first ?: imageUrl)
+        val url = resolveUrl(source.relativeBaseUrl, split?.first ?: imageUrl)
         val headers = requestHeaders(source, url, split?.second?.headers.orEmpty(), urlContext(source, varsOf(source)))
         try {
             http.fetchBytes(url, headers.all, sourceId = source.loginSessionId, credentialHeaders = headers.credentials.keys)
@@ -735,7 +800,7 @@ class BookSourceEngine(
             ?: Purifier.legado(parseReplaceRegex(rule.replaceRegex))
         val userPurifier = Purifier.lenient(globalPurify(source, bookTitle))
         val elements = mutableListOf<ContentElement>()
-        val firstUrl = resolveUrl(source.baseUrl, chapterUrl)
+        val firstUrl = resolveUrl(source.relativeBaseUrl, chapterUrl)
         // 用到才建：绝大多数章节只有一页，根本走不到「下一页是不是别的章」那一步。从前每章（含每次预取）
         // 都把整本几千章的地址过一遍 pageKey，pageKey(firstUrl) 还在循环里重算
         val stopAt by lazy(LazyThreadSafetyMode.NONE) {
@@ -793,14 +858,19 @@ class BookSourceEngine(
                     key != currentPageKey && key !in visited && key !in stopAt
                 }
         }
-        // 净化超时（某条规则陷进灾难性回溯）就按未净化返回：净化只是清广告，
-        // 不能让它把"这章有广告"升级成"这章打不开"。
+        // 超时时只跳过尚未完成的净化，通用规则超时不能把书源已经删掉的广告带回来。
+        var sourceElements: List<ContentElement> = elements
+        var timeout: TimedOutPurifier? = null
+        var sourceFinished = false
         val purified = try {
-            userPurifier.apply(sourcePurifier.apply(elements), projectSimplified)
+            sourceElements = sourcePurifier.apply(elements)
+            sourceFinished = true
+            userPurifier.applyUserRules(sourceElements, projectSimplified)
         } catch (_: PurifyTimeoutException) {
-            elements
+            timeout = if (sourceFinished) TimedOutPurifier.USER else TimedOutPurifier.SOURCE
+            sourceElements
         }
-        return purified.takeIf { it.isNotEmpty() }?.let { RemoteChapterContent(it) }
+        return purified.takeIf { it.isNotEmpty() }?.let { RemoteChapterContent(it, timeout) }
     }
 
     // ---- JS 渲染回退 ----
@@ -958,7 +1028,7 @@ class BookSourceEngine(
         // `100%` 是个坏转义；非 UTF-8 站还只认字面的 {{key}}，{{keyword}} 照样按 UTF-8 发。
         val expanded = evaluator.expandTemplate(markKeyword(urlPart), urlCtx)
             .replace(KEYWORD_MARK, encodeUrlComponent(keyword, charset))
-        val url = resolveUrl(source.baseUrl, encodeNonAsciiQuery(expanded, charset))
+        val url = resolveUrl(source.relativeBaseUrl, encodeNonAsciiQuery(expanded, charset))
         timing?.enter(SearchPageTiming.Stage.FETCH)
         if (stage == "search") http.awaitSearchConnection(url)
         val page = doFetch(source, stage, url, method, body, headers, charset, urlCtx, opt.webView || forceRender)
@@ -1055,7 +1125,7 @@ class BookSourceEngine(
             var retriedResponse: StrResponse? = null
             // 校验脚本并发跑，不排队：它多半只看一眼响应。要重新登录（source.login()）时才串行，锁在 runLogin 里
             val checked = try {
-                evaluator.checkLogin(source, context, response, headerScriptOf(checkRule) ?: checkRule) {
+                evaluator.checkLogin(source, context, response, headerScriptOf(checkRule) ?: checkRule, onLoginRenewal) {
                     retriedResponse ?: jsHttp.blockingUnderParent {
                         val page = fetch()
                         retriedPage = page

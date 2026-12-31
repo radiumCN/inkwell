@@ -1,6 +1,5 @@
 package com.radium.inkwell.ui.tags
 
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -90,6 +89,7 @@ import com.radium.inkwell.ui.components.PrimaryButton
 import com.radium.inkwell.ui.components.SearchField
 import com.radium.inkwell.ui.components.SecondaryButton
 import com.radium.inkwell.ui.components.SelectionToolbar
+import com.radium.inkwell.ui.components.rememberSelectionMode
 import com.radium.inkwell.ui.components.SettingFootnote
 import com.radium.inkwell.ui.components.SettingGroup
 import com.radium.inkwell.ui.components.SettingGroupPosition
@@ -127,7 +127,6 @@ fun TagManageScreen(
     val query by viewModel.query.collectAsStateWithLifecycle()
     val selected by viewModel.selected.collectAsStateWithLifecycle()
     val importPreview by viewModel.importPreview.collectAsStateWithLifecycle()
-    val selectionMode = selected.isNotEmpty()
     val snackbar = rememberAppSnackbarHostState()
     CollectMessages(viewModel.messages, snackbar)
     CollectExportShares(viewModel.exportFile, chooserTitle = "导出标签")
@@ -140,8 +139,6 @@ fun TagManageScreen(
     val listState = rememberLazyListState()
     var floatingToolbarHeight by remember { mutableStateOf(0.dp) }
     val collapsedGroups = remember { mutableStateMapOf<String, Boolean>() }
-
-    BackHandler(selectionMode) { viewModel.clearSelection() }
 
     val trimmedQuery = query.trim()
     val displayedSections = remember(snapshot, trimmedQuery) {
@@ -160,6 +157,12 @@ fun TagManageScreen(
     val visibleTagIds = remember(displayedSections) {
         displayedSections.flatMap { sec -> sec.tags.map { it.id } }
     }
+    val selection = rememberSelectionMode(
+        hasSelection = selected.isNotEmpty(),
+        hasItems = visibleTagIds.isNotEmpty(),
+        clearSelection = viewModel::clearSelection,
+    )
+    val selectionMode = selection.active
     val explicitGroups = remember(snapshot) { snapshot.allSections.filterNot { it.isUngrouped } }
 
     var showAddMenu by remember { mutableStateOf(false) }
@@ -206,7 +209,9 @@ fun TagManageScreen(
                 SelectionToolbar(
                     title = "已选 ${selected.size} 个标签",
                     containerColor = pageColor,
-                    onExit = viewModel::clearSelection,
+                    selection = selection,
+                    // 搜索时可能仍选着其他标签。只有选中集合与搜索结果一致，按钮才切到取消全选。
+                    allSelected = selected.size == visibleTagIds.size && selected.containsAll(visibleTagIds),
                     onSelectAll = { viewModel.selectAll(visibleTagIds) },
                     bottomContent = searchHeader,
                 )
@@ -286,11 +291,11 @@ fun TagManageScreen(
         snackbarHost = { AppSnackbarHost(snackbar) },
         floatingToolbar = {
             BatchActionBar(
-                visible = selectionMode,
+                visible = selection.hasSelection,
                 onHeightChange = { floatingToolbarHeight = it },
                 actions = buildList {
                     add(
-                        BatchAction(AppIcons.Folder, "移至组", onClick = {
+                        BatchAction(AppIcons.Folder, "移至组", shortLabel = "移组", onClick = {
                             moveTagIds = selected.toList()
                             moveFromBatch = true
                         }),
@@ -351,7 +356,7 @@ fun TagManageScreen(
                 state = listState,
                 contentPadding = padding.verticalPlus(
                     top = Dimens.gapM,
-                    bottom = Dimens.gapL + if (selectionMode) floatingToolbarHeight else 0.dp,
+                    bottom = Dimens.gapL + if (selection.hasSelection) floatingToolbarHeight else 0.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
                 overscrollEffect = null,

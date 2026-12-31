@@ -7,6 +7,7 @@ import com.radium.inkwell.core.model.ChapterRef
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.FootnoteBody
 import com.radium.inkwell.core.model.ImageBlob
+import com.radium.inkwell.core.model.ImageReadFailure
 import com.radium.inkwell.core.model.LinkTarget
 import com.radium.inkwell.core.model.TextLink
 import com.radium.inkwell.core.model.TocEntry
@@ -94,9 +95,9 @@ internal class LocalSeriesFiles(filesDir: File, cacheDir: File) {
     }
 
     @Synchronized
-    fun delete(path: String?) {
+    fun delete(path: String?, removal: ShelfRemoval? = null) {
         val name = filename(path) ?: return
-        for (dir in listOf(manifests, legacy, catalogs)) deleteOwnedFile(File(dir, name).path, dir)
+        for (dir in listOf(manifests, legacy, catalogs)) deleteOwnedFile(File(dir, name).path, dir, removal = removal)
     }
 }
 
@@ -200,10 +201,12 @@ internal class LocalSeriesHandle(
         return withVolume(volume) { it.resolveFootnote(noteId.substringAfter(':')) }
     }
 
-    override fun loadResource(resourceId: String): ImageBlob? {
+    override fun loadResource(resourceId: String): ImageBlob? = loadResource(resourceId) {}
+
+    override fun loadResource(resourceId: String, onFailure: (ImageReadFailure) -> Unit): ImageBlob? {
         val volume = resourceId.substringBefore(':').toIntOrNull() ?: return null
         if (volume !in volumes.indices) return null
-        return withVolume(volume) { it.loadResource(resourceId.substringAfter(':')) }
+        return withVolume(volume) { it.loadResource(resourceId.substringAfter(':'), onFailure) }
     }
 
     override fun close() {

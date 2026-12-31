@@ -1,5 +1,7 @@
 package com.radium.inkwell.di
 
+import com.radium.inkwell.util.UsageLog
+
 import androidx.room3.Room
 import com.radium.inkwell.core.model.BookParserRegistry
 import com.radium.inkwell.core.parser.epub.EpubParser
@@ -21,6 +23,7 @@ import com.radium.inkwell.data.repo.WebDavRepository
 import com.radium.inkwell.data.source.IcuChineseConverter
 import com.radium.inkwell.data.source.SourceLoginSessions
 import com.radium.inkwell.ui.bookshelf.BookshelfViewModel
+import com.radium.inkwell.ui.reader.EpubTocTarget
 import com.radium.inkwell.ui.reader.ReaderViewModel
 import com.radium.inkwell.ui.reader.projectSimplifiedText
 import com.radium.inkwell.ui.search.SearchViewModel
@@ -67,7 +70,13 @@ val appModule = module {
     single { com.radium.inkwell.data.prefs.AppPrefs(androidContext()) }
     single { com.radium.inkwell.util.RunLogRecorder(androidContext()) }
     single { KeyEventBus() }
-    single { ChapterContentCache(java.io.File(androidContext().filesDir, "cache")) }
+    single {
+        ChapterContentCache(java.io.File(androidContext().filesDir, "cache")) { stream ->
+            val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeStream(stream, null, options)
+            options.outWidth > 0 && options.outHeight > 0
+        }
+    }
 
     // 抓取日志接到 logcat：成功 debug、失败/重试 warn。开发者模式的运行日志录的就是 logcat
     single { SourceLoginSessions(androidContext()) }
@@ -78,8 +87,8 @@ val appModule = module {
             updateWebCookies = sessions::updateWebCookies,
             clearWebCookies = sessions::clearWebCookies,
             sessionStore = sessions,
-            logger = { warn, msg, e ->
-                if (warn) android.util.Log.w("SourceHttp", msg, e) else android.util.Log.d("SourceHttp", msg)
+            logger = { warn, msg, _ ->
+                if (warn) android.util.Log.w("SourceHttp", msg) else android.util.Log.d("SourceHttp", msg)
             },
         )
     }
@@ -103,7 +112,11 @@ val appModule = module {
             http = get(),
             scriptRuntime = get(),
             renderer = get(),
-            globalPurify = { source, bookTitle -> replaceRules.purifyFor(source, bookTitle) },
+            globalPurify = { source, bookTitle -> replaceRules.purifyFor(source, bookTitle, includeOrigin = true) },
+            onLoginRenewal = { source, outcome, millis ->
+                UsageLog.event("source.login.renew", "source" to UsageLog.reference(source),
+                    "outcome" to outcome, "duration_ms" to millis)
+            },
             projectSimplified = { projectSimplifiedText(it, chinese::toSimplified) },
             sessionStore = get<SourceLoginSessions>(),
         )
@@ -117,7 +130,7 @@ val appModule = module {
             http = get(),
             renderer = get(),
             scriptRuntime = get(),
-            globalPurify = { source, bookTitle -> replaceRules.purifyFor(source, bookTitle) },
+            globalPurify = { source, bookTitle -> replaceRules.purifyFor(source, bookTitle, includeOrigin = true) },
             projectSimplified = { projectSimplifiedText(it, chinese::toSimplified) },
         )
     }
@@ -152,7 +165,7 @@ val appModule = module {
     // 启动时查更新、书架齿轮与设置页的红点读它（见 UpdateNotifier）
     single { com.radium.inkwell.update.UpdateNotifier(androidContext(), get(), get()) }
 
-    single { BookRepository(androidContext(), get(), get(), get(), get(), get(), get(), get()) }
+    single { BookRepository(androidContext(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { SourceReadHealth(get<InkwellDb>().sourceReadHealthDao()) }
     single { BookSourceRepository(get(), get(), get(), get()) }
     single { ReplaceRuleRepository(get()) }
@@ -168,10 +181,11 @@ val appModule = module {
     single { com.radium.inkwell.data.repo.OfficialWebDavRepository(get(), get()) }
 
     viewModel { BookshelfViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-    viewModel { (bookId: String) ->
+    viewModel { params ->
         ReaderViewModel(
-            bookId, get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
+            params.get<String>(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
             get(), get(), get(), get(), get(), bookmarkDao = get(),
+            startToc = params.getOrNull<EpubTocTarget>(),
         )
     }
     viewModel { SearchViewModel(get(), get(), get(), get()) }
@@ -179,7 +193,11 @@ val appModule = module {
         com.radium.inkwell.ui.preview.BookPreviewViewModel(results, get(), get(), get())
     }
     viewModel { com.radium.inkwell.ui.explore.ExploreViewModel(get(), get(), get(), get()) }
-    viewModel { (bookId: String) -> com.radium.inkwell.ui.detail.BookDetailViewModel(bookId, get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { (bookId: String) ->
+        com.radium.inkwell.ui.detail.BookDetailViewModel(
+            bookId, get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
+        )
+    }
     viewModel { com.radium.inkwell.ui.tags.TagManageViewModel(androidContext(), get(), get()) }
     // 校验挂在应用级单例上，离开书源管理页也照跑（见 SourceChecker）
     single { com.radium.inkwell.ui.sourcemanage.SourceChecker(androidContext(), get(), get(), get()) }

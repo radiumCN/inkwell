@@ -31,10 +31,41 @@ data class LayoutSpec(
     val bodyFontWeight: Int = ReaderSettings.FONT_WEIGHT_NORMAL,
     /** 页眉借用顶部系统栏空间时的位置。随分页结果一起提交，避免新旧布局错开。 */
     val raisedHeader: RaisedReaderHeader? = null,
+    /** 双栏对开几何。非空时 Paginator 按 [DualPageLayout.columnWidthPx] 单栏宽度分页。 */
+    val spread: DualPageLayout? = null,
 ) {
-    val contentWidthPx: Int get() = (viewportWidthPx - marginLeftPx - marginRightPx).toInt()
+    val isDualPage: Boolean get() = spread != null
+    val contentWidthPx: Int get() = spread?.columnWidthPx ?: (viewportWidthPx - marginLeftPx - marginRightPx).toInt()
     val contentHeightPx: Float get() =
         viewportHeightPx - marginTopPx - marginBottomPx - headerHeightPx - footerHeightPx
+
+    /** 将双栏 LayoutSpec 投影为指定侧的单栏 LayoutSpec，供正文绘制与命中测试直接复用。 */
+    fun columnLayout(side: SpreadSide): LayoutSpec {
+        val s = spread ?: return this
+        val colLeft = if (side == SpreadSide.LEFT) s.leftColumnX else s.rightColumnX
+        val colRight = (viewportWidthPx - colLeft - s.columnWidthPx).coerceAtLeast(0f)
+        return copy(
+            marginLeftPx = colLeft,
+            marginRightPx = colRight,
+            spread = null,
+        )
+    }
+}
+
+enum class SpreadSide { LEFT, RIGHT }
+
+/**
+ * 双栏对开布局几何（纯像素，不依赖 Compose）。
+ * 左右两栏严格等宽（[columnWidthPx]），同一章分页结果可直接落入左栏或右栏而无需重排。
+ */
+data class DualPageLayout(
+    val spineX: Float,
+    val gutterWidthPx: Float,
+    val leftColumnX: Float,
+    val rightColumnX: Float,
+    val columnWidthPx: Int,
+) {
+    fun hitSide(x: Float): SpreadSide = if (x < spineX) SpreadSide.LEFT else SpreadSide.RIGHT
 }
 
 data class RaisedHeaderSpan(val leftInsetPx: Float, val rightInsetPx: Float)

@@ -11,12 +11,17 @@ import java.io.File
  *
  * 网络书的 coverPath 存的是远程 URL，规范化后落不进任何 root，自然跳过 —— 调用方不必再分类型。
  */
-internal fun deleteOwnedFile(path: String?, vararg roots: File): Boolean {
+internal fun deleteOwnedFile(path: String?, vararg roots: File, removal: ShelfRemoval? = null): Boolean {
     if (path.isNullOrBlank()) return false
-    val target = runCatching { File(path).canonicalFile }.getOrNull() ?: return false
+    val target = runCatching { File(path).canonicalFile }.getOrNull() ?: run {
+        removal?.file(null)
+        return false
+    }
     val owned = roots.any { root ->
         val r = runCatching { root.canonicalFile }.getOrNull() ?: return@any false
         target != r && target.toPath().startsWith(r.toPath())
     }
-    return owned && target.isFile && target.delete()
+    val deleted = if (owned && target.isFile) target.delete() else null
+    removal?.file(deleted)
+    return deleted == true
 }

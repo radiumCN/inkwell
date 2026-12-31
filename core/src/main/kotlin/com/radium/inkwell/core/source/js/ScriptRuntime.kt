@@ -238,7 +238,11 @@ class RhinoScriptRuntime(
         // 指令计数。每进一层都清零的话，`while(true){ java.getString("@js:1") }` 永远撞不到上限
         val outermost = Context.getCurrentContext() == null
         val cx = factory.enterContext()
+        // 嵌套调用沿用同一个 Context。菜单中调用的普通抓取规则仍按原来的 Java 类型执行。
+        val wrap = cx.wrapFactory as? BridgeWrapFactory
+        val previousForm = wrap?.loginForm
         try {
+            wrap?.loginForm = (bindings["result"] as? ScriptJson)?.asLoginForm == true
             if (outermost) cx.putThreadLocal(KEY_COUNT, 0L)
             val proto = prototypeByThread.get() ?: cx.initSafeStandardObjects(null, true).also {
                 prototypeByThread.set(it)
@@ -323,6 +327,7 @@ class RhinoScriptRuntime(
                 if (lib != null) lib.prototype = outerHolder
             }
         } finally {
+            if (previousForm != null) wrap.loginForm = previousForm
             Context.exit()
         }
     }

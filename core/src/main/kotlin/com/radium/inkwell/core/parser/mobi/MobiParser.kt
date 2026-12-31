@@ -7,6 +7,7 @@ import com.radium.inkwell.core.model.BookParser
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ChapterRef
 import com.radium.inkwell.core.model.ImageBlob
+import com.radium.inkwell.core.model.ImageReadFailure
 import com.radium.inkwell.core.model.LinkTarget
 import com.radium.inkwell.core.model.TocEntry
 import com.radium.inkwell.core.parser.html.HtmlToElements
@@ -19,6 +20,8 @@ import java.io.File
  * HUFF/CDIC 压缩与 DRM 明确报错；FONT/RESC/SRCS 等资源记录跳过。
  */
 class MobiParser : BookParser {
+
+    override val extensions = setOf("mobi", "azw", "azw3")
 
     override fun sniff(file: File): Boolean {
         if (!file.isFile || file.length() < 78) return false
@@ -48,6 +51,23 @@ class MobiParser : BookParser {
     }
 }
 
+/**
+ * 混合书的 kindle:embed 从 MOBI7 共享资源区开始编号，再接 KF8 自有资源区。
+ * 两段之间的 BOUNDARY、KF8 头和正文不占号，资源区内部的字体等非图片记录照常占号。
+ * 独立 KF8 和 MOBI7 只有一段。
+ */
+private class MobiResources(
+    private val base: Long,
+    private val sharedBase: Long = 0,
+    private val sharedCount: Long = 0,
+) {
+    fun record(offset: Long): Long =
+        if (offset < sharedCount) sharedBase + offset else base + (offset - sharedCount)
+}
+
+private fun MobiHeader.resourceStart(): Long =
+    if (firstImageIndex == NULL_INDEX || firstImageIndex == 0L) textRecordCount + 1L else firstImageIndex
+
 private class MobiBookHandle(
     private val pdb: PdbFile,
     override val metadata: BookMetadata,
@@ -55,10 +75,7 @@ private class MobiBookHandle(
     override val toc: List<TocEntry>,
     /** 每个物理章节的 html 串（已解码） */
     private val chapterHtml: List<String>,
-    /** MOBI7 的 recindex=1 对应的 PDB 记录号 */
-    private val mobi7ImageBase: Long,
-    /** KF8 的 kindle:embed 资源 1 对应的 PDB 记录号 */
-    private val kf8ResourceBase: Long,
+    private val resources: MobiResources,
     /** MOBI7 各物理章节在原始字节流中的起始偏移，用于解析正文内 `<a filepos="N">` 目录跳转。 */
     private val mobi7ChapterStarts: List<Int> = emptyList(),
 ) : BookHandle {
@@ -96,27 +113,29 @@ private class MobiBookHandle(
 
     /** img 的 recindex（MOBI7）或 kindle:embed 地址（KF8）→ `rec:<PDB 记录号>`，[loadResource] 认这个 */
     private fun resolveImage(img: Element): String? {
-        val recindex = img.attr("recindex").trim()
-        if (recindex.isNotEmpty()) {
-            val n = recindex.toLongOrNull() ?: return null
-            if (n <= 0) return null
-            return "rec:${mobi7ImageBase + n - 1}"
+        val recindex = img.attr("recindex").trim().toIntOrNull()?.takeIf { it > 0 }
+        val n = recindex?.toLong() ?: run {
+            val src = img.attr("src").ifBlank { img.attr("xlink:href") }.ifBlank { img.attr("href") }.trim()
+            if (!src.startsWith("kindle:embed:", ignoreCase = true)) return null
+            val token = src.drop("kindle:embed:".length).takeWhile { it.isLetterOrDigit() }
+            mobiBase32(token)?.takeIf { it > 0 } ?: return null
         }
-        val src = img.attr("src").ifBlank { img.attr("xlink:href") }.ifBlank { img.attr("href") }
-        if (src.startsWith("kindle:embed:")) {
-            val token = src.removePrefix("kindle:embed:").takeWhile { it.isLetterOrDigit() }
-            val n = mobiBase32(token) ?: return null
-            if (n <= 0) return null
-            return "rec:${kf8ResourceBase + n - 1}"
-        }
-        return null
+        return "rec:${resources.record(n - 1)}"
     }
 
-    override fun loadResource(resourceId: String): ImageBlob? {
-        val n = resourceId.removePrefix("rec:").toIntOrNull() ?: return null
-        val bytes = pdb.record(n) ?: return null
-        val mime = sniffImageMime(bytes) ?: return null // FONT/RESC 等非图片记录不外发
-        return ImageBlob(bytes, mime)
+    override fun loadResource(resourceId: String): ImageBlob? = loadResource(resourceId) {}
+
+    override fun loadResource(resourceId: String, onFailure: (ImageReadFailure) -> Unit): ImageBlob? {
+        val bytes = resourceId.removePrefix("rec:").toIntOrNull()?.let(pdb::record)
+        val image = bytes?.let(::imageFromRecord)
+        if (image == null) {
+            onFailure(when {
+                bytes == null -> ImageReadFailure.RECORD_OUT_OF_RANGE
+                bytes.isEmpty() -> ImageReadFailure.EMPTY_RECORD
+                else -> ImageReadFailure.UNRECOGNIZED_RECORD
+            })
+        }
+        return image
     }
 
     override fun close() = pdb.close()
@@ -135,18 +154,14 @@ private class MobiBookHandle(
             if (h6.fileVersion >= 8 && h6.skeletonIndex != NULL_INDEX) {
                 kf8 = h6
             } else {
-                val b = h6.kf8BoundaryIndex?.toInt()
-                if (b != null && b in 1 until pdb.numRecords) {
-                    runCatching {
-                        val r = pdb.record(b)
-                        if (r != null && r.hasMagic(16, "MOBI")) {
-                            val h8 = MobiHeader(r)
-                            if (h8.fileVersion >= 8) {
-                                kf8 = h8
-                                boundary = b
-                            }
-                        }
-                    }
+                val index = h6.kf8BoundaryIndex?.toInt()
+                if (index != null && index in 1 until pdb.numRecords) {
+                    // EXTH 121 通常指向 KF8 头，兼容直接指向前一条 BOUNDARY 标记的书。
+                    boundary = if (pdb.isBoundary(index)) index + 1 else index
+                    kf8 = runCatching {
+                        pdb.record(boundary)?.takeIf { it.hasMagic(16, "MOBI") }
+                            ?.let(::MobiHeader)?.takeIf { it.fileVersion >= 8 }
+                    }.getOrNull()
                 }
             }
 
@@ -155,7 +170,7 @@ private class MobiBookHandle(
             val language = h6.exthString(524)
 
             return if (kf8 != null) {
-                createKf8(pdb, h6, kf8!!, boundary, title, language)
+                createKf8(pdb, h6, kf8, boundary, title, language)
             } else {
                 createMobi7(pdb, h6, title, language)
             }
@@ -175,19 +190,18 @@ private class MobiBookHandle(
             val rawMl = MobiText.extract(h8, record)
             val result = Kf8Reader(h8, record).read(rawMl, title)
 
-            // KF8 资源区起点：firstImageIndex（相对 KF8 record0）；无则紧跟正文记录
-            val kf8ResourceBase =
-                if (h8.firstImageIndex != NULL_INDEX) h8.firstImageIndex + boundary
-                else (h8.textRecordCount + boundary + 1).toLong()
+            val kf8Base = boundary + h8.resourceStart()
+            val resources = if (boundary == 0) MobiResources(kf8Base) else {
+                val sharedBase = h6.resourceStart()
+                val end = if (pdb.isBoundary(boundary - 1)) boundary - 1 else boundary
+                MobiResources(kf8Base, sharedBase, (end - sharedBase).coerceAtLeast(0))
+            }
 
             val chapters = result.chapterTitles.mapIndexed { i, t -> ChapterRef(i, t) }
             val toc = result.toc.ifEmpty { chapters.map { TocEntry(it.title, it.index) } }
-            val cover = findCover(pdb, h6, if (boundary > 0) h6.firstImageIndex else kf8ResourceBase)
+            val cover = findCover(pdb, h6, resources)
             val metadata = BookMetadata(title, h6.author, h6.description, language, h6.isbn, cover)
-            // combo 文件（MOBI7 + KF8 两份）的 MOBI7 部分有自己的图片区，recindex 按它数
-            val mobi7ImageBase =
-                if (boundary > 0 && h6.firstImageIndex != NULL_INDEX) h6.firstImageIndex else kf8ResourceBase
-            return MobiBookHandle(pdb, metadata, chapters, toc, result.chapterHtml, mobi7ImageBase, kf8ResourceBase)
+            return MobiBookHandle(pdb, metadata, chapters, toc, result.chapterHtml, resources)
         }
 
         // ---- MOBI7 路径 ----
@@ -240,15 +254,13 @@ private class MobiBookHandle(
                 ChapterRef(i, t)
             }
 
-            val imageBase =
-                if (h6.firstImageIndex != NULL_INDEX) h6.firstImageIndex
-                else (h6.textRecordCount + 1).toLong()
-            val cover = findCover(pdb, h6, imageBase)
+            val resources = MobiResources(h6.resourceStart())
+            val cover = findCover(pdb, h6, resources)
             val metadata = BookMetadata(title, h6.author, h6.description, language, h6.isbn, cover)
             return MobiBookHandle(
                 pdb, metadata, chapters,
                 toc.ifEmpty { chapters.map { TocEntry(it.title, it.index) } },
-                chapterHtml, imageBase, imageBase,
+                chapterHtml, resources,
                 mobi7ChapterStarts = starts,
             )
         }
@@ -294,31 +306,35 @@ private class MobiBookHandle(
                 ?.replace(WHITESPACE, " ")?.trim()?.ifBlank { null }
 
         /** 封面：EXTH 201 coverOffset + 图片区起点；无则取首个图片记录 */
-        private fun findCover(pdb: PdbFile, exthHeader: MobiHeader, imageBase: Long): ImageBlob? {
-            exthHeader.coverOffset?.let { off ->
-                val idx = imageBase + off
-                if (idx in 0 until pdb.numRecords) {
-                    pdb.record(idx.toInt())?.let { bytes ->
-                        sniffImageMime(bytes)?.let { return ImageBlob(bytes, it) }
-                    }
-                }
+        private fun findCover(pdb: PdbFile, exthHeader: MobiHeader, resources: MobiResources): ImageBlob? {
+            fun imageAt(offset: Long): ImageBlob? {
+                val idx = resources.record(offset)
+                if (idx !in 0 until pdb.numRecords) return null
+                return pdb.record(idx.toInt())?.let(::imageFromRecord)
             }
-            // 退化：从图片区起点向后找第一条图片记录
-            if (imageBase in 0 until pdb.numRecords) {
-                for (i in imageBase.toInt() until minOf(pdb.numRecords, imageBase.toInt() + 32)) {
-                    val bytes = pdb.record(i) ?: continue
-                    sniffImageMime(bytes)?.let { return ImageBlob(bytes, it) }
-                }
-            }
-            return null
+            return exthHeader.coverOffset?.let(::imageAt) ?: (0L until 32L).firstNotNullOfOrNull(::imageAt)
         }
 
-        private fun sniffImageMime(bytes: ByteArray): String? = when {
-            bytes.size > 3 && bytes.u8(0) == 0xFF && bytes.u8(1) == 0xD8 -> "image/jpeg"
-            bytes.size > 8 && bytes.u8(0) == 0x89 && bytes.hasMagic(1, "PNG") -> "image/png"
-            bytes.hasMagic(0, "GIF8") -> "image/gif"
-            bytes.size > 12 && bytes.hasMagic(0, "RIFF") && bytes.hasMagic(8, "WEBP") -> "image/webp"
-            bytes.size > 2 && bytes.u8(0) == 0x42 && bytes.u8(1) == 0x4D -> "image/bmp"
+        private fun imageFromRecord(record: ByteArray): ImageBlob? {
+            // CRES 图片容器在图像字节前有 12 字节头。仍需识别实际格式，不能把 FONT 等记录当图。
+            val start = if (record.hasMagic(0, "CRES")) 12 else 0
+            val mime = sniffImageMime(record, start) ?: return null
+            return ImageBlob(if (start == 0) record else record.copyOfRange(start, record.size), mime)
+        }
+
+        private fun sniffImageMime(bytes: ByteArray, start: Int): String? = when {
+            bytes.size - start < 4 -> null
+            bytes.u16(start) == 0xFFD8 -> "image/jpeg"
+            bytes.u32(start) == 0x89504E47L -> "image/png"
+            bytes.hasMagic(start, "GIF8") -> "image/gif"
+            bytes.hasMagic(start, "RIFF") && bytes.hasMagic(start + 8, "WEBP") -> "image/webp"
+            bytes.hasMagic(start, "BM") -> "image/bmp"
+            bytes.size - start >= 16 && bytes.hasMagic(start + 4, "ftyp") -> when {
+                bytes.hasMagic(start + 8, "avif") || bytes.hasMagic(start + 8, "avis") -> "image/avif"
+                bytes.hasMagic(start + 8, "heic") || bytes.hasMagic(start + 8, "heix") ||
+                    bytes.hasMagic(start + 8, "mif1") -> "image/heif"
+                else -> null
+            }
             else -> null
         }
 

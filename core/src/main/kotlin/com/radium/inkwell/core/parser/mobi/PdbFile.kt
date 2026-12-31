@@ -21,6 +21,10 @@ internal class PdbFile private constructor(
 
     val numRecords: Int get() = offsets.size - 1
 
+    fun isBoundary(index: Int): Boolean =
+        index in 0 until numRecords && offsets[index + 1] - offsets[index] in 8L..12L &&
+            record(index)?.hasMagic(0, "BOUNDARY") == true
+
     /** 第 i 条记录的完整字节；越界返回 null */
     fun record(i: Int): ByteArray? {
         if (i < 0 || i >= numRecords) return null

@@ -47,7 +47,7 @@ import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 选桌面图标：上面一块「桌面上看起来」的预览，下面一张卡里两排 —— 图形（书签 / 翻页 / 叠页 / 段落）和
+ * 选桌面图标：上面一块「桌面上看起来」的预览，下面一张卡里两排 —— 图形（叠页 / 展页 / 卷角 / 墨池）和
  * 纸色（暖纸 / 净白 / 青竹 / 墨蓝 / 夜色）分开选，按了底部的「换上这个图标」才真的去换。
  *
  * - **为什么要按钮**：图形和纸色要各点一下，点一下就换一次的话，桌面图标要跟着刷两回，中间那个组合根本不是想要的；
@@ -105,7 +105,7 @@ fun AppIconSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         IconPaper.entries.forEach { p ->
-                            // 和主题外观的色板同一个样子：纸铺满圆，中间一点强调色。两层都取图标自己的资源，不另写颜色
+                            // 纸色铺满圆，中间一点强调色。两层都取图标生成脚本的资源，不另写颜色。
                             SwatchChoice(label = p.label, selected = p == paper, onClick = { paper = p }) {
                                 Image(
                                     painterResource(p.paper),
@@ -125,7 +125,7 @@ fun AppIconSheet(
                 }
             }
             // 换完以后才用得上的话，放在最下面；从前压在标题底下，一打开先读到它
-            SettingFootnote("换完后桌面图标几秒才刷新；个别启动器需重启桌面")
+            SettingFootnote("更换后可能回到桌面，部分启动器需重启才会刷新")
             PrimaryButton(
                 text = if (picked == selected) "正在使用" else "换上这个图标",
                 // 先收起再回调：调用方一回调就把面板摘掉，退场动画会被掐断（见 AppBottomSheet 的 dismiss）

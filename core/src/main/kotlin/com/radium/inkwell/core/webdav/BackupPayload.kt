@@ -186,7 +186,15 @@ data class BackupBook(
     /** 迁入后尚未首刷目录。空串也需要补详情变量，旧备份缺字段按 null 处理。 */
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val pendingChapterTitle: String? = null,
-)
+    /** 更换本地文件的时间。旧备份和从未替换过的书都按 0 处理。 */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val localFileUpdatedAt: Long = 0,
+) {
+    /** 旧备份可能没有哈希，沿用原来的补全逻辑；已换过文件时，未知版本不能再直接套用进度。 */
+    fun hasDifferentLocalFile(hash: String?, fileUpdatedAt: Long): Boolean =
+        type in 0..2 && localFileHash != hash &&
+            (localFileHash != null && hash != null || localFileUpdatedAt > 0 || fileUpdatedAt > 0)
+}
 
 /** 兼容仍在墓碑中保留位置的旧备份。 */
 fun BackupBook.clearDeletedProgress(): BackupBook = if (!deleted) this else copy(
@@ -306,7 +314,9 @@ object BackupMerger {
         val mergedAppSettings: BackupSettings?,
     )
 
-    fun merge(local: BackupPayload, remote: BackupPayload): MergeResult {
+    fun merge(local: BackupPayload, remote: BackupPayload): MergeResult = merge(local, remote, null)
+
+    internal fun merge(local: BackupPayload, remote: BackupPayload, metrics: SyncMetrics?): MergeResult {
         val localBooks = local.books.associateBy { it.id }
         val remoteBooks = remote.books.associateBy { it.id }
         val mergedBooks = (localBooks.keys + remoteBooks.keys).map { id ->
@@ -315,7 +325,7 @@ object BackupMerger {
             when {
                 l == null -> r!!
                 r == null -> l
-                else -> mergeBook(l, r)
+                else -> mergeBook(l, r, metrics)
             }.clearDeletedProgress()
         }
         val changedBooks = mergedBooks.filter { it != localBooks[it.id] }
@@ -430,9 +440,22 @@ object BackupMerger {
      * 而整体取 readAt 新的一边，最坏也只是换源被撤回、书停在旧源上 —— 章号和源始终对得上，
      * 旧源真读不了时自动换源会按章节标题再对齐一次。
      */
-    private fun mergeBook(l: BackupBook, r: BackupBook): BackupBook {
+    private fun mergeBook(l: BackupBook, r: BackupBook, metrics: SyncMetrics?): BackupBook {
         val meta = if (r.updatedAt > l.updatedAt) r else l
-        if (l.deleted || r.deleted) return meta
+        if (l.deleted || r.deleted) {
+            metrics?.position(l, r, meta)
+            return meta
+        }
+        mergeLocalFile(l, r)?.let { file ->
+            metrics?.position(l, r, file, file = true)
+            return meta.copy(
+                type = file.type, title = file.title, author = file.author, intro = file.intro,
+                localFileHash = file.localFileHash, localFileUpdatedAt = file.localFileUpdatedAt,
+                totalChapters = file.totalChapters, readChapterIndex = file.readChapterIndex,
+                readCharOffset = file.readCharOffset, readAt = file.readAt,
+                pendingChapterTitle = file.pendingChapterTitle,
+            )
+        }
         // 封面不走 LWW，走「谁有算谁的」：它不是用户改得动的状态，null 只意味着
         // 「这台机器还没拿到」。按 LWW 裁的话，接收端只要读过一次书（updatedAt 一更新），
         // 本地那条空封面就会一直赢下去，封面永远补不回来。
@@ -440,6 +463,7 @@ object BackupMerger {
         val localFileHash = meta.localFileHash ?: l.localFileHash ?: r.localFileHash
         if (sameSource(l, r)) {
             val progress = if (r.readAt > l.readAt) r else l
+            metrics?.position(l, r, progress)
             return meta.copy(
                 readChapterIndex = progress.readChapterIndex,
                 readCharOffset = progress.readCharOffset,
@@ -447,6 +471,7 @@ object BackupMerger {
                 pendingChapterTitle = progress.pendingChapterTitle,
                 coverUrl = coverUrl,
                 localFileHash = localFileHash,
+                localFileUpdatedAt = maxOf(l.localFileUpdatedAt, r.localFileUpdatedAt),
             )
         }
         val position = when {
@@ -455,6 +480,7 @@ object BackupMerger {
             // 打平多半是老版本换源（那时不盖 readAt）：此时只有 updatedAt 记着「换过源」这件事
             else -> meta
         }
+        metrics?.position(l, r, position)
         return meta.copy(
             sourceId = position.sourceId,
             bookUrl = position.bookUrl,
@@ -467,6 +493,33 @@ object BackupMerger {
             pendingChapterTitle = position.pendingChapterTitle,
             coverUrl = coverUrl,
             localFileHash = localFileHash,
+        )
+    }
+
+    /**
+     * 只裁决本地文件、目录与阅读位置，分组等元数据仍按 updatedAt 单独合并。
+     * 云端合并和落库前重读都走这里。null 表示沿用旧备份或网络书的普通合并规则。
+     */
+    fun mergeLocalFile(l: BackupBook, r: BackupBook): BackupBook? {
+        if (l.deleted || r.deleted || l.type !in 0..2 || r.type !in 0..2) return null
+        val different = l.hasDifferentLocalFile(r.localFileHash, r.localFileUpdatedAt)
+        if (!different && l.localFileUpdatedAt == 0L && r.localFileUpdatedAt == 0L) return null
+
+        // 同毫秒替换不同文件时按哈希固定裁决。旧客户端会丢弃版本时间，还可能把新版哈希
+        // 和旧版进度拼到一起，因此只有一端带版本时间时，即使哈希相同也必须采用它的整套位置。
+        val file = if (compareValuesBy(l, r, { it.localFileUpdatedAt }, { it.localFileHash }) < 0) r else l
+        if (different || l.localFileUpdatedAt == 0L || r.localFileUpdatedAt == 0L) return file
+
+        // 两端确实是相同新版，继续阅读优先。自动映射不刷新 readAt，打平时跟较新的映射走；
+        // 两个时间戳都相同也要让不同设备得到相同位置。
+        val order = compareValuesBy(
+            l, r, { it.readAt }, { it.localFileUpdatedAt }, { it.readChapterIndex }, { it.readCharOffset },
+        )
+        val progress = if (order < 0) r else l
+        return if (progress === file) file else file.copy(
+            readChapterIndex = progress.readChapterIndex,
+            readCharOffset = progress.readCharOffset,
+            readAt = progress.readAt,
         )
     }
 

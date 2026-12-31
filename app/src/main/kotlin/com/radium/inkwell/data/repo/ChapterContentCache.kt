@@ -4,12 +4,14 @@ import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.InlineImage
 import com.radium.inkwell.core.model.asParagraph
+import com.radium.inkwell.core.parser.html.isChapterCommentResource
 import com.radium.inkwell.core.util.toHex
 import com.radium.inkwell.data.db.dao.CacheChapter
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
@@ -31,7 +33,11 @@ internal const val TEXT_ONLY_UPGRADE_INTERVAL_MS = 10 * 60 * 1000L
  * 正文里的插图另存在书目录下的 `img/`（[readImage] / [writeImage]），按图片地址的 MD5 命名：
  * 跟着书一起清（换源、删书、清缓存），离线也看得到读过的图。
  */
-class ChapterContentCache(private val root: File) {
+class ChapterContentCache(
+    private val root: File,
+    /** 应用注入平台图片解码器，裸文件缓存仅判断非空。 */
+    private val imageProbe: (InputStream) -> Boolean = { it.read() != -1 },
+) {
 
     private val digest = ThreadLocal.withInitial { MessageDigest.getInstance("MD5") }
 
@@ -217,11 +223,12 @@ class ChapterContentCache(private val root: File) {
                 onIncompatible?.invoke()
                 return null
             }
+            val richText = version.hasRichText()
             val elements = ArrayList<ContentElement>()
             while (true) {
                 val line = input.readLine() ?: break
                 val element = when {
-                    version == FORMAT_VERSION && line.startsWith(RICH_PREFIX) -> {
+                    richText && line.startsWith(RICH_PREFIX) -> {
                         val block = try {
                             Json.decodeFromString<CachedText>(line.removePrefix(RICH_PREFIX))
                         } catch (_: SerializationException) {
@@ -236,7 +243,7 @@ class ChapterContentCache(private val root: File) {
                     line.isBlank() -> null
                     line == DIVIDER -> ContentElement.Divider
                     line.startsWith(IMG_PREFIX) -> line.substring(IMG_PREFIX.length).trim()
-                        .takeIf { it.isNotEmpty() }
+                        .takeIf { it.isNotEmpty() && !isChapterCommentResource(it) }
                         ?.let { ContentElement.Image(it) }
                     // 标题只认 `H<数字>:`。从前是「H 开头且含冒号」，会把 "He said: ..." 这类
                     // 英文段落误判成标题、冒号前整段丢失。
@@ -248,8 +255,13 @@ class ChapterContentCache(private val root: File) {
                 }
                 if (element != null) elements.add(element)
             }
+            // 只剩版本行的截断文件无法排版，交给读取方重新请求。纯图片章仍然有效。
+            if (elements.isEmpty()) {
+                onIncompatible?.invoke()
+                return null
+            }
             touch(f)
-            Entry(ChapterContent(elements), withImages = version != TEXT_ONLY_VERSION, lossless = version == FORMAT_VERSION)
+            Entry(ChapterContent(elements), withImages = version != TEXT_ONLY_VERSION, lossless = richText)
         }
     }
 
@@ -259,20 +271,34 @@ class ChapterContentCache(private val root: File) {
         if (now - file.lastModified() !in 0 until TOUCH_INTERVAL_MS) file.setLastModified(now)
     }
 
-    private fun String?.isUsable(): Boolean = this == FORMAT_VERSION || this == IMAGE_VERSION || this == TEXT_ONLY_VERSION
+    private fun String?.hasRichText(): Boolean = this == FORMAT_VERSION || this == RICH_TEXT_VERSION
+
+    private fun String?.isUsable(): Boolean = hasRichText() || this == IMAGE_VERSION || this == TEXT_ONLY_VERSION
 
     // ---- 正文插图 ----
 
     private fun imageFile(bookId: String, imageUrl: String): File =
         File(File(bookDir(bookId), IMAGE_DIR), key(imageUrl))
 
-    internal fun hasImage(bookId: String, imageUrl: String): Boolean = imageFile(bookId, imageUrl).length() > 0
+    internal fun acceptsImage(bytes: ByteArray): Boolean = bytes.isNotEmpty() && imageProbe(bytes.inputStream())
+
+    internal fun hasImage(bookId: String, imageUrl: String): Boolean {
+        val file = imageFile(bookId, imageUrl)
+        if (!file.isFile) return false
+        return try {
+            file.inputStream().use(imageProbe)
+        } catch (_: java.io.IOException) {
+            false
+        }
+    }
 
     /** 读过的插图。命中同样续命（自动清理按「多久没碰过」算，见 [pruneBehindProgress]） */
     fun readImage(bookId: String, imageUrl: String): ByteArray? {
         val f = imageFile(bookId, imageUrl)
         if (!f.isFile) return null
         val bytes = runCatching { f.readBytes() }.getOrNull() ?: return null
+        // 旧版本可能把 HTTP 200 的错误页或接口 JSON 存进图片缓存。跳过坏副本且不续期。
+        if (!acceptsImage(bytes)) return null
         touch(f)
         return bytes
     }
@@ -285,9 +311,10 @@ class ChapterContentCache(private val root: File) {
         val tmp = File.createTempFile("img", ".part", target.parentFile)
         try {
             tmp.writeBytes(bytes)
-            if (!tmp.renameTo(target)) {
-                target.delete()
-                if (!tmp.renameTo(target)) target.writeBytes(bytes)
+            try {
+                Files.move(tmp.toPath(), target.toPath(), REPLACE_EXISTING, ATOMIC_MOVE)
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), target.toPath(), REPLACE_EXISTING)
             }
         } finally {
             if (tmp.exists()) tmp.delete()
@@ -425,26 +452,62 @@ class ChapterContentCache(private val root: File) {
     }
 
     /** 改名与 epoch 一起生效。几千个文件的删除在锁外执行，不阻塞其它书的读写。 */
-    internal fun clearStorage(expected: Target, includeProtected: Boolean): Boolean {
+    internal fun clearStorage(expected: Target, includeProtected: Boolean, log: CacheCleanup? = null): Boolean {
         val bookId = expected.bookId
         val trash = synchronized(epochLock) {
             val dir = bookDir(bookId)
-            if (!dir.isDirectory || dir.hasPlan()) return false
             val temporary = dir.resolve(TRANSIENT).isFile
-            if (!includeProtected && !temporary) return false
-            if (expected != Target(bookId, epoch(bookId), dir.lastModified(), temporary)) return false
-            val trash = root.resolve(TRASH + java.util.UUID.randomUUID())
-            pending(bookId).createNewFile()
-            Files.move(dir.toPath(), trash.toPath(), ATOMIC_MOVE)
-            invalidate(bookId)
-            trash
+            if (dir.hasPlan() || !includeProtected && dir.isDirectory && !temporary) {
+                if (log != null) log.protected++
+                return false
+            }
+            if (!dir.isDirectory || expected != Target(bookId, epoch(bookId), dir.lastModified(), temporary)) {
+                if (log != null) log.changed++
+                return false
+            }
+            detach(bookId)?.directory ?: return false
         }
-        if (!trash.deleteRecursively()) throw java.io.IOException("缓存待下次清理")
+        if (!trash.deleteRecursively()) {
+            if (log != null) log.failed++
+            throw java.io.IOException("缓存待下次清理")
+        }
         return true
     }
 
-    internal fun cleanTrash() {
-        root.listFiles()?.forEach { if (it.name.startsWith(TRASH) && it.isDirectory) it.deleteRecursively() }
+    internal data class Detached(val directory: File, val epoch: Long)
+
+    /** 换源提交时只挪走旧目录、作废在途写入；目录里的文件由调用方在写事务结束后清理。 */
+    internal fun detach(bookId: String): Detached? = synchronized(epochLock) {
+        val dir = bookDir(bookId)
+        val trash = if (dir.isDirectory) {
+            val target = root.resolve(TRASH + java.util.UUID.randomUUID())
+            pending(bookId).createNewFile()
+            Files.move(dir.toPath(), target.toPath(), ATOMIC_MOVE)
+            target
+        } else null
+        // 第一章可能还没落盘，即使目录不存在，也不能接收之前发出的请求。
+        invalidate(bookId)
+        trash?.let { Detached(it, epoch(bookId)) }
+    }
+
+    /** 写事务回滚后，不能复活期间主动清掉的缓存，也不能覆盖另一轮请求新写的目录。 */
+    internal fun restoreDetached(bookId: String, detached: Detached) = synchronized(epochLock) {
+        val dir = bookDir(bookId)
+        if (epoch(bookId) == detached.epoch && !dir.exists()) {
+            Files.move(detached.directory.toPath(), dir.toPath(), ATOMIC_MOVE)
+            invalidate(bookId)
+        }
+    }
+
+    internal fun cleanTrash(log: CacheCleanup? = null) {
+        root.listFiles()?.forEach {
+            if (it.name.startsWith(TRASH) && it.isDirectory) {
+                val deleted = it.deleteRecursively()
+                if (log != null) {
+                    if (deleted) log.directories++ else log.failed++
+                }
+            }
+        }
     }
 
     fun clearAll() {
@@ -463,10 +526,17 @@ class ChapterContentCache(private val root: File) {
         lastPrunedAt.remove(bookId)
     }
 
-    fun clear(bookId: String) {
+    fun clear(bookId: String) = clear(bookId, null)
+
+    internal fun clear(bookId: String, removal: ShelfRemoval?) {
         synchronized(epochLock) {
             invalidate(bookId)
-            bookDir(bookId).deleteRecursively()
+            val dir = bookDir(bookId)
+            if (removal != null && !dir.exists()) removal.file(null)
+            else {
+                val deleted = dir.deleteRecursively()
+                removal?.file(deleted)
+            }
         }
     }
 
@@ -490,6 +560,7 @@ class ChapterContentCache(private val root: File) {
         chapters: List<CacheChapter>,
         maxAgeMs: Long,
         nowMs: Long = System.currentTimeMillis(),
+        log: CacheCleanup? = null,
     ): List<Int> {
         if (maxAgeMs <= 0L || !isReclaimable(bookId)) return emptyList()
         val cutoff = nowMs - maxAgeMs
@@ -513,21 +584,26 @@ class ChapterContentCache(private val root: File) {
                 val file = dir.resolve("$name.txt")
                 if (file.isFile && file.lastModified() <= cutoff) {
                     if (index >= 0 && pruned.isEmpty()) pending(bookId).createNewFile()
-                    if (file.delete() && index >= 0) pruned.add(index)
+                    val deleted = file.delete()
+                    log?.deleted(deleted)
+                    if (deleted && index >= 0) pruned.add(index)
                 }
             }
         }
         dir.resolve(IMAGE_DIR).listFiles()?.forEach { file ->
             if (file.lastModified() <= cutoff) synchronized(epochLock) {
                 if (!isReclaimable(bookId)) return pruned.sorted()
-                if (file.isFile && file.lastModified() <= cutoff) file.delete()
+                if (file.isFile && file.lastModified() <= cutoff) file.delete().also { log?.deleted(it) }
             }
         }
         return pruned.sorted()
     }
 
     /** 已经不在库里的网络书，保留原有的删除宽限期。 */
-    fun pruneOrphanBooks(liveBookIds: Collection<String>, graceMs: Long, nowMs: Long = System.currentTimeMillis()): Int {
+    fun pruneOrphanBooks(
+        liveBookIds: Collection<String>, graceMs: Long, nowMs: Long = System.currentTimeMillis(),
+        onDeleteFailed: () -> Unit = {},
+    ): Int {
         val live = liveBookIds.mapTo(HashSet()) { bookDir(it).name }
         val cutoff = nowMs - graceMs
         var removed = 0
@@ -535,7 +611,9 @@ class ChapterContentCache(private val root: File) {
             if (!dir.isDirectory || dir.name in live || dir.hasPlan() || !dir.resolve(TRANSIENT).isFile) return@forEach
             // 目录自己的 mtime 只随增删文件变；里面最近碰过的那个文件才说明它还有没有人用
             val newest = dir.listFiles()?.maxOfOrNull { it.lastModified() } ?: dir.lastModified()
-            if (newest <= cutoff && dir.deleteRecursively()) removed++
+            if (newest <= cutoff) {
+                if (dir.deleteRecursively()) removed++ else onDeleteFailed()
+            }
         }
         return removed
     }
@@ -567,17 +645,19 @@ class ChapterContentCache(private val root: File) {
          * 正是「范围是整条链」这句话要拦住的情况。
          * v4：HtmlToElements 不再把 img / image 收成正文元素（分页空框、滚动半页空白）。
          * v5：书的正文又收图了（阅读设置「正文显示图片」，见 HtmlToElements），`IMG:` 行读回成图。
+         * v6：保留段内换行和行内图片位置。
+         * v7：过滤章末的本章说图片接口。旧版保留了完整接口地址，读缓存时也能过滤，沿用 v6 的富文本格式。
          *
          * 用 [ESCAPE] 打头，保证撞不上任何正文：真以 ESCAPE 开头的段落会被
          * escapeIfAmbiguous 再加一层前缀。老缓存没有这一行，读时自然对不上、当没缓存。
          */
-        // v6 preserves paragraph breaks and inline image positions when they affect the chapter projection.
-        const val FORMAT_VERSION = "\u0001V6"
+        const val FORMAT_VERSION = "\u0001V7"
+        const val RICH_TEXT_VERSION = "\u0001V6"
         const val IMAGE_VERSION = "\u0001V5"
         const val RICH_PREFIX = "\u0001J"
 
         /**
-         * v4 是**唯一**一个升级后照旧认的旧版本：v5 只是多收了图，字的解析和 v4 一模一样。
+         * v4 只有文字：v5 只是多收了图，字的解析和 v4 一模一样。
          * 阅读器先用这份缓存出字，开着「正文显示图片」时再单独尝试补全图片地址。
          */
         const val TEXT_ONLY_VERSION = "\u0001V4"
@@ -604,7 +684,9 @@ private data class CachedText(
     val images: List<CachedInlineImage> = emptyList(),
 ) {
     fun toContent(): ContentElement = level?.let { ContentElement.Heading(it, text) }
-        ?: ContentElement.Paragraph(text, images.map { it.toContent() })
+        ?: ContentElement.Paragraph(text, images.mapNotNull {
+            if (isChapterCommentResource(it.url, it.alt)) null else it.toContent()
+        })
 }
 
 @Serializable

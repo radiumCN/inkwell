@@ -34,10 +34,13 @@ import com.radium.inkwell.ui.nav.PageSlideMode
 import com.radium.inkwell.ui.nav.PageSlideState
 import com.radium.inkwell.ui.nav.PageSlideTransform
 import com.radium.inkwell.ui.nav.ReaderRoute
+import com.radium.inkwell.ui.nav.TrackVisibleScreen
+import com.radium.inkwell.ui.nav.readerViewModel
 import com.radium.inkwell.ui.nav.ReaderTranslationModelsRoute
 import com.radium.inkwell.ui.nav.SharedViewReaderBridge
 import com.radium.inkwell.ui.nav.backProgress
 import com.radium.inkwell.ui.nav.rememberPageSlideDecorator
+import com.radium.inkwell.ui.reader.EpubTocTarget
 import com.radium.inkwell.ui.reader.ReaderBrightnessHost
 import com.radium.inkwell.ui.reader.ReaderScreen
 import com.radium.inkwell.ui.reader.ReaderViewModel
@@ -49,8 +52,6 @@ import com.radium.inkwell.ui.theme.ThemeConfig
 import com.radium.inkwell.ui.theme.rememberResolvedScheme
 import com.radium.inkwell.util.KeyEventBus
 import org.koin.android.ext.android.inject
-import org.koin.compose.viewmodel.koinViewModel
-import org.koin.core.parameter.parametersOf
 
 /**
  * 独立阅读窗口：仅在设备声明支持金标联盟 SharedView Kit 且具备封面锚点时由
@@ -101,7 +102,9 @@ class ReaderActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnes
             }
             InkwellTheme(config = themeConfig, uiFontFamily = uiFontFamily) {
                 ProvidePopupStyle(popupStyle ?: PopupStyle.SOLID) {
-                    val backStack = rememberNavBackStack(ReaderRoute(bookId))
+                    val tocIndex = intent.getIntExtra(EXTRA_TOC_INDEX, -1).takeIf { it >= 0 }
+                    val backStack = rememberNavBackStack(ReaderRoute(bookId, tocIndex, intent.getStringExtra(EXTRA_TOC_FILE)))
+                    TrackVisibleScreen(backStack, "standalone")
                     val readerOrientation = rememberReaderOrientation(reading = backStack.lastOrNull() is ReaderRoute)
                     val pageSlide = remember { PageSlideState() }
                     val gestures = LocalNavigationEventDispatcherOwner.current?.navigationEventDispatcher?.transitionState
@@ -132,7 +135,7 @@ class ReaderActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnes
                         },
                         entryProvider = entryProvider {
                             entry<ReaderRoute> { route ->
-                                val vm = koinViewModel<ReaderViewModel> { parametersOf(route.bookId) }
+                                val vm = route.readerViewModel()
                                 // 进退场缩放与圆角过渡已由 ROM 侧 SharedView Kit 托管，不再叠加本地 ReaderOpenCorners 裁切。
                                 ReaderScreen(
                                     bookId = route.bookId,
@@ -181,6 +184,11 @@ class ReaderActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnes
             ) return true
             if (keyEventBus.volumeFlipEnabled) return true
         }
+        val keyDir = com.radium.inkwell.util.keyboardFlipDirection(keyCode)
+        if (keyDir != null && keyEventBus.keyboardFlipEnabled) {
+            if (event?.repeatCount == 0) keyEventBus.onKeyboardFlipKey(keyDir)
+            return true
+        }
         return super.onKeyDown(keyCode, event)
     }
 
@@ -188,17 +196,26 @@ class ReaderActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnes
         if ((keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) &&
             keyEventBus.volumeFlipEnabled
         ) return true
+        if (com.radium.inkwell.util.keyboardFlipDirection(keyCode) != null && keyEventBus.keyboardFlipEnabled) return true
         return super.onKeyUp(keyCode, event)
     }
 
     companion object {
         private const val EXTRA_BOOK_ID = "reader.book_id"
+        private const val EXTRA_TOC_INDEX = "reader.toc_index"
+        private const val EXTRA_TOC_FILE = "reader.toc_file"
         private const val EXTRA_SESSION_ID = "reader.sharedview_session_id"
         private const val NO_SESSION = -1L
 
-        fun createIntent(context: Context, bookId: String, sessionId: Long): Intent =
+        fun createIntent(context: Context, bookId: String, sessionId: Long, startToc: EpubTocTarget? = null): Intent =
             Intent(context, ReaderActivity::class.java)
                 .putExtra(EXTRA_BOOK_ID, bookId)
                 .putExtra(EXTRA_SESSION_ID, sessionId)
+                .apply {
+                    if (startToc != null) {
+                        putExtra(EXTRA_TOC_INDEX, startToc.index)
+                        putExtra(EXTRA_TOC_FILE, startToc.fileName)
+                    }
+                }
     }
 }

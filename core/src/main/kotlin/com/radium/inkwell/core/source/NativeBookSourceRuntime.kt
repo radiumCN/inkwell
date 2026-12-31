@@ -214,7 +214,7 @@ internal class NativeBookSourceRuntime(
             visited.add(current)
             val root = response.root(rule.response)
             val text = rule.body.value(root)
-            if (text == null && rule.body.read != "htmlAll") throw SourceException("正文规则未匹配到内容: $chapterUrl")
+            if (text == null && rule.body.read != "htmlAll") throw EmptyChapterException(chapterUrl)
             if (text == null) {
                 url = rule.next?.url(root, response.finalUrl)
                 continue
@@ -237,8 +237,8 @@ internal class NativeBookSourceRuntime(
             }
             url = rule.next?.url(root, response.finalUrl)
         }
-        val result = Purifier.lenient(userRules).apply(rule.purifier.apply(elements), projectSimplified)
-        if (result.isEmpty()) throw SourceException("正文规则未匹配到内容: $chapterUrl")
+        val result = Purifier.lenient(userRules).applyUserRules(rule.purifier.apply(elements), projectSimplified)
+        if (result.isEmpty()) throw EmptyChapterException(chapterUrl)
         return RemoteChapterContent(result)
     }
 

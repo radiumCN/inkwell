@@ -192,6 +192,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnessH
             ) return true
             if (keyEventBus.volumeFlipEnabled) return true
         }
+        val keyDir = com.radium.inkwell.util.keyboardFlipDirection(keyCode)
+        if (keyDir != null && keyEventBus.keyboardFlipEnabled) {
+            if (event?.repeatCount == 0) keyEventBus.onKeyboardFlipKey(keyDir)
+            return true
+        }
         return super.onKeyDown(keyCode, event)
     }
 
@@ -199,6 +204,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), ReaderBrightnessH
         if ((keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) &&
             keyEventBus.volumeFlipEnabled
         ) return true
+        if (com.radium.inkwell.util.keyboardFlipDirection(keyCode) != null && keyEventBus.keyboardFlipEnabled) return true
         return super.onKeyUp(keyCode, event)
     }
 }

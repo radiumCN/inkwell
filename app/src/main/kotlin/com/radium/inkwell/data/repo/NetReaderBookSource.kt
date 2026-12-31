@@ -1,17 +1,20 @@
 package com.radium.inkwell.data.repo
 
 import com.radium.inkwell.core.model.ChapterContent
-import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.source.BookSourceEngine
 import com.radium.inkwell.core.source.BookSourceRule
+import com.radium.inkwell.core.source.RemoteChapterContent
 import com.radium.inkwell.data.db.dao.ChapterDao
 import com.radium.inkwell.data.db.entity.ChapterEntity
 import com.radium.inkwell.reader.api.ReaderBookSource
 import com.radium.inkwell.util.SingleFlight
+import com.radium.inkwell.util.UsageLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.TimeSource
 
 /** 网络书的阅读数据源：磁盘缓存优先，未命中走书源引擎抓取并落盘 */
@@ -25,6 +28,9 @@ class NetReaderBookSource(
     private val readHealth: SourceReadHealth,
     /** 详情页存下的书级变量（BookEntity.variable 解出来的）；正文规则 @get 取不到本章变量时落到这里 */
     private val bookVariables: Map<String, String> = emptyMap(),
+    // 与换源探测保持一致，正文脚本可能直接读取 book.bookUrl 和 book.name。
+    private val bookUrl: String = "",
+    private val bookTitle: String = "",
 ) : ReaderBookSource {
 
     /**
@@ -70,11 +76,13 @@ class NetReaderBookSource(
      * 调 loadChapter —— 不合并的话同一章被并发抓两到四遍：白耗流量不说，JS 源要在 WebView 渲染锁上
      * 排队、限速源要排令牌，用户正等着的那一章被这些重复请求挤到超时，随后误触发自动换源、清缓存。
      */
+    private enum class WriteStatus { WRITTEN, HELD, INVALIDATED, ALREADY_UPDATED, IO_ERROR, DB_ERROR, FAILED }
+
     private data class FetchedChapter(
-        val chapter: ChapterContent,
+        val chapter: Result<ChapterContent>,
         val fetchMs: Long,
-        val cacheWriteMs: Long,
-        val cacheWritten: Boolean,
+        val cacheWriteMs: Long? = null,
+        val writeStatus: WriteStatus? = null,
     )
 
     private val loads = SingleFlight<Pair<String, Long>, FetchedChapter>(Dispatchers.IO)
@@ -86,27 +94,40 @@ class NetReaderBookSource(
         var fetchMs: Long? = null
         var cacheWriteMs: Long? = null
         var cacheWritten: Boolean? = null
+        var writeStatus: String? = null
     }
 
     /** 显式刷新必须绕过磁盘缓存和正在进行的普通加载；抓取失败不触碰原文。 */
-    suspend fun fetchFreshChapter(index: Int): ChapterContent {
+    suspend fun fetchFreshChapter(index: Int, loadId: Int? = null): ChapterContent {
         val toc = toc
         val chapter = toc.chapters.getOrNull(index) ?: error("章节不存在: $index")
         val url = chapter.url ?: error("章节缺少地址")
-        return fetchChapter(index, chapter, url, toc.urls)
+        return fetchChapter(index, chapter, url, toc.urls, "refresh", loadId)
     }
 
-    private suspend fun fetchChapter(index: Int, chapter: ChapterEntity, url: String, chapterUrls: Set<String>): ChapterContent {
+    private suspend fun fetchChapter(
+        index: Int, chapter: ChapterEntity, url: String, chapterUrls: Set<String>, operation: String, loadId: Int? = null,
+    ): ChapterContent {
         val remote = readHealth.measure(rule, ReadStage.CONTENT, usable = { it.elements.isNotEmpty() }) {
             engine.getContent(
                 rule, url, chapterUrls,
                 chapterVariable = chapter.variable,
                 chapterTitle = chapter.title.orEmpty(),
                 chapterIndex = index,
+                bookUrl = bookUrl,
+                bookTitle = bookTitle,
                 variables = bookVariables,
             )
         }
-        return ChapterContent(remote.elements)
+        return remote.forReader(index, operation, loadId)
+    }
+
+    private fun RemoteChapterContent.forReader(index: Int, operation: String, loadId: Int? = null): ChapterContent {
+        timedOutPurifier?.let {
+            UsageLog.event("reader.chapter.purify.timeout", "book" to UsageLog.reference(bookId), "chapter" to index,
+                "stage" to "fetch", "purifier" to it.name.lowercase(), "operation" to operation, "load_id" to loadId)
+        }
+        return ChapterContent(elements)
     }
 
     /** 新正文成功排版后才替换缓存，URL 在发起请求时固定，目录插章不会写错章。 */
@@ -114,23 +135,28 @@ class NetReaderBookSource(
 
     suspend fun cacheFreshChapter(url: String, content: ChapterContent, epoch: Long) {
         check(!cacheWritesHeld) { "正在切换来源" }
-        check(store(url, content, epoch)) { "来源或缓存已变化，请重新获取本章" }
+        check(store(url, content, epoch) == WriteStatus.WRITTEN) { "来源或缓存已变化，请重新获取本章" }
     }
 
     override suspend fun loadChapter(index: Int): ChapterContent = loadChapter(index, null)
 
-    internal suspend fun loadChapter(index: Int, timing: LoadTiming?): ChapterContent {
+    internal suspend fun loadChapter(
+        index: Int, timing: LoadTiming?, loadId: Int? = null, operation: String = "load",
+    ): ChapterContent {
         val toc = toc
         val chapter = toc.chapters.getOrNull(index) ?: error("章节不存在: $index")
         val url = chapter.url ?: error("章节缺少地址")
         // 缓存以章节 URL 为 key：目录变动后序号会错位，按序号读会读出别的章节。
         // 读盘（含 MD5 计算）切到 IO：阅读器在主线程调用，翻章时别拿它掉帧。
         val cacheStarted = timing?.let { TimeSource.Monotonic.markNow() }
-        val epoch: Long
+        val epoch = cacheEpoch()
         var incompatible = false
+        var readFailed = false
         val cached = try {
-            epoch = cacheEpoch()
             withContext(Dispatchers.IO) { cache.readEntry(bookId, url) { incompatible = true } }
+        } catch (_: IOException) {
+            readFailed = true
+            null
         } finally {
             if (cacheStarted != null) timing.cacheReadMs = cacheStarted.elapsedNow().inWholeMilliseconds
         }
@@ -139,6 +165,7 @@ class NetReaderBookSource(
             return cached.content
         }
         timing?.cacheState = when {
+            readFailed -> "read_failed"
             incompatible -> "incompatible"
             else -> "miss"
         }
@@ -146,18 +173,38 @@ class NetReaderBookSource(
         return try {
             val fetched = loads.run(url to epoch) {
                 val fetchStarted = TimeSource.Monotonic.markNow()
-                val content = fetchChapter(index, chapter, url, toc.urls)
+                // 共享的是本次抓取的结果和耗时，每个等待方再原样抛出异常。取消不转成失败。
+                val content = try {
+                    fetchChapter(index, chapter, url, toc.urls, operation, loadId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    return@run FetchedChapter(Result.failure(e), fetchStarted.elapsedNow().inWholeMilliseconds)
+                }
                 val fetchMs = fetchStarted.elapsedNow().inWholeMilliseconds
                 val writeStarted = TimeSource.Monotonic.markNow()
-                val written = store(url, content, epoch)
-                FetchedChapter(content, fetchMs, writeStarted.elapsedNow().inWholeMilliseconds, written)
+                // 章节已经抓到，空间不足等缓存写入错误不应触发换源。显式下载和刷新仍报告写入失败。
+                val status = try {
+                    store(url, content, epoch)
+                } catch (_: IOException) {
+                    WriteStatus.IO_ERROR
+                } catch (_: android.database.sqlite.SQLiteException) {
+                    WriteStatus.DB_ERROR
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    return@run FetchedChapter(Result.failure(e), fetchMs,
+                        writeStarted.elapsedNow().inWholeMilliseconds, WriteStatus.FAILED)
+                }
+                FetchedChapter(Result.success(content), fetchMs, writeStarted.elapsedNow().inWholeMilliseconds, status)
             }
             if (timing != null) {
                 timing.fetchMs = fetched.fetchMs
                 timing.cacheWriteMs = fetched.cacheWriteMs
-                timing.cacheWritten = fetched.cacheWritten
+                timing.cacheWritten = fetched.writeStatus?.let { it == WriteStatus.WRITTEN }
+                timing.writeStatus = fetched.writeStatus?.name?.lowercase()
             }
-            fetched.chapter
+            fetched.chapter.getOrThrow()
         } finally {
             if (fetchWaitStarted != null) timing.fetchWaitMs = fetchWaitStarted.elapsedNow().inWholeMilliseconds
         }
@@ -175,9 +222,9 @@ class NetReaderBookSource(
             ChapterContentCache.UpgradeClaim.CLAIMED -> Unit
         }
         onStage("fetch")
-        val content = fetchChapter(index, chapter, url, toc.urls)
+        val content = fetchChapter(index, chapter, url, toc.urls, "cache_upgrade")
         onStage("write")
-        return if (store(url, content, epoch, onlyTextOnly = true)) "ready" else "discarded"
+        return if (store(url, content, epoch, onlyTextOnly = true) == WriteStatus.WRITTEN) "ready" else "discarded"
     }
 
     override suspend fun prefetchChapter(index: Int) {
@@ -195,9 +242,11 @@ class NetReaderBookSource(
             allowJsRender = false,
             chapterTitle = chapter.title.orEmpty(),
             chapterIndex = index,
+            bookUrl = bookUrl,
+            bookTitle = bookTitle,
             variables = bookVariables,
         )
-        store(url, ChapterContent(remote.elements), epoch)
+        store(url, remote.forReader(index, "prefetch"), epoch)
     }
 
     /**
@@ -212,12 +261,13 @@ class NetReaderBookSource(
         content: ChapterContent,
         epoch: Long,
         onlyTextOnly: Boolean = false,
-    ): Boolean {
-        if (cacheWritesHeld) return false
+    ): WriteStatus {
+        if (cacheWritesHeld) return WriteStatus.HELD
         return withContext(Dispatchers.IO) {
             ensureActive()
-            if (cacheWritesHeld || !cache.writeIfEpoch(bookId, url, content, epoch, onlyTextOnly)) {
-                return@withContext false
+            if (cacheWritesHeld) return@withContext WriteStatus.HELD
+            if (!cache.writeIfEpoch(bookId, url, content, epoch, onlyTextOnly)) {
+                return@withContext if (cacheEpoch() != epoch) WriteStatus.INVALIDATED else WriteStatus.ALREADY_UPDATED
             }
             // 文件写入后可能已经被清理；不要给旧请求打新目录的缓存标记。
             if (cacheEpoch() == epoch) {
@@ -226,30 +276,57 @@ class NetReaderBookSource(
                     chapterDao.markCachedByUrl(bookId, url, cache.hasCurrent(bookId, url))
                 }
             }
-            true
+            WriteStatus.WRITTEN
         }
     }
 
     /** 同一张图同时只取一次：本章排版、邻章预载、看大图可能一起要它 */
-    private val imageLoads = SingleFlight<Pair<String, Long>, ByteArray?>(Dispatchers.IO)
+    private val imageLoads = SingleFlight<Pair<String, Long>, ImageRead>(Dispatchers.IO)
+
+    internal class ImageRead(val bytes: ByteArray, val writeEpoch: Long? = null) {
+        // 正文和大图共享下载，各自解码。只有首个成功的调用方负责写盘。
+        val writeClaimed = AtomicBoolean()
+    }
 
     /**
      * 正文插图：先看缓存（离线也看得到读过的图），没有再经引擎取 —— 带上来源的请求头、防盗链时补 Referer、
      * 私网防护和超时都和正文同一套（地址同样出自书源规则，不可信），见 [BookSourceEngine.getImage]。
-     * 取到就落盘；换源进行中不落（理由同 [cacheWritesHeld]）。取不到返回 null，阅读页排一条「点按重试」。
+     * 直接取字节的调用方先验证图片。阅读页使用 [readImage]，等实际解码成功后才写盘。
      */
-    override suspend fun loadImage(resourceId: String): ByteArray? = withContext(Dispatchers.IO) {
-        val epoch = cacheEpoch()
-        cache.readImage(bookId, resourceId)?.let { return@withContext it }
-        imageLoads.run(resourceId to epoch) {
+    override suspend fun loadImage(resourceId: String): ByteArray? = try {
+        withContext(Dispatchers.IO) {
+            val image = readImage(resourceId)
+            if (!cache.acceptsImage(image.bytes)) return@withContext null
+            cacheDecodedImage(resourceId, image)
+            image.bytes
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    /** 手动重试跳过旧磁盘副本。仍然合并同代的在途下载，不会与普通读取共享一次磁盘命中。 */
+    internal suspend fun readImage(resourceId: String, bypassCache: Boolean = false): ImageRead =
+        withContext(Dispatchers.IO) {
+            val epoch = cacheEpoch()
+            if (!bypassCache) {
+                cache.readImage(bookId, resourceId)?.let { return@withContext ImageRead(it) }
+            }
+            imageLoads.run(resourceId to epoch) {
+                val writeEpoch = epoch.takeUnless { cacheWritesHeld }
+                ImageRead(engine.getImage(rule, resourceId), writeEpoch)
+            }
+        }
+
+    internal suspend fun cacheDecodedImage(resourceId: String, image: ImageRead) {
+        val epoch = image.writeEpoch ?: return
+        withContext(Dispatchers.IO) {
+            if (cacheWritesHeld || !image.writeClaimed.compareAndSet(false, true)) return@withContext
             try {
-                engine.getImage(rule, resourceId).also { bytes ->
-                    if (!cacheWritesHeld) cache.writeImageIfEpoch(bookId, resourceId, bytes, epoch)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
+                cache.writeImageIfEpoch(bookId, resourceId, image.bytes, epoch)
+            } catch (_: IOException) {
+                // 缓存写入失败不影响本次已经解码的图片。
             }
         }
     }

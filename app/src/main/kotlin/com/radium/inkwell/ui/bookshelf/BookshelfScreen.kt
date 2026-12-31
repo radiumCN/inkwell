@@ -22,18 +22,15 @@ import com.radium.inkwell.ui.components.groupedCardItem
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.onFloatingToolbarHeightChanged
 import com.radium.inkwell.ui.components.pageScroll
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -55,6 +52,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -70,6 +68,7 @@ import com.radium.inkwell.ui.components.AppIconButton
 import com.radium.inkwell.ui.components.AppMenuItem
 import com.radium.inkwell.ui.components.AppToolbar
 import com.radium.inkwell.ui.components.SelectionToolbar
+import com.radium.inkwell.ui.components.rememberSelectionMode
 import com.radium.inkwell.ui.components.ToolbarTitle
 import com.radium.inkwell.ui.components.settingGroupItemCorners
 import com.radium.inkwell.ui.components.AppSnackbarHost
@@ -99,7 +98,10 @@ import com.radium.inkwell.ui.components.ContentListDefaults
 import com.radium.inkwell.ui.components.ContentListItem
 import com.radium.inkwell.ui.components.animationsEnabled
 import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.components.ReadableWidthBox
 import com.radium.inkwell.ui.components.SettingGroupPosition
+import com.radium.inkwell.ui.components.WindowTier
+import com.radium.inkwell.ui.components.rememberAppWindowLayout
 import com.radium.inkwell.ui.components.settingsPageColor
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.width
@@ -118,12 +120,18 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImagePainter
 import com.radium.inkwell.ui.nav.BookLaunchSource
 import com.radium.inkwell.ui.nav.CoverAnchor
+import com.radium.inkwell.ui.nav.CoverSlot
+import com.radium.inkwell.ui.nav.rememberCoverAnchor
 import com.radium.inkwell.ui.nav.SharedViewReaderBridge
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import com.radium.inkwell.util.BiometricAuth
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import com.radium.inkwell.data.repo.ImportDiagnostic
+import top.yukonga.miuix.kmp.basic.SnackbarDuration
+import top.yukonga.miuix.kmp.basic.SnackbarResult
 import com.radium.inkwell.ui.components.Motion
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
@@ -135,6 +143,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.data.db.entity.BookEntity
+import com.radium.inkwell.data.repo.localBookMimeTypes
 import com.radium.inkwell.ui.components.BatchAction
 import com.radium.inkwell.ui.components.BatchActionBar
 import com.radium.inkwell.ui.components.BookCover
@@ -169,16 +178,19 @@ import com.radium.inkwell.ui.components.sinkOnPress
 private const val CONTINUE_READING_KEY = "continue-reading"
 private const val DUPLICATE_HINT_KEY = "duplicate-hint"
 
+private data class ShelfMenuTarget(val book: BookEntity, val source: BookLaunchSource)
+
 @Composable
 fun BookshelfScreen(
     onOpenBook: (String, BookLaunchSource) -> Unit,
-    onOpenDetail: (String) -> Unit,
+    onOpenDetail: (String, BookLaunchSource) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenTagManage: () -> Unit,
     /** 欢迎页的「从 WebDAV 恢复」与「用户协议」 */
     onOpenWebDav: () -> Unit,
     onOpenDisclaimer: () -> Unit,
+    onImportFeedback: (ImportDiagnostic?) -> Unit,
     /**
      * 隐藏区收起了（✕、长按收摊、切后台自动收起都算），带上此刻隐藏的书 id。
      * 宽屏右栏若正开着其中一本的详情，由导航层关掉 —— 书架这一栏管不到旁边那一栏。
@@ -189,6 +201,8 @@ fun BookshelfScreen(
     readerOpen: Boolean = false,
     /** 是否正有 SharedView Kit 独立阅读窗口打开或播放返回动画；其返回回调已精准对齐动画结束。 */
     sharedViewReaderOpen: Boolean = false,
+    /** 从详情再去阅读时，保留书架上的封面位置，直至详情退场。 */
+    detailOpen: Boolean = false,
     /** 这次书架是侧滑返回时新建的预览页。 */
     openedForPreview: Boolean = false,
 ) {
@@ -238,14 +252,16 @@ fun BookshelfScreen(
     // - 单 Activity 路径：返回栈在转场开始时就去掉了阅读页，需等过 READER_EXIT_MS + PREDICTIVE_BACK_MS；
     // - SharedView Kit 路径：sharedViewReaderOpen 已等到 onAnimationEnd(ANIM_MODE_BACK) 且代理 View 完成交接
     //   才变 false，可直接放开顺序，不再叠加多余停顿。
-    val anyReaderOpen = readerOpen || sharedViewReaderOpen
+    val windowLayout = rememberAppWindowLayout()
+    // 双栏下书架仍可筛选和排序，不能因右侧详情一直开着就把左侧列表冻结。
+    val keepShelfOrder = readerOpen || sharedViewReaderOpen || (detailOpen && !windowLayout.prefersDualPane)
     var lastOpenedViaSharedView by remember { mutableStateOf(false) }
     LaunchedEffect(readerOpen, sharedViewReaderOpen) {
         if (sharedViewReaderOpen) lastOpenedViaSharedView = true
         else if (readerOpen) lastOpenedViaSharedView = false
     }
-    LaunchedEffect(anyReaderOpen) {
-        if (!anyReaderOpen) {
+    LaunchedEffect(keepShelfOrder) {
+        if (!keepShelfOrder) {
             if (!lastOpenedViaSharedView) {
                 delay((Motion.READER_EXIT_MS + Motion.PREDICTIVE_BACK_MS).toLong())
             }
@@ -267,7 +283,14 @@ fun BookshelfScreen(
     val selectedBooks = remember(books, selected, showHidden) {
         snapshot?.selectedBooks(selected, showHidden).orEmpty()
     }
-    val selectionMode = selectedBooks.isNotEmpty()
+    // 隐藏区刚收起时，旧快照里的隐藏书不参与全选计数。
+    val selectableCount = if (!showHidden && snapshot?.containsHiddenBooks == true) books.count { !it.hidden } else books.size
+    val selection = rememberSelectionMode(
+        hasSelection = selectedBooks.isNotEmpty(),
+        hasItems = selectableCount > 0,
+        clearSelection = viewModel::clearSelection,
+    )
+    val selectionMode = selection.active
     val canCreateSeries = selectedBooks.size == selected.size &&
         selectedBooks.size in 2..MAX_LOCAL_SERIES_VOLUMES &&
         selectedBooks.all { it.isLocalOriginal() && it.localPath != null }
@@ -285,9 +308,7 @@ fun BookshelfScreen(
         )
     }
     var floatingToolbarHeight by remember { mutableStateOf(0.dp) }
-    // 多选态下按系统返回：先退出多选，而不是直接退出整个页面
-    BackHandler(selectionMode) { viewModel.clearSelection() }
-    var actionTarget by remember { mutableStateOf<BookEntity?>(null) }
+    var actionTarget by remember { mutableStateOf<ShelfMenuTarget?>(null) }
     var deleteTarget by remember { mutableStateOf<BookEntity?>(null) }
     // 切后台也接收隐藏区的收起。即使只编辑公开书，草稿也可能勾过私密组，
     // 两种分组面板都要在收起的同一帧退出组合，连同草稿一起丢弃。
@@ -302,8 +323,20 @@ fun BookshelfScreen(
     val watchedFolders by viewModel.watchedFolders.collectAsStateWithLifecycle()
     val scanningFolders by viewModel.scanningFolders.collectAsStateWithLifecycle()
     var showWatchedFolders by remember { mutableStateOf(false) }
+    var showUpdateSources by remember { mutableStateOf(false) }
     val snackbar = rememberAppSnackbarHostState()
     CollectMessages(viewModel.messages, snackbar)
+    val review = viewModel.importReview
+    val lastFailure by review.latest.collectAsStateWithLifecycle()
+    val importDetails by review.review.collectAsStateWithLifecycle()
+    LaunchedEffect(review, snackbar) {
+        review.notices.collectLatest { notice ->
+            val report = notice.report ?: return@collectLatest
+            if (snackbar.showSnackbar(notice.message, "查看明细", duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) {
+                review.open(report)
+            }
+        }
+    }
     val requireAuth by viewModel.hiddenRequireAuth.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val duplicateHint by viewModel.duplicateHint.collectAsStateWithLifecycle()
@@ -404,7 +437,7 @@ fun BookshelfScreen(
     var wasShowingHidden by remember { mutableStateOf(showHidden) }
     LaunchedEffect(showHidden) {
         if (wasShowingHidden && !showHidden) {
-            if (actionTarget?.hidden == true) actionTarget = null
+            if (actionTarget?.book?.hidden == true) actionTarget = null
             if (deleteTarget?.hidden == true) deleteTarget = null
             // 整理面板开着时可能正摊着隐藏的书（「包含隐藏的书」）：同菜单、弹窗一起收
             showDedup = false
@@ -416,9 +449,17 @@ fun BookshelfScreen(
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris -> viewModel.importBooks(uris) }
+    val reselect = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), review::reselected)
     val folderLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri -> uri?.let(viewModel::scanFolder) }
+    val updates = viewModel.localUpdates
+    val updateFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) updates.checkFiles(uris)
+    }
+    val updateFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri?.let(updates::checkFolder)
+    }
 
     val migration = viewModel.migration
     val migrationState by migration.state.collectAsStateWithLifecycle()
@@ -430,12 +471,7 @@ fun BookshelfScreen(
     }
 
     fun launchImport() {
-        importLauncher.launch(
-            arrayOf(
-                "text/plain", "application/epub+zip",
-                "application/octet-stream", "application/x-mobipocket-ebook",
-            )
-        )
+        importLauncher.launch(localBookMimeTypes())
     }
 
     // 「导入本地书」弹出的「选文件 / 选文件夹」挂在哪个按钮上：顶栏「＋」、空书架的按钮、欢迎页那一行。
@@ -447,7 +483,10 @@ fun BookshelfScreen(
         expanded = importMenuAt == anchor,
         onDismiss = { importMenuAt = null },
         onPickFiles = ::launchImport,
+        lastFailure = lastFailure,
+        onFailures = review::open,
         onManageFolders = { showWatchedFolders = true },
+        onCheckUpdates = { showUpdateSources = true },
         onPickFolder = { folderLauncher.launch(null) },
         onPickBackup = { backupLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
     )
@@ -480,87 +519,105 @@ fun BookshelfScreen(
     val pollSurface = shelfReady && !showWelcome && !selectionMode && !readerOpen
     ReaderPollHost(polls, pollSurface, snackbar)
     var toolbarWidth by remember { mutableIntStateOf(0) }
+    val expandedShelf = windowLayout.usesTabletShelfPillar
+    val inlineFilterBar = windowLayout.usesInlineShelfFilters
+    val wideShelfPadding = windowLayout.tier == WindowTier.EXPANDED && windowLayout.isLandscape
+    val gridSidePad = if (wideShelfPadding) Dimens.gapXL else Dimens.gapM
+    val gridGap = if (wideShelfPadding) Dimens.gapL else Dimens.gapM
+    val headerHorizontalPad = if (wideShelfPadding) Dimens.gapXL else Dimens.listHorizontal
+
+    val showTagTrigger = tagSnapshot.allTags.isNotEmpty() || tagFilter.isActive
+    val hasShelfFilterRow = showShelf && (groups.isNotEmpty() || showTagTrigger)
+    val renderShelfFilterRow: @Composable (PaddingValues) -> Unit = { filterPadding ->
+        val tagChipLabel = if (tagFilter.isActive) {
+            "标签 (${tagFilter.activeConditionCount})"
+        } else {
+            "标签"
+        }
+        // 书架分组与多维标签筛选共用同一条横滚筛选栏；无分组也无标签时不占空行。
+        if (groups.isNotEmpty()) {
+            val chipOptions = listOf("全部") + groups + listOf("未分组")
+            val selectedChip = when (group) {
+                null -> 0
+                BookshelfViewModel.UNGROUPED -> chipOptions.lastIndex
+                else -> (groups.indexOf(group) + 1).coerceAtLeast(0)
+            }
+            ChipRow(
+                options = chipOptions,
+                selectedIndex = selectedChip,
+                onSelect = { i ->
+                    groupSwitchFrom = books
+                    viewModel.setGroup(
+                        when (i) {
+                            0 -> null
+                            chipOptions.lastIndex -> BookshelfViewModel.UNGROUPED
+                            // chipOptions[0] 是「全部」，所以分组下标 = i-1
+                            else -> groups[i - 1]
+                        }
+                    )
+                },
+                trailing = if (showTagTrigger) {
+                    {
+                        AppFilterChip(
+                            selected = tagFilter.isActive,
+                            onClick = { showTagFilter = true },
+                            label = tagChipLabel,
+                        )
+                    }
+                } else {
+                    null
+                },
+                contentPadding = filterPadding,
+            )
+        } else if (showTagTrigger) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(filterPadding),
+                horizontalArrangement = Arrangement.spacedBy(Dimens.chipSpacing),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AppFilterChip(
+                    selected = tagFilter.isActive,
+                    onClick = { showTagFilter = true },
+                    label = tagChipLabel,
+                )
+            }
+        }
+    }
+    // 横屏宽屏（含平板横屏、阔折叠横持、手机横屏）把分组胶囊并入顶栏同行，省出一整行纵向视口；竖持保持双层顶栏。
+    val inlineShelfFilters: (@Composable () -> Unit)? = if (inlineFilterBar && hasShelfFilterRow) {
+        { renderShelfFilterRow(PaddingValues(0.dp)) }
+    } else {
+        null
+    }
 
     /**
      * 钉在顶栏下面、不随书滚走的分组筛选条。放进顶栏的 bottomContent（多选栏也放，挑书时照样能切分组），
      * 书就能从它下面滚过去、一起被毛玻璃盖住 —— 放在内容区顶上的话，那一截永远挡着书架，玻璃顶栏下面也就没东西可透。
+     * 横屏宽屏上分组胶囊已并入顶栏同行，这里仅在激活标签条件时展示已选条件条。
      * 隐藏区的状态不在这里，在底部的玻璃胶囊里（见 [HiddenCapsule]）。
      */
     val shelfHeader: @Composable () -> Unit = {
-        if (showShelf) {
-            val showTagTrigger = tagSnapshot.allTags.isNotEmpty() || tagFilter.isActive
-            val tagChipLabel = if (tagFilter.isActive) {
-                "标签 (${tagFilter.activeConditionCount})"
-            } else {
-                "标签"
-            }
-            if (groups.isNotEmpty() || showTagTrigger || tagFilter.isActive) {
-                Column {
-                    // 书架分组与多维标签筛选共用同一条横滚筛选栏；无分组也无标签时不占空行。
-                    if (groups.isNotEmpty()) {
-                        val chipOptions = listOf("全部") + groups + listOf("未分组")
-                        val selectedChip = when (group) {
-                            null -> 0
-                            BookshelfViewModel.UNGROUPED -> chipOptions.lastIndex
-                            else -> (groups.indexOf(group) + 1).coerceAtLeast(0)
-                        }
-                        ChipRow(
-                            options = chipOptions,
-                            selectedIndex = selectedChip,
-                            onSelect = { i ->
-                                groupSwitchFrom = books
-                                viewModel.setGroup(
-                                    when (i) {
-                                        0 -> null
-                                        chipOptions.lastIndex -> BookshelfViewModel.UNGROUPED
-                                        // chipOptions[0] 是「全部」，所以分组下标 = i-1
-                                        else -> groups[i - 1]
-                                    }
-                                )
-                            },
-                            trailing = if (showTagTrigger) {
-                                {
-                                    AppFilterChip(
-                                        selected = tagFilter.isActive,
-                                        onClick = { showTagFilter = true },
-                                        label = tagChipLabel,
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                            contentPadding = PaddingValues(
-                                horizontal = Dimens.listHorizontal,
-                                vertical = Dimens.gapXS,
-                            ),
-                        )
-                    } else if (showTagTrigger) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = Dimens.listHorizontal, vertical = Dimens.gapXS),
-                            horizontalArrangement = Arrangement.spacedBy(Dimens.chipSpacing),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AppFilterChip(
-                                selected = tagFilter.isActive,
-                                onClick = { showTagFilter = true },
-                                label = tagChipLabel,
-                            )
-                        }
-                    }
-                    if (tagFilter.isActive) {
-                        ActiveTagFilterStrip(
-                            filter = tagFilter,
-                            snapshot = tagSnapshot,
-                            onRemoveIncluded = viewModel::removeIncludedTag,
-                            onRemoveExcluded = viewModel::removeExcludedTag,
-                            onRemoveExcludedGroup = viewModel::removeExcludedGroup,
-                            onClearUntagged = viewModel::clearUntaggedOnly,
-                            onClearAll = viewModel::clearTagFilter,
-                        )
-                    }
+        if (showShelf && (hasShelfFilterRow || tagFilter.isActive)) {
+            Column {
+                if (!inlineFilterBar && hasShelfFilterRow) {
+                    renderShelfFilterRow(
+                        PaddingValues(horizontal = headerHorizontalPad, vertical = Dimens.gapXS),
+                    )
+                }
+                if (tagFilter.isActive) {
+                    ActiveTagFilterStrip(
+                        filter = tagFilter,
+                        snapshot = tagSnapshot,
+                        horizontalPadding = headerHorizontalPad,
+                        onRemoveIncluded = viewModel::removeIncludedTag,
+                        onRemoveExcluded = viewModel::removeExcludedTag,
+                        onRemoveExcludedGroup = viewModel::removeExcludedGroup,
+                        onClearUntagged = viewModel::clearUntaggedOnly,
+                        onClearAll = viewModel::clearTagFilter,
+                    )
                 }
             }
         }
@@ -574,8 +631,9 @@ fun BookshelfScreen(
      * 收起时只清自己那份：快速长按另一本书时，上一本的菜单收起不该把新目标也清掉。
      */
     val bookMenu: @Composable (BookEntity) -> Unit = { book ->
-        var openDetailAfterDismiss by remember(book.id) { mutableStateOf(false) }
-        val expanded = actionTarget?.id == book.id && book.stillVisible()
+        var pendingDetail by remember(book.id) { mutableStateOf<BookLaunchSource?>(null) }
+        val target = actionTarget?.takeIf { it.book.id == book.id }
+        val expanded = target != null && book.stillVisible()
         val platformContext = coil3.compose.LocalPlatformContext.current
         // 长按展开菜单时顺手预热封面取色，点进「书籍详情」首帧即可直接命中缓存、零取色动画重绘。
         LaunchedEffect(expanded, book.displayCoverPath) {
@@ -585,21 +643,28 @@ fun BookshelfScreen(
         }
         AppDropdownMenu(
             expanded = expanded,
-            onDismissRequest = { if (actionTarget?.id == book.id) actionTarget = null },
+            onDismissRequest = { if (actionTarget?.book?.id == book.id) actionTarget = null },
             onDismissFinished = {
-                if (openDetailAfterDismiss) {
-                    openDetailAfterDismiss = false
+                pendingDetail?.let { source ->
+                    pendingDetail = null
                     if (actionTarget == null && book.stillVisible()) {
                         // 等弹出层销毁落定后再延 1 帧进详情页，避开与 BookDetail 首帧冷组合同帧碰撞。
                         scope.launch {
                             androidx.compose.runtime.withFrameNanos { }
-                            if (actionTarget == null && book.stillVisible()) onOpenDetail(book.id)
+                            // 收起期间切后台会锁住隐藏区，进详情前再核对一次。
+                            val current = viewModel.content.value ?: return@launch
+                            val item = current.books.firstOrNull { it.id == book.id } ?: return@launch
+                            if (actionTarget != null || (item.hidden && !viewModel.showHidden.value)) return@launch
+                            if (!windowLayout.prefersDualPane && source.anchor != null) {
+                                viewModel.freezeShelfOrder(current.books, current.continuingBook?.id)
+                            }
+                            onOpenDetail(book.id, source)
                         }
                     }
                 }
             },
             items = buildList {
-                add(AppMenuItem("书籍详情", onClick = { openDetailAfterDismiss = true }))
+                add(AppMenuItem("书籍详情", onClick = { pendingDetail = target?.source }))
                 add(
                     AppMenuItem(
                         "设置分组",
@@ -657,14 +722,17 @@ fun BookshelfScreen(
         // 放不下这两样。下面还压着隐藏区与下拉刷新，再叠一层折叠手势也容易互相抢。
         containerColor = pageColor,
         deferBarBlur = deferBarBlur,
+        maxContentWidth = androidx.compose.ui.unit.Dp.Unspecified,
         topBar = {
             if (selectionMode) {
                 SelectionToolbar(
                     title = "已选 ${selectedBooks.size} 本",
                     containerColor = pageColor,
-                    onExit = viewModel::clearSelection,
+                    selection = selection,
+                    allSelected = selectedBooks.size == selectableCount,
                     onSelectAll = viewModel::selectAll,
                     bottomContent = shelfHeader,
+                    inlineContent = inlineShelfFilters,
                 )
             } else {
                 AppToolbar(
@@ -674,23 +742,41 @@ fun BookshelfScreen(
                         // 长按标题 = 隐藏书籍的入口。它本身不可见、不可猜 ——
                         // 一个写在菜单里的「显示隐藏的书」，等于告诉所有人这里藏了东西。
                         // 追更时副标题显示进度：PullToRefresh 转圈早收起后靠这里知道还在刷。
-                        Column(
-                            Modifier.combinedClickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = {},
-                                // 隐藏区开着时再长按 = 一键收摊 —— 有人走过来时你需要这一下
-                                onLongClick = { if (showHidden) viewModel.collapseHiddenAll() else revealHidden() },
-                            ),
-                        ) {
-                            ToolbarTitle("书架")
-                            if (refreshProgress.running) {
-                                Text(
-                                    "更新中 ${refreshProgress.done}/${refreshProgress.total}",
-                                    style = MiuixTheme.textStyles.footnote2,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    maxLines = 1,
-                                )
+                        val titleBlock: @Composable () -> Unit = {
+                            Column(
+                                Modifier.combinedClickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = {},
+                                    // 隐藏区开着时再长按 = 一键收摊 —— 有人走过来时你需要这一下
+                                    onLongClick = { if (showHidden) viewModel.collapseHiddenAll() else revealHidden() },
+                                ),
+                            ) {
+                                ToolbarTitle("书架")
+                                if (refreshProgress.running) {
+                                    Text(
+                                        "更新中 ${refreshProgress.done}/${refreshProgress.total}",
+                                        style = MiuixTheme.textStyles.footnote2,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                        if (inlineShelfFilters == null) {
+                            titleBlock()
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                titleBlock()
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .padding(start = Dimens.gapL),
+                                ) {
+                                    inlineShelfFilters()
+                                }
                             }
                         }
                     },
@@ -837,27 +923,23 @@ fun BookshelfScreen(
                         onCollapse = { viewModel.collapseHiddenAll() },
                     )
                     BatchActionBar(
-                        visible = selectionMode,
+                        visible = selection.hasSelection,
                         actions = buildList {
                             if (canCreateSeries) {
                                 add(BatchAction(AppIcons.Notes, "合订", onClick = { showSeriesEditor = true }))
                             }
-                            add(
-                                BatchAction(AppIcons.Folder, "分组", onClick = {
-                                    showGroupAssign = true
-                                }),
-                            )
-                            add(
-                                BatchAction(AppIcons.Bookmark, "标签", onClick = {
-                                    showTagAssign = true
-                                }),
-                            )
+                            add(BatchAction(AppIcons.Folder, "分组", onClick = { showGroupAssign = true }))
+                            add(BatchAction(AppIcons.Bookmark, "标签", onClick = { showTagAssign = true }))
                             // 隐藏相关只在隐藏区露面 —— 平时这里出现「隐藏」等于把功能写在脸上
                             if (showHidden) {
                                 add(BatchAction(AppIcons.Hide, "隐藏", onClick = { viewModel.setHiddenSelected(true) }))
-                                add(BatchAction(AppIcons.Show, "取消隐藏", onClick = { viewModel.setHiddenSelected(false) }))
+                                add(BatchAction(AppIcons.Show, "取消隐藏", shortLabel = "显示", onClick = {
+                                    viewModel.setHiddenSelected(false)
+                                }))
                             }
-                            add(BatchAction(AppIcons.Delete, "移出书架", onClick = { confirmBatchDelete = true }))
+                            add(BatchAction(AppIcons.Delete, "移出书架", shortLabel = "移出", onClick = {
+                                confirmBatchDelete = true
+                            }))
                         },
                     )
                 }
@@ -931,37 +1013,64 @@ fun BookshelfScreen(
                         onDismiss = viewModel::dismissDuplicateHint,
                     )
                 }
-                val shelfItems = if (hero == null) books else snapshot?.booksBelowContinueCard.orEmpty()
-                // 平时长按 = 单本操作菜单；已在多选里则长按继续勾选切换。
-                // 触觉只挂在长按上 —— 点选切换不震，避免选十几本震十几下。
-                fun longPress(book: BookEntity) {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    if (selectionMode) viewModel.toggleSelect(book.id) else actionTarget = book
-                }
+                val rows = if (hero == null) books else snapshot?.booksBelowContinueCard.orEmpty()
+                // 从详情或阅读页返回时，后台筛选的新快照可能尚未到达。已锁的书不能重新注册为动画落点。
+                val shelfItems = if (!showHidden && snapshot?.containsHiddenBooks == true) rows.filterNot { it.hidden } else rows
+                // 平板方案 B：当既有「在读主角」且其余书架非空时，把主角立为左侧焦点柱、其余书铺满右侧全高画廊；
+                // 只有 1 本书或多选态收起主角时回退为整宽布局，避免右侧大面积留白。
+                val useHeroPillar = expandedShelf && hero != null && shelfItems.isNotEmpty()
                 val topCoverPx = with(density) { topInset.toPx() }
                 val bottomCoverPx = with(density) { bottomInset.toPx() }
+                fun source(book: BookEntity, anchor: CoverAnchor?, placeholderChars: Int): BookLaunchSource {
+                    if (anchor == null) return BookLaunchSource.Center
+                    return BookLaunchSource.fromAnchor(
+                        anchor = anchor,
+                        windowSize = windowSize,
+                        title = book.displayTitle,
+                        cornerRadiusPx = coverCornerPx,
+                        placeholderChars = placeholderChars,
+                        isRtl = isRtl,
+                        topCoverPx = topCoverPx,
+                        bottomCoverPx = bottomCoverPx,
+                    )
+                }
+                // 平时长按 = 单本操作菜单；已在多选里则长按继续勾选切换。
+                // 触觉只挂在长按上 —— 点选切换不震，避免选十几本震十几下。
+                fun longPress(book: BookEntity, anchor: CoverAnchor?, placeholderChars: Int = 14) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    if (selectionMode) viewModel.toggleSelect(book.id)
+                    else actionTarget = ShelfMenuTarget(book, source(book, anchor, placeholderChars))
+                }
                 fun click(book: BookEntity, anchor: CoverAnchor?, placeholderChars: Int = 14) {
                     if (selectionMode) viewModel.toggleSelect(book.id)
                     else {
                         // 先冻住书架顺序再进书：开书会把它顶到第一位，退出动画却要缩回这里
                         viewModel.freezeShelfOrder(books, continuingBookId = hero?.id)
-                        onOpenBook(
-                            book.id,
-                            if (anchor == null) {
-                                BookLaunchSource.Center
-                            } else {
-                                BookLaunchSource.fromAnchor(
-                                    anchor = anchor,
-                                    windowSize = windowSize,
-                                    title = book.displayTitle,
-                                    cornerRadiusPx = coverCornerPx,
-                                    placeholderChars = placeholderChars,
-                                    isRtl = isRtl,
-                                    topCoverPx = topCoverPx,
-                                    bottomCoverPx = bottomCoverPx,
-                                )
-                            },
-                        )
+                        onOpenBook(book.id, source(book, anchor, placeholderChars))
+                    }
+                }
+                val heroPillarSlot: @Composable () -> Unit = {
+                    val continuing = hero
+                    if (continuing != null) {
+                        Box(
+                            modifier = Modifier
+                                .width(Dimens.shelfHeroPillarWidth)
+                                .fillMaxHeight()
+                                .padding(top = topInset + gridGap, bottom = bottomInset + gridGap),
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
+                            ContinueReadingPillar(
+                                book = continuing,
+                                loadChapterTitle = viewModel::chapterTitle,
+                                onClick = { anchor -> click(continuing, anchor, placeholderChars = 14) },
+                                onLongClick = { longPress(continuing, it) },
+                                hiddenAnchor = hiddenAnchor,
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .heightIn(max = Dimens.shelfHeroPillarMaxHeight),
+                            )
+                            bookMenu(continuing)
+                        }
                     }
                 }
                 when {
@@ -984,168 +1093,246 @@ fun BookshelfScreen(
                             modifier = Modifier.padding(top = topInset, bottom = bottomInset),
                         )
                     }
-                    layout == BookshelfLayout.GRID -> LazyVerticalGrid(
-                        // 手机上每行 columns 本，宽屏按同一档的格宽多排（见 ShelfGridCells）
-                        columns = ShelfGridCells(columns),
-                        // HyperOS 的回弹 + 甩到头轻震（见 pageScroll）；自带的那份回弹关掉，免得叠两层。
-                        // 双指捏合换每行本数（见 shelfPinch），每换一档轻震一下，同字号滑轨每过一档
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .shelfPinch(currentColumns) { next ->
-                                haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                                viewModel.setColumns(next)
-                            }
-                            .pageScroll(),
-                        state = gridState,
-                        // 顶上垫顶栏高度、底部垫导航栏高度：书封滚到两头的玻璃下面，
-                        // 而第一排、最后一排仍能滚清、不被挡住
-                        contentPadding = PaddingValues(
-                            start = Dimens.gapM,
-                            end = Dimens.gapM,
-                            top = topInset + Dimens.gapM,
-                            bottom = Dimens.gapM + bottomInset,
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(Dimens.gapM),
-                        verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
-                        overscrollEffect = null,
-                    ) {
-                        if (hero != null) {
-                            item(
-                                key = CONTINUE_READING_KEY,
-                                span = { GridItemSpan(maxLineSpan) },
-                                contentType = CONTINUE_READING_KEY,
-                            ) {
-                                Box(
-                                    Modifier.animateItem(
-                                        fadeInSpec = if (motionOn) motion.defaultEffectsSpec() else null,
-                                        placementSpec = if (motionOn) motion.defaultSpatialSpec() else null,
-                                        fadeOutSpec = if (motionOn) motion.fastEffectsSpec() else null,
-                                    ),
+                    layout == BookshelfLayout.GRID -> {
+                        val renderGrid: @Composable (Modifier, PaddingValues, Boolean) -> Unit =
+                            { gridModifier, gridPadding, includeHeroInGrid ->
+                                LazyVerticalGrid(
+                                    // 手机上每行 columns 本，阔折叠与平板按对应档位的最小格宽舒展排布（见 ShelfGridCells）
+                                    columns = ShelfGridCells(columns, windowLayout.tier),
+                                    // HyperOS 的回弹 + 甩到头轻震（见 pageScroll）；自带的那份回弹关掉，免得叠两层。
+                                    // 双指捏合换每行本数（见 shelfPinch），每换一档轻震一下，同字号滑轨每过一档
+                                    modifier = gridModifier
+                                        .shelfPinch(currentColumns) { next ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                            viewModel.setColumns(next)
+                                        }
+                                        .pageScroll(),
+                                    state = gridState,
+                                    // 顶上垫顶栏高度、底部垫导航栏高度：书封滚到两头的玻璃下面，
+                                    // 而第一排、最后一排仍能滚清、不被挡住
+                                    contentPadding = gridPadding,
+                                    horizontalArrangement = Arrangement.spacedBy(gridGap),
+                                    verticalArrangement = Arrangement.spacedBy(gridGap),
+                                    overscrollEffect = null,
                                 ) {
-                                    ContinueReadingCard(
-                                        book = hero,
-                                        loadChapterTitle = viewModel::chapterTitle,
-                                        onClick = { anchor -> click(hero, anchor, placeholderChars = 14) },
-                                        onLongClick = { longPress(hero) },
-                                        hiddenAnchor = hiddenAnchor,
-                                    )
-                                    bookMenu(hero)
+                                    if (includeHeroInGrid && expandedShelf && hero != null && dupHint != null) {
+                                        item(
+                                            key = CONTINUE_READING_KEY,
+                                            span = { GridItemSpan(maxLineSpan) },
+                                            contentType = CONTINUE_READING_KEY,
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .animateItem(
+                                                        fadeInSpec = if (motionOn) motion.defaultEffectsSpec() else null,
+                                                        placementSpec = if (motionOn) motion.defaultSpatialSpec() else null,
+                                                        fadeOutSpec = if (motionOn) motion.fastEffectsSpec() else null,
+                                                    ),
+                                                horizontalArrangement = Arrangement.spacedBy(gridGap),
+                                            ) {
+                                                Box(Modifier.weight(1.6f)) {
+                                                    ContinueReadingCard(
+                                                        book = hero,
+                                                        loadChapterTitle = viewModel::chapterTitle,
+                                                        onClick = { anchor -> click(hero, anchor, placeholderChars = 14) },
+                                                        onLongClick = { longPress(hero, it) },
+                                                        hiddenAnchor = hiddenAnchor,
+                                                    )
+                                                    bookMenu(hero)
+                                                }
+                                                Box(Modifier.weight(1f)) { dupCard() }
+                                            }
+                                        }
+                                    } else {
+                                        if (includeHeroInGrid && hero != null) {
+                                            item(
+                                                key = CONTINUE_READING_KEY,
+                                                span = { GridItemSpan(maxLineSpan) },
+                                                contentType = CONTINUE_READING_KEY,
+                                            ) {
+                                                Box(
+                                                    Modifier.animateItem(
+                                                        fadeInSpec = if (motionOn) motion.defaultEffectsSpec() else null,
+                                                        placementSpec = if (motionOn) motion.defaultSpatialSpec() else null,
+                                                        fadeOutSpec = if (motionOn) motion.fastEffectsSpec() else null,
+                                                    ),
+                                                ) {
+                                                    ContinueReadingCard(
+                                                        book = hero,
+                                                        loadChapterTitle = viewModel::chapterTitle,
+                                                        onClick = { anchor -> click(hero, anchor, placeholderChars = 14) },
+                                                        onLongClick = { longPress(hero, it) },
+                                                        hiddenAnchor = hiddenAnchor,
+                                                    )
+                                                    bookMenu(hero)
+                                                }
+                                            }
+                                        }
+                                        if (dupHint != null) {
+                                            item(
+                                                key = DUPLICATE_HINT_KEY,
+                                                span = { GridItemSpan(maxLineSpan) },
+                                                contentType = DUPLICATE_HINT_KEY,
+                                            ) {
+                                                Box(
+                                                    Modifier.animateItem(
+                                                        fadeInSpec = if (motionOn) motion.defaultEffectsSpec() else null,
+                                                        placementSpec = if (motionOn) motion.defaultSpatialSpec() else null,
+                                                        fadeOutSpec = if (motionOn) motion.fastEffectsSpec() else null,
+                                                    ),
+                                                ) { dupCard() }
+                                            }
+                                        }
+                                    }
+                                    items(shelfItems, key = { it.id }) { book ->
+                                        Box(
+                                            Modifier.animateItem(
+                                                fadeInSpec = if (motionOn) motion.defaultEffectsSpec() else null,
+                                                placementSpec = if (motionOn) motion.defaultSpatialSpec() else null,
+                                                fadeOutSpec = if (motionOn) motion.fastEffectsSpec() else null,
+                                            ),
+                                        ) {
+                                            BookCard(
+                                                book = book,
+                                                selected = book.id in selected,
+                                                selectionMode = selectionMode,
+                                                showLatestChapter = ShelfColumns.showsLatestChapter(columns),
+                                                titleLines = titleLines,
+                                                onClick = { anchor -> click(book, anchor, placeholderChars = 14) },
+                                                onLongClick = { longPress(book, it) },
+                                                hiddenAnchor = hiddenAnchor,
+                                            )
+                                            bookMenu(book)
+                                        }
+                                    }
                                 }
                             }
-                        }
-                        if (dupHint != null) {
-                            item(
-                                key = DUPLICATE_HINT_KEY,
-                                span = { GridItemSpan(maxLineSpan) },
-                                contentType = DUPLICATE_HINT_KEY,
+                        if (useHeroPillar) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = gridSidePad),
+                                horizontalArrangement = Arrangement.spacedBy(Dimens.gapXL),
                             ) {
-                                Box(
-                                    Modifier.animateItem(
-                                        fadeInSpec = if (motionOn) motion.defaultEffectsSpec() else null,
-                                        placementSpec = if (motionOn) motion.defaultSpatialSpec() else null,
-                                        fadeOutSpec = if (motionOn) motion.fastEffectsSpec() else null,
+                                heroPillarSlot()
+                                renderGrid(
+                                    Modifier.weight(1f).fillMaxHeight(),
+                                    PaddingValues(
+                                        top = topInset + gridGap,
+                                        bottom = gridGap + bottomInset,
                                     ),
-                                ) { dupCard() }
-                            }
-                        }
-                        items(shelfItems, key = { it.id }) { book ->
-                            Box(
-                                Modifier.animateItem(
-                                    fadeInSpec = if (motionOn) motion.defaultEffectsSpec() else null,
-                                    placementSpec = if (motionOn) motion.defaultSpatialSpec() else null,
-                                    fadeOutSpec = if (motionOn) motion.fastEffectsSpec() else null,
-                                ),
-                            ) {
-                                BookCard(
-                                    book = book,
-                                    selected = book.id in selected,
-                                    selectionMode = selectionMode,
-                                    showLatestChapter = ShelfColumns.showsLatestChapter(columns),
-                                    titleLines = titleLines,
-                                    onClick = { anchor -> click(book, anchor, placeholderChars = 14) },
-                                    onLongClick = { longPress(book) },
-                                    hiddenAnchor = hiddenAnchor,
+                                    false,
                                 )
-                                bookMenu(book)
                             }
+                        } else {
+                            renderGrid(
+                                Modifier.fillMaxSize(),
+                                PaddingValues(
+                                    start = gridSidePad,
+                                    end = gridSidePad,
+                                    top = topInset + gridGap,
+                                    bottom = gridGap + bottomInset,
+                                ),
+                                true,
+                            )
                         }
                     }
-                    else -> LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pageScroll(),
-                        state = listState,
-                        // 书一行一行拼成一张圆角卡（groupedCardItem 自己让开左右、画卡片底）：
-                        // HyperOS 的列表是灰底上的白卡，不是通栏的行。行间不留缝，留了卡就断成一截一截
-                        contentPadding = PaddingValues(
-                            top = topInset + Dimens.gapS,
-                            bottom = Dimens.gapS + bottomInset,
-                        ),
-                        overscrollEffect = null,
-                    ) {
-                        if (hero != null) {
-                            item(key = CONTINUE_READING_KEY, contentType = CONTINUE_READING_KEY) {
-                                // 卡片与书的卡同宽（左右同一档外边距）；下面再空一档，别跟书的卡粘在一起
-                                Box(
-                                    Modifier
-                                        .animateItem(
-                                            fadeInSpec = if (motionOn) motion.defaultEffectsSpec() else null,
-                                            placementSpec = if (motionOn) motion.defaultSpatialSpec() else null,
-                                            fadeOutSpec = if (motionOn) motion.fastEffectsSpec() else null,
-                                        )
-                                        .padding(horizontal = Dimens.listHorizontal)
-                                        .padding(bottom = Dimens.gapM),
+                    else -> {
+                        val renderList: @Composable (Modifier, Boolean) -> Unit = { listModifier, includeHeroInList ->
+                            ReadableWidthBox(listModifier) {
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pageScroll(),
+                                    state = listState,
+                                    // 书一行一行拼成一张圆角卡（groupedCardItem 自己让开左右、画卡片底）：
+                                    // HyperOS 的列表是灰底上的白卡，不是通栏的行。行间不留缝，留了卡就断成一截一截
+                                    contentPadding = PaddingValues(
+                                        top = topInset + if (useHeroPillar) gridGap else Dimens.gapS,
+                                        bottom = Dimens.gapS + bottomInset,
+                                    ),
+                                    overscrollEffect = null,
                                 ) {
-                                    ContinueReadingCard(
-                                        book = hero,
-                                        loadChapterTitle = viewModel::chapterTitle,
-                                        onClick = { anchor -> click(hero, anchor, placeholderChars = 14) },
-                                        onLongClick = { longPress(hero) },
-                                        hiddenAnchor = hiddenAnchor,
-                                    )
-                                    bookMenu(hero)
+                                    if (includeHeroInList && hero != null) {
+                                        item(key = CONTINUE_READING_KEY, contentType = CONTINUE_READING_KEY) {
+                                            // 卡片与书的卡同宽（左右同一档外边距）；下面再空一档，别跟书的卡粘在一起
+                                            Box(
+                                                Modifier
+                                                    .animateItem(
+                                                        fadeInSpec = if (motionOn) motion.defaultEffectsSpec() else null,
+                                                        placementSpec = if (motionOn) motion.defaultSpatialSpec() else null,
+                                                        fadeOutSpec = if (motionOn) motion.fastEffectsSpec() else null,
+                                                    )
+                                                    .padding(horizontal = Dimens.listHorizontal)
+                                                    .padding(bottom = Dimens.gapM),
+                                            ) {
+                                                ContinueReadingCard(
+                                                    book = hero,
+                                                    loadChapterTitle = viewModel::chapterTitle,
+                                                    onClick = { anchor -> click(hero, anchor, placeholderChars = 14) },
+                                                    onLongClick = { longPress(hero, it) },
+                                                    hiddenAnchor = hiddenAnchor,
+                                                )
+                                                bookMenu(hero)
+                                            }
+                                        }
+                                    }
+                                    if (dupHint != null) {
+                                        item(key = DUPLICATE_HINT_KEY, contentType = DUPLICATE_HINT_KEY) {
+                                            // 与「继续阅读」同宽、下面同样空一档
+                                            Box(
+                                                Modifier
+                                                    .animateItem(
+                                                        fadeInSpec = if (motionOn) motion.defaultEffectsSpec() else null,
+                                                        placementSpec = if (motionOn) motion.defaultSpatialSpec() else null,
+                                                        fadeOutSpec = if (motionOn) motion.fastEffectsSpec() else null,
+                                                    )
+                                                    .padding(horizontal = Dimens.listHorizontal)
+                                                    .padding(bottom = Dimens.gapM),
+                                            ) { dupCard() }
+                                        }
+                                    }
+                                    itemsIndexed(shelfItems, key = { _, book -> book.id }) { index, book ->
+                                        Box(
+                                            Modifier
+                                                .animateItem(
+                                                    fadeInSpec = if (motionOn) motion.defaultEffectsSpec() else null,
+                                                    placementSpec = if (motionOn) motion.defaultSpatialSpec() else null,
+                                                    fadeOutSpec = if (motionOn) motion.fastEffectsSpec() else null,
+                                                )
+                                                .groupedCardItem(index, shelfItems.size),
+                                        ) {
+                                            BookShelfListRow(
+                                                book = book,
+                                                selected = book.id in selected,
+                                                selectionMode = selectionMode,
+                                                showCover = listShowCover,
+                                                position = groupPosition(index, shelfItems.size),
+                                                tags = tagSnapshot.bookVisibleTags[book.id].orEmpty(),
+                                                matchedTagIds = tagFilter.includedTagIds,
+                                                onClick = { anchor -> click(book, anchor, placeholderChars = 2) },
+                                                onLongClick = { longPress(book, it, placeholderChars = 2) },
+                                                hiddenAnchor = hiddenAnchor,
+                                            )
+                                            bookMenu(book)
+                                        }
+                                    }
                                 }
                             }
                         }
-                        if (dupHint != null) {
-                            item(key = DUPLICATE_HINT_KEY, contentType = DUPLICATE_HINT_KEY) {
-                                // 与「继续阅读」同宽、下面同样空一档
-                                Box(
-                                    Modifier
-                                        .animateItem(
-                                            fadeInSpec = if (motionOn) motion.defaultEffectsSpec() else null,
-                                            placementSpec = if (motionOn) motion.defaultSpatialSpec() else null,
-                                            fadeOutSpec = if (motionOn) motion.fastEffectsSpec() else null,
-                                        )
-                                        .padding(horizontal = Dimens.listHorizontal)
-                                        .padding(bottom = Dimens.gapM),
-                                ) { dupCard() }
-                            }
-                        }
-                        itemsIndexed(shelfItems, key = { _, book -> book.id }) { index, book ->
-                            Box(
-                                Modifier
-                                    .animateItem(
-                                        fadeInSpec = if (motionOn) motion.defaultEffectsSpec() else null,
-                                        placementSpec = if (motionOn) motion.defaultSpatialSpec() else null,
-                                        fadeOutSpec = if (motionOn) motion.fastEffectsSpec() else null,
-                                    )
-                                    .groupedCardItem(index, shelfItems.size),
+                        if (useHeroPillar) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = gridSidePad),
+                                horizontalArrangement = Arrangement.spacedBy(Dimens.gapXL),
                             ) {
-                                BookShelfListRow(
-                                    book = book,
-                                    selected = book.id in selected,
-                                    selectionMode = selectionMode,
-                                    showCover = listShowCover,
-                                    position = groupPosition(index, shelfItems.size),
-                                    tags = tagSnapshot.bookVisibleTags[book.id].orEmpty(),
-                                    matchedTagIds = tagFilter.includedTagIds,
-                                    onClick = { anchor -> click(book, anchor, placeholderChars = 2) },
-                                    onLongClick = { longPress(book) },
-                                    hiddenAnchor = hiddenAnchor,
-                                )
-                                bookMenu(book)
+                                heroPillarSlot()
+                                renderList(Modifier.weight(1f).fillMaxHeight(), false)
                             }
+                        } else {
+                            renderList(Modifier.fillMaxSize(), true)
                         }
                     }
                 }
@@ -1157,10 +1344,33 @@ fun BookshelfScreen(
         ShelfMigrationSheet(state, migration, pickFolder = { originalBooks.launch(null) })
     }
 
+    if (showUpdateSources) {
+        LocalUpdateSourcesSheet(
+            folders = watchedFolders,
+            onPickFiles = { updateFiles.launch(localBookMimeTypes()) },
+            onPickFolder = { updateFolder.launch(null) },
+            onCheckFolder = updates::checkFolder,
+            onDismiss = { showUpdateSources = false },
+        )
+    }
+    LocalUpdateSheet(updates)
+
     if (showWatchedFolders) {
         WatchedFoldersSheet(watchedFolders, viewModel::setWatchedFolderEnabled, viewModel::removeWatchedFolder,
+            onFailures = review::open,
             onScan = { viewModel.scanWatchedFolders(manual = true) }, scanning = scanningFolders,
             onDismiss = { showWatchedFolders = false })
+    }
+
+    importDetails?.let { state ->
+        ImportFailureSheet(
+            state, importing, onDismiss = review::dismiss, onRetry = { review.retry(it) },
+            onReselect = { key ->
+                review.selecting(key)
+                reselect.launch(localBookMimeTypes())
+            },
+            onFeedback = onImportFeedback,
+        )
     }
 
     folderImport?.let { state ->
@@ -1192,7 +1402,7 @@ fun BookshelfScreen(
     }
 
     val editing = groupTarget?.takeIf { it.stillVisible() }
-    if (editing != null || (showGroupAssign && selectionMode)) {
+    if (editing != null || (showGroupAssign && selection.hasSelection)) {
         ShelfGroupsSheet(
             books = if (editing != null) listOf(editing) else selectedBooks,
             groups = groups,
@@ -1202,7 +1412,7 @@ fun BookshelfScreen(
     }
 
     val editingTagBook = tagTarget?.takeIf { it.stillVisible() }
-    if (editingTagBook != null || (showTagAssign && selectionMode)) {
+    if (editingTagBook != null || (showTagAssign && selection.hasSelection)) {
         val targetBooks = if (editingTagBook != null) listOf(editingTagBook) else selectedBooks
         ShelfTagsSheet(
             books = targetBooks,
@@ -1276,6 +1486,7 @@ fun BookshelfScreen(
 private fun ActiveTagFilterStrip(
     filter: BookTagFilter,
     snapshot: VisibleTagSnapshot,
+    horizontalPadding: androidx.compose.ui.unit.Dp = Dimens.listHorizontal,
     onRemoveIncluded: (String) -> Unit,
     onRemoveExcluded: (String) -> Unit,
     onRemoveExcludedGroup: (String) -> Unit,
@@ -1290,7 +1501,7 @@ private fun ActiveTagFilterStrip(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = Dimens.listHorizontal, vertical = Dimens.gapXS),
+            .padding(horizontal = horizontalPadding, vertical = Dimens.gapXS),
         horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1393,12 +1604,12 @@ private fun BookShelfListRow(
     tags: List<VisibleTagItem>,
     matchedTagIds: Set<String>,
     onClick: (CoverAnchor?) -> Unit,
-    onLongClick: () -> Unit,
+    onLongClick: (CoverAnchor?) -> Unit,
     modifier: Modifier = Modifier,
     hiddenAnchor: CoverAnchor? = null,
 ) {
-    val cover = remember(book.id, book.displayCoverPath) { CoverAnchor() }
-    val leadingContent: (@Composable () -> Unit)? = if (showCover) {
+    val cover = if (showCover) rememberCoverAnchor(book.id, book.displayCoverPath, CoverSlot.Shelf) else null
+    val leadingContent: (@Composable () -> Unit)? = if (cover != null) {
         {
             BookShelfListLeading(
                 book = book,
@@ -1490,12 +1701,11 @@ private fun BookShelfListRow(
     val colors = ContentListDefaults.plainColors()
     val corners = settingGroupItemCorners(position)
     val rowPadding = if (showCover) ContentListDefaults.MediaPadding else ContentListDefaults.DefaultPadding
-    val clickTarget: CoverAnchor? = if (showCover) cover else null
     if (selectionMode) {
         ContentListItem(
             checked = selected,
-            onCheckedChange = { onClick(clickTarget) },
-            onLongClick = onLongClick,
+            onCheckedChange = { onClick(cover) },
+            onLongClick = { onLongClick(cover) },
             modifier = modifier,
             leadingContent = leadingContent,
             trailingContent = trailingContent,
@@ -1507,8 +1717,8 @@ private fun BookShelfListRow(
         )
     } else {
         ContentListItem(
-            onClick = { onClick(clickTarget) },
-            onLongClick = onLongClick,
+            onClick = { onClick(cover) },
+            onLongClick = { onLongClick(cover) },
             modifier = modifier,
             leadingContent = leadingContent,
             trailingContent = trailingContent,
@@ -1647,7 +1857,7 @@ private fun BookShelfListLeading(
         Modifier
             .width(Dimens.coverThumbWidth)
             .height(Dimens.coverThumbHeight)
-            .graphicsLayer { alpha = if (hidden) 0f else 1f },
+            .graphicsLayer { alpha = if (hidden || anchor.inFlight) 0f else 1f },
     ) {
         BookCover(
             title = book.displayTitle,
@@ -1706,12 +1916,12 @@ private fun BookCard(
     showLatestChapter: Boolean,
     titleLines: Int,
     onClick: (CoverAnchor) -> Unit,
-    onLongClick: () -> Unit,
+    onLongClick: (CoverAnchor) -> Unit,
     modifier: Modifier = Modifier,
     hiddenAnchor: CoverAnchor? = null,
 ) {
     // 用封面（而不是整张卡片）的位置：展开动画应该从书封长出来，标题那一行不算
-    val cover = remember(book.id, book.displayCoverPath) { CoverAnchor() }
+    val cover = rememberCoverAnchor(book.id, book.displayCoverPath, CoverSlot.Shelf)
     // 与 BookCover 的 shape 对齐 —— 选中描边若用 medium，封面却是 small，就会看出「框套框」
     val coverShape = AppShapes.small
     // 按下整本书（封面连书名）微微沉下去，HyperOS 桌面图标那种手感；见 sinkOnPress
@@ -1734,7 +1944,7 @@ private fun BookCard(
                 // 平时整张卡就是一个按钮（点开读、长按出菜单）；多选时角色由上面的 Checkbox 给
                 role = if (selectionMode) null else Role.Button,
                 onClick = { onClick(cover) },
-                onLongClick = onLongClick,
+                onLongClick = { onLongClick(cover) },
             )
     ) {
         // 多选时书封原样大小：勾没勾看右上角的勾选框，已选的再压一层淡淡的强调色（HyperOS 相册多选的样子）。
@@ -1744,7 +1954,7 @@ private fun BookCard(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(3f / 4f)
-                .graphicsLayer { alpha = if (hiddenAnchor === cover) 0f else 1f },
+                .graphicsLayer { alpha = if (hiddenAnchor === cover || cover.inFlight) 0f else 1f },
         ) {
             BookCover(
                 title = book.displayTitle,
@@ -1864,33 +2074,32 @@ private fun HiddenCapsule(
         LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
             biometricAvailable = BiometricAuth.isAvailable(context)
         }
-        val toggleEnabled = biometricAvailable || requireAuth
+        val toggleEnabled = visible && (biometricAvailable || requireAuth)
+        val description = when {
+            biometricAvailable -> "展开需验证"
+            requireAuth -> "未设锁屏，验证暂不生效"
+            else -> "无法上锁"
+        }
+        // 保留开关和关闭键，窄屏或大字号时将标题与说明放到同一个可点区域的上下两行。
+        val em = with(LocalDensity.current) { MiuixTheme.textStyles.body2.fontSize.toDp() }
+        val compact = maxWidth < em * (3 + description.length) + Dimens.touchTarget * 2 + Dimens.iconSm + Dimens.gapXL * 3
         val text = contrast.readable(scheme.onSurface)
         val summary = contrast.readable(scheme.onSurfaceVariantSummary)
         Row(
-            Modifier.padding(start = Dimens.gapL, end = Dimens.gapXS),
+            Modifier.padding(start = if (compact) Dimens.gapS else Dimens.gapL, end = Dimens.gapXS),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                AppIcons.Unlock,
-                contentDescription = null,
-                tint = text,
-                modifier = Modifier.size(Dimens.iconSm),
-            )
-            Text(
-                "隐藏区",
-                style = MiuixTheme.textStyles.body2,
-                fontWeight = FontWeight.Medium,
-                color = text,
-                maxLines = 1,
-                modifier = Modifier.padding(start = Dimens.gapXS),
-            )
-            VerticalDivider(
-                Modifier
-                    .padding(horizontal = Dimens.gapM)
-                    .height(Dimens.iconSm),
-            )
-            // 地方不够（大字号、窄屏）时先缩这一段的字，开关和 ✕ 不被挤掉
+            if (!compact) {
+                Icon(AppIcons.Unlock, contentDescription = null, tint = text, modifier = Modifier.size(Dimens.iconSm))
+                Text(
+                    "隐藏区",
+                    style = MiuixTheme.textStyles.body2,
+                    fontWeight = FontWeight.Medium,
+                    color = text,
+                    modifier = Modifier.padding(start = Dimens.gapXS),
+                )
+                VerticalDivider(Modifier.padding(horizontal = Dimens.gapM).height(Dimens.iconSm))
+            }
             Row(
                 Modifier
                     .weight(1f, fill = false)
@@ -1906,25 +2115,27 @@ private fun HiddenCapsule(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Dimens.gapS),
             ) {
-                Text(
-                    when {
-                        biometricAvailable -> "展开需验证"
-                        requireAuth -> "未设锁屏，验证暂不生效"
-                        else -> "无法上锁"
-                    },
-                    style = MiuixTheme.textStyles.body2,
-                    color = if (biometricAvailable) text else summary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
+                Column(
+                    Modifier.weight(1f, fill = false).padding(vertical = Dimens.gapXS),
+                ) {
+                    if (compact) {
+                        Text("隐藏区", style = MiuixTheme.textStyles.body2, fontWeight = FontWeight.Medium, color = text)
+                    }
+                    Text(
+                        description,
+                        style = if (compact) MiuixTheme.textStyles.footnote1 else MiuixTheme.textStyles.body2,
+                        color = if (biometricAvailable) text else summary,
+                        maxLines = if (compact) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Switch(
                     checked = requireAuth,
                     enabled = toggleEnabled,
                     onCheckedChange = null,
                 )
             }
-            AppIconButton(onClick = onCollapse) {
+            AppIconButton(onClick = onCollapse, enabled = visible, contentColor = text) {
                 Icon(AppIcons.Close, contentDescription = "收起隐藏区")
             }
         }

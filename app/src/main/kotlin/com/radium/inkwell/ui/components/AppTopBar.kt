@@ -1,5 +1,6 @@
 package com.radium.inkwell.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,10 +19,13 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -242,29 +246,87 @@ class ToolbarTitleReveal internal constructor(private val listState: LazyListSta
 fun rememberToolbarTitleReveal(listState: LazyListState): ToolbarTitleReveal =
     remember(listState) { ToolbarTitleReveal(listState) }
 
-/** 多选态顶栏。各页保留自己的计数单位和列表筛选栏。 */
+internal class SelectionMode(
+    val active: Boolean,
+    val hasSelection: Boolean,
+    val hasItems: Boolean,
+    val onExit: () -> Unit,
+    val onDeselectAll: () -> Unit,
+)
+
+/** 只有主动「取消全选」才留在多选里等用户重选。逐项取消到零、筛选掉已选项或批量操作完成仍照常退出。 */
+@Composable
+internal fun rememberSelectionMode(
+    hasSelection: Boolean,
+    hasItems: Boolean,
+    clearSelection: () -> Unit,
+): SelectionMode {
+    var awaitingSelection by rememberSaveable(hasItems) { mutableStateOf(false) }
+    LaunchedEffect(hasSelection) {
+        if (hasSelection) awaitingSelection = false
+    }
+    val active = hasSelection || (hasItems && awaitingSelection)
+    val exit = {
+        awaitingSelection = false
+        clearSelection()
+    }
+    BackHandler(enabled = active, onBack = exit)
+    return SelectionMode(
+        active = active,
+        hasSelection = hasSelection,
+        hasItems = hasItems,
+        onExit = exit,
+        onDeselectAll = {
+            awaitingSelection = true
+            clearSelection()
+        },
+    )
+}
+
+/** 多选态顶栏。各页保留自己的计数单位和列表筛选栏。平板端可把筛选胶囊通过 [inlineContent] 并入标题同行。 */
 @Composable
 internal fun SelectionToolbar(
     title: String,
     containerColor: Color,
-    onExit: () -> Unit,
+    selection: SelectionMode,
+    allSelected: Boolean,
     onSelectAll: () -> Unit,
     bottomContent: @Composable () -> Unit,
+    inlineContent: (@Composable () -> Unit)? = null,
 ) {
     AppToolbar(
         navigationIcon = {
-            AppIconButton(onClick = onExit) {
+            AppIconButton(onClick = selection.onExit) {
                 Icon(AppIcons.Close, contentDescription = "退出多选")
             }
         },
         containerColor = containerColor,
         actions = {
-            AppIconButton(onClick = onSelectAll) {
-                Icon(AppIcons.SelectAll, contentDescription = "全选")
+            AppIconButton(
+                onClick = if (allSelected) selection.onDeselectAll else onSelectAll,
+                enabled = selection.hasItems,
+            ) {
+                if (allSelected) Icon(AppIcons.Undo, contentDescription = "取消全选")
+                else Icon(AppIcons.SelectAll, contentDescription = "全选")
             }
         },
         bottomContent = bottomContent,
     ) {
-        ToolbarTitle(title)
+        if (inlineContent == null) {
+            ToolbarTitle(title)
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ToolbarTitle(title)
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .padding(start = Dimens.gapL),
+                ) {
+                    inlineContent()
+                }
+            }
+        }
     }
 }

@@ -10,6 +10,9 @@ import com.radium.inkwell.core.source.js.SourceBridge
 import com.radium.inkwell.core.source.js.StrResponse
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -686,8 +689,16 @@ class RuleEvaluator(
                 if (head.isNotEmpty()) result = head.replace("@result", result)
             }
             val script = m.groupValues[1].ifEmpty { m.groupValues[2] }
-            val evaluated = if (onKey == null) runJs(script, ctx, result) else runScript(ctx, result) { runtime, bindings ->
-                runtime.evalSearchUrl(script, bindings, ctx.js.jsLib, onKey)
+            val evaluated = runScript(ctx, result) { runtime, bindings ->
+                val value = if (onKey == null) runtime.eval(script, bindings, ctx.js.jsLib)
+                    else runtime.evalSearchUrl(script, bindings, ctx.js.jsLib, onKey)
+                // 有些地址以仅在第一页清空变量的脚本开头。翻页时脚本正常返回 undefined，
+                // 后面的独立地址仍然生效。脚本抛错或地址依赖 @result 时不能当成成功。
+                value ?: "".takeIf {
+                    val tail = url.substring(m.range.last + 1).trim()
+                    m.range.first == 0 && tail.isNotEmpty() && !tail.startsWith(',') &&
+                        "@result" !in tail && !URL_JS.containsMatchIn(tail)
+                }
             }
             result = evaluated ?: throw SourceException("地址脚本执行失败")
             start = m.range.last + 1
@@ -909,21 +920,57 @@ class RuleEvaluator(
         return runJs(script, ctx, input = "")
     }
 
-    internal fun loginForm(source: BookSourceRule, ctx: EvalContext): SourceLoginForm {
+    internal fun loginForm(
+        source: BookSourceRule,
+        ctx: EvalContext,
+        edits: Map<String, String>,
+        updates: Map<String, String>,
+    ): SourceLoginForm {
         val json = source.loginUi?.trim().orEmpty()
         val dynamic = headerScriptOf(json)
+        val stored = loginInfoObject(sourceBridge(ctx).getLoginInfo()).orEmpty().mapNotNull { (key, value) ->
+            (value as? JsonPrimitive)?.contentOrNull?.let { key to it }
+        }.toMap()
+        // 动态表单也会用 result.get("线路") 决定下一组控件。按钮的显示名不混进登录参数。
+        val formData = stored + edits + updates.filterKeys { it in stored || it in edits }
         val fields = when {
             dynamic != null -> parseSourceLoginFields(
-                evalLoginScript(source, ctx, dynamic, emptyMap()) ?: "[]",
+                evalLoginScript(source, ctx, dynamic, formData) ?: "[]",
             )
             json.isBlank() -> emptyList()
             else -> parseSourceLoginFields(json)
         }
-        val stored = loginValues(sourceBridge(ctx).getLoginInfo())
         val values = fields.filterNot { it.isButton || it.isLabel }.associate { field ->
-            field.name to (stored[field.name] ?: field.defaultValue)
+            field.name to field.valueOf(updates[field.name] ?: formData[field.name])
         }
-        return SourceLoginForm(fields, values, source.loginScript != null)
+        val displayed = fields.map { field ->
+            val label = if (field.isButton || field.isLabel) updates[field.name] else null
+            val view = field.viewName?.trim()?.takeIf(String::isNotEmpty)
+            val resolved = when {
+                !label.isNullOrBlank() -> label
+                view == null -> null
+                view.length >= 2 && view.first() in "'\"" && view.last() == view.first() &&
+                    view.substring(1, view.lastIndex).none { it == view.first() || it == '\\' } ->
+                    view.substring(1, view.lastIndex)
+                else -> try {
+                    evalLoginScript(source, ctx, headerScriptOf(view) ?: view, values)
+                } catch (_: SourceLoginException) {
+                    // 单个控件的显示脚本失败仍可用原名操作。
+                    null
+                }
+            }
+            field.copy(viewName = resolved)
+        }
+        // 自带提交按钮的菜单不再追加一个调用 login() 的「确认」，尤其不能用注册表单去执行登录。
+        return SourceLoginForm(
+            displayed, values, canSubmit = source.loginScript != null && displayed.none { it.submitsForm },
+            webLogin = source.webLoginUrl != null,
+        )
+    }
+
+    private class LoginAction(val longClick: Boolean) {
+        val changes = mutableMapOf<SourceSessionKey, String?>()
+        val menuEdits = mutableMapOf<String, String>()
     }
 
     internal fun runLogin(
@@ -932,18 +979,38 @@ class RuleEvaluator(
         values: Map<String, String>,
         action: String?,
         interaction: SourceLoginInteraction? = null,
+        changedOption: String? = null,
+        longClick: Boolean = false,
     ) = synchronized(loginLocks.computeIfAbsent(source.id) { Any() }) {
         // 同一个来源的登录一个一个来：会话过期时几路抓取的校验脚本同时 source.login()，别同时写会话。
         // 只锁登录本身：校验脚本、网页登录（等人操作）都不在锁里，免得这个来源的抓取全排在后面
-        val changes = mutableMapOf<SourceSessionKey, String?>()
-        evalLoginScript(source, ctx, action ?: "login.call(this)", values, interaction, changes)
+        val pending = LoginAction(longClick)
+        val changes = pending.changes
+        if (action != null || changedOption == null) {
+            evalLoginScript(source, ctx, headerScriptOf(action) ?: action ?: "login.call(this)", values, interaction, pending)
+        }
         com.radium.inkwell.core.source.js.EngineJsHttp.currentJob()?.ensureActive()
-        if (action == null && values.isNotEmpty() && SourceSessionKey.INFO !in changes) {
-            changes[SourceSessionKey.INFO] = Json.encodeToString(values)
+        if (SourceSessionKey.INFO !in changes) {
+            if (changedOption != null && changedOption in values) {
+                // 只记本次选择。切线路不等于确认登录，未提交的账号密码不能顺带落盘。
+                val previous = loginInfoObject(sourceBridge(ctx).getLoginInfo())
+                // 有些来源把自定义的令牌串存在 INFO。只合并表单对象，其他格式交给它自己的动作处理。
+                if (previous != null) {
+                    val selected = changedOption to JsonPrimitive(values.getValue(changedOption))
+                    changes[SourceSessionKey.INFO] = JsonObject(previous + selected).toString()
+                }
+            } else if (action == null && values.isNotEmpty()) {
+                changes[SourceSessionKey.INFO] = Json.encodeToString(values)
+            }
         }
         // 登录脚本有时先写表单、再发登录请求。脚本失败时保留原有会话。
         val sessionId = ctx.js.loginSessionId
         if (sessionStore != null && sessionId != null) {
+            // 仅合并按钮脚本明确写入的键。不能把抓取时的临时 source.put 或未提交的输入一起保存。
+            if (pending.menuEdits.isNotEmpty()) {
+                val saved = loginValues(sessionStore.read(sessionId, SourceSessionKey.MENU_VALUES))
+                changes[SourceSessionKey.MENU_VALUES] = Json.encodeToString(saved + pending.menuEdits)
+            }
             sessionStore.writeAll(sessionId, changes)
         } else {
             val bridge = sourceBridge(ctx)
@@ -956,6 +1023,7 @@ class RuleEvaluator(
                 }
             }
         }
+        if (pending.menuEdits.isNotEmpty()) sourceStore(ctx).putAll(pending.menuEdits)
     }
 
     private fun evalLoginScript(
@@ -964,13 +1032,14 @@ class RuleEvaluator(
         action: String,
         values: Map<String, String>,
         interaction: SourceLoginInteraction? = null,
-        changes: MutableMap<SourceSessionKey, String?>? = null,
+        pending: LoginAction? = null,
     ): String? {
         val formJson = Json.encodeToString(values)
         return runScript(
             ctx, ScriptJson(formJson, asLoginForm = true), strict = true, interaction = interaction,
-            submittedInfo = formJson.takeIf { values.isNotEmpty() },
-            pendingLogin = changes,
+            // 表单布局、标题脚本通过 result 看输入，getLoginInfo 仍需读到原始类型和嵌套数据。
+            submittedInfo = formJson.takeIf { pending != null && values.isNotEmpty() },
+            pendingLogin = pending,
         ) { runtime, bindings ->
             runtime.eval(listOfNotNull(source.loginScript, action).joinToString("\n"), bindings, ctx.js.jsLib)
         }
@@ -981,28 +1050,51 @@ class RuleEvaluator(
         ctx: EvalContext,
         response: StrResponse,
         script: String,
+        onRenewal: ((String, String, Long) -> Unit)? = null,
         retry: () -> StrResponse,
     ): StrResponse? = runScript(
         ctx, response, strict = true, loginRetry = retry,
-        loginAction = { runLogin(source, ctx, loginValues(sourceBridge(ctx).getLoginInfo()), action = null) },
+        loginAction = {
+            // 只观察校验脚本实际发起的登录，不把普通请求或脚本执行完成视为认证成功。
+            val start = System.nanoTime()
+            var outcome = "failed"
+            try {
+                runLogin(source, ctx, loginValues(sourceBridge(ctx).getLoginInfo()), action = null)
+                outcome = "completed"
+            } catch (e: java.util.concurrent.CancellationException) {
+                outcome = "cancelled"
+                throw e
+            } finally {
+                onRenewal?.invoke(source.id, outcome, (System.nanoTime() - start) / 1_000_000)
+            }
+        },
     ) { runtime, bindings -> runtime.evalForResponse(script, bindings, ctx.js.jsLib) }
+
+    private fun sourceStore(ctx: EvalContext): MutableMap<String, String> {
+        val id = ctx.js.loginSessionId
+        return sourceStores.getOrPut(ctx.js.sourceKey to id) {
+            val persisted = id?.let { sessionStore?.read(it, SourceSessionKey.MENU_VALUES) }
+            ConcurrentHashMap(loginValues(persisted))
+        }
+    }
 
     private fun sourceBridge(
         ctx: EvalContext,
         loginAction: (() -> Unit)? = null,
         submittedInfo: String? = null,
-        pendingLogin: MutableMap<SourceSessionKey, String?>? = null,
+        pendingLogin: LoginAction? = null,
     ): SourceBridge =
         SourceBridge(
             ctx.js.sourceKey,
-            sourceStores.getOrPut(ctx.js.sourceKey to ctx.js.loginSessionId) { ConcurrentHashMap() },
+            sourceStore(ctx),
             ctx.js.sourceFacts,
             sessionStore,
             loginAction,
             submittedInfo,
-            pendingLogin,
+            pendingLogin?.changes,
             ctx.js.loginSessionId,
             observeLoginHeaders = { (jsHttp as? EngineJsHttp)?.rememberLoginHeaders(it) },
+            menuEdits = pendingLogin?.menuEdits,
         )
 
     /**
@@ -1038,7 +1130,7 @@ class RuleEvaluator(
         noinline loginAction: (() -> Unit)? = null,
         noinline loginRetry: (() -> StrResponse)? = null,
         submittedInfo: String? = null,
-        pendingLogin: MutableMap<SourceSessionKey, String?>? = null,
+        pendingLogin: LoginAction? = null,
         run: (com.radium.inkwell.core.source.js.ScriptRuntime, Map<String, Any?>) -> T?,
     ): T? {
         val runtime = scriptRuntime
@@ -1046,9 +1138,12 @@ class RuleEvaluator(
         val cache = ctx.js.loginSessionId?.let { id ->
             loginCaches.computeIfAbsent(id) { com.radium.inkwell.core.source.js.JsCache() }
         } ?: jsCache
+        val source = sourceBridge(ctx, loginAction, submittedInfo, pendingLogin)
+        val loginForm = input is ScriptJson && input.asLoginForm
         val java = com.radium.inkwell.core.source.js.JavaBridge(
             jsHttp, cache, ctx.js.scriptVars, query = ruleQuery(ctx), chinese = runtime.chineseConverter,
             deviceId = { runtime.androidId }, loginInteraction = interaction, loginRetry = loginRetry,
+            loginSource = if (loginForm) source else null,
         )
         return try {
             val inUrl = ctx.json == null && ctx.element == null
@@ -1057,6 +1152,7 @@ class RuleEvaluator(
                 buildMap {
                     ctx.js.loginSessionId?.let { put(LOGIN_SCOPE_BINDING, it) }
                     put("result", input)
+                    if (loginForm) put("isLongClick", pendingLogin?.longClick == true)
                     put(
                         "src",
                         when {
@@ -1075,7 +1171,7 @@ class RuleEvaluator(
                     put("java", java)
                     put("cookie", com.radium.inkwell.core.source.js.CookieBridge(jsHttp))
                     put("cache", cache)
-                    put("source", sourceBridge(ctx, loginAction, submittedInfo, pendingLogin))
+                    put("source", source)
                     put("book", ctx.js.book)
                     put("chapter", ctx.js.chapter)
                 },

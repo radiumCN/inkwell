@@ -8,6 +8,7 @@ import com.radium.inkwell.core.model.FootnoteRef
 import com.radium.inkwell.core.model.TextColorSpan
 import com.radium.inkwell.core.model.TextLink
 import com.radium.inkwell.core.model.asParagraph
+import com.radium.inkwell.core.model.charLength
 import com.radium.inkwell.reader.api.ReaderSettings
 import com.radium.inkwell.reader.measure.MeasuredParagraph
 import com.radium.inkwell.reader.measure.InlineImageSpan
@@ -15,6 +16,7 @@ import com.radium.inkwell.reader.measure.ResolvedTextStyle
 import com.radium.inkwell.reader.measure.RubyLayout
 import com.radium.inkwell.reader.measure.RubyParagraph
 import com.radium.inkwell.reader.measure.TextMeasureFacade
+import kotlinx.coroutines.runBlocking
 
 /**
  * 分页器：把章节段落流按视口贪心装箱成页。纯逻辑，只依赖 TextMeasureFacade。
@@ -31,12 +33,18 @@ import com.radium.inkwell.reader.measure.TextMeasureFacade
  */
 class Paginator(private val measurer: TextMeasureFacade) {
 
+    /**
+     * 由强制换页的章标题划出的完整区间，字符范围用展示坐标。目录跳到区间外时，
+     * 可直接用这轮排版的正文优先排目标章。完整结果不再保留正文引用。
+     */
+    class SectionWindow(val chars: IntRange, val title: String, val content: ChapterContent)
+
     /** 分页产物附带各元素的测量结果，供渲染层水合复用（保证测量渲染同源） */
     class Result(
         val chapter: PaginatedChapter,
         val measured: Map<Int, MeasuredParagraph>,
         /**
-         * false = 还在往后排，[chapter.pages] 只是已经封好的前缀。
+         * false = 排版尚未完成，[chapter.pages] 只有已封好的部分。多章共用文件时可能从中间起排。
          * 翻页时若已在最后一页且 !complete，不要跳下一章 —— 下一页马上就来。
          */
         val complete: Boolean = true,
@@ -44,18 +52,25 @@ class Paginator(private val measurer: TextMeasureFacade) {
         val textOffsets: ChapterTextOffsets = ChapterTextOffsets.Identity,
         /** 与该次排版的注标一起发布和淘汰。首屏提前展示时也需要能点开同章弹注。 */
         val footnotes: Map<String, FootnoteBody> = emptyMap(),
+        /** 为 false 时第 0 页只是当前窗口的起点，不能从这里退到上一份文件。 */
+        val includesStart: Boolean = true,
+        /** 普通首屏只排到某一页，不能据它推算章内百分比。 */
+        val sectionWindow: SectionWindow? = null,
     )
 
     /**
      * @param notifyAfterChar 调用方想尽快看到的章内偏移（进书进度）。覆盖到该偏移的页
-     *   一旦封好就 [onPartial] 一次，让 UI 先出字；余下页继续排完再返回完整结果。
+     *   单栏先出一页，双栏等右页一起出。多章共用的 EPUB 可先排目标章和邻章。
      *   `Int.MAX_VALUE`（跳到章末）不中途回调，避免先闪第一页再跳最后一页。
      * @param isAbandoned 每排一段问一次：这次排版是不是已经作废了（视口 / 字号换了、调用方被取消）。
      *   是就立刻收手，返回 `complete = false` 的半截结果 —— 调用方得自己丢掉它，别当缓存。
-     *   排版是纯 CPU 循环、没有挂起点，协程取消对它无效：不问这一句的话，连点几下 A+，
+     *   正常排版是纯 CPU 循环，协程取消不会自动停下：不问这一句的话，连点几下 A+，
      *   每一档都要把整章排完、还一路占着测量锁，新字号排在它们后面干等。
      * @param images 每张图的尺寸或占位方式（只在 [LayoutSpec.showImages] 开着时问）。null = 不排这张。
      * @param displayTitle 用于排版和页眉的标题，可隐藏原始 [title] 中的卷名。正文偏移继续从原始标题末尾起算。
+     * @param sectionAnchors 指向本文件的目录锚点。只有落在标题开头的才另起一页。
+     * @param notifyAnchor 从目录进入时优先排该标题所在的章节。
+     * @param alignSpreads 双栏强制偶数页起排时，需先排前文才能知道左右栏。
      */
     fun paginate(
         chapterIndex: Int,
@@ -67,23 +82,64 @@ class Paginator(private val measurer: TextMeasureFacade) {
         isAbandoned: () -> Boolean = { false },
         displayTitle: String = title,
         textOffsets: ChapterTextOffsets = ChapterTextOffsets.Identity,
+        sectionAnchors: Set<String> = emptySet(),
+        notifyAnchor: String? = null,
+        alignSpreads: Boolean = false,
         images: (ContentElement.Image) -> ImageInfo? = { null },
+    ): Result = runBlocking {
+        paginateInteractive(
+            chapterIndex, title, content, spec, notifyAfterChar, onPartial, isAbandoned, displayTitle,
+            textOffsets, sectionAnchors, notifyAnchor, alignSpreads, awaitIdle = {}, images = images,
+        )
+    }
+
+    /** 只有已交付完整章节窗口后的续排才允许挂起。首屏和普通分页不等用户停手。 */
+    suspend fun paginateInteractive(
+        chapterIndex: Int,
+        title: String,
+        content: ChapterContent,
+        spec: LayoutSpec,
+        notifyAfterChar: Int,
+        onPartial: ((Result) -> Unit)?,
+        isAbandoned: () -> Boolean,
+        displayTitle: String,
+        textOffsets: ChapterTextOffsets,
+        sectionAnchors: Set<String>,
+        notifyAnchor: String?,
+        alignSpreads: Boolean,
+        awaitIdle: suspend () -> Unit,
+        images: (ContentElement.Image) -> ImageInfo?,
     ): Result {
         val pageArtwork = (content.elements.singleOrNull() as? ContentElement.Image)
             ?.takeIf { it.isPageArtwork && spec.showImages }
         val artworkInfo = pageArtwork?.let(images)
         val showArtwork = artworkInfo is ImageInfo.Sized && fitImage(artworkInfo, spec) != null
+        val headings = sectionAnchors.mapNotNullTo(sortedSetOf()) { id ->
+            val index = content.anchors[id] ?: return@mapNotNullTo null
+            val heading = content.elements.getOrNull(index) as? ContentElement.Heading ?: return@mapNotNullTo null
+            if ((content.anchorOffsets[id] ?: 0) == 0 && heading.text.isNotBlank()) index + 1 else null
+        }
+        // Shaft 把书名、简介和所有章节放在同一文件。第一章已有原文标题，不能再提前排到简介之前。
+        // 虚拟标题仍占原来的下标和字符数，保留旧进度、书签与朗读位置。
+        val firstHeading = headings.firstOrNull()?.let { content.elements[it - 1] as ContentElement.Heading }
+        val hideTitle = showArtwork || firstHeading?.text == title
         val elements = buildList {
-            // 简介图本身就是整页，别让大标题单占一页。标题字符仍计入已有的阅读偏移。
-            add(TitleElement(if (showArtwork) "" else displayTitle))
+            add(TitleElement(if (hideTitle) "" else displayTitle))
             // 列表和引用降为正文。保留下标，PageItem.elementIndex 仍指向同一块。
             addAll(content.elements.map { it.asParagraph() })
         }
         val measured = HashMap<Int, MeasuredParagraph>()
+        // 字符位置只取决于原文，不必等量完前面几十万字才知道目标章从哪里开始。
         val elementOffsets = IntArray(elements.size + 1)
+        elementOffsets[1] = title.length
+        for (i in 1 until elements.size) {
+            elementOffsets[i + 1] = elementOffsets[i] + (elements[i] as ContentElement).charLength
+        }
+        val anchorOffsets = content.anchors.mapValues { (id, index) ->
+            elementOffsets[index + 1] + (content.anchorOffsets[id] ?: 0)
+        }
         val pages = mutableListOf<PageSpec>()
         var cursor = PageCursor(spec)
-        var charOffset = 0
         val bodyStyle = spec.bodyStyle()
         val paragraphStyle = bodyStyle.copy(isBodyText = true)
         val titleStyle = spec.titleStyle()
@@ -94,38 +150,46 @@ class Paginator(private val measurer: TextMeasureFacade) {
         val failedImageLabel by lazy(LazyThreadSafetyMode.NONE) {
             measurer.measureParagraph(IMAGE_FAILED_LABEL, spec.failedLabelStyle(), spec.contentWidthPx)
         }
+        // 插图或段内锚点还要按页内元素精确定位，沿用完整结果，避免先跳到同偏移的另一页。
+        val target = notifyAnchor?.takeIf { id ->
+            val index = content.anchors[id] ?: return@takeIf false
+            index + 1 in headings && (content.anchorOffsets[id] ?: 0) == 0
+        }?.let(anchorOffsets::get) ?: notifyAfterChar
+        val partialCb = onPartial.takeIf { target != Int.MAX_VALUE }
+        val window = if (partialCb != null && headings.isNotEmpty() && !(spec.isDualPage && alignSpreads)) {
+            sectionWindow(headings, elementOffsets, target)
+        } else null
         var partialEmitted = false
-        val partialCb = onPartial.takeIf { notifyAfterChar != Int.MAX_VALUE }
+        var startsAtBeginning = true
 
-        fun snapshot(complete: Boolean) = Result(
-            // 中途结果的总字数按「已封的页覆盖到哪」算。charOffset 是**正在排的那一段**的起点：
-            // 目标偏移落在一个跨页的长段里（大字号、文学类 EPUB 很常见）时，pageIndexFor 会把目标
-            // 夹到这段开头之前 —— 先出的是前一页、还顺手把进度挪了过去，排完再跳回来。
+        fun snapshot(complete: Boolean, sectionWindow: SectionWindow? = null) = Result(
             PaginatedChapter(
-                chapterIndex, displayTitle, pages.toList(),
-                if (complete) charOffset else maxOf(charOffset, pages.lastOrNull()?.endCharOffset ?: 0),
-                if (complete) content.anchors.mapValues { (id, index) ->
-                    elementOffsets[index + 1] + (content.anchorOffsets[id] ?: 0)
-                } else emptyMap(),
-                if (complete) content.anchors else emptyMap(),
+                chapterIndex, displayTitle, pages.toList(), elementOffsets.last(), anchorOffsets, content.anchors,
             ),
             // 完整结果不再拷测量表：paginate 返回后不会再往里写。中途回调必须拷一份，
             // 否则 Default 线程继续 put 时，主线程若正在遍历会 ConcurrentModification。
             if (complete) measured else HashMap(measured),
             complete,
-            if (complete) elementOffsets else intArrayOf(),
+            elementOffsets,
             textOffsets,
             content.footnotes,
+            includesStart = complete || startsAtBeginning,
+            sectionWindow = sectionWindow,
         )
 
         fun sealPage(endOfChapter: Boolean) {
             if (!cursor.isEmpty) {
                 val page = cursor.seal(chapterIndex, pages.size, keepTrailingGap = !endOfChapter)
                 // 缩短后的标题第一行指向原文中的章序，章首页仍覆盖被隐藏的卷名前缀。
-                pages += if (pages.isEmpty() && (displayTitle != title || showArtwork)) page.copy(startCharOffset = 0) else page
+                pages += if (startsAtBeginning && pages.isEmpty() && (displayTitle != title || hideTitle)) {
+                    page.copy(startCharOffset = 0)
+                } else page
                 cursor = PageCursor(spec)
-                // 目标偏移已经落在已封页里 → 先让 UI 出这一屏，余下继续排
-                if (partialCb != null && !partialEmitted && notifyAfterChar < pages.last().endCharOffset) {
+                // 双栏只交付左页会让右栏空到整份文件排完。文件末尾不足两页时直接使用完整结果。
+                val readyPage = pages.lastIndex - if (spec.isDualPage) 1 else 0
+                if (window == null && partialCb != null && !partialEmitted &&
+                    readyPage >= 0 && target < pages[readyPage].endCharOffset
+                ) {
                     partialEmitted = true
                     partialCb(snapshot(complete = false))
                 }
@@ -155,10 +219,9 @@ class Paginator(private val measurer: TextMeasureFacade) {
 
         var measuredThrough = 0
         var nextElement = 0
-        for ((idx, element) in elements.withIndex()) {
-            if (idx < nextElement) continue
-            if (isAbandoned()) return snapshot(complete = false)
-            elementOffsets[idx] = charOffset
+        fun layoutElement(idx: Int): Boolean {
+            val element = elements[idx]
+            val charOffset = elementOffsets[idx]
             when (element) {
                 is TitleElement -> {
                     if (element.text.isNotBlank()) {
@@ -170,8 +233,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
                             isTitle = true, onSeal = ::seal, currentCursor = { cursor })
                         cursor.addGap(spec.paragraphSpacingPx * 1.5f)
                     }
-                    charOffset += title.length
-                    cursor.noteCharEnd(charOffset)
+                    cursor.noteCharEnd(title.length)
                 }
                 is ContentElement.Paragraph -> {
                     val group = element.bookStyle?.keepGroup
@@ -185,7 +247,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
                         for (i in idx until elements.size) {
                             val part = elements[i] as? ContentElement.Paragraph ?: break
                             if (part.bookStyle?.keepGroup != group) break
-                            if (i > idx && isAbandoned()) return snapshot(complete = false)
+                            if (i > idx && isAbandoned()) return false
                             measuredThrough = i
                             val block = measureBody(part) ?: continue
                             measured[i] = block
@@ -205,22 +267,26 @@ class Paginator(private val measurer: TextMeasureFacade) {
                             isTitle = false, onSeal = ::seal, currentCursor = { cursor })
                         cursor.addGap(bottomGap(element.bookStyle))
                     }
-                    charOffset += element.text.length
                 }
                 is ContentElement.Heading -> {
                     if (element.text.isNotBlank()) {
+                        val sectionTitle = idx in headings
+                        if (sectionTitle) {
+                            sealPage(endOfChapter = true)
+                            cursor.addLeadingSpace(spec.titleTopSpacingPx)
+                        }
+                        val style = if (sectionTitle) titleStyle else headingStyle
                         val raw = if (element.ruby.isEmpty()) {
-                            measurer.measureParagraph(element.text, headingStyle, spec.contentWidthPx)
+                            measurer.measureParagraph(element.text, style, spec.contentWidthPx)
                         } else {
-                            measurer.measureParagraph(element.text, headingStyle, spec.contentWidthPx, emptyList(), element.ruby)
+                            measurer.measureParagraph(element.text, style, spec.contentWidthPx, emptyList(), element.ruby)
                         }
                         val mp = raw.withAnnotations(element.colorSpans, element.links, emptyList())
                         measured[idx] = mp
                         placeParagraph(idx, element.text.length, mp, spec, cursor, charOffset,
                             isTitle = true, onSeal = ::seal, currentCursor = { cursor })
-                        cursor.addGap(spec.paragraphSpacingPx)
+                        cursor.addGap(if (sectionTitle) spec.paragraphSpacingPx * 1.5f else spec.paragraphSpacingPx)
                     }
-                    charOffset += element.text.length
                 }
                 is ContentElement.Code -> {
                     if (element.text.isNotBlank()) {
@@ -230,7 +296,6 @@ class Paginator(private val measurer: TextMeasureFacade) {
                             isTitle = false, onSeal = ::seal, currentCursor = { cursor })
                         cursor.addGap(spec.paragraphSpacingPx)
                     }
-                    charOffset += element.text.length
                 }
                 is ContentElement.TableCell -> {
                     // 一整行共用一个高度和页码，章内偏移仍按单元格原有顺序计算。
@@ -256,23 +321,22 @@ class Paginator(private val measurer: TextMeasureFacade) {
                     if (keepGrid && !cursor.fits(rowHeight) && !cursor.isEmpty) seal()
                     cells.forEachIndexed { index, cell ->
                         val cellIndex = idx + index
-                        elementOffsets[cellIndex] = charOffset
+                        val cellOffset = elementOffsets[cellIndex]
                         if (keepGrid) {
                             val mp = grid[index]
                             measured[cellIndex] = mp
                             val box = TableCellBox(columnWidth * cell.column, columnWidth * cell.columnSpan,
                                 rowHeight, padding, cell.isHeader)
-                            cursor.addTextSlice(cellIndex, 0 until mp.lineCount, mp, false, charOffset, box)
+                            cursor.addTextSlice(cellIndex, 0 until mp.lineCount, mp, false, cellOffset, box)
                         } else if (cell.text.isNotBlank()) {
                             // 极窄视口或单行表格内容超过整页时，按单元格依次分页，保留全部文字与定位。
                             val style = if (cell.isHeader) headerCellStyle else cellStyle
                             val mp = measurer.measureParagraph(cell.text, style, spec.contentWidthPx)
                             measured[cellIndex] = mp
-                            placeParagraph(cellIndex, cell.text.length, mp, spec, cursor, charOffset,
+                            placeParagraph(cellIndex, cell.text.length, mp, spec, cursor, cellOffset,
                                 isTitle = false, onSeal = ::seal, currentCursor = { cursor })
                             cursor.addGap(spec.paragraphSpacingPx)
                         }
-                        charOffset += cell.text.length
                     }
                     if (keepGrid) cursor.finishTableRow(rowHeight)
                     val nextCell = elements.getOrNull(nextElement) as? ContentElement.TableCell
@@ -317,19 +381,56 @@ class Paginator(private val measurer: TextMeasureFacade) {
                     }
                     // 不占偏移（见类注释）
                 }
-                ContentElement.Divider -> {
-                    cursor.addGap(spec.lineHeightPx)
-                    charOffset += 1
-                }
+                ContentElement.Divider -> cursor.addGap(spec.lineHeightPx)
             }
+            return true
         }
-        elementOffsets[elements.size] = charOffset
-        sealPage(endOfChapter = true)
+
+        // 各段都从强制另起页的标题开始，前一段的剩余高度不会影响后一段。每个元素仍只测一次。
+        suspend fun layoutRange(start: Int, end: Int, background: Boolean = false): Boolean {
+            startsAtBeginning = start == 0
+            measuredThrough = start - 1
+            nextElement = start
+            for (idx in start until end) {
+                if (idx < nextElement) continue
+                if (background) awaitIdle()
+                if (isAbandoned() || !layoutElement(idx)) return false
+            }
+            sealPage(endOfChapter = true)
+            return true
+        }
+
+        if (window == null) {
+            if (!layoutRange(0, elements.size)) return snapshot(complete = false)
+        } else {
+            if (!layoutRange(window.first, window.last + 1)) return snapshot(complete = false)
+            val chars = elementOffsets[window.first] until elementOffsets[window.last + 1]
+            val preview = snapshot(complete = false, sectionWindow = SectionWindow(chars, title, content))
+            partialCb?.invoke(preview)
+            // 原文位置和元素下标从未改变。前文排完只需接回已排好的页，并补上文件内的页码。
+            if (window.first > 0) {
+                pages.clear()
+                if (!layoutRange(0, window.first, background = true)) return snapshot(complete = false)
+                for (page in preview.chapter.pages) pages += page.copy(pageIndexInChapter = pages.size)
+            }
+            if (!layoutRange(window.last + 1, elements.size, background = true)) return snapshot(complete = false)
+        }
         if (pages.isEmpty()) {
             // 空章节兜底：产出一个空页，游标语义不塌
             pages += PageSpec(chapterIndex, 0, emptyList(), 0, 0)
         }
         return snapshot(complete = true)
+    }
+
+    /** 先排在读章及前后各一章，让双栏可以跨章，读者也能立即前后翻。短文件沿用普通首屏回调。 */
+    private fun sectionWindow(headings: Set<Int>, offsets: IntArray, target: Int): IntRange? {
+        val starts = headings.toList()
+        // 简介与第一章共用进度条，停在简介时也把第二章一起交付。
+        val current = starts.indexOfLast { offsets[it] <= target }.coerceAtLeast(0)
+        val start = starts.getOrNull(current - 1) ?: 0
+        val end = starts.getOrNull(current + 2) ?: offsets.lastIndex
+        if (start == 0 && end == offsets.lastIndex) return null
+        return start until end
     }
 
     private fun inlineImageSpans(

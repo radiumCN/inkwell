@@ -36,8 +36,7 @@ import kotlin.time.toJavaDuration
 /**
  * 抓取日志出口。core 是纯 JVM，碰不到 android.util.Log，由 app 注入（见 AppModules）。
  *
- * 从前抓取失败一行日志都不留：发现页弹一句「加载失败: Connection reset」，开发者模式导出的
- * 日志里却找不到是哪个地址、哪一步、裹着什么异常被掐的 —— 只能对着报错猜。
+ * 日志只传固定方法、状态、耗时和错误类别。请求地址、原始异常和响应内容均留在业务路径。
  */
 fun interface SourceHttpLogger {
     /** [warn] = 失败或重试；成功的那条为 false，量大，接成 debug 级 */
@@ -295,6 +294,10 @@ class SourceHttpClient(
             buckets.computeIfAbsent(httpUrl.host) { TokenBucket(rateLimit) }.acquire()
         }
         val session = clientSession(sourceId)
+        val logMethod = when (method.uppercase()) {
+            "GET", "POST", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS" -> method.uppercase()
+            else -> "OTHER"
+        }
         var attempt = 0
         var disconnectRetried = false
         while (true) {
@@ -310,16 +313,16 @@ class SourceHttpClient(
                 // 一次为限：被防火墙或 WAF 稳定掐断的站，再试多少次都一样，只是让人多等。
                 if (!disconnectRetried && method.isIdempotent() && e.isDisconnect()) {
                     disconnectRetried = true
-                    logger.log(true, "$method $url 连接被断开（${e.describe()}），重试一次", e)
+                    logger.log(true, "$logMethod 连接被断开（${e.logCategory()}），重试一次", null)
                     delay(retryBaseDelayMs)
                     continue
                 }
-                logger.log(true, "$method $url 请求失败（${elapsedMs(startNs)}ms）: ${e.describe()}", e)
+                logger.log(true, "$logMethod 请求失败（${elapsedMs(startNs)}ms）${e.logCategory()}", null)
                 throw e
             }
             val hasRateLimitDelay = response.code == 429 && !response.header("Retry-After").isNullOrBlank()
             if (response.code in RETRY_CODES && attempt < MAX_RETRIES && !hasRateLimitDelay) {
-                logger.log(true, "$method $url → HTTP ${response.code}，第 ${attempt + 1} 次退避重试", null)
+                logger.log(true, "$logMethod → HTTP ${response.code}，第 ${attempt + 1} 次退避重试", null)
                 response.close()
                 delay(retryBaseDelayMs shl attempt) // 指数退避：base、base*2
                 attempt++
@@ -327,7 +330,7 @@ class SourceHttpClient(
             }
             response.use { resp ->
                 if (throwOnHttpError && !resp.isSuccessful) {
-                    logger.log(true, "$method $url → HTTP ${resp.code}（${elapsedMs(startNs)}ms）", null)
+                    logger.log(true, "$logMethod → HTTP ${resp.code}（${elapsedMs(startNs)}ms）", null)
                     throw HttpStatusException(resp.code, url, resp.header("Retry-After"))
                 }
                 val bytes = try {
@@ -335,13 +338,13 @@ class SourceHttpClient(
                         ?: MAX_BODY_BYTES
                     withContext(Dispatchers.IO) { readBounded(resp, url, budget) }
                 } catch (e: IOException) {
-                    logger.log(true, "$method $url → HTTP ${resp.code}，读响应体失败: ${e.describe()}", e)
+                    logger.log(true, "$logMethod → HTTP ${resp.code}，读响应体失败 ${e.logCategory()}", null)
                     throw e
                 }
                 val charset = detectCharset(charsetOverride, resp.header("Content-Type"), bytes)
                 logger.log(
                     false,
-                    "$method $url → HTTP ${resp.code}（${elapsedMs(startNs)}ms，${bytes.size} B，${charset.name()}）",
+                    "$logMethod → HTTP ${resp.code}（${elapsedMs(startNs)}ms，${bytes.size} B）",
                     null,
                 )
                 return FetchedPage(
@@ -375,12 +378,12 @@ class SourceHttpClient(
         val response = try {
             clientSession(sourceId).client.newCall(request).awaitResponse()
         } catch (e: IOException) {
-            logger.log(true, "GET $url（图片）请求失败（${elapsedMs(startNs)}ms）: ${e.describe()}", e)
+            logger.log(true, "GET（图片）请求失败（${elapsedMs(startNs)}ms）${e.logCategory()}", null)
             throw e
         }
         response.use { resp ->
             if (!resp.isSuccessful) {
-                logger.log(true, "GET $url（图片）→ HTTP ${resp.code}", null)
+                logger.log(true, "GET（图片）→ HTTP ${resp.code}", null)
                 throw HttpStatusException(resp.code, url)
             }
             return withContext(Dispatchers.IO) { readBounded(resp, url, maxBytes) }
@@ -405,10 +408,18 @@ class SourceHttpClient(
         generateSequence<Throwable>(this) { it.cause }.take(8)
             .any { it is SocketException || it is EOFException }
 
-    /** 日志里要有异常类型：同样一句「Connection reset」，裸 Socket 与 SSL 握手里被掐是两回事 */
-    private fun Throwable.describe(): String =
-        generateSequence(this) { it.cause }.take(4)
-            .joinToString(" ← ") { "${it.javaClass.simpleName}: ${it.message}" }
+    private fun IOException.logCategory(): String =
+        generateSequence<Throwable>(this) { it.cause }.take(4).joinToString(" ← ") {
+            when (it) {
+                is java.net.SocketTimeoutException -> "timeout"
+                is java.net.UnknownHostException -> "dns"
+                is javax.net.ssl.SSLException -> "tls"
+                is SocketException -> if (it.message.equals("Connection reset", true)) "Connection reset" else "socket"
+                is EOFException -> "eof"
+                is IOException -> "io"
+                else -> "other"
+            }
+        }
 
     /**
      * 有上限地读响应体。书源指向的是任意第三方 URL：规则写错指到大文件直链、或恶意源

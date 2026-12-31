@@ -14,6 +14,8 @@ data class AppMenuItem(
     val summary: String? = null,
     /** 单选弹出列表里的当前项：淡强调底 + 行尾打勾（Miuix 下拉选择器的长相）。动作菜单不用 */
     val selected: Boolean = false,
+    /** 菜单中的待处理入口，仅强调文字，不把动作标为已选。 */
+    val emphasized: Boolean = false,
 )
 
 /**
@@ -44,6 +46,7 @@ fun AppDropdownMenu(
     // 几项菜单现建一遍很便宜
     GlassDropdownPopup(
         show = expanded,
+        emphasizedIndex = items.indexOfFirst { it.emphasized },
         items = items.map { item ->
             DropdownItem(
                 text = item.text,

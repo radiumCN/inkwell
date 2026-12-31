@@ -19,6 +19,13 @@ import org.mozilla.javascript.lc.type.TypeInfo
  * 沙箱不受影响：包的还是桥所在包里的类，ClassShutter 照常把关（NativeJavaObject 构造时查）。
  */
 internal class BridgeWrapFactory : WrapFactory() {
+    var loginForm = false
+
+    // Rhino 把 Java 空串包装成真值对象，登录标题里的 source.getVariable() || '默认线路' 就会显示空白。
+    // 表单和按钮都要能用同样的默认值，非空值仍保留 Java 方法。
+    override fun wrap(cx: Context?, scope: Scriptable?, obj: Any?, staticType: TypeInfo?): Any? =
+        if (loginForm && obj is String && obj.isEmpty()) obj else super.wrap(cx, scope, obj, staticType)
+
     override fun wrapAsJavaObject(cx: Context?, scope: Scriptable?, javaObject: Any?, staticType: TypeInfo?): Scriptable =
         if (javaObject is JsArrayLike) ArrayLikeObject(scope, javaObject, staticType)
         else super.wrapAsJavaObject(cx, scope, javaObject, staticType)

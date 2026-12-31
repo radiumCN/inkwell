@@ -38,6 +38,11 @@ class ThemePreset(
 }
 
 object AppThemes {
+    /** 任务成功文字，与错误状态一样按实际卡片或玻璃背景保证可读性。 */
+    fun successOn(background: Color): Color = readableOn(
+        if (background.luminance() < 0.5f) Color(0xFF71DBA9) else Color(0xFF127651), background,
+    )
+
     /**
      * HyperOS 原生配色（默认）：Miuix 自带的 `lightColorScheme()` / `darkColorScheme()` 原样用 ——
      * 浅色是 #F7F7F7 灰底白卡、#3482FF 蓝，深色是纯黑底 #242424 卡。日/夜两个槽共用这个 id（同 [DYNAMIC]）。

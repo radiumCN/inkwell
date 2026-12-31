@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -148,6 +149,7 @@ fun AboutSettingsScreen(
         value = NotesLoad(loadBundledReleaseNotes(context.assets))
     }
     var showNotes by remember { mutableStateOf(false) }
+    var showRewardCode by rememberSaveable { mutableStateOf(false) }
 
     val pageColor = settingsPageColor()
     val scroll = rememberScrollState()
@@ -164,6 +166,7 @@ fun AboutSettingsScreen(
     AppScaffold(
         containerColor = pageColor,
         deferBarBlur = rememberBarBlurDeferral(scroll),
+        maxContentWidth = androidx.compose.ui.unit.Dp.Unspecified,
         topBar = {
             AppToolbar(
                 modifier = Modifier.onSizeChanged { barHeight = it.height },
@@ -212,6 +215,12 @@ fun AboutSettingsScreen(
                         title = "意见反馈",
                         onClick = onOpenFeedback,
                         position = SettingGroupPosition.First,
+                    )
+                    SettingRow(
+                        title = "赞赏开发者",
+                        value = "微信",
+                        onClick = { showRewardCode = true },
+                        position = SettingGroupPosition.Middle,
                     )
                     SettingRow(
                         title = "用户协议与免责声明",
@@ -266,6 +275,19 @@ fun AboutSettingsScreen(
                 Spacer(Modifier.height(Dimens.gapXL))
             }
         }
+    }
+
+    if (showRewardCode) {
+        RewardCodeDialog(
+            onDismiss = { showRewardCode = false },
+            onSave = {
+                showRewardCode = false
+                scope.launch {
+                    val saved = saveRewardCodeToGallery(context)
+                    messages.emit(if (saved) "已保存到相册，可用微信「扫一扫」识别" else "保存失败，请稍后重试")
+                }
+            },
+        )
     }
 
     if (showNotes) {

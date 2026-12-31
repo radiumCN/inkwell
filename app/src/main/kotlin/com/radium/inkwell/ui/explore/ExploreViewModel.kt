@@ -5,6 +5,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.collectLatest
 import android.util.Log
+import com.radium.inkwell.util.DiagnosticTrace
+import com.radium.inkwell.util.UsageLog
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.radium.inkwell.core.source.BookSourceEngine
@@ -14,6 +16,7 @@ import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.repo.BookSourceRepository
 import com.radium.inkwell.data.repo.NetBookRepository
 import com.radium.inkwell.ui.components.MessageBus
+import com.radium.inkwell.ui.search.searchFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -146,7 +149,7 @@ class ExploreViewModel(
         if (sameRule) {
             _state.value = updated
         } else {
-            loadJob?.cancel()
+            loadJob?.cancel(PageReplaced())
             needsFirstPage = true
             _state.value = updated.copy(
                 books = emptyList(),
@@ -203,6 +206,15 @@ class ExploreViewModel(
         loadPage(reset = false)
     }
 
+    private class PageReplaced : CancellationException()
+
+    private fun failureCategory(e: Throwable): String {
+        val category = DiagnosticTrace.category(e)
+        return if (e is Exception && (category == "io" || category == "other")) {
+            searchFailure(e).name.lowercase()
+        } else category
+    }
+
     private fun loadPage(reset: Boolean) {
         val s = _state.value
         val source = s.currentSource ?: return
@@ -210,7 +222,7 @@ class ExploreViewModel(
         val page = if (reset) 1 else s.page + 1
         needsFirstPage = false
 
-        loadJob?.cancel()
+        loadJob?.cancel(PageReplaced())
         loadJob = viewModelScope.launch {
             _state.value = _state.value.copy(
                 loading = reset,
@@ -219,40 +231,55 @@ class ExploreViewModel(
                 error = if (reset) null else _state.value.error,
                 loadMoreFailed = false,
             )
-            runCatching { engine.explore(rule, s.categoryIndex, page) }
-                .onSuccess { result ->
-                    ensureActive()
-                    // 站点的分类书单在两次翻页之间会错位（「最近更新」这类最常见）：第 2 页开头常常
-                    // 就是第 1 页末尾那几本，一页里也可能把同一本书列两次。列表按 exploreKey 做 key，
-                    // 重复一条就是「Key was already used」崩溃 —— 合并时按同一个 key 去重。
-                    val current = if (reset) emptyList() else _state.value.books
-                    val added = newExploreItems(current, result.items)
-                    _state.value = _state.value.copy(
-                        books = current + added,
-                        page = page,
-                        // 一本新书都没带来就当到头了：超出页码时仍回最后一页的站点，
-                        // 会让「加载更多」永远有下一页，列表无休止地追加重复内容
-                        hasMore = result.hasMore && added.isNotEmpty(),
-                        loading = false,
-                        loadingMore = false,
-                    )
-                }
-                .onFailure { e ->
-                    // 换源/换分类会 cancel 掉上一轮，runCatching 连 CancellationException 一起吞。
-                    // 不先摘出来的话：用户每切一次分类就弹一条"加载失败"，而且这条僵尸协程还会把
-                    // loading 抹成 false —— 新一轮明明在转圈，转圈却没了。
-                    if (e is CancellationException) throw e
-                    // 抓取层已记下地址与异常链（SourceHttp），这里补上是哪个源、哪个分类、第几页
-                    Log.w(TAG, "发现页加载失败：来源「${source.name}」分类「${s.categories.getOrNull(s.categoryIndex)}」第 $page 页", e)
-                    val reason = e.message?.take(80) ?: e.javaClass.simpleName
-                    _state.value = _state.value.copy(
-                        loading = false,
-                        loadingMore = false,
-                        error = if (reset) reason else _state.value.error,
-                        loadMoreFailed = !reset,
-                    )
-                    if (!reset) messages.emit("加载失败: $reason")
-                }
+            val trace = DiagnosticTrace("explore.page", if (reset) "first" else "next")
+            trace["source"] = UsageLog.reference(source.id)
+            trace["category"] = s.categoryIndex
+            trace["page"] = page
+            try {
+                runCatching { engine.explore(rule, s.categoryIndex, page) }
+                    .onSuccess { result ->
+                        ensureActive()
+                        // 站点的分类书单在两次翻页之间会错位（「最近更新」这类最常见）：第 2 页开头常常
+                        // 就是第 1 页末尾那几本，一页里也可能把同一本书列两次。列表按 exploreKey 做 key，
+                        // 重复一条就是「Key was already used」崩溃 —— 合并时按同一个 key 去重。
+                        val current = if (reset) emptyList() else _state.value.books
+                        val added = newExploreItems(current, result.items)
+                        trace["received"] = result.items.size
+                        trace["added"] = added.size
+                        trace["has_more"] = result.hasMore && added.isNotEmpty()
+                        if (added.isEmpty()) trace.outcome = if (result.items.isEmpty()) "empty" else "duplicates"
+                        _state.value = _state.value.copy(
+                            books = current + added,
+                            page = page,
+                            // 一本新书都没带来就当到头了：超出页码时仍回最后一页的站点，
+                            // 会让「加载更多」永远有下一页，列表无休止地追加重复内容
+                            hasMore = result.hasMore && added.isNotEmpty(),
+                            loading = false,
+                            loadingMore = false,
+                        )
+                    }
+                    .onFailure { e ->
+                        // 换源/换分类会 cancel 掉上一轮，runCatching 连 CancellationException 一起吞。
+                        // 不先摘出来的话：用户每切一次分类就弹一条"加载失败"，而且这条僵尸协程还会把
+                        // loading 抹成 false —— 新一轮明明在转圈，转圈却没了。
+                        if (e is CancellationException) throw e
+                        trace.fail(failureCategory(e))
+                        Log.w(TAG, "发现页第 $page 页加载失败 ${DiagnosticTrace.category(e)}")
+                        val reason = e.message?.take(80) ?: e.javaClass.simpleName
+                        _state.value = _state.value.copy(
+                            loading = false,
+                            loadingMore = false,
+                            error = if (reset) reason else _state.value.error,
+                            loadMoreFailed = !reset,
+                        )
+                        if (!reset) messages.emit("加载失败: $reason")
+                    }
+            } catch (e: CancellationException) {
+                trace.outcome = if (e is PageReplaced) "replaced" else "cancelled"
+                throw e
+            } finally {
+                trace.finish()
+            }
         }
     }
 
@@ -264,16 +291,21 @@ class ExploreViewModel(
         if (url in _state.value.addingUrls) return // 同一行连点
         _state.update { it.copy(addingUrls = it.addingUrls + url) }
         viewModelScope.launch {
+            val trace = DiagnosticTrace("explore.add", "source")
+            trace["source"] = UsageLog.reference(result.sourceId)
             try {
                 val rule = ruleCache[result.sourceId] ?: sourceRepo.getRule(result.sourceId)
                 if (rule == null) {
+                    trace.fail("source_missing")
                     messages.emit("来源不存在")
                     return@launch
                 }
                 // 同搜索页：书源卡住时别让这一行一直转圈。用 withTimeoutOrNull 而不是 withTimeout ——
                 // 后者抛的是 CancellationException，会和「离开页面」的取消混在一起
+                trace.stage = "shelf"
                 val outcome = withTimeoutOrNull(ADD_TIMEOUT_MS) { netBookRepo.addToShelf(result, rule) }
                 if (outcome == null) {
+                    trace.fail("timeout")
                     messages.emit("加入失败：来源响应超时")
                     return@launch
                 }
@@ -281,9 +313,17 @@ class ExploreViewModel(
                     .onSuccess { messages.emit("已加入书架") }
                     .onFailure {
                         if (it is CancellationException) throw it
+                        trace.fail(failureCategory(it))
                         messages.emit("加入失败: ${it.message?.take(80)}")
                     }
+            } catch (e: CancellationException) {
+                trace.outcome = "cancelled"
+                throw e
+            } catch (e: Exception) {
+                trace.fail(e)
+                throw e
             } finally {
+                trace.finish()
                 _state.update { it.copy(addingUrls = it.addingUrls - url) }
             }
         }

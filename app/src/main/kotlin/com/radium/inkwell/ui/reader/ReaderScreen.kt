@@ -10,6 +10,8 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
@@ -73,6 +75,7 @@ import com.radium.inkwell.ui.components.AppTextButton
 import com.radium.inkwell.ui.components.FloatingGlassBar
 import top.yukonga.miuix.kmp.basic.Icon
 import com.radium.inkwell.ui.components.LocalBarBackdrop
+import com.radium.inkwell.ui.components.LocalPageSettled
 import com.radium.inkwell.ui.components.LocalOverlayBackdrop
 import com.radium.inkwell.ui.components.LocalOverlayBackdropRegistry
 import com.radium.inkwell.ui.components.LocalOverlayPageColor
@@ -135,6 +138,10 @@ import com.radium.inkwell.reader.paginate.LayoutSpec
 import com.radium.inkwell.reader.paginate.PageSpec
 import com.radium.inkwell.reader.paginate.RaisedHeaderSpan
 import com.radium.inkwell.reader.paginate.RaisedReaderHeader
+import com.radium.inkwell.reader.paginate.SpreadSide
+import com.radium.inkwell.ui.components.AppWindowLayout
+import com.radium.inkwell.ui.components.WindowTier
+import com.radium.inkwell.ui.components.rememberAppWindowLayout
 import com.radium.inkwell.util.KeyEventBus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -239,7 +246,8 @@ private fun ReaderScreenContent(
     val overlay by overlayState
     val refreshChapter by viewModel.globalRuleRefreshChapter.collectAsStateWithLifecycle()
     val speech = viewModel.speech
-    val speechState by speech.state.collectAsStateWithLifecycle()
+    val playback = speech.state.collectAsStateWithLifecycle()
+    val speechState by playback
     val speechPosition by speech.position.collectAsStateWithLifecycle()
     val readerContext = LocalContext.current
     var showSpeechSheet by rememberSaveable { mutableStateOf(false) }
@@ -297,25 +305,49 @@ private fun ReaderScreenContent(
             viewModel.followSpeech(it.chapterIndex, it.charOffset)
         }
     }
+    val leftSpec = pageUi.page?.spec
+    val rightSpec = pageUi.rightPage?.spec
     val speechSelection = speechParagraph?.takeIf {
-        speechChapter == pageUi.chapterIndex && speechState.status != SpeechStatus.LOADING
+        speechState.status != SpeechStatus.LOADING &&
+            (speechChapter == pageUi.chapterIndex || (rightSpec != null && speechChapter == rightSpec.chapterIndex))
     }?.let { paragraph ->
         val start = speechState.chunkStart.coerceIn(0, paragraph.text.length)
         val end = speechState.chunkEnd.coerceIn(start, paragraph.text.length)
-        if (end > start) TextSelection(paragraph.elementIndex, start, end, paragraph.text.substring(start, end))
+        val sel = if (end > start) TextSelection(paragraph.elementIndex, start, end, paragraph.text.substring(start, end))
         else TextSelection(paragraph.elementIndex, 0, paragraph.text.length, paragraph.text)
+        (speechChapter ?: pageUi.chapterIndex) to sel
     }
     val textMatch by viewModel.textMatch.collectAsStateWithLifecycle()
     val searchDestination by viewModel.textSearchDestination.collectAsStateWithLifecycle()
-    val onSearchResultPage = searchDestination?.isOnPage(pageUi.page?.spec) == true
+    val onSearchResultPage = searchDestination?.isOnPage(leftSpec) == true ||
+        searchDestination?.isOnPage(rightSpec) == true
     val scrollState = remember(bookId, session.settings.flipAnimation, bilingual) { ScrollPageState() }
     val bookmarks = rememberReaderBookmarks(viewModel, pageUi, overlay, scrollState)
+    val bookmarkLanding by viewModel.bookmarkLanding.collectAsStateWithLifecycle()
     val landing = bookmarkHighlight(
-        viewModel, pageUi.page?.spec, scrollState,
+        viewModel, leftSpec, scrollState,
         bookmarkAccent,
+        rightPage = rightSpec,
     )
-    val readingHighlight = landing ?: textMatch?.takeIf { it.position.chapterIndex == pageUi.chapterIndex }?.selection
-        ?: speechSelection
+    val resolvedHighlight = when {
+        landing != null -> {
+            val side = when (bookmarkLanding?.page) {
+                rightSpec -> if (rightSpec != null) SpreadSide.RIGHT else null
+                leftSpec -> if (rightSpec != null) SpreadSide.LEFT else null
+                else -> null
+            }
+            landing to side
+        }
+        textMatch != null -> textMatch?.let { match ->
+            resolveSpreadHighlight(leftSpec, rightSpec, match.position.chapterIndex, match.selection)
+        }
+        speechSelection != null -> resolveSpreadHighlight(
+            leftSpec, rightSpec, speechSelection.first, speechSelection.second,
+        )
+        else -> null
+    }
+    val readingHighlight = resolvedHighlight?.first
+    val readingHighlightSide = resolvedHighlight?.second
     val dialogue = if (session.settings.dialogueHighlight) {
         val theme = session.settings.theme
         val custom = session.settings.dialogueHighlightColor
@@ -432,14 +464,18 @@ private fun ReaderScreenContent(
     // 视口 = **整个窗口**（边到边）。挖孔不再从视口里扣掉，而是折进正文边距（见下）——
     // 这样正文页与卷页都铺满全屏，顶部不再留一条状态栏/挖孔高度的空带（卷页时会露出来）。
     val viewport = IntSize(windowSize.width, windowSize.height)
+    val windowLayout = rememberAppWindowLayout()
 
     // 页眉页脚小字的行高：分页给那两条带的预留按它兜底（见 pageInfoTextStyle）
     val infoLineHeight = pageInfoTextStyle().lineHeight
-    val spec = remember(viewport, session.settings, density, cutout, infoLineHeight, speechInset, statusArea, layoutDirection) {
+    val spec = remember(
+        viewport, session.settings, density, cutout, infoLineHeight, speechInset, statusArea, layoutDirection,
+        windowLayout, bilingual,
+    ) {
         if (viewport.width <= 0 || viewport.height <= 0) null
         else buildLayoutSpec(
             viewport, session.settings, density, cutout, infoLineHeight, with(density) { speechInset.toPx() },
-            statusArea, layoutDirection,
+            statusArea, layoutDirection, windowLayout = windowLayout, bilingual = bilingual,
         )
     }
     // 快速调字号时让旧页面按旧尺寸显示，等重排完成再一起换正文和排版参数。
@@ -460,7 +496,10 @@ private fun ReaderScreenContent(
         }
     }
     DisposableEffect(Unit) {
-        onDispose { keyBus.volumeFlipEnabled = false }
+        onDispose {
+            keyBus.volumeFlipEnabled = false
+            keyBus.keyboardFlipEnabled = false
+        }
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -475,12 +514,13 @@ private fun ReaderScreenContent(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            viewModel.flushProgress()
-            viewModel.onReaderStopped()
+            viewModel.flushProgress(disposed = true)
+            viewModel.onReaderStopped(disposed = true)
         }
     }
 
     var anchor by remember { mutableStateOf<TextSelection?>(null) }
+    var selectionSide by remember { mutableStateOf<SpreadSide?>(null) }
     var scrollSelectionTarget by remember { mutableStateOf<ScrollSelectionTarget?>(null) }
     fun updateSelection(updated: TextSelection?) {
         if (updated != selection) {
@@ -492,10 +532,11 @@ private fun ReaderScreenContent(
     fun clearSelection() {
         updateSelection(null)
         anchor = null
+        selectionSide = null
         scrollSelectionTarget = null
     }
     LaunchedEffect(
-        pageUi.page?.spec, spec, session.settings.flipAnimation, session.settings.simplifyChinese,
+        pageUi.page?.spec, pageUi.rightPage?.spec, spec, session.settings.flipAnimation, session.settings.simplifyChinese,
         session.textSelectionEnabled, overlay.menuVisible,
     ) {
         clearSelection()
@@ -503,29 +544,38 @@ private fun ReaderScreenContent(
     val scrollTarget = scrollSelectionTarget
     val scrollPageSpec = scrollTarget?.page
     val currentPage = pageUi.page
+    val currentRightPage = pageUi.rightPage
     val previousPage = pageUi.prevPage
     val nextPage = pageUi.nextPage
-    val selectionPage = if (scrollPageSpec == null) currentPage else when (scrollPageSpec) {
+    val selectionPage = if (scrollPageSpec == null) {
+        if (selectionSide == SpreadSide.RIGHT) currentRightPage else currentPage
+    } else when (scrollPageSpec) {
         currentPage?.spec -> currentPage
         previousPage?.spec -> previousPage
         nextPage?.spec -> nextPage
         pageUi.afterNextPage?.spec -> pageUi.afterNextPage
         else -> null
     }
+    val selectionLayout = if (scrollPageSpec == null && layout?.spread != null && selectionSide != null) {
+        layout.columnLayout(selectionSide!!)
+    } else {
+        layout
+    }
     LaunchedEffect(scrollPageSpec, selectionPage?.spec) {
         if (scrollPageSpec != null && selectionPage == null) clearSelection()
     }
-    val selectionHandles = remember(selectionPage, layout, selection, scrollTarget?.offsetY) {
+    val selectionHandles = remember(selectionPage, selectionLayout, selection, scrollTarget?.offsetY) {
         val selected = selection
-        if (selectionPage == null || layout == null || selected == null) emptyMap()
+        val activeLayout = selectionLayout
+        if (selectionPage == null || activeLayout == null || selected == null) emptyMap()
         else SelectionEnd.entries.mapNotNull { edge ->
-            val position = selectionPage.selectionHandlePosition(selected, edge, layout) ?: return@mapNotNull null
+            val position = selectionPage.selectionHandlePosition(selected, edge, activeLayout) ?: return@mapNotNull null
             if (scrollTarget == null) return@mapNotNull edge to position
             val shifted = position.anchor + Offset(0f, scrollTarget.offsetY)
             val lineCenterY = position.lineCenterY + scrollTarget.offsetY
             val lineTop = lineCenterY - (shifted.y - lineCenterY)
-            val contentBottom = scrollContentBottom(layout)
-            if (shifted.y <= scrollContentTop(layout) || lineTop >= contentBottom) return@mapNotNull null
+            val contentBottom = scrollContentBottom(activeLayout)
+            if (shifted.y <= scrollContentTop(activeLayout) || lineTop >= contentBottom) return@mapNotNull null
             edge to position.copy(anchor = Offset(shifted.x, minOf(shifted.y, contentBottom)), lineCenterY = lineCenterY)
         }.toMap()
     }
@@ -546,24 +596,30 @@ private fun ReaderScreenContent(
     // - 报错页、加载/进书 splash、自动换源进度页上根本没有翻页容器，同理会被凭空吃掉。
     // - 选字中不翻：选区和工具条还亮着，底下那页翻走了，复制/净化拿到的是上一页的字。
     // - 菜单、目录/设置面板、换源面板、加入书架确认开着时，与翻页手势同一套开关。
-    val volumeFlip = session.settings.volumeKeyFlip &&
-        !speechState.active &&
+    val keyboardFlip = !speechState.active &&
         session.settings.flipAnimation != FlipAnimation.SCROLL &&
         !overlay.menuVisible &&
         !overlay.readerSheetOpen &&
+        !menuSheetOpen &&
+        !showTextSearch &&
+        !showSpeechSheet &&
+        activeFootnote == null &&
         !translationModal &&
         overlay.sourceCandidates == null &&
         !overlay.autoChanging &&
-        pageUi.error == null &&
+        pageUi.failure == null &&
         !pageUi.loading &&
         spec != null &&
         selection == null &&
         viewingImage == null &&
         !addShelfPrompt
+    val volumeFlip = session.settings.volumeKeyFlip && keyboardFlip
     LaunchedEffect(volumeFlip) { keyBus.volumeFlipEnabled = volumeFlip }
+    LaunchedEffect(keyboardFlip) { keyBus.keyboardFlipEnabled = keyboardFlip }
 
     // 预览直读还没上架：退出先问要不要加入，而不是默默留在书架上。
     val requestExit: () -> Unit = {
+        viewModel.stopAutoChangeSource()
         if (session.inShelf) onExit() else addShelfPrompt = true
     }
 
@@ -573,7 +629,7 @@ private fun ReaderScreenContent(
     BackHandler(
         enabled = !overlay.readerSheetOpen && !showTextSearch && !translationModal && (
             activeFootnote != null || overlay.menuVisible || selection != null || overlay.sourceCandidates != null ||
-                (!session.inShelf && !addShelfPrompt)
+                ((!session.inShelf || pageUi.failure != null) && !addShelfPrompt)
             ),
     ) {
         when {
@@ -583,11 +639,40 @@ private fun ReaderScreenContent(
             selection != null -> clearSelection()
             overlay.sourceCandidates != null -> viewModel.dismissSourcePanel()
             overlay.menuVisible -> viewModel.toggleMenu()
-            else -> addShelfPrompt = true
+            else -> requestExit()
         }
     }
 
     val activity = LocalActivity.current
+    val navigationLog = viewModel.navigationLog
+    LaunchedEffect(activity, view, navigationLog) {
+        val window = activity?.window ?: return@LaunchedEffect
+        if (!view.isHardwareAccelerated) return@LaunchedEffect
+        val refresh = view.display?.refreshRate?.takeIf { it > 0f } ?: 60f
+        val budget = (1_000_000_000L / refresh).toLong()
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val listener = android.view.Window.OnFrameMetricsAvailableListener { _, metrics, dropped ->
+            navigationLog.frame(metrics, dropped, budget)
+        }
+        var attached = false
+        try {
+            navigationLog.monitoring.collect { enabled ->
+                if (enabled && !attached) window.addOnFrameMetricsAvailableListener(listener, handler)
+                if (!enabled && attached) window.removeOnFrameMetricsAvailableListener(listener)
+                attached = enabled
+            }
+        } finally {
+            if (attached) window.removeOnFrameMetricsAvailableListener(listener)
+        }
+    }
+    if (pageUi.failure == null && !pageUi.loading && layout != null) {
+        pageUi.page?.spec?.let { spec ->
+            SideEffect { navigationLog.composed(view, spec) }
+        }
+    }
+    LaunchedEffect(overlay.menuVisible) {
+        if (!overlay.menuVisible) navigationLog.endSeek()
+    }
     BrightnessEffect((activity as? ReaderBrightnessHost)?.readerBrightness, session.settings.brightnessOverride)
     KeepScreenOnEffect(activity, session.settings.keepScreenOn)
     ReaderSystemBarsEffect(
@@ -616,7 +701,7 @@ private fun ReaderScreenContent(
         available = paperAccessible && bookmarks.notice == null && !overlay.changingSource && !overlay.autoChanging,
         speechActive = speechState.active,
         autoChanged = overlay.autoChangedTo != null,
-        refresh = refreshTargetInView && !pageUi.loading && pageUi.page != null && pageUi.error == null && !overlay.refreshingChapter,
+        refresh = refreshTargetInView && !pageUi.loading && pageUi.page != null && pageUi.failure == null && !overlay.refreshingChapter,
         searchResult = onSearchResultPage && !pageUi.loading,
         jumpBack = jumpBackHint != null && !onSearchResultPage,
         atBookEnd = pageUi.atBookEnd,
@@ -659,11 +744,14 @@ private fun ReaderScreenContent(
          */
         var firstContentShown by remember { mutableStateOf(false) }
         var splashVisible by remember { mutableStateOf(false) }
+        val pageSettled = rememberUpdatedState(LocalPageSettled.current)
         LaunchedEffect(pageUi.loading, layout) {
             if (!pageUi.loading && layout != null) firstContentShown = true
         }
         LaunchedEffect(Unit) {
             delay(Motion.READER_SPLASH_DELAY_MS)
+            // 共享封面尚在展开时不要在它下面再显示一张加载封面。
+            snapshotFlow { pageSettled.value || firstContentShown }.first { it }
             if (firstContentShown) return@LaunchedEffect // 热开书：这段窗口内已就绪，不出场
             splashVisible = true
             delay(Motion.READER_SPLASH_MIN_MS)           // 露了面就待满，杜绝一闪
@@ -692,7 +780,7 @@ private fun ReaderScreenContent(
         )
         val quickAdjustEnabled = paperAccessible &&
             !overlay.autoChanging &&
-            pageUi.error == null &&
+            pageUi.failure == null &&
             !pageUi.loading &&
             layout != null
 
@@ -724,41 +812,23 @@ private fun ReaderScreenContent(
                 ),
         ) {
             when {
-                // 排在 error 前面：自动换源正是由报错触发的，底下那条 error 还挂着。
-                // 让用户对着"章节加载失败"干等，却不知道 App 其实正在替他找源 —— 那叫失联。
-                overlay.autoChanging -> Column(
-                    Modifier.align(Alignment.Center).padding(Dimens.gapXXL),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    AppLoadingIndicator(color = Color(session.settings.theme.textColor))
-                    Spacer(Modifier.height(Dimens.gapXL))
-                    Text(
-                        "正在自动换源…",
-                        color = Color(session.settings.theme.textColor),
-                        style = MiuixTheme.textStyles.body1,
-                        textAlign = TextAlign.Center,
-                    )
-                    if (overlay.autoChangeTotal > 0) {
-                        Spacer(Modifier.height(Dimens.gapS))
-                        Text(
-                            "已试 ${overlay.autoChangeDone}/${overlay.autoChangeTotal} 个来源",
-                            color = Color(session.settings.theme.footerColor),
-                            style = MiuixTheme.textStyles.footnote1,
-                        )
-                    }
-                }
-
-                pageUi.error != null -> {
-                    ErrorState(
-                        title = "章节加载失败",
-                        message = checkNotNull(pageUi.error),
-                        onRetry = viewModel::retry,
-                        secondaryLabel = if (session.isNetBook) "换源" else null,
-                        onSecondary = if (session.isNetBook) ({ viewModel.searchOtherSources() }) else null,
-                        tertiaryLabel = "返回书架",
-                        onTertiary = requestExit,
-                    )
-                }
+                pageUi.failure != null && session.isNetBook -> ChapterRecoveryScreen(
+                    title = session.bookTitle,
+                    failure = checkNotNull(pageUi.failure),
+                    overlay = overlay,
+                    onStop = viewModel::stopAutoChangeSource,
+                    onRetry = viewModel::recoverChapter,
+                    onChoose = { viewModel.searchOtherSources() },
+                    onExit = requestExit,
+                )
+                pageUi.failure != null -> ErrorState(
+                    modifier = Modifier.align(Alignment.Center).verticalScroll(rememberScrollState()),
+                    title = "章节加载失败",
+                    message = checkNotNull(pageUi.failure).reason,
+                    onRetry = viewModel::retry,
+                    tertiaryLabel = "退出阅读",
+                    onTertiary = requestExit,
+                )
                 // 头 READER_SPLASH_DELAY_MS 内纸面保持干净（连转圈都不出），让展开动画那段不被打扰；
                 // 之后仍没就位才亮出封面 + 转圈。
                 (pageUi.loading && !scrollTransitionLoading) || layout == null -> {
@@ -883,16 +953,27 @@ private fun ReaderScreenContent(
 
                 else -> {
                     val page = pageUi.page
+                    val rightPage = pageUi.rightPage
                     val pageLatest = rememberUpdatedState(page)
+                    val rightPageLatest = rememberUpdatedState(rightPage)
                     val layoutLatest = rememberUpdatedState(layout)
+                    val selectionSideLatest = rememberUpdatedState(selectionSide)
+                    fun targetForSide(activeLayout: LayoutSpec, side: SpreadSide?): Pair<RenderablePage?, LayoutSpec> =
+                        if (activeLayout.spread != null && side != null) {
+                            (if (side == SpreadSide.RIGHT) rightPageLatest.value else pageLatest.value) to
+                                activeLayout.columnLayout(side)
+                        } else {
+                            pageLatest.value to activeLayout
+                        }
                     Box(
                         Modifier
                             .fillMaxSize()
                             .dragSelectionHandles(selectionHandlesLatest) { edge, position ->
                                 val selected = selection ?: return@dragSelectionHandles
-                                val currentPage = pageLatest.value ?: return@dragSelectionHandles
+                                val (targetPage, targetLayout) = targetForSide(layoutLatest.value, selectionSideLatest.value)
+                                val currentPage = targetPage ?: return@dragSelectionHandles
                                 updateSelection(currentPage.moveSelectionEnd(
-                                    selected, edge, position.x, position.y, layoutLatest.value,
+                                    selected, edge, position.x, position.y, targetLayout,
                                 ))
                             }
                             // 长按选字。放在**父节点**上而不是覆盖一层同级的 Box：
@@ -907,9 +988,12 @@ private fun ReaderScreenContent(
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = { pos ->
                                         anchor = null
-                                        val p = pageLatest.value ?: return@detectDragGesturesAfterLongPress
+                                        val activeLayout = layoutLatest.value
+                                        val side = activeLayout.spread?.hitSide(pos.x)
+                                        val (p, colLayout) = targetForSide(activeLayout, side)
+                                        if (p == null) return@detectDragGesturesAfterLongPress
                                         if (viewImages) {
-                                            val image = p.imageAt(pos.x, pos.y, layoutLatest.value)
+                                            val image = p.imageAt(pos.x, pos.y, colLayout)
                                             if (image != null && !image.failed) {
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 viewingImage = image.resourceId
@@ -917,10 +1001,11 @@ private fun ReaderScreenContent(
                                             }
                                         }
                                         if (!selectText) return@detectDragGesturesAfterLongPress
-                                        val sel = p.selectWordAt(pos.x, pos.y, layoutLatest.value)
+                                        val sel = p.selectWordAt(pos.x, pos.y, colLayout)
                                         if (sel != null && !sel.isEmpty) {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             anchor = sel
+                                            selectionSide = side
                                             updateSelection(sel)
                                         }
                                     },
@@ -928,10 +1013,11 @@ private fun ReaderScreenContent(
                                     onDragCancel = { anchor = null },
                                     onDrag = { change, _ ->
                                         val a = anchor ?: return@detectDragGesturesAfterLongPress
-                                        val p = pageLatest.value ?: return@detectDragGesturesAfterLongPress
+                                        val (p, colLayout) = targetForSide(layoutLatest.value, selectionSideLatest.value)
+                                        if (p == null) return@detectDragGesturesAfterLongPress
                                         change.consume()
                                         updateSelection(p.extendSelection(
-                                            a, change.position.x, change.position.y, layoutLatest.value,
+                                            a, change.position.x, change.position.y, colLayout,
                                         ))
                                     },
                                 )
@@ -945,8 +1031,11 @@ private fun ReaderScreenContent(
                         PageFlipContainer(
                             onTrace = viewModel::traceInteraction,
                             current = pageUi.page,
+                            currentRight = pageUi.rightPage,
                             prev = pageUi.prevPage,
+                            prevRight = pageUi.prevRightPage,
                             next = pageUi.nextPage,
+                            nextRight = pageUi.nextRightPage,
                             layout = layout,
                             theme = session.settings.theme,
                             animation = session.settings.renderedFlipAnimation,
@@ -969,8 +1058,10 @@ private fun ReaderScreenContent(
                             controller = flipController,
                             tapZones = session.settings.tapZones,
                             selection = selection,
+                            selectionSide = selectionSide,
                             // 朗读到的那一段只画不拦：传进 selection 会被当成在选字，菜单上滑动翻页没反应
                             highlight = readingHighlight,
+                            highlightSide = readingHighlightSide,
                             dialogue = dialogue,
                             showBookTextColor = session.settings.showBookTextColor,
                             onImageTap = onImageTap,
@@ -981,7 +1072,7 @@ private fun ReaderScreenContent(
                     }
                 }
             }
-            if (scrollTransitionLoading && layout != null && pageUi.error == null && !overlay.autoChanging) {
+            if (scrollTransitionLoading && layout != null && pageUi.failure == null && !overlay.autoChanging) {
                 DelayedChapterSpinner(Color(session.settings.theme.textColor), Modifier.align(Alignment.Center))
             }
         }
@@ -1083,49 +1174,26 @@ private fun ReaderScreenContent(
         searchDestination?.let {
             lastSearchPosition.value = "第 ${it.matchNumber} / ${it.totalMatches} 处"
         }
-        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = hintBottom)) {
-            CompositionLocalProvider(LocalBarBackdrop provides pageBackdrop) {
-                FloatingGlassBar(visible = footerHint == ReaderFooterHint.SEARCH, onHeightChange = {}) { contrast ->
-                    val scheme = MiuixTheme.colorScheme
-                    Text(
-                        lastSearchPosition.value,
-                        color = contrast.readable(scheme.onSurface),
-                        style = MiuixTheme.textStyles.footnote1,
-                        modifier = Modifier.padding(start = Dimens.gapM, end = Dimens.gapS),
-                    )
-                    AppTextButton(
-                        "返回结果",
-                        onClick = { showTextSearch = true },
-                        contentColor = contrast.readable(scheme.primary),
-                    )
-                }
-            }
-        }
         val lastJumpLabel = remember { mutableStateOf("") }
         jumpBackHint?.let { lastJumpLabel.value = it.fromLabel }
-        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = hintBottom)) {
+        Box(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = hintBottom),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
             CompositionLocalProvider(LocalBarBackdrop provides pageBackdrop) {
-                FloatingGlassBar(visible = footerHint == ReaderFooterHint.JUMP, onHeightChange = {}) { contrast ->
-                    val scheme = MiuixTheme.colorScheme
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "已从「${lastJumpLabel.value}」跳转",
-                            color = contrast.readable(scheme.onSurface),
-                            style = MiuixTheme.textStyles.footnote1,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = Dimens.gapM, end = Dimens.gapXS).weight(1f, fill = false),
-                        )
-                        AppTextButton(
-                            "返回原处",
-                            onClick = viewModel::returnFromJump,
-                            contentColor = contrast.readable(scheme.primary),
-                        )
-                        AppIconButton(onClick = viewModel::dismissJumpBack) {
-                            Icon(AppIcons.Close, contentDescription = "关闭跳转提示", tint = contrast.readable(scheme.onSurface))
-                        }
-                    }
-                }
+                ReaderNavigationHint(
+                    visible = footerHint == ReaderFooterHint.SEARCH,
+                    message = lastSearchPosition.value,
+                    action = "返回结果",
+                    onAction = { showTextSearch = true },
+                )
+                ReaderNavigationHint(
+                    visible = footerHint == ReaderFooterHint.JUMP,
+                    message = "已从「${lastJumpLabel.value}」跳转",
+                    action = "返回原处",
+                    onAction = viewModel::returnFromJump,
+                    onClose = viewModel::dismissJumpBack,
+                )
             }
         }
         activeFootnote?.let { note ->
@@ -1170,7 +1238,7 @@ private fun ReaderScreenContent(
         if (showSpeechSheet && speechState.active) {
             ReaderSpeechSheet(
                 speech = speech,
-                state = speechState,
+                playback = playback,
                 onDismiss = { showSpeechSheet = false },
                 onStop = viewModel::endSpeech,
                 onRetry = {
@@ -1367,6 +1435,7 @@ private fun ReaderScreenContent(
                 showTextSearch = true
             },
             onSeekPercent = { viewModel.seekToPercent(it) },
+            onSeekFinished = navigationLog::endSeek,
             onUpdateSettings = { viewModel.updateSettings(it) },
             onPreviewSettings = { viewModel.previewSettings(it) },
             onCommitSettings = { viewModel.commitSettings() },
@@ -1447,11 +1516,51 @@ internal fun buildLayoutSpec(
     speechInsetPx: Float,
     statusArea: ReaderStatusArea = ReaderStatusArea(0),
     layoutDirection: LayoutDirection = LayoutDirection.Ltr,
+    windowLayout: AppWindowLayout? = null,
+    bilingual: Boolean = false,
 ): LayoutSpec = with(density) {
     val fontSizePx = settings.fontSizeSp.sp.toPx()
     val infoLinePx = if (infoLineHeight.isSp) infoLineHeight.toPx() else 18.dp.toPx()
-    val leftMargin = settings.marginHorizontalDp.dp.toPx() + cutout.left
-    val rightMargin = settings.marginHorizontalDp.dp.toPx() + cutout.right
+    val baseLeftMargin = settings.marginHorizontalDp.dp.toPx() + cutout.left
+    val baseRightMargin = settings.marginHorizontalDp.dp.toPx() + cutout.right
+    val viewportWidthDp = viewport.width / density.density
+    val viewportHeightDp = viewport.height / density.density
+    val tier = windowLayout?.tier ?: when {
+        viewportWidthDp >= 840f -> WindowTier.EXPANDED
+        viewportWidthDp >= 600f -> WindowTier.MEDIUM
+        else -> WindowTier.COMPACT
+    }
+    val autoDualEligible = windowLayout?.autoDualPage ?: (viewportWidthDp >= 840f && viewportWidthDp >= viewportHeightDp)
+    val wantDual = resolveDualPage(
+        mode = settings.widePageMode,
+        tier = tier,
+        flipAnimation = settings.flipAnimation,
+        bilingual = bilingual,
+        viewportWidthDp = viewportWidthDp,
+        autoDualEligible = autoDualEligible,
+    )
+    val spread = if (wantDual) {
+        computeDualPageLayout(
+            viewportWidthPx = viewport.width,
+            outerLeftPx = baseLeftMargin,
+            outerRightPx = baseRightMargin,
+            minGutterPx = maxOf(Dimens.readerDualGutter.toPx(), settings.marginHorizontalDp.dp.toPx() * 1.5f),
+            minColumnWidthPx = DUAL_PAGE_MIN_COLUMN_WIDTH_DP.dp.toPx(),
+            hinge = windowLayout?.verticalHinge,
+            hingeClearancePx = Dimens.gapM.toPx(),
+            maxColumnWidthPx = Dimens.readerSingleMaxContentWidth.toPx(),
+        )
+    } else null
+    val (leftMargin, rightMargin) = if (spread != null) {
+        spread.leftColumnX to (viewport.width - spread.rightColumnX - spread.columnWidthPx).coerceAtLeast(0f)
+    } else {
+        computeSingleCenteredMargins(
+            viewportWidthPx = viewport.width,
+            baseLeftPx = baseLeftMargin,
+            baseRightPx = baseRightMargin,
+            maxContentWidthPx = Dimens.readerSingleMaxContentWidth.toPx(),
+        )
+    }
     val raisedHeader = if (settings.usesRaisedHeader) {
         raisedReaderHeader(
             viewportWidthPx = viewport.width,
@@ -1495,7 +1604,65 @@ internal fun buildLayoutSpec(
         showImages = settings.showImages,
         density = density.density,
         raisedHeader = raisedHeader,
+        spread = spread,
     )
+}
+
+@Composable
+private fun ReaderNavigationHint(
+    visible: Boolean,
+    message: String,
+    action: String,
+    onAction: () -> Unit,
+    onClose: (() -> Unit)? = null,
+) {
+    FloatingGlassBar(visible = visible, paper = true) { contrast ->
+        val scheme = MiuixTheme.colorScheme
+        val ink = contrast.readable(scheme.onSurface)
+        val styles = MiuixTheme.textStyles
+        // 优先保证返回动作和关闭按钮可点。剩余空间不足以显示定位信息时，说明单独占一行。
+        val actionWidth = with(LocalDensity.current) {
+            styles.body2.fontSize.toDp() * action.length + Dimens.gapM * 2
+        } + if (onClose != null) Dimens.touchTarget else 0.dp
+        val stacked = maxWidth < actionWidth + with(LocalDensity.current) { styles.footnote1.fontSize.toDp() * 8 } + Dimens.gapXL
+        val controls: @Composable () -> Unit = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AppTextButton(
+                    action,
+                    onClick = onAction,
+                    modifier = Modifier.weight(1f, fill = false),
+                    enabled = visible,
+                    contentColor = contrast.readable(scheme.primary),
+                )
+                if (onClose != null) {
+                    AppIconButton(onClick = onClose, enabled = visible, contentColor = ink) {
+                        Icon(AppIcons.Close, contentDescription = "关闭跳转提示")
+                    }
+                }
+            }
+        }
+        val label: @Composable (Modifier) -> Unit = { modifier ->
+            Text(
+                message,
+                color = ink,
+                style = styles.footnote1,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = modifier,
+            )
+        }
+        if (stacked) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                label(Modifier.padding(horizontal = Dimens.gapXL).padding(top = Dimens.gapS))
+                controls()
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                label(Modifier.weight(1f, fill = false).padding(start = Dimens.gapL, end = Dimens.gapXS))
+                controls()
+            }
+        }
+    }
 }
 
 @Composable

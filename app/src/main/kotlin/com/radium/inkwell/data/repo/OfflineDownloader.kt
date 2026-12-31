@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -103,15 +104,22 @@ class OfflineDownloader(
         textOnly: Boolean = false,
     ): Job? {
         val job = scope.launch(start = CoroutineStart.LAZY) {
+            val mode = range?.name?.lowercase() ?: if (textUrls != null) "selected" else "resume"
+            val diagnostics = OfflineDiagnostics(bookId, mode, textOnly)
             try {
-                download(bookId, range, textUrls, expectedEpoch, textOnly)
+                download(bookId, range, textUrls, expectedEpoch, textOnly, diagnostics)
             } catch (e: CancellationException) {
+                diagnostics.outcome = "cancelled"
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                diagnostics.outcome = "failed"
+                diagnostics.failed(e)
                 stopEarly(
                     bookId, "无法继续离线缓存，请重试", canResume = readPlan(bookId, textOnly) != null,
                     textOnly = textOnly,
                 )
+            } finally {
+                diagnostics.end()
             }
         }
         if (jobs.putIfAbsent(bookId, job) != null) {
@@ -153,27 +161,37 @@ class OfflineDownloader(
         textUrls: List<String>?,
         expectedEpoch: Long?,
         textOnly: Boolean,
+        diagnostics: OfflineDiagnostics,
     ) {
-        val epoch = cache.epoch(bookId)
-        if (expectedEpoch != null && epoch != expectedEpoch) {
-            return stopEarly(bookId, "来源换了或缓存被清空，已停止", textOnly = true)
+        fun stop(reason: String, message: String, canResume: Boolean = false) {
+            diagnostics.outcome = reason
+            stopEarly(bookId, message, canResume, textOnly)
         }
-        val book = bookRepo.getBook(bookId)
-        if (book == null || book.deleted || book.type != BookType.NET) return
+        // 换源在提交目录前会作废旧缓存。不能把新的缓存代次与事务提交前的旧来源配对。
+        val (epoch, book) = cache.maintenance.withLock {
+            cache.epoch(bookId) to bookRepo.getBook(bookId)
+        }
+        if (expectedEpoch != null && epoch != expectedEpoch) {
+            return stop("invalidated", "来源换了或缓存被清空，已停止")
+        }
+        if (book == null || book.deleted || book.type != BookType.NET) {
+            diagnostics.outcome = "book_unavailable"
+            return
+        }
         val saved = if (range == null && textUrls == null) {
             readPlan(bookId, textOnly)
-                ?: return stopEarly(bookId, "原缓存任务已清除，请重新选择范围", textOnly = textOnly)
+                ?: return stop("plan_missing", "原缓存任务已清除，请重新选择范围")
         } else null
         if (saved != null && (saved.sourceId != book.sourceId || saved.bookUrl != book.bookUrl)) {
             cache.clearOfflinePlan(bookId, epoch, textOnly)
-            return stopEarly(bookId, "来源已变更，请重新选择缓存范围", textOnly = textOnly)
+            return stop("source_changed", "来源已变更，请重新选择缓存范围")
         }
-        val sourceId = book.sourceId ?: return stopEarly(bookId, "来源不存在，先换源", textOnly = textOnly)
+        val sourceId = book.sourceId ?: return stop("source_missing", "来源不存在，先换源")
         val rule = sourceRepo.getRule(sourceId)
-            ?: return stopEarly(bookId, "来源不存在，先换源", canResume = saved != null, textOnly = textOnly)
+            ?: return stop("source_missing", "来源不存在，先换源", canResume = saved != null)
         val chapters = chapterDao.getByBook(bookId)
         if (chapters.isEmpty()) {
-            return stopEarly(bookId, "目录还没加载，先刷新目录", canResume = saved != null, textOnly = textOnly)
+            return stop("toc_empty", "目录还没加载，先刷新目录", canResume = saved != null)
         }
 
         val byUrl = chapters.mapNotNull { chapter -> chapter.url?.let { it to chapter } }.toMap()
@@ -184,10 +202,10 @@ class OfflineDownloader(
         currentCoroutineContext().ensureActive()
         if (plan.urls.isEmpty()) {
             cache.clearOfflinePlan(bookId, epoch, textOnly)
-            return stopEarly(bookId, "所选范围已无可缓存的章节，请重新选择范围", textOnly = textOnly)
+            return stop("no_targets", "所选范围已无可缓存的章节，请重新选择范围")
         }
         if (plan != saved && !cache.writeOfflinePlan(bookId, Json.encodeToString(plan), epoch, textOnly)) {
-            return stopEarly(bookId, "来源换了或缓存被清空，已停止", textOnly = textOnly)
+            return stop("invalidated", "来源换了或缓存被清空，已停止")
         }
         val otherUrls = byUrl.keys
         val variables = SourceVariables.decode(book.variable)
@@ -200,22 +218,30 @@ class OfflineDownloader(
                 currentCoroutineContext().ensureActive()
                 if (cache.epoch(bookId) != epoch) break
                 val chapter = byUrl.getValue(url)
+                diagnostics.chapter = chapter.index
+                diagnostics.stage = "read"
                 var bodyReady = false
                 val complete = try {
                     val cached = cache.readEntry(bookId, url)
                     bodyReady = cached != null
                     val content = if (cached != null && (textOnly || cached.withImages)) cached.content else {
+                        diagnostics.stage = "fetch"
                         val remote = engine.getContent(
                             rule, url, otherUrls,
                             chapterVariable = chapter.variable,
                             allowJsRender = false,
                             chapterTitle = chapter.title,
                             chapterIndex = chapter.index,
+                            bookUrl = book.bookUrl.orEmpty(),
+                            bookTitle = book.title,
                             variables = variables,
                         )
                         currentCoroutineContext().ensureActive()
+                        if (remote.timedOutPurifier != null) diagnostics.timeouts++
                         val fetched = ChapterContent(remote.elements)
+                        diagnostics.stage = "write"
                         if (!cache.writeIfEpoch(bookId, url, fetched, epoch)) break
+                        diagnostics.stage = "mark"
                         chapterDao.markCachedByUrl(bookId, url, true)
                         if (cache.epoch(bookId) != epoch) {
                             chapterDao.markCachedByUrl(bookId, url, cache.hasCurrent(bookId, url))
@@ -224,12 +250,14 @@ class OfflineDownloader(
                         fetched
                     }
                     bodyReady = true
-                    textOnly || cache.cacheOfflineImages(bookId, content, epoch) { imageUrl ->
+                    diagnostics.stage = "image_fetch"
+                    textOnly || cache.cacheOfflineImages(bookId, content, epoch, onFailure = diagnostics::failed) { imageUrl ->
                         engine.getImage(rule, imageUrl)
                     }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    diagnostics.failed(e)
                     false
                 }
                 if (cache.epoch(bookId) != epoch) break
@@ -247,6 +275,14 @@ class OfflineDownloader(
         } finally {
             withContext(NonCancellable) {
                 val invalidated = cache.epoch(bookId) != epoch
+                diagnostics.result = status
+                diagnostics.outcome = when {
+                    invalidated -> "invalidated"
+                    status.stoppedBecause != null -> "consecutive_failures"
+                    status.failed > 0 -> "partial"
+                    else -> "complete"
+                }
+                diagnostics.stage = "write"
                 if (status.done == status.total) cache.clearOfflinePlan(bookId, epoch, textOnly)
                 publish(
                     status.copy(
@@ -276,6 +312,7 @@ internal suspend fun ChapterContentCache.cacheOfflineImages(
     bookId: String,
     content: ChapterContent,
     expectedEpoch: Long,
+    onFailure: (Exception?, String) -> Unit = { _, _ -> },
     fetch: suspend (String) -> ByteArray,
 ): Boolean {
     var complete = true
@@ -284,17 +321,21 @@ internal suspend fun ChapterContentCache.cacheOfflineImages(
         if (epoch(bookId) != expectedEpoch) return false
         val url = image.resourceId
         if (hasImage(bookId, url)) continue
+        var stage = "image_fetch"
         try {
             val bytes = fetch(url)
             currentCoroutineContext().ensureActive()
-            if (bytes.isEmpty()) {
+            if (!acceptsImage(bytes)) {
+                onFailure(null, stage)
                 complete = false
                 continue
             }
+            stage = "image_write"
             if (!writeImageIfEpoch(bookId, url, bytes, expectedEpoch)) return false
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            onFailure(e, stage)
             complete = false
         }
     }

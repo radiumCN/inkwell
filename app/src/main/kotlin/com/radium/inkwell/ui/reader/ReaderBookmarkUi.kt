@@ -104,20 +104,22 @@ internal fun bookmarkHighlight(
     page: PageSpec?,
     scroll: ScrollPageState,
     tint: Color,
+    rightPage: PageSpec? = null,
 ): TextSelection? {
     val landing by vm.bookmarkLanding.collectAsStateWithLifecycle()
     val target = landing ?: return null
     val opacity = remember(target) { Animatable(.20f) }
     val fadeSpec = AppTheme.motionScheme.defaultEffectsSpec<Float>()
-    LaunchedEffect(target, page) {
-        if (page == target.page) {
+    val matched = page == target.page || (rightPage != null && rightPage == target.page)
+    LaunchedEffect(target, matched) {
+        if (matched) {
             scroll.resetOffset()
             delay(1_500)
             opacity.animateTo(0f, fadeSpec)
             vm.clearBookmarkLanding(target)
         }
     }
-    return remember(target, page, tint) {
-        if (page == target.page) target.selection?.copy(highlightTint = { tint.copy(alpha = opacity.value) }) else null
+    return remember(target, matched, tint) {
+        if (matched) target.selection?.copy(highlightTint = { tint.copy(alpha = opacity.value) }) else null
     }
 }

@@ -82,7 +82,8 @@ import com.radium.inkwell.ui.explore.ExploreViewModel
 import com.radium.inkwell.ui.theme.AppTheme
 import com.radium.inkwell.ui.theme.AppShapes
 import com.radium.inkwell.ui.nav.BookLaunchSource
-import com.radium.inkwell.ui.nav.CoverAnchor
+import com.radium.inkwell.ui.nav.CoverSlot
+import com.radium.inkwell.ui.nav.rememberCoverAnchor
 import com.radium.inkwell.ui.nav.SharedViewReaderBridge
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -342,14 +343,17 @@ fun SearchScreen(
                             SectionHeader("书架", trailing = jumpToOnline)
                         }
                         itemsIndexed(shelfBooks, key = { _, book -> "shelf:${book.id}" }, contentType = { _, _ -> "shelf" }) { index, book ->
-                            val coverAnchor = remember(book.id, book.displayCoverPath) { CoverAnchor() }
+                            val coverAnchor = rememberCoverAnchor(book.id, book.displayCoverPath, CoverSlot.Search)
                             val windowSize = LocalWindowInfo.current.containerSize
                             val density = LocalDensity.current
                             val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                             BookListRow(
                                 title = book.displayTitle,
-                                subtitle = book.author,
-                                caption = book.title.takeIf { it != book.displayTitle }?.let { "原名 $it" },
+                                subtitle = book.displayAuthor,
+                                caption = listOfNotNull(
+                                    book.author.takeIf { it.isNotBlank() && it != book.displayAuthor }?.let { "原作者 $it" },
+                                    book.title.takeIf { it != book.displayTitle }?.let { "原名 $it" },
+                                ).joinToString(" · "),
                                 coverModel = book.displayCoverPath,
                                 onClick = {
                                     if (state.searching || state.loadingMore) viewModel.pauseSearch()

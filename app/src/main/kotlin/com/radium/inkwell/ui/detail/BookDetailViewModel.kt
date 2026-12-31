@@ -1,15 +1,19 @@
 package com.radium.inkwell.ui.detail
 
+import com.radium.inkwell.util.UsageLog
+import com.radium.inkwell.util.DiagnosticTrace
 import android.content.ContentResolver
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.radium.inkwell.core.model.TocEntry
 import com.radium.inkwell.core.source.BookSourceEngine
 import com.radium.inkwell.core.util.htmlToPlainText
 import com.radium.inkwell.data.db.dao.ChapterDao
 import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.data.db.entity.BookType
 import com.radium.inkwell.data.db.entity.DetailChapter
+import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.data.repo.ProgressWriteOrder
 import com.radium.inkwell.data.repo.BookSourceRepository
@@ -22,12 +26,17 @@ import com.radium.inkwell.data.repo.OfflineDownload
 import com.radium.inkwell.data.repo.OfflineDownloader
 import com.radium.inkwell.data.repo.OfflineRange
 import com.radium.inkwell.data.repo.LocalSeriesVolume
+import com.radium.inkwell.data.repo.ReplaceRuleRepository
 import com.radium.inkwell.data.repo.TagRepository
+import com.radium.inkwell.data.source.IcuChineseConverter
 import com.radium.inkwell.ui.components.MessageBus
+import com.radium.inkwell.ui.reader.epubCurrentTocIndex
 import com.radium.inkwell.ui.tags.VisibleTagSnapshot
 import com.radium.inkwell.ui.tags.buildVisibleTagSnapshot
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -36,7 +45,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
@@ -47,12 +58,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class BookDetailUiState(
     val book: BookEntity? = null,
     /** 区分"还在查库"和"查完了没这本书"：前者转圈，后者给空态 */
     val loaded: Boolean = false,
     val chapters: List<DetailChapter> = emptyList(),
+    /** EPUB 原始目录顺序也是阅读器的跳转键。缺文件、打开失败时沿用章节表。 */
+    val epubToc: List<TocEntry>? = null,
     /**
      * 章节表读到了没有。书行是单行查询、通常先回来；几千章的目录要几十到几百毫秒 ——
      * 这段时间拿 emptyList 当真，页面就先闪「共 0 章 / 目录还没加载」，网络书还多一个「重新获取」。
@@ -120,6 +134,9 @@ class BookDetailViewModel(
     private val downloader: OfflineDownloader,
     private val engine: BookSourceEngine,
     private val tagRepo: TagRepository,
+    private val replaceRules: ReplaceRuleRepository,
+    private val chineseConverter: IcuChineseConverter,
+    private val appPrefs: AppPrefs,
 ) : ViewModel() {
 
     private val refreshing = MutableStateFlow(false)
@@ -129,6 +146,20 @@ class BookDetailViewModel(
     val seriesVolumes = _seriesVolumes.asStateFlow()
     private val _savingSeries = MutableStateFlow(false)
     val savingSeries = _savingSeries.asStateFlow()
+
+    private data class Catalog(val path: String?, val chapters: List<DetailChapter>)
+
+    // 网络目录要跟随缓存变化。本地副本和合订本每次替换都换路径，同一路径只需读取一次。
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val catalogs: Flow<Catalog?> = chapterDao.observeDetailPath(bookId).distinctUntilChanged()
+        .flatMapLatest { path ->
+            if (path == null) chapterDao.observeDetailChapters(bookId).map { Catalog(null, it) }
+            else flow {
+                if (path.endsWith(".txt", ignoreCase = true)) bookRepo.prepareTxtCatalog(bookId)
+                emit(Catalog(path, chapterDao.localDetailChapters(bookId, path)))
+            }
+        }
+        .onStart<Catalog?> { emit(null) }
 
     /**
      * 书行 + 章节表 + 追更中，**只在页面看得见时**订阅（WhileSubscribed）。
@@ -141,9 +172,11 @@ class BookDetailViewModel(
     val state: StateFlow<BookDetailUiState> = combine(
         // 追更会改 totalChapters / coverPath / intro —— 订阅书行，刷新后 UI 自动跟上
         bookRepo.observeBook(bookId).withPlainIntro(),
-        chapterDao.observeDetailChapters(bookId).map<List<DetailChapter>, List<DetailChapter>?> { it }.onStart { emit(null) },
+        catalogs,
         refreshing,
-    ) { (book, plainIntro), chapters, refreshing ->
+    ) { (book, plainIntro), catalog, refreshing ->
+        // 两条 Flow 的回调顺序不固定，不能在新书行上展示上一版的章号，反过来也一样。
+        val chapters = catalog?.takeIf { it.path == book?.localPath }?.chapters
         val chapterList = chapters.orEmpty()
         val missingLocal = if (book != null && book.type != BookType.NET && book.type != BookType.LOCAL_SERIES) {
             bookRepo.needsLocalFile(book)
@@ -163,9 +196,62 @@ class BookDetailViewModel(
                 chapterList.indexOfFirst { it.index == book.readChapterIndex }
             } else -1,
         )
-    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookDetailUiState())
+    }.flowOn(Dispatchers.Default)
+        .withEpubToc()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookDetailUiState())
+
+    /** 同一份 EPUB 的目录、在读位置不随封面、评分和章节表失效而反复解析。只缓存结果，不持有 ZipFile。 */
+    private fun Flow<BookDetailUiState>.withEpubToc(): Flow<BookDetailUiState> = flow {
+        var previous: BookDetailUiState? = null
+        collect { detail ->
+            val book = detail.book
+            if (book == null || book.type != BookType.LOCAL_EPUB || detail.missingLocalFile) {
+                previous = null
+                emit(detail)
+                return@collect
+            }
+            val cached = previous?.takeIf { old ->
+                val source = old.book ?: return@takeIf false
+                source.localPath == book.localPath && source.localFileHash == book.localFileHash &&
+                    source.readChapterIndex == book.readChapterIndex && source.readCharOffset == book.readCharOffset &&
+                    (source.readAt > 0) == (book.readAt > 0)
+            }
+            if (cached != null) {
+                emit(cached.copy(book = book, plainIntro = detail.plainIntro))
+                return@collect
+            }
+            val handle = try {
+                bookRepo.openLocal(book)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (handle == null) {
+                previous = null
+                emit(detail)
+                return@collect
+            }
+            val resolved = handle.use {
+                if (it.toc.isEmpty()) return@use null
+                val catalog = detail.copy(
+                    chapters = emptyList(), epubToc = it.toc, chaptersLoaded = true,
+                    cachedCount = 0, currentChapterPos = -1,
+                )
+                if (book.readAt <= 0) return@use catalog
+                // 长合集定位可能要读取整个正文文件。先让目录可见、可点，再更新高亮。
+                emit(catalog)
+                catalog.copy(currentChapterPos = it.epubCurrentTocIndex(book, replaceRules, chineseConverter))
+            }
+            previous = resolved
+            emit(resolved ?: detail)
+        }
+    }.flowOn(Dispatchers.IO)
 
     val messages = MessageBus()
+    internal val localUpdates = com.radium.inkwell.ui.bookshelf.LocalUpdateController(viewModelScope, bookRepo, messages)
+
+    fun checkReplacement(uri: Uri) = localUpdates.checkFiles(listOf(uri), targetId = bookId)
 
     val tagSnapshot: StateFlow<VisibleTagSnapshot> = combine(
         bookRepo.books,
@@ -230,16 +316,49 @@ class BookDetailViewModel(
         }
     }
 
-    fun updateBookInfo(customTitle: String?, customAuthor: String?) {
+    /** 只有编辑作者时才订阅。书架变化时重建索引，输入和删除历史都不用重新查库。 */
+    internal fun suggestAuthors(query: Flow<String>): Flow<AuthorSuggestions> = combine(
+        bookRepo.visibleAuthors.distinctUntilChanged().map(::ShelfAuthors),
+        appPrefs.recentAuthors,
+        query,
+    ) { authors, recent, typed ->
+        authors.suggest(typed, recent)
+    }.flowOn(Dispatchers.Default)
+
+    internal fun removeRecentAuthor(name: String) {
         viewModelScope.launch {
             try {
+                appPrefs.removeRecentAuthor(name)
+            } catch (e: java.io.IOException) {
+                messages.emit("无法移除最近使用的作者")
+            }
+        }
+    }
+
+    fun updateBookInfo(customTitle: String?, customAuthor: String?) {
+        viewModelScope.launch {
+            val before = state.value.book
+            try {
                 bookRepo.updateBookInfo(bookId, customTitle, customAuthor)
-                messages.emit("已保存书籍信息")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 messages.emit(e.message ?: "无法保存书籍信息")
+                return@launch
             }
+            // 只改书名、清空或取消编辑都不应改变最近记录。历史写入失败也不能误报书籍保存失败。
+            val author = customAuthor?.trim().orEmpty()
+            if (before != null && before.inShelf && !before.hidden && !before.deleted &&
+                author.isNotEmpty() && author != before.displayAuthor.trim()
+            ) {
+                try {
+                    appPrefs.rememberAuthor(author)
+                } catch (e: java.io.IOException) {
+                    messages.emit("已保存书籍信息，未能记录最近使用的作者")
+                    return@launch
+                }
+            }
+            messages.emit("已保存书籍信息")
         }
     }
 
@@ -470,8 +589,11 @@ class BookDetailViewModel(
         if (refreshing.value) return
         refreshing.value = true
         viewModelScope.launch {
+            val trace = DiagnosticTrace("detail.refresh", "book")
+            trace["book"] = UsageLog.reference(bookId)
+            trace["quiet"] = quiet
             val message = try {
-                refreshMessage()
+                trace.record { refreshMessage(trace) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -484,14 +606,29 @@ class BookDetailViewModel(
     }
 
     /** 跑一遍追更，返回要给用户看的那句话 */
-    private suspend fun refreshMessage(): String {
+    private suspend fun refreshMessage(trace: DiagnosticTrace): String {
         // 取最新行：从进页到点刷新之间，换源可能已经改了 sourceId
-        val book = bookRepo.getBook(bookId) ?: return "书不存在"
-        val rule = book.sourceId?.let { sourceRepo.getRule(it) } ?: return "来源不存在，先换源"
+        val book = bookRepo.getBook(bookId)
+        if (book == null) {
+            trace.fail("book_missing")
+            return "书不存在"
+        }
+        trace.stage = "source"
+        val rule = book.sourceId?.let { sourceRepo.getRule(it) }
+        if (rule == null) {
+            trace.fail("source_missing")
+            return "来源不存在，先换源"
+        }
+        trace["source"] = UsageLog.reference(rule.id)
+        trace.stage = "toc"
         return netBookRepo.refreshToc(book, rule).fold(
-            onSuccess = { added -> if (added > 0) "更新了 $added 章" else "已经是最新的了" },
+            onSuccess = { added ->
+                trace["added"] = added
+                if (added > 0) "更新了 $added 章" else "已经是最新的了"
+            },
             onFailure = { e ->
                 if (e is CancellationException) throw e
+                trace.fail(e)
                 "刷新失败: ${e.message}"
             },
         )
@@ -504,11 +641,20 @@ class BookDetailViewModel(
      * 写进度用 [NonCancellable]：点完立刻返回、或宽屏上马上换了一本书，这一格的 ViewModel 跟着清掉，
      * 这一笔也不能写丢（下次进书就不是你点的那章了）。
      */
-    fun openChapter(chapterIndex: Int) {
-        if (state.value.missingLocalFile) return
+    fun openChapter(chapterIndex: Int, originalPath: String?) {
+        val current = state.value
+        if (current.missingLocalFile || current.book == null) return
+        // 旧列表的点击晚到时按现有进度打开。写库前再由 UPDATE 条件挡住点击期间发生的替换。
+        if (current.book.localPath != originalPath) {
+            _openReader.tryEmit(Unit)
+            return
+        }
         val readAt = ProgressWriteOrder.next(bookId)
-        viewModelScope.launch(NonCancellable) {
-            bookRepo.saveProgress(bookId, chapterIndex, 0, readAt)
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) {
+                bookRepo.saveProgress(bookId, chapterIndex, 0, readAt, expectedLocalPath = originalPath,
+                    trigger = BookRepository.ProgressTrigger.DETAIL)
+            }
             _openReader.emit(Unit)
         }
     }

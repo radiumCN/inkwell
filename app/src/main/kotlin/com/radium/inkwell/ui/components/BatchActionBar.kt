@@ -2,12 +2,14 @@ package com.radium.inkwell.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -17,18 +19,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import top.yukonga.miuix.kmp.basic.FloatingToolbar
-import top.yukonga.miuix.kmp.basic.FloatingToolbarDefaults
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import top.yukonga.miuix.kmp.glass.GlassFloatingToolbarDefaults
 import top.yukonga.miuix.kmp.blur.BlurDefaults
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.textureBlur
+import top.yukonga.miuix.kmp.glass.GlassNavigationBarDefaults as BarDefaults
 import top.yukonga.miuix.kmp.material.edgeStroke
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -36,7 +38,7 @@ import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**
- * 「图标在上、字在下」的按钮：阅读菜单底部的操作条、多选态的 [BatchActionBar]。走 [AppTextButton]
+ * 「图标在上、字在下」的按钮：用于阅读菜单和选文操作条。走 [AppTextButton]
  * （按下有 Miuix 的压暗反馈，禁用时自动压到 38%，可点高度保底 48dp）。名字由下面的字给，图标不再单独进读屏。
  */
 @Composable
@@ -72,18 +74,15 @@ data class BatchAction(
     val enabled: Boolean = true,
     /** 删除这类不可撤销的：图标和字用 error 色 */
     val destructive: Boolean = false,
+    /** 空间不足时使用短标签，读屏仍使用完整的 [label]。 */
+    val shortLabel: String = label,
+    /** 不经确认就会删除内容的动作只允许直接点按。 */
+    val allowSlide: Boolean = true,
 )
 
 /**
- * 多选态的底部操作条，HyperOS 编辑模式的样子：顶栏只留「× · 已选 N 项 · 全选」，批量动作沉到屏幕底部一条悬浮的玻璃胶囊里
- * （[FloatingGlassBar]），图标在上、字在下。放进 [AppScaffold] 的 `floatingToolbar`。
- *
- * 从前批量动作全挤在顶栏：三四个光秃秃的图标加一个 ⋮，认不出哪个是哪个，「设置分组」这种常用的还藏在菜单里。
- * 拇指够得着的是屏幕底部，HyperOS 的相册、笔记、文件管理多选都是这么排的。
- *
- * [onHeightChange] 的用法见 [FloatingGlassBar]：多选态把它垫到列表末尾。
- *
- * @param more 一条放不下的低频动作：末尾放一个「更多」，点开是这些（[AppDropdownMenu]）
+ * 多选态的玻璃操作栏，放进 [AppScaffold] 的 `floatingToolbar`。列表末尾按整组实测高度留白。
+ * [more] 中的低频动作从末尾的「更多」按钮弹出，它和普通动作一起计入分行。
  */
 @Composable
 fun BatchActionBar(
@@ -92,45 +91,47 @@ fun BatchActionBar(
     onHeightChange: ((Dp) -> Unit)? = null,
     more: List<AppMenuItem> = emptyList(),
 ) {
-    // 退场动画期间冻结最后一次可见的动作列表，防止因 selected 清空导致条件按钮（如「合并」「合订」）在滑出途中突然消失、胶囊缩宽。
-    var renderedActions by remember { mutableStateOf(actions) }
-    var renderedMore by remember { mutableStateOf(more) }
-    if (visible) {
-        renderedActions = actions
-        renderedMore = more
-    }
-    val scheme = MiuixTheme.colorScheme
-    FloatingGlassBar(visible = visible, onHeightChange = onHeightChange) { contrast ->
-        Row(Modifier.padding(horizontal = Dimens.gapS)) {
-            val delete = contrast.readable(scheme.error)
-            val text = contrast.readable(scheme.onSurface)
-            renderedActions.forEach { action ->
-                IconLabelButton(
-                    icon = action.icon,
-                    label = action.label,
-                    onClick = action.onClick,
-                    enabled = action.enabled && visible,
-                    contentColor = if (action.destructive) delete else text,
-                )
-            }
-            if (renderedMore.isNotEmpty()) {
-                var open by remember { mutableStateOf(false) }
-                if (!visible && open) open = false
-                // 菜单和「更多」放进同一个 Box，从按钮上弹出来（见 AppDropdownMenu）
-                Box {
-                    IconLabelButton(
-                        icon = AppIcons.More,
-                        label = "更多",
-                        onClick = { open = true },
-                        enabled = visible,
-                        contentColor = text,
-                    )
-                    AppDropdownMenu(
-                        expanded = open && visible,
-                        onDismissRequest = { open = false },
-                        // 点了哪项都先收起菜单，调用方的 onClick 不必各自记得关
-                        items = renderedMore.map { item -> item.copy(onClick = { open = false; item.onClick() }) },
-                    )
+    val show = visible && (actions.isNotEmpty() || more.isNotEmpty())
+    FloatingBarFrame(show) { surface ->
+        // 退场保留最后一组动作，避免「合订」「合并」先消失改变宽度和行数。
+        var renderedActions by remember { mutableStateOf(actions) }
+        var renderedMore by remember { mutableStateOf(more) }
+        if (show) {
+            renderedActions = actions
+            renderedMore = more
+        }
+        var open by remember { mutableStateOf(false) }
+        if (!show || renderedMore.isEmpty()) open = false
+        val menuButton = remember { BatchAction(AppIcons.More, "更多", onClick = { open = true }) }
+        val buttons = if (renderedMore.isEmpty()) renderedActions else renderedActions + menuButton
+        BoxWithConstraints(
+            Modifier.onFloatingToolbarHeightChanged(onHeightChange).padding(Dimens.gapS),
+        ) {
+            // Scaffold 已扣除系统边距。320dp 刚好容下书架隐藏区的六项，再窄就均分为多行。
+            val width = minOf(maxWidth, BarDefaults.MaxWidth)
+            val capacity = ((width - BarDefaults.ContentPaddingHorizontal * 2) / Dimens.touchTarget)
+                .toInt().coerceAtLeast(1)
+            val rows = (buttons.size + capacity - 1) / capacity
+            val columns = (buttons.size + rows - 1) / rows
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(Dimens.gapXS),
+            ) {
+                buttons.chunked(columns).forEach { row ->
+                    GlassBatchActionRow(row, width, surface, show, menuButton) {
+                        AppDropdownMenu(
+                            expanded = open && show,
+                            onDismissRequest = { open = false },
+                            items = renderedMore.map { item ->
+                                item.copy(onClick = {
+                                    if (open && show) {
+                                        open = false
+                                        item.onClick()
+                                    }
+                                })
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -138,48 +139,39 @@ fun BatchActionBar(
 }
 
 /**
- * 屏幕底部悬浮的玻璃胶囊（Miuix [FloatingToolbar]）：多选态的 [BatchActionBar]、书架隐藏区展开后的状态胶囊都是它。
- * 放进 [AppScaffold] 的 `floatingToolbar`，出现 / 收起时从底部滑入滑出（[bottomBarEnter] / [bottomBarExit]）。
- * 使用同一位置的浮条按状态互斥。书架的朗读条和隐藏区胶囊可以垂直叠放。
- *
- * **玻璃**（在 AppScaffold 里才有可取样的页面图层）：对列表取样、糊开 [GlassMaterial.toolbarBlur]，Small Container 那档边缘高光，
- * 上面只垫一层卡片色薄底（同封面玻璃卡：底下是一本黑封面时字照样读得清，厚度见 CoverGlassTest）—— 照 Miuix 示例 App 的悬浮导航栏。
- * 从前是糊 100 + Colored Thick 混色 + 薄底：100 比胶囊还高一截，底下连同四周一大片被平均成近白，混色里还有一层 20% 的灰，
- * 压着封面的那截也是同一片浅灰，被指出「玻璃怎么没有透明的效果」。胶囊的形状自己裁：
- * Miuix 的悬浮工具条只画一块实心底，没有玻璃这一档。不在 AppScaffold 里时退回实色胶囊（卡片色、带一圈分隔线：
- * 深色下卡片色和列表的卡同一个色，只靠阴影 —— 黑底上看不见 —— 分不出条在哪）。
- *
- * **Miuix Scaffold 不把它算进给内容的 padding**：[onHeightChange] 报出它占掉的高度（连同 Scaffold 把它往上抬的那一截），
- * 单条显示时把这段高度垫到列表末尾。叠放时用 [onFloatingToolbarHeightChanged] 测量整组。
- * 提示条（Snackbar）不用管：Miuix Scaffold 自己把它摆在悬浮工具条上面。
- *
- * @param content 标题、说明、操作和图标都用传入的 [GlassContrast.readable] 在实际背景上取色。
+ * 状态胶囊和朗读控制条。测量整块含外边距的高度，避免动画每帧改变列表留白或触发阅读页重新分页。
+ * 书架叠放时由外层测量整组。阅读页使用 ReaderThemeScope 提供的浮层纸色。
  */
 @Composable
 internal fun FloatingGlassBar(
     visible: Boolean,
     onHeightChange: ((Dp) -> Unit)? = null,
-    content: @Composable (GlassContrast) -> Unit,
+    paper: Boolean = false,
+    content: @Composable BoxWithConstraintsScope.(GlassContrast) -> Unit,
 ) {
-    val popupStyle = LocalPopupStyle.current
-    val softGlass = popupStyle.isSoftGlass
-    val candidate = LocalBarBackdrop.current.takeIf { popupStyle.usesGlass }
-    val scheme = MiuixTheme.colorScheme
-    val dark = scheme.surface.luminance() < 0.5f
-    val card = scheme.surfaceContainer
-    val contrast = remember(card, dark, softGlass, candidate != null) {
-        if (candidate == null) null else toolbarGlassContrast(card, dark, softGlass)
+    FloatingBarFrame(visible, paper) { surface ->
+        AppGlassToolbar(
+            surface = surface,
+            modifier = Modifier
+                .widthIn(max = Dimens.sheetMaxWidth)
+                .onFloatingToolbarHeightChanged(onHeightChange)
+                .padding(GlassFloatingToolbarDefaults.OutSidePadding),
+        ) {
+            BoxWithConstraints { content(surface.contrast) }
+        }
     }
-    val backdrop = candidate.takeIf { contrast != null }
-    val radius = FloatingToolbarDefaults.CornerRadius
-    val glass = if (backdrop != null) {
-        Modifier.toolbarGlass(backdrop, radius, scheme.surfaceContainer, dark, softGlass)
-    } else {
-        Modifier
-    }
+}
+
+/** 普通浮条和多选操作栏共用进退场高度、取样条件与文字对比度。 */
+@Composable
+private fun FloatingBarFrame(
+    visible: Boolean,
+    paper: Boolean = false,
+    content: @Composable (FloatingBarSurface) -> Unit,
+) {
     AnimatedVisibility(
         visible = visible,
-        modifier = Modifier.layout { measurable, constraints ->
+        modifier = Modifier.then(if (visible) Modifier else Modifier.clearAndSetSemantics { }).layout { measurable, constraints ->
             val placeable = measurable.measure(constraints)
             // 收缩到 0 高时同步把宽归零，让 Miuix Scaffold 视为无浮条，消除末尾 4dp 间距跳变。
             if (placeable.height == 0) layout(0, 0) {}
@@ -188,24 +180,7 @@ internal fun FloatingGlassBar(
         enter = floatingBottomBarEnter(),
         exit = floatingBottomBarExit(),
     ) {
-        FloatingToolbar(
-            // 量的是连同外边距在内的整块：Scaffold 就按这一块的高度往导航栏上面摆。
-            // 外边距挪到玻璃外面来（玻璃只铺胶囊本身），所以 Miuix 那份外边距给 0
-            modifier = Modifier
-                .onFloatingToolbarHeightChanged(onHeightChange)
-                .padding(FloatingToolbarDefaults.OutSidePadding)
-                .then(glass)
-                // 只挡胶囊本身（在外边距之后）：按钮之间的空隙别点到下面那本书 / 那一行
-                .blockTouchesBelow(),
-            color = if (backdrop != null) Color.Transparent else card,
-            outSidePadding = PaddingValues(0.dp),
-            // 玻璃不投影、不描实心的边：Miuix 的投影和那圈「分隔线」都是画在胶囊底下的实心块，半透明的玻璃会把它们透出来，
-            // 胶囊里糊着一层灰。玻璃的边由边缘高光来画。没有玻璃（实色）时照旧描边
-            shadowElevation = if (backdrop != null) 0.dp else FLAT_TOOLBAR_SHADOW,
-            showDivider = backdrop == null,
-        ) {
-            content(contrast ?: GlassContrast.solid(card))
-        }
+        content(rememberFloatingBarSurface(LocalBarBackdrop.current, paper))
     }
 }
 
@@ -221,9 +196,6 @@ internal fun Modifier.onFloatingToolbarHeightChanged(onHeightChange: ((Dp) -> Un
 
 /** Miuix Scaffold 把悬浮工具条摆在导航栏上面时再往上抬的那一截（它的 `FloatingToolbarSpacing`，私有常量） */
 private val TOOLBAR_LIFT = Dimens.gapXS
-
-/** 实色（没有玻璃）时的投影：Miuix 悬浮工具条的默认值 */
-private val FLAT_TOOLBAR_SHADOW = Dimens.gapXS
 
 /**
  * dp。Miuix 示例 App 悬浮导航栏的 25：底下的书名照样糊成认不出的一抹，封面的颜色、明暗块还留着，列表一滚就从胶囊里流过去。

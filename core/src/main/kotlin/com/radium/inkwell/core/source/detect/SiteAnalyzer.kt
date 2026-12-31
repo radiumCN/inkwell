@@ -188,8 +188,14 @@ class SiteAnalyzer(
      * 少了脚本运行时，写 `@js:` 的规则在这里说不行、存进去却能用。
      *
      * @param keyword 非空且规则带搜索时，最后再搜一次
+     * @param fallbackTitle 详情规则没有抓到书名时，正文试读使用向导识别或手填的书名
      */
-    suspend fun dryRun(rule: BookSourceRule, bookUrl: String, keyword: String?): DryRun = withContext(Dispatchers.IO) {
+    suspend fun dryRun(
+        rule: BookSourceRule,
+        bookUrl: String,
+        keyword: String?,
+        fallbackTitle: String = "",
+    ): DryRun = withContext(Dispatchers.IO) {
         val traces = java.util.Collections.synchronizedList(ArrayList<RuleTrace>())
         val eng = BookSourceEngine(
             http,
@@ -216,7 +222,8 @@ class SiteAnalyzer(
                 eng.getContent(
                     rule, c.url, chapters.mapTo(HashSet()) { it.url },
                     chapterVariable = c.variable, chapterTitle = c.title, chapterIndex = c.index,
-                    bookUrl = bookUrl, variables = detail?.variables.orEmpty(),
+                    bookUrl = bookUrl, bookTitle = detail?.title.orEmpty().ifBlank { fallbackTitle },
+                    variables = detail?.variables.orEmpty(),
                 )
             }
         }

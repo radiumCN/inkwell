@@ -3,9 +3,12 @@ package com.radium.inkwell.data.repo
 import com.radium.inkwell.core.source.BookSourceRule
 import com.radium.inkwell.core.source.ImportedPurifyRule
 import com.radium.inkwell.core.source.PurifyRule
+import com.radium.inkwell.core.source.PurifyRuleExport
+import com.radium.inkwell.core.source.PurifyRuleOrigin
 import com.radium.inkwell.core.source.PurifyScope
 import com.radium.inkwell.data.db.dao.ReplaceRuleDao
 import com.radium.inkwell.data.db.entity.ReplaceRuleEntity
+import com.radium.inkwell.util.UsageLog
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,13 +51,10 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
      *
      * 作用范围见 [PurifyScope]：空 = 所有来源；否则命中来源地址 / 名字的任一片段，或者就是这本书的书名。
      */
-    fun purifyFor(source: BookSourceRule, bookTitle: String): List<PurifyRule> =
-        currentRules
-            .filter {
-                it.enabled && it.pattern.isNotEmpty() && it.bookId.isEmpty() &&
-                    PurifyScope.matches(it.scope, source.id, source.name, bookTitle)
-            }
-            .map { it.toPurify() }
+    fun purifyFor(source: BookSourceRule, bookTitle: String, includeOrigin: Boolean = false): List<PurifyRule> =
+        currentRules.selectRules(includeOrigin) {
+            if (it.bookId.isEmpty()) PurifyScope.match(it.scope, source.id, source.name, bookTitle) else null
+        }
 
     /**
      * 本地书（txt / EPUB / MOBI）该跑的通用规则（**渲染时**应用，同 [purifyForBook]）。
@@ -63,12 +63,16 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
      * 本地书没有来源：作用范围空着的、或者写的就是这本书书名的才算（写来源的那些管的是网上抓的正文）。
      */
     fun purifyForLocalBook(bookTitle: String): List<PurifyRule> =
-        currentRules
-            .filter {
-                it.enabled && it.pattern.isNotEmpty() && it.bookId.isEmpty() &&
-                    PurifyScope.matches(it.scope, sourceId = null, sourceName = null, bookTitle = bookTitle)
-            }
-            .map { it.toPurify() }
+        currentRules.localRules(bookTitle)
+
+    /** 通用规则在前、书内规则在后，诊断行号来自同一份快照。 */
+    internal fun localReaderRules(bookTitle: String, bookId: String, includeOrigin: Boolean) =
+        currentRules.let { it.localRules(bookTitle, includeOrigin) + it.bookRules(bookId, includeOrigin) }
+
+    private fun List<ReplaceRuleEntity>.localRules(bookTitle: String, includeOrigin: Boolean = false) =
+        selectRules(includeOrigin) {
+            if (it.bookId.isEmpty()) PurifyScope.match(it.scope, null, null, bookTitle) else null
+        }
 
     /**
      * 某本书专属的净化规则（**渲染时**应用）。
@@ -77,17 +81,32 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
      * 长按选中一句话建规则，指望的是眼前这一页立刻干净 —— 而这一页早就缓存好了，
      * 抓取时的净化再也不会跑到它头上。渲染时应用则对已缓存的章节同样立刻生效。
      */
-    fun purifyForBook(bookId: String): List<PurifyRule> =
-        currentRules
-            .filter { it.enabled && it.pattern.isNotEmpty() && it.bookId == bookId }
-            .map { it.toPurify() }
+    fun purifyForBook(bookId: String, includeOrigin: Boolean = false): List<PurifyRule> =
+        currentRules.bookRules(bookId, includeOrigin)
+
+    private fun List<ReplaceRuleEntity>.bookRules(bookId: String, includeOrigin: Boolean = false) =
+        selectRules(includeOrigin) { if (it.bookId == bookId) PurifyScope.Match.BOOK else null }
+
+    /** 新旧两份正文必须用同一组规则定位。直接读库，避免冷启动时流还没有第一份快照。 */
+    internal suspend fun localRuleSnapshot(title: String, bookId: String): List<PurifyRule> {
+        val rules = dao.getAll().filterNot { it.deleted }
+        return rules.localRules(title) + rules.bookRules(bookId)
+    }
 
     /** 某本书的规则变了就重新分页；只关心影响这本书的那些 */
     fun observeForBook(bookId: String): Flow<List<ReplaceRuleEntity>> =
         snapshots.map { rules -> rules.filter { it.bookId.isEmpty() || it.bookId == bookId } }.distinctUntilChanged()
 
-    private fun ReplaceRuleEntity.toPurify() =
-        PurifyRule(pattern, replacement, isRegex, matchSimplified)
+    // 行号来自筛选前的同一份有序快照，不能等加载失败后再读库反查。
+    private inline fun List<ReplaceRuleEntity>.selectRules(
+        includeOrigin: Boolean = false,
+        match: (ReplaceRuleEntity) -> PurifyScope.Match?,
+    ) = mapIndexedNotNull { index, rule ->
+        if (!rule.enabled || rule.pattern.isEmpty()) return@mapIndexedNotNull null
+        val scope = match(rule) ?: return@mapIndexedNotNull null
+        val origin = if (includeOrigin) PurifyRuleOrigin(index + 1, rule.id, scope) else null
+        PurifyRule(rule.pattern, rule.replacement, rule.isRegex, rule.matchSimplified, origin)
+    }
 
     suspend fun save(rule: ReplaceRuleEntity) {
         dao.upsert(rule.copy(updatedAt = System.currentTimeMillis()))
@@ -143,11 +162,21 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
             snapshots.first { rows -> rows.any { it.id == rule.id } || dao.getById(rule.id)?.deleted != false }
         }
 
-    suspend fun setEnabled(id: String, enabled: Boolean) = dao.setEnabled(id, enabled, System.currentTimeMillis())
+    suspend fun setEnabled(id: String, enabled: Boolean) {
+        dao.setEnabled(id, enabled, System.currentTimeMillis())
+        logToggle(listOf(id), enabled)
+    }
 
     /** 多选批量启停（净化替换页的底部操作条） */
-    suspend fun setEnabled(ids: Collection<String>, enabled: Boolean) =
+    suspend fun setEnabled(ids: Collection<String>, enabled: Boolean) {
         dao.setEnabledByIds(ids.toList(), enabled, System.currentTimeMillis())
+        logToggle(ids, enabled)
+    }
+
+    private fun logToggle(ids: Collection<String>, enabled: Boolean) {
+        UsageLog.event("purify.rules.toggle", "selected" to ids.size, "enabled" to enabled,
+            "rule_ref" to ids.singleOrNull()?.let { UsageLog.ruleReference(PurifyRuleExport.legadoId(it)) })
+    }
 
     suspend fun delete(ids: List<String>) = dao.softDeleteByIds(ids, System.currentTimeMillis())
 
@@ -244,6 +273,8 @@ class ReplaceRuleRepository(private val dao: ReplaceRuleDao) {
             }
         }
         if (rows.isNotEmpty()) dao.upsertAll(rows)
+        UsageLog.event("purify.rules.import", "selected" to rules.size, "added" to added, "updated" to updated,
+            "enabled_writes" to rows.count { it.enabled })
         return RuleImportResult(added = added, updated = updated)
     }
 

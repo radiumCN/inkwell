@@ -164,7 +164,7 @@ internal fun rememberUpdateCheckState(messages: MessageBus): UpdateCheckState {
     fun installReady(ready: UpdateDownloadState.ReadyToInstall) {
         if (downloader.state.value !== ready) return
         autoInstall = false
-        localError = updateInstallError { updateManager.install(context, ready.apk) }
+        localError = updateInstallError { updateManager.install(context, ready) }
         if (localError == null) {
             downloader.clearErrorOrReady(ready)
             dismissDialog()

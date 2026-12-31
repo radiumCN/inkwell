@@ -1,5 +1,7 @@
 package com.radium.inkwell.ui.sourcewizard
 
+import com.radium.inkwell.util.UsageLog
+import com.radium.inkwell.util.DiagnosticTrace
 import com.radium.inkwell.core.model.textOrNull
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -98,6 +100,7 @@ data class SourceWizardUiState(
     val dryRunning: Boolean = false,
 ) {
     val toc: TocCandidate? get() = book?.tocCandidates?.getOrNull(tocIndex)
+    val fallbackTitle: String get() = book?.info?.name?.value ?: manualTitle.trim()
 
     val canSave: Boolean
         get() = opened == null && !saving && !chapterLoading && !searchLoading &&
@@ -481,7 +484,9 @@ class SourceWizardViewModel(
         dryRunJob = viewModelScope.launch {
             _state.update { it.copy(dryRunning = true) }
             val keyword = s.search?.keyword?.takeIf { rule.search != null }
-            val run = attempt(VERIFY_TIMEOUT_MS) { analyzer.dryRun(rule, book.bookUrl, keyword) }
+            val run = attempt(VERIFY_TIMEOUT_MS) {
+                analyzer.dryRun(rule, book.bookUrl, keyword, fallbackTitle = s.fallbackTitle)
+            }
             _state.update {
                 it.copy(
                     dryRunning = false,
@@ -513,59 +518,73 @@ class SourceWizardViewModel(
         if (!s.canSave) return
         val book = s.book ?: return
         val detected = currentDraft(s) ?: return
+        val trace = DiagnosticTrace("source.edit.result", "build")
+        trace["mode"] = if (native) "native" else "legacy"
         val draft = try {
             if (native) NativeWizardDraft.build(detected) else detected
         } catch (e: IllegalArgumentException) {
+            trace.fail(e)
+            trace.finish()
             _state.update { it.copy(saveError = "原生规则无法表达：${failureText(e)}") }
             return
         }
         job?.cancel()
         job = viewModelScope.launch {
-            _state.update { it.copy(saving = true, saveError = null) }
-            val detail = attempt(VERIFY_TIMEOUT_MS) {
-                val (detail, chapters) = netBookRepo.fetchDetailAndToc(draft, book.bookUrl, trackReadHealth = false)
-                if (chapters.isEmpty()) error("按识别结果没抓到目录")
-                val sampleUrl = s.toc?.sampleChapter?.url
-                val sample = chapters.firstOrNull { it.url == sampleUrl } ?: chapters.first()
-                val text = engine.getContent(
-                    draft,
-                    sample.url,
-                    chapters.mapTo(HashSet()) { it.url },
-                    chapterVariable = sample.variable,
-                    chapterTitle = sample.title,
-                    chapterIndex = sample.index,
-                    bookUrl = book.bookUrl,
-                    variables = detail.variables,
-                )
-                // 只有图没有字的不算抓到正文（正文里的图照收，见 HtmlToElements）
-                if (text.elements.none { it.textOrNull != null }) error("按识别结果没抓到正文")
-                // 带了搜索就也搜一次：存进去的源要是搜不出东西，搜索页里它只会一直报错
-                s.search?.keyword?.let { kw ->
-                    if (draft.search != null && engine.search(draft, kw).items.isEmpty()) error("按识别结果没搜出东西")
+            trace.record {
+                _state.update { it.copy(saving = true, saveError = null) }
+                trace.stage = "detail"
+                val detail = attempt(VERIFY_TIMEOUT_MS) {
+                    val (detail, chapters) = netBookRepo.fetchDetailAndToc(draft, book.bookUrl, trackReadHealth = false) { trace.stage = "toc" }
+                    if (chapters.isEmpty()) error("按识别结果没抓到目录")
+                    val sampleUrl = s.toc?.sampleChapter?.url
+                    val sample = chapters.firstOrNull { it.url == sampleUrl } ?: chapters.first()
+                    trace.stage = "chapter"
+                    val text = engine.getContent(
+                        draft,
+                        sample.url,
+                        chapters.mapTo(HashSet()) { it.url },
+                        chapterVariable = sample.variable,
+                        chapterTitle = sample.title,
+                        chapterIndex = sample.index,
+                        bookUrl = book.bookUrl,
+                        bookTitle = detail.title.ifBlank { s.fallbackTitle },
+                        variables = detail.variables,
+                    )
+                    // 只有图没有字的不算抓到正文（正文里的图照收，见 HtmlToElements）
+                    if (text.elements.none { it.textOrNull != null }) error("按识别结果没抓到正文")
+                    // 带了搜索就也搜一次：存进去的源要是搜不出东西，搜索页里它只会一直报错
+                    s.search?.keyword?.let { kw ->
+                        trace.stage = "search"
+                        if (draft.search != null && engine.search(draft, kw).items.isEmpty()) error("按识别结果没搜出东西")
+                    }
+                    detail
+                }.getOrElse { e ->
+                    trace.fail(e)
+                    _state.update { it.copy(saving = false, saveError = "检查没通过：${failureText(e)}") }
+                    return@launch
                 }
-                detail
-            }.getOrElse { e ->
-                _state.update { it.copy(saving = false, saveError = "检查没通过：${failureText(e)}") }
-                return@launch
+                trace.stage = "write"
+                val saved = try {
+                    sourceRepo.addCreated(draft)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    trace.fail(e)
+                    _state.update { it.copy(saving = false, saveError = "保存失败：${failureText(e)}") }
+                    return@launch
+                }
+                trace["source"] = UsageLog.reference(saved.id)
+                val opened = SearchResult(
+                    title = detail.title.ifBlank { s.fallbackTitle },
+                    bookUrl = book.bookUrl,
+                    author = detail.author ?: book.info.author?.value,
+                    coverUrl = detail.coverUrl ?: book.info.coverUrl?.value,
+                    intro = detail.intro ?: book.info.intro?.value,
+                    sourceId = saved.id,
+                    sourceName = saved.name,
+                )
+                _state.update { it.copy(saving = false, opened = opened) }
             }
-            val saved = try {
-                sourceRepo.addCreated(draft)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update { it.copy(saving = false, saveError = "保存失败：${failureText(e)}") }
-                return@launch
-            }
-            val opened = SearchResult(
-                title = detail.title.ifBlank { book.info.name?.value ?: s.manualTitle.trim() },
-                bookUrl = book.bookUrl,
-                author = detail.author ?: book.info.author?.value,
-                coverUrl = detail.coverUrl ?: book.info.coverUrl?.value,
-                intro = detail.intro ?: book.info.intro?.value,
-                sourceId = saved.id,
-                sourceName = saved.name,
-            )
-            _state.update { it.copy(saving = false, opened = opened) }
         }
     }
 

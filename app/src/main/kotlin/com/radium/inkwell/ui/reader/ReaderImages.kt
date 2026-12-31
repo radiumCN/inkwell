@@ -8,6 +8,11 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.radium.inkwell.core.model.ChapterContent
 import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.ImageReadFailure
+import com.radium.inkwell.data.repo.LocalReaderBookSource
+import com.radium.inkwell.data.repo.NetReaderBookSource
+import com.radium.inkwell.util.DiagnosticTrace
+import com.radium.inkwell.util.UsageLog
 import com.radium.inkwell.reader.api.ReaderBookSource
 import com.radium.inkwell.reader.paginate.ImageInfo
 import com.radium.inkwell.reader.paginate.PageItem
@@ -54,7 +59,21 @@ internal fun RenderablePage.withImage(key: ReaderImageKey, bitmap: ImageBitmap?,
  * 字节从 [ReaderBookSource.loadImage] 来：本地书读包里的资源，网上的书走正文缓存旁边的图片缓存、没有再下载。
  * 尺寸表和失败记录只保存近期访问的图，分页期间需要的完整尺寸由本章快照保存。
  */
-internal class ReaderImages {
+internal class ReaderImages(private val book: String? = null) {
+    // 同类故障在第 1、2、4、8… 次留样，避免整本损坏或断网时淹没其他事件。
+    private val failures = mutableMapOf<String, Int>()
+
+    @Synchronized
+    private fun failure(src: ReaderBookSource, id: String?, phase: String, reason: String, loadId: Int?, missing: Int? = null) {
+        val origin = if (src is NetReaderBookSource) "network" else "local"
+        val key = "$origin/$phase/$reason"
+        val count = (failures[key] ?: 0) + 1
+        failures[key] = count
+        if (count.countOneBits() != 1) return
+        UsageLog.event("reader.image.failed", "book" to book, "image" to id?.let(UsageLog::reference),
+            "origin" to origin, "phase" to phase, "error" to reason, "count" to count,
+            "load_id" to loadId, "missing" to missing)
+    }
 
     /** resourceId → 量好的尺寸 / 没取到。没量过的不在表里 */
     private val sizes = ImageMetadata<String, ImageInfo>(512)
@@ -95,7 +114,7 @@ internal class ReaderImages {
     /**
      * 量本地章节里没量过的图。到点还没读完的先记成没取到，允许读者点「重试」。
      */
-    suspend fun measure(src: ReaderBookSource, content: ChapterContent): Map<String, ImageInfo> {
+    suspend fun measure(src: ReaderBookSource, content: ChapterContent, loadId: Int? = null): Map<String, ImageInfo> {
         val ids = buildSet {
             for (element in content.elements) {
                 when (element) {
@@ -105,13 +124,15 @@ internal class ReaderImages {
                 }
             }
         }
-        return measureChapterImages(ids, sizes) { measureOne(src, it) }
+        return measureChapterImages(ids, sizes, onTimeout = { missing ->
+            failure(src, null, "measure", "batch_timeout", loadId, missing)
+        }) { measureOne(src, it, loadId) }
     }
 
     /** 点「重试」：忘掉失败记录、再取一次；返回这次取到没有 */
-    suspend fun retry(src: ReaderBookSource, resourceId: String): Boolean {
+    suspend fun retry(src: ReaderBookSource, resourceId: String, retry: DiagnosticTrace): Boolean {
         sizes.remove(resourceId)
-        val info = measureOne(src, resourceId)
+        val info = measureOne(src, resourceId, retry = retry)
         sizes.put(resourceId, info, failed = info == ImageInfo.Failed)
         return info is ImageInfo.Sized
     }
@@ -122,10 +143,11 @@ internal class ReaderImages {
         undecodable.forgetFailures()
     }
 
-    private suspend fun measureOne(src: ReaderBookSource, id: String): ImageInfo =
+    private suspend fun measureOne(
+        src: ReaderBookSource, id: String, loadId: Int? = null, retry: DiagnosticTrace? = null,
+    ): ImageInfo =
         permits.withPermit {
-            val bytes = withTimeoutOrNull(IMAGE_TIMEOUT_MS) { loadBytes(src, id) }
-            bytes?.let { withContext(Dispatchers.Default) { boundsOf(it) } } ?: ImageInfo.Failed
+            readAndDecode(src, id, "measure", loadId, retry) { boundsOf(it) as? ImageInfo.Sized } ?: ImageInfo.Failed
         }
 
     /** 已经解好、正好是这个大小的位图；没有返回 null（调用方再去 [decode]） */
@@ -143,6 +165,7 @@ internal class ReaderImages {
         src: ReaderBookSource,
         key: ReaderImageKey,
         fit: Boolean,
+        retry: DiagnosticTrace? = null,
     ): ImageBitmap? {
         if (!hasImages) {
             hasImages = true
@@ -150,11 +173,8 @@ internal class ReaderImages {
         }
         bitmaps.get(key)?.let { return it }
         val (resourceId, width, height) = key
-        val bytes = withTimeoutOrNull(IMAGE_TIMEOUT_MS) { loadBytes(src, resourceId) }
-        val bmp = bytes?.let {
-            withContext(Dispatchers.Default) {
-                if (fit) decodeFitted(it, width, height) else decodeSampled(it, width, height, exact = true)
-            }
+        val bmp = readAndDecode(src, resourceId, "decode", retry = retry) {
+            if (fit) decodeFitted(it, width, height) else decodeSampled(it, width, height, exact = true)
         }
         if (bmp == null) {
             undecodable.put(key, Unit, failed = true)
@@ -168,9 +188,8 @@ internal class ReaderImages {
 
     /** 看大图：解到不超过 [maxWidth]×[maxHeight]（调用方给屏幕的两倍，放大了也不糊），不进缓存 */
     suspend fun decodeForViewer(src: ReaderBookSource, resourceId: String, maxWidth: Int, maxHeight: Int): ImageBitmap? {
-        val bytes = loadBytes(src, resourceId) ?: return null
-        return withContext(Dispatchers.Default) {
-            val bounds = boundsOf(bytes) as? ImageInfo.Sized ?: return@withContext null
+        return readAndDecode(src, resourceId, "viewer") { bytes ->
+            val bounds = boundsOf(bytes) as? ImageInfo.Sized ?: return@readAndDecode null
             val scale = minOf(1f, maxWidth.toFloat() / bounds.width, maxHeight.toFloat() / bounds.height)
             val w = (bounds.width * scale).toInt().coerceAtLeast(1)
             val h = (bounds.height * scale).toInt().coerceAtLeast(1)
@@ -178,15 +197,50 @@ internal class ReaderImages {
         }
     }
 
-    private suspend fun loadBytes(src: ReaderBookSource, id: String): ByteArray? = try {
-        src.loadImage(id)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        // 包里的资源读坏了、网络书的缓存文件被清到一半：当没取到
-        null
-    } catch (_: OutOfMemoryError) {
-        null
+    private suspend fun <T : Any> readAndDecode(
+        src: ReaderBookSource, id: String, phase: String, loadId: Int? = null,
+        retry: DiagnosticTrace? = null, decode: (ByteArray) -> T?,
+    ): T? {
+        var stage = "${phase}_read"
+        fun failed(reason: String) {
+            retry?.stage = stage
+            retry?.fail(reason)
+            failure(src, id, stage, reason, loadId)
+        }
+        var localFailure: ImageReadFailure? = null
+        var networkImage: NetReaderBookSource.ImageRead? = null
+        suspend fun read() = when (src) {
+            is NetReaderBookSource -> src.readImage(id, bypassCache = retry != null).also { networkImage = it }.bytes
+            is LocalReaderBookSource -> src.readImage(id) { localFailure = it }
+            else -> src.loadImage(id)
+        }
+        return try {
+            // 查看大图沿用原请求时限。区分读取正常返回 null 和单张超时。
+            var returned = false
+            val bytes = if (phase == "viewer") read().also { returned = true }
+                else withTimeoutOrNull(IMAGE_TIMEOUT_MS) { read().also { returned = true } }
+            if (bytes == null || bytes.isEmpty()) {
+                failed(if (returned) localFailure?.code ?: "missing" else "timeout")
+                return null
+            }
+            stage = phase
+            val result = withContext(Dispatchers.Default) { decode(bytes) }
+            if (result == null) {
+                failed("invalid_image")
+            } else if (src is NetReaderBookSource) {
+                networkImage?.let { src.cacheDecodedImage(id, it) }
+            }
+            result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed(chapterFailureCategory(e))
+            null
+        } catch (_: OutOfMemoryError) {
+            // 内存不足时日志自身也可能无法分配。
+            try { failed("out_of_memory") } catch (_: OutOfMemoryError) {}
+            null
+        }
     }
 
     private companion object {
@@ -214,7 +268,7 @@ internal class ReaderImages {
          * 降采样解码：inSampleSize 取「解出来仍不小于目标」的最大 2 的幂，大图不会整张解进内存。
          * [exact] 时再缩到正好目标大小（页上的框）；看大图时保留降采样后的大小。
          */
-        fun decodeSampled(bytes: ByteArray, width: Int, height: Int, exact: Boolean): Bitmap? = try {
+        fun decodeSampled(bytes: ByteArray, width: Int, height: Int, exact: Boolean): Bitmap? {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             var sample = 1
@@ -225,15 +279,13 @@ internal class ReaderImages {
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-            when {
+            return when {
                 decoded == null -> null
                 !exact || (decoded.width == width && decoded.height == height) -> decoded
                 else -> Bitmap.createScaledBitmap(decoded, width, height, true).also {
                     if (it !== decoded) decoded.recycle()
                 }
             }
-        } catch (_: OutOfMemoryError) {
-            null
         }
     }
 }

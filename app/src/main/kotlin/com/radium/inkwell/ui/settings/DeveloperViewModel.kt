@@ -6,6 +6,7 @@ import com.radium.inkwell.data.prefs.AppPrefs
 import com.radium.inkwell.ui.components.MessageBus
 import com.radium.inkwell.util.RunLogRecorder
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -16,9 +17,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
 
-/** 已保存日志的概况；null = 还没统计完 */
-data class LogSummary(val sessions: Int, val bytes: Long)
-
 class DeveloperViewModel(
     private val appPrefs: AppPrefs,
     private val recorder: RunLogRecorder,
@@ -27,9 +25,11 @@ class DeveloperViewModel(
     val logRecording: StateFlow<Boolean> = appPrefs.logRecording
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    private val _summary = MutableStateFlow<LogSummary?>(null)
-    val summary: StateFlow<LogSummary?> = _summary.asStateFlow()
+    private val _summary = MutableStateFlow<RunLogRecorder.Summary?>(null)
+    val summary: StateFlow<RunLogRecorder.Summary?> = _summary.asStateFlow()
 
+    private val _clearing = MutableStateFlow(false)
+    val clearing = _clearing.asStateFlow()
     private val _exporting = MutableStateFlow(false)
     val exporting: StateFlow<Boolean> = _exporting.asStateFlow()
 
@@ -39,21 +39,20 @@ class DeveloperViewModel(
 
     val messages = MessageBus()
 
+    private var summaryJob: Job? = null
+
     init {
-        refreshSummary()
+        viewModelScope.launch { recorder.recordingChanges.collect { refreshSummary() } }
     }
 
     fun setLogRecording(on: Boolean) {
         viewModelScope.launch {
             appPrefs.setLogRecording(on)
-            // 录制进程由 InkwellApp 跟着偏好起停，这里刷新时文件未必已经建出来 —— 不要紧，
-            // 下次进页或导出/清除后还会再算
-            refreshSummary()
         }
     }
 
     fun export() {
-        if (_exporting.value) return
+        if (_exporting.value || _clearing.value) return
         _exporting.value = true
         viewModelScope.launch {
             try {
@@ -63,15 +62,31 @@ class DeveloperViewModel(
                 messages.emit("导出失败: ${e.message?.take(60)}")
             } finally {
                 _exporting.value = false
+                refreshSummary()
             }
         }
     }
 
     fun clear() {
+        if (_exporting.value || !_clearing.compareAndSet(false, true)) return
         viewModelScope.launch {
-            recorder.clear()
-            refreshSummary()
-            messages.emit(if (recorder.isRecording) "已清除，正在录制的这份保留" else "已清除日志")
+            try {
+                val result = recorder.clear()
+                messages.emit(when (result) {
+                    RunLogRecorder.ClearResult.CLEARED ->
+                        if (recorder.isRecording) "已清除，正在录制的这份保留" else "已清除日志"
+                    RunLogRecorder.ClearResult.PARTIAL -> "部分日志未能清除，请重试"
+                    RunLogRecorder.ClearResult.FAILED -> "日志清除失败，请重试"
+                    RunLogRecorder.ClearResult.TIMEOUT -> "清除超时，请稍后核对剩余日志"
+                })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                messages.emit("日志清除失败，请重试")
+            } finally {
+                _clearing.value = false
+                refreshSummary()
+            }
         }
     }
 
@@ -83,9 +98,15 @@ class DeveloperViewModel(
     }
 
     private fun refreshSummary() {
-        viewModelScope.launch {
-            val (sessions, bytes) = recorder.summary()
-            _summary.value = LogSummary(sessions, bytes)
+        summaryJob?.cancel()
+        summaryJob = viewModelScope.launch {
+            _summary.value = try {
+                recorder.summary()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 }

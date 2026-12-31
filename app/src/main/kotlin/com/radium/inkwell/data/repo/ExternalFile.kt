@@ -2,10 +2,17 @@ package com.radium.inkwell.data.repo
 
 import android.content.ContentResolver
 import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
 import android.provider.OpenableColumns
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+internal fun localBookMimeTypes() = arrayOf(
+    "text/plain", "application/epub+zip", "application/octet-stream",
+    "application/x-mobipocket-ebook", "application/vnd.amazon.ebook", "application/x-mobi",
+)
 
 internal sealed interface ExternalFile {
     data object Source : ExternalFile
@@ -17,6 +24,47 @@ internal fun ContentResolver.queryDisplayName(uri: Uri): String? =
         val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
         if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
     }
+
+/** 某些提供方只支持 DISPLAY_NAME，或只允许打开流。元数据查询失败不能阻止读取。 */
+internal fun ContentResolver.importEntry(uri: Uri, fallback: FolderBook? = null): FolderBook {
+    var name: String? = null
+    var size = 0L
+    var modified: Long? = null
+    try {
+        query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE, Document.COLUMN_LAST_MODIFIED), null, null, null)
+            ?.use { c ->
+                if (c.moveToFirst()) {
+                    fun number(column: String) = c.getColumnIndex(column).takeIf { it >= 0 && !c.isNull(it) }?.let(c::getLong)
+                    name = c.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let(c::getString)
+                    size = number(OpenableColumns.SIZE) ?: 0
+                    modified = number(Document.COLUMN_LAST_MODIFIED)
+                }
+            }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // 下方退回单列查询。
+    }
+    fun optional(query: () -> String?) = try {
+        query()?.trim()?.takeIf { it.isNotEmpty() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) { null }
+    val display = name?.trim()?.takeIf { it.isNotEmpty() } ?: optional { queryDisplayName(uri) } ?: fallback?.name
+    val resolved = identifyExternalFile(display, uri.lastPathSegment, null) { optional { getType(uri) } }
+    val fileName = (resolved as? ExternalFile.Book)?.displayName
+        ?: display ?: uri.lastPathSegment?.substringAfterLast('/') ?: "未命名文件"
+    // 仅系统外部存储提供方的文档 ID 可解释为相对路径，其他提供方的 ID 是不透明的。
+    val folder = fallback?.folder ?: if (uri.authority == "com.android.externalstorage.documents") {
+        uri.documentIdOrNull()?.substringAfter(':', "")?.substringBeforeLast('/', "")?.replace("/", " / ").orEmpty()
+    } else ""
+    return FolderBook(
+        uri, fileName, folder, size.takeIf { it > 0 } ?: fallback?.size ?: 0,
+        FolderBooks.formatOf(fileName).orEmpty(), modified ?: fallback?.lastModified,
+    )
+}
+
+internal fun Uri.documentIdOrNull(): String? = runCatching { DocumentsContract.getDocumentId(this) }.getOrNull()
 
 /** 只查元数据。正文复制和来源预览各走原有的导入流程，不能把整份文件存进返回栈。 */
 internal suspend fun ContentResolver.resolveExternalFile(uri: Uri, mimeType: String?): ExternalFile? =

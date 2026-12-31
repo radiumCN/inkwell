@@ -1,5 +1,7 @@
 package com.radium.inkwell.data.repo
 
+import com.radium.inkwell.util.DiagnosticTrace
+import com.radium.inkwell.core.webdav.SyncMetrics
 import java.io.IOException
 
 import com.radium.inkwell.core.source.BookSourceTypes
@@ -126,11 +128,14 @@ class WebDavRepository(
         recreateMissing: Boolean = false,
     ): Result<String> = sync(auto, config = null, resolution, recreateMissing)
 
+    internal suspend fun syncAuto(syncId: Int) = sync(auto = true, config = null, syncId = syncId)
+
     private suspend fun sync(
         auto: Boolean,
         config: WebDavConfig?,
         resolution: NativeResolution? = null,
         recreateMissing: Boolean = false,
+        syncId: Int = DiagnosticTrace.nextId(),
     ): Result<String> {
         val started = TimeSource.Monotonic.markNow()
         var outcome = "cancelled"
@@ -141,14 +146,16 @@ class WebDavRepository(
                 syncMutex.withLock {
                     val target = config ?: prefs.config.first()
                     val legacy = try {
-                        syncLocked(auto, target)
+                        syncPart(syncId, "books") { syncLocked(auto, target, it) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         if (config != null || e.containsOutOfMemoryError()) throw e
                         // A broken old file must not prevent recovery of the independent native file.
                         try {
-                            syncNative(target, resolution, recreateMissing)
+                            if (target.nativeSync) syncPart(syncId, "native") {
+                                syncNative(target, resolution, recreateMissing, it)
+                            }
                         } catch (native: Exception) {
                             if (native is CancellationException) throw native
                             if (native is NativeBackupConflict || native is NativeBackupMissing) throw native
@@ -156,8 +163,10 @@ class WebDavRepository(
                         }
                         throw e
                     }
-                    val nativeSynced = config == null && syncNative(target, resolution, recreateMissing)
-                    val tagsSynced = config == null && syncTags(auto, target)
+                    val nativeSynced = config == null && target.nativeSync && syncPart(syncId, "native") {
+                        syncNative(target, resolution, recreateMissing, it)
+                    }
+                    val tagsSynced = config == null && syncPart(syncId, "tags") { syncTags(auto, target, it) }
                     when {
                         nativeSynced -> "$legacy · 原生来源已同步"
                         tagsSynced && legacy == UP_TO_DATE -> "同步完成"
@@ -213,7 +222,7 @@ class WebDavRepository(
             }
             ignoreFailure {
                 UsageLog.event(
-                    "webdav.sync.result", "trigger" to trigger, "outcome" to outcome,
+                    "webdav.sync.result", "sync_id" to syncId, "trigger" to trigger, "outcome" to outcome,
                     "duration_ms" to started.elapsedNow().inWholeMilliseconds, "error_category" to errorCategory,
                 )
             }
@@ -227,7 +236,52 @@ class WebDavRepository(
         }
     }
 
-    private suspend fun syncLocked(auto: Boolean, config: WebDavConfig): String {
+    private inline fun <T> syncPart(syncId: Int, part: String, action: (SyncMetrics) -> T): T {
+        // 只在这次合并期间保留至多三本的最后一次选择。选择不代表写入成功。
+        val choices = linkedMapOf<String, String>()
+        val metrics = SyncMetrics { id, decision ->
+            if (choices.size < 3 || id in choices) choices[id] = decision
+        }
+        val started = TimeSource.Monotonic.markNow()
+        var outcome = "failed"
+        var category: String? = null
+        try {
+            val result = action(metrics)
+            outcome = "ok"
+            return result
+        } catch (e: CancellationException) {
+            outcome = "cancelled"
+            throw e
+        } catch (e: Exception) {
+            category = when (e) {
+                is NativeBackupConflict -> "source_conflict"
+                is NativeBackupMissing -> "backup_missing"
+                else -> syncErrorCategory(e)
+            }
+            throw e
+        } finally {
+            ignoreFailure {
+                UsageLog.event("webdav.sync.part", "sync_id" to syncId, "part" to part, "outcome" to outcome,
+                    "last_stage" to metrics.lastStage?.name?.lowercase(), "error_category" to category,
+                    "duration_ms" to started.elapsedNow().inWholeMilliseconds, "conflicts" to metrics.conflicts,
+                    *SyncMetrics.Stage.entries.map { it.name.lowercase() + "_ms" to metrics.millis(it) }.toTypedArray())
+                if (metrics.replicaMerges > 0) {
+                    UsageLog.event("webdav.sync.replicas", "sync_id" to syncId, "part" to part,
+                        "merges" to metrics.replicaMerges, "merge_ms" to metrics.replicaMergeMillis)
+                }
+                if (metrics.progress.isNotEmpty()) {
+                    UsageLog.event("webdav.sync.progress", "sync_id" to syncId, "part" to part,
+                        *metrics.progress.toList().toTypedArray())
+                }
+                for ((id, decision) in choices) {
+                    UsageLog.event("webdav.sync.choice", "sync_id" to syncId, "part" to part,
+                        "book" to UsageLog.reference(id), "decision" to decision)
+                }
+            }
+        }
+    }
+
+    private suspend fun syncLocked(auto: Boolean, config: WebDavConfig, metrics: SyncMetrics): String {
         val url = if (OfficialWebDav.isLegacyDav(config.url)) OfficialWebDav.DAV else config.url
         val client = clientFor(config, url)
         val official = OfficialWebDav.resolveDavUrl(url) == OfficialWebDav.DAV
@@ -242,7 +296,7 @@ class WebDavRepository(
         if (auto && official) {
             val mark = prefs.syncMark()
             if (mark.remote != null && localChangeAt() == mark.localStamp) {
-                val remoteNow = remoteVersion(client)?.let { account + it }
+                val remoteNow = metrics.read { remoteVersion(client) }?.let { account + it }
                 if (remoteNow == mark.remote) {
                     prefs.markSynced(System.currentTimeMillis())
                     return UP_TO_DATE
@@ -263,7 +317,7 @@ class WebDavRepository(
             buildLocalPayload()
         }
         val apply: suspend (BackupMerger.MergeResult) -> Unit = { merged -> applied += applyToLocal(merged) }
-        val sync = BackupSync(client, ::validateLegacyBackup)
+        val sync = BackupSync(client, ::validateLegacyBackup, metrics)
         val result = if (official) sync.run(BACKUP, local, apply)
         else sync.runDevices(BACKUP, "android:" + prefs.deviceId(), local, apply)
         prefs.markSynced(System.currentTimeMillis())
@@ -281,14 +335,15 @@ class WebDavRepository(
     private fun davAccount(config: WebDavConfig): String =
         OfficialWebDav.resolveDavUrl(config.url).trimEnd('/') + "\u0000" + config.username
 
-    private suspend fun syncNative(config: WebDavConfig, resolution: NativeResolution?, recreateMissing: Boolean): Boolean {
-        if (!config.nativeSync) return false
+    private suspend fun syncNative(
+        config: WebDavConfig, resolution: NativeResolution?, recreateMissing: Boolean, metrics: SyncMetrics,
+    ): Boolean {
         val url = OfficialWebDav.resolveDavUrl(config.url)
         val client = clientFor(config, url)
         val account = davAccount(config)
         val base = prefs.readNativeBase(account)
         client.mkcol(DIR)
-        val sync = NativeBackupSync(client)
+        val sync = NativeBackupSync(client, metrics)
         if (url != OfficialWebDav.DAV) {
             return sync.runDevices(
                 device = "android:" + prefs.deviceId(),
@@ -311,7 +366,7 @@ class WebDavRepository(
         )
     }
 
-    private suspend fun syncTags(auto: Boolean, config: WebDavConfig): Boolean {
+    private suspend fun syncTags(auto: Boolean, config: WebDavConfig, metrics: SyncMetrics): Boolean {
         val url = OfficialWebDav.resolveDavUrl(config.url)
         val client = clientFor(config, url)
         val official = url == OfficialWebDav.DAV
@@ -321,13 +376,13 @@ class WebDavRepository(
         if (auto && official) {
             val mark = prefs.tagsSyncMark()
             if (mark.remote?.startsWith(account) == true && tagDao.lastChangeAt() == mark.localStamp) {
-                val remoteNow = remoteTagVersion(client)?.let { account + it }
+                val remoteNow = metrics.read { remoteTagVersion(client) }?.let { account + it }
                 if (remoteNow == mark.remote) return false
             }
         }
 
         client.mkcol(DIR)
-        val sync = TagBackupSync(client)
+        val sync = TagBackupSync(client, metrics)
         // 分组、标签和关联需来自同一个数据库快照。网络操作在事务外执行。
         suspend fun localSnapshot() = db.withReadTransaction { buildTagBackup() }
         if (!official) {
@@ -462,20 +517,50 @@ class WebDavRepository(
         }
     }
 
-    suspend fun importNativeBackup(bytes: ByteArray, resolution: NativeResolution? = null) =
-        withWebDavMemoryGuard("原生备份导入") {
-            withContext(Dispatchers.IO) {
-                syncMutex.withLock {
-                    val remote = NativeBackupCodec.decode(bytes)
-                    val local = buildNativeBackup(localAnchorBase())
-                    val merged = NativeBackupMerge.merge(local, remote, resolution = resolution)
-                    check(applyNativeBackup(local, merged)) { "本机数据刚发生变化，请重试导入" }
-                    prefs.saveNativeBase(MANUAL_NATIVE_BASE, merged, false)
+    suspend fun importNativeBackup(
+        bytes: ByteArray, resolution: NativeResolution? = null, traceId: Int = DiagnosticTrace.nextId(),
+    ) {
+        val trace = DiagnosticTrace("webdav.backup.import", "lock", traceId)
+        trace["resolving"] = resolution != null
+        try {
+            withWebDavMemoryGuard("原生备份导入") {
+                withContext(Dispatchers.IO) {
+                    syncMutex.withLock {
+                        trace.stage = "decode"
+                        val remote = NativeBackupCodec.decode(bytes)
+                        trace.stage = "snapshot"
+                        val local = buildNativeBackup(localAnchorBase())
+                        trace.stage = "merge"
+                        val merged = NativeBackupMerge.merge(local, remote, resolution = resolution)
+                        trace.stage = "apply"
+                        check(applyNativeBackup(local, merged)) { "本机数据刚发生变化，请重试导入" }
+                        trace.stage = "save_base"
+                        prefs.saveNativeBase(MANUAL_NATIVE_BASE, merged, false)
+                    }
                 }
             }
+        } catch (e: CancellationException) {
+            trace.outcome = "cancelled"
+            throw e
+        } catch (e: NativeBackupConflict) {
+            trace.outcome = "conflict"
+            throw e
+        } catch (e: Exception) {
+            trace.fail(when {
+                e.containsOutOfMemoryError() -> "memory"
+                e.isBackupLimitExceeded() -> "limit"
+                else -> DiagnosticTrace.category(e)
+            })
+            throw e
+        } finally {
+            trace.finish()
         }
+    }
 
-    internal suspend fun nativeAnchor(book: BookEntity): NativeReadingAnchor? = withContext(Dispatchers.IO) {
+    internal suspend fun nativeAnchor(
+        book: BookEntity,
+        onReadFailure: (Exception) -> Unit = {},
+    ): NativeReadingAnchor? = withContext(Dispatchers.IO) {
         if (book.pendingChapterTitle != null || book.readAt <= 0 ||
             book.sourceId?.startsWith(NATIVE_SOURCE_ID_PREFIX) != true
         ) return@withContext null
@@ -487,7 +572,8 @@ class WebDavRepository(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            onReadFailure(e)
             null
         }
         // 基线也包含本机刚迁入、从未取过目录的书，缺少 URL 时仍由迁入章名定位。
@@ -665,6 +751,12 @@ class WebDavRepository(
         }
 
     private fun validateLegacyBackup(remote: BackupPayload) {
+        require(remote.books.all { book ->
+            book.localFileUpdatedAt == 0L ||
+                (book.localFileUpdatedAt in 1 until Long.MAX_VALUE &&
+                    book.type in BookType.LOCAL_TXT..BookType.LOCAL_MOBI &&
+                    LOCAL_FILE_HASH.matches(book.localFileHash.orEmpty()))
+        }) { "本地书文件版本信息无效" }
         require(remote.sources.none { source ->
             source.id.startsWith(NATIVE_SOURCE_ID_PREFIX) ||
                 runCatching {
@@ -779,7 +871,11 @@ class WebDavRepository(
             val existing = bookDao.getById(b.id)
             if (existing != null) {
                 // 拿事务里的最新行裁决：本地在拍快照之后又改过（时间戳已经比合并结果新），那一块就保留本地的
-                val synced = applySyncedBook(existing, b)
+                // 占位也可能带有同步来的进度。只要没有本机正文、目录和书签，便可整体接收新版。
+                val emptyPlaceholder = existing.localPath.isNullOrBlank() &&
+                    b.hasDifferentLocalFile(existing.localFileHash, existing.localFileUpdatedAt) &&
+                    bookDao.hasNoChaptersOrBookmarks(b.id)
+                val synced = applySyncedBook(existing, b, emptyPlaceholder)
                 if (synced.deletedRemotely) {
                     remotelyDeleted += existing
                     db.bookmarkDao().deleteByBook(b.id)
@@ -839,6 +935,7 @@ internal fun BookEntity.toBackupBook() = BackupBook(
     id = id, type = type, title = title, author = author, intro = intro,
     coverUrl = coverPath?.takeIf { type == BookType.NET },
     localFileHash = localFileHash?.takeIf { type != BookType.NET },
+    localFileUpdatedAt = if (type != BookType.NET) localFileUpdatedAt else 0,
     sourceId = sourceId, bookUrl = bookUrl, tocUrl = tocUrl, totalChapters = totalChapters,
     readChapterIndex = readChapterIndex, readCharOffset = readCharOffset, readAt = readAt,
     pendingChapterTitle = pendingChapterTitle.takeIf { type == BookType.NET },
@@ -859,6 +956,7 @@ internal fun BackupBook.toSyncedBook() = BookEntity(
     id = id, type = type, title = title, author = author,
     intro = intro, coverPath = remoteCover(this),
     localFileHash = localFileHash?.takeIf { type != BookType.NET },
+    localFileUpdatedAt = if (type != BookType.NET) localFileUpdatedAt else 0,
     sourceId = sourceId, bookUrl = bookUrl, tocUrl = tocUrl, totalChapters = totalChapters,
     readChapterIndex = readChapterIndex, readCharOffset = readCharOffset, readAt = readAt,
     pendingChapterTitle = pendingChapterTitle.takeIf { type == BookType.NET },
@@ -881,13 +979,12 @@ internal data class SyncedBook(
 /**
  * 合并结果里的一条书目怎么落到本机**最新**的那一行上（调用方在写事务里重读后传进来）。
  *
- * 规则与 BackupMerger.mergeBook 一致，只是对面换成了事务里的最新行：合并只在远端时间戳**严格更大**时
- * 才取远端那一份（相等算本地），本地在拍快照之后又改过（时间戳已经比合并结果新），那一块就保留本地的 ——
- * 否则用户刚做的修改被合并结果里的旧值盖回去，还会随下一次上传扩散到所有设备。
+ * 与 BackupMerger.mergeBook 一致，分别裁决元数据、文件版本与进度，保留拍快照之后的本机修改。
+ * 本地书只有空占位能跟随远端换文件，有实体内容的书需留给用户确认替换并迁移书签。
  *
  * 抽成纯函数是为了能脱离 Room 单测。
  */
-internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
+internal fun applySyncedBook(existing: BookEntity, b: BackupBook, emptyPlaceholder: Boolean = false): SyncedBook {
     // readAt is an epoch-millisecond LWW value. Long.MAX_VALUE has no
     // representable successor, so accepting it would make every later local
     // progress save fail. Reject malformed/imported input before the caller's
@@ -900,10 +997,22 @@ internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
     val previewOnly = !existing.inShelf && !existing.deleted && !existing.removedFromShelf && !b.deleted
     val takeMeta = previewOnly || b.updatedAt > existing.updatedAt
     val sameSource = existing.sourceId == b.sourceId && existing.bookUrl == b.bookUrl
+    // 彻底删除及再次加入时，文件身份和墓碑一同按 updatedAt 裁决。
+    val file = when {
+        existing.type !in BookType.LOCAL_TXT..BookType.LOCAL_MOBI ||
+            b.type !in BookType.LOCAL_TXT..BookType.LOCAL_MOBI -> null
+        existing.deleted || b.deleted -> if (takeMeta) b else existing.toBackupBook()
+        !emptyPlaceholder && b.hasDifferentLocalFile(existing.localFileHash, existing.localFileUpdatedAt) ->
+            existing.toBackupBook()
+        else -> BackupMerger.mergeLocalFile(existing.toBackupBook(), b)
+    }
     // 书源身份跟进度绑在一起裁：章号只在记下它的那个源的目录里有意义，不能拿 A 源的章号配 B 源的目录。
     // 两边源不同时 readAt 新的一边整体胜出，打平随元数据（理由见 BackupMerger.mergeBook）
     val takePosition = if (existing.deleted || b.deleted) {
         takeMeta
+    } else if (file != null) {
+        file.readAt != existing.readAt || file.readChapterIndex != existing.readChapterIndex ||
+            file.readCharOffset != existing.readCharOffset
     } else if (sameSource) {
         b.readAt > existing.readAt
     } else {
@@ -916,7 +1025,6 @@ internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
 
     val meta = if (takeMeta) {
         existing.clearDeletedProgress().copy(
-            title = b.title, author = b.author, intro = b.intro,
             updatedAt = b.updatedAt,
             groupName = b.groupName, hidden = b.hidden,
             deleted = b.deleted,
@@ -930,26 +1038,46 @@ internal fun applySyncedBook(existing: BookEntity, b: BackupBook): SyncedBook {
     } else {
         existing
     }
+    val content = file ?: b.takeIf { takeMeta }
+    val progress = file ?: b.takeIf { takePosition }
+    // 删除后原文件会在事务外清理。旧墓碑也可能留着路径，重新上架时不能当作本机仍有文件。
+    val clearPaths = file != null && takeMeta && (existing.deleted || b.deleted)
     val entity = meta.copy(
+        type = file?.type ?: meta.type,
+        title = content?.title ?: meta.title,
+        author = content?.author ?: meta.author,
+        intro = if (content != null) content.intro else meta.intro,
         sourceId = if (identityFromRemote) b.sourceId else existing.sourceId,
         bookUrl = if (identityFromRemote) b.bookUrl else existing.bookUrl,
         tocUrl = if (identityFromRemote) b.tocUrl else existing.tocUrl,
         // 只补空，不覆盖：本地书这一列是有效的本机文件路径，
         // 而远端对本地书永远给 null —— 拿 null 盖上去等于把封面弄丢。
-        coverPath = existing.coverPath ?: remoteCover(b),
+        localPath = existing.localPath.takeUnless { clearPaths },
+        coverPath = existing.coverPath.takeUnless { clearPaths } ?: remoteCover(b),
+        latestChapterTitle = existing.latestChapterTitle.takeUnless { clearPaths || emptyPlaceholder },
         customCoverPath = existing.customCoverPath.takeUnless { meta.deleted },
         customTitle = existing.customTitle.takeUnless { meta.deleted },
-        localFileHash = existing.localFileHash ?: b.localFileHash?.takeIf { existing.type != BookType.NET },
+        localFileHash = when {
+            file != null -> file.localFileHash
+            existing.type == BookType.NET -> existing.localFileHash
+            else -> existing.localFileHash ?: b.localFileHash
+        },
+        localFileUpdatedAt = when {
+            file != null -> file.localFileUpdatedAt
+            existing.type == BookType.NET -> existing.localFileUpdatedAt
+            else -> maxOf(existing.localFileUpdatedAt, b.localFileUpdatedAt)
+        },
         totalChapters = when {
+            file != null -> file.totalChapters
             sameSource -> maxOf(existing.totalChapters, b.totalChapters)
             // 换了源就按新源的章节数来，旧源的更大值对新目录没有意义
             takePosition -> b.totalChapters
             // 反过来也一样：留在本机这个源上，就别拿另一个源的章数来比大小
             else -> existing.totalChapters
         },
-        readChapterIndex = if (takePosition) b.readChapterIndex else existing.readChapterIndex,
-        readCharOffset = if (takePosition) b.readCharOffset else existing.readCharOffset,
-        readAt = if (takePosition) b.readAt else existing.readAt,
+        readChapterIndex = progress?.readChapterIndex ?: existing.readChapterIndex,
+        readCharOffset = progress?.readCharOffset ?: existing.readCharOffset,
+        readAt = progress?.readAt ?: existing.readAt,
         nativeChapterUrl = existing.nativeChapterUrl.takeUnless { takePosition },
         pendingChapterTitle = if (takePosition) b.pendingChapterTitle.takeIf { b.type == BookType.NET }
             else existing.pendingChapterTitle,

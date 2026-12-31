@@ -1,6 +1,7 @@
 package com.radium.inkwell.ui.reader
 
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -8,10 +9,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -47,9 +48,9 @@ internal fun AutoChangedSourceHint(
     pageBackdrop: LayerBackdrop?,
     modifier: Modifier = Modifier,
 ) {
-    ReaderActionHint("撤销", onUndo, pageBackdrop, modifier) {
+    ReaderActionHint("撤销", onUndo, pageBackdrop, modifier) { compact ->
         val style = MiuixTheme.textStyles.body2
-        Text("已换到来源「", style = style, maxLines = 1)
+        Text(if (compact) "已换到「" else "已换到来源「", style = style, maxLines = 1)
         Text(
             sourceName, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
@@ -71,11 +72,24 @@ private fun ReaderActionHint(
     onAction: () -> Unit,
     pageBackdrop: LayerBackdrop?,
     modifier: Modifier = Modifier,
-    message: @Composable RowScope.() -> Unit,
+    message: @Composable RowScope.(compact: Boolean) -> Unit,
 ) = BoxWithConstraints(modifier) {
-    // 窄屏或大字号下让长操作名自行换行，同时给消息留出显示宽度。
-    val actionWidth = maxWidth / 2
-    ReaderFloatingSurface(pageBackdrop, AppShapes.radiusExtraLarge) { colors ->
+    // 同行至少给来源名留两个字。放不下时动作独占一行，保留来源名和后引号。
+    val em = with(LocalDensity.current) { MiuixTheme.textStyles.body2.fontSize.toDp() }
+    val decoration = Dimens.gapL + Dimens.gapXS + Dimens.iconSm + Dimens.gapS + Dimens.gapM * 3
+    val compact = maxWidth < em * (9 + actionLabel.length) + decoration
+    val announcement = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+    ReaderGlassToolbar(pageBackdrop, AppShapes.radiusExtraLarge) { colors ->
+        if (compact) {
+            Column(
+                Modifier.padding(horizontal = Dimens.gapM).padding(top = Dimens.gapS),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Row(announcement, verticalAlignment = Alignment.CenterVertically) { message(true) }
+                AppTextButton(actionLabel, onClick = onAction, contentColor = colors.action)
+            }
+            return@ReaderGlassToolbar
+        }
         Row(
             Modifier.padding(
                 start = Dimens.gapL,
@@ -94,21 +108,15 @@ private fun ReaderActionHint(
             Spacer(Modifier.width(Dimens.gapS))
             // 内容变化时一次性播报消息，保留操作按钮自己的读屏焦点。
             Row(
-                Modifier
-                    .weight(1f, fill = false)
-                    .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                Modifier.weight(1f, fill = false).then(announcement),
                 verticalAlignment = Alignment.CenterVertically,
-                content = message,
-            )
+            ) { message(false) }
             VerticalDivider(
                 Modifier
                     .padding(start = Dimens.gapM)
                     .height(Dimens.iconSm),
             )
-            AppTextButton(
-                actionLabel, onClick = onAction,
-                modifier = Modifier.widthIn(max = actionWidth), contentColor = colors.action,
-            )
+            AppTextButton(actionLabel, onClick = onAction, contentColor = colors.action)
         }
     }
 }

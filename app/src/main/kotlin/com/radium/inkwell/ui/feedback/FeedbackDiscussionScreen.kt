@@ -72,6 +72,7 @@ import com.radium.inkwell.ui.components.rememberExternalLinkOpener
 import com.radium.inkwell.ui.components.settingsPageColor
 import com.radium.inkwell.ui.components.topBarScroll
 import com.radium.inkwell.util.RunLogRecorder
+import com.radium.inkwell.util.LogSnapshotTimeout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -159,6 +160,8 @@ internal fun FeedbackDiscussionScreen(
     var confirmLogUpload by rememberSaveable(receipt.url) { mutableStateOf(false) }
     var uploadingLogs by remember(receipt.url) { mutableStateOf(false) }
     var logUploadId by rememberSaveable(receipt.url) { mutableStateOf<String?>(null) }
+    val replyAttempts = remember(receipt.url) { FeedbackAttempts("reply") }
+    val logAttempts = remember(receipt.url) { FeedbackAttempts("append") }
     val hasReplyToken = !receipt.replyToken.isNullOrBlank()
     val discussionBusy = loading || sending || uploadingLogs || readingAttachments
     val context = LocalContext.current
@@ -174,7 +177,7 @@ internal fun FeedbackDiscussionScreen(
         readingAttachments = true
         scope.launch {
             try {
-                val selected = context.addFeedbackAttachments(attachments, uris)
+                val selected = context.addFeedbackAttachments(attachments, uris, reply = true)
                 if (selected != attachments) {
                     attachments = selected
                     replyRequestId = null
@@ -218,9 +221,15 @@ internal fun FeedbackDiscussionScreen(
         val requestId = if (files.isEmpty()) null else replyRequestId ?: UUID.randomUUID().toString().also { replyRequestId = it }
         scope.launch {
             var archive: File? = null
+            val trace = replyAttempts.begin(requestId, files.size)
             try {
-                if (files.isNotEmpty()) withContext(Dispatchers.IO) { archive = context.packFeedbackAttachments(files) }
-                when (val result = repo.reply(receipt, body, archive, requestId)) {
+                if (files.isNotEmpty()) withContext(Dispatchers.IO) {
+                    archive = trace.archiveStep("pack") { context.packFeedbackAttachments(files) }
+                }
+                trace.stage = "reply"
+                val result = repo.reply(receipt, body, archive, requestId)
+                trace.outcome = result.diagnosticOutcome()
+                when (result) {
                     is FeedbackReplyResult.Sent -> {
                         comments = (comments + result.comment).distinctBy { it.id }
                         draft = ""
@@ -235,12 +244,16 @@ internal fun FeedbackDiscussionScreen(
                     FeedbackReplyResult.Unconfirmed -> messages.emit("回复未确认，请刷新讨论后再试")
                 }
             } catch (e: CancellationException) {
+                trace.outcome = "cancelled"
                 throw e
-            } catch (_: FeedbackFilesTooLarge) {
+            } catch (e: FeedbackFilesTooLarge) {
+                trace.fail(feedbackFailure(e))
                 messages.emit("附件合计最多 $MAX_FEEDBACK_FILE_MIB MiB")
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                trace.fail(feedbackFailure(e))
                 messages.emit("无法读取附件，请移除后重新选择")
             } finally {
+                trace.finish()
                 archive?.delete()
                 sending = false
             }
@@ -410,11 +423,14 @@ internal fun FeedbackDiscussionScreen(
                 val uploadId = logUploadId ?: UUID.randomUUID().toString().also { logUploadId = it }
                 scope.launch {
                     var logs: File? = null
+                    val trace = logAttempts.begin(uploadId)
                     try {
                         val archive = withContext(Dispatchers.IO) {
-                            recorder.exportForFeedback().also { logs = it }
+                            trace.archiveStep("collect") { recorder.exportForFeedback() }.also { logs = it }
                         }
+                        trace.stage = "upload"
                         val result = repo.appendLogs(receipt, uploadId, archive)
+                        trace.outcome = result.name.lowercase()
                         if (result == FeedbackLogUploadResult.SUCCESS) {
                             logUploadId = null
                             load()
@@ -427,10 +443,19 @@ internal fun FeedbackDiscussionScreen(
                             FeedbackLogUploadResult.UNCONFIRMED -> "日志上传未确认，请稍后重试"
                         })
                     } catch (e: CancellationException) {
+                        trace.outcome = "cancelled"
                         throw e
-                    } catch (_: Exception) {
-                        messages.emit("应用日志收集失败，请重试")
+                    } catch (e: Exception) {
+                        val timeout = e is LogSnapshotTimeout
+                        trace.fail(feedbackFailure(e))
+                        trace.outcome = when {
+                            timeout -> "timeout"
+                            logs == null -> "export_failed"
+                            else -> "upload_failed"
+                        }
+                        messages.emit(if (timeout) "应用日志收集超时，请重试" else "应用日志追加失败，请重试")
                     } finally {
+                        trace.finish()
                         logs?.delete()
                         uploadingLogs = false
                     }

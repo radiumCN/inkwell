@@ -1,5 +1,6 @@
 package com.radium.inkwell.data.db.entity
 
+import androidx.room3.ColumnInfo
 import androidx.room3.Entity
 import androidx.room3.PrimaryKey
 
@@ -103,6 +104,9 @@ data class BookEntity(
     val rating: Int = 0,
     /** 迁入书架时还没有目录。第一次取回目录时用原章名对齐位置，随后清空。 */
     val pendingChapterTitle: String? = null,
+    /** 只记录用户更换本地文件的时间。编辑标签和继续阅读都不能让旧版重新成为云端新版。 */
+    @ColumnInfo(defaultValue = "0")
+    val localFileUpdatedAt: Long = 0,
 ) {
     val displayTitle: String get() = customTitle ?: title
     val displayAuthor: String get() = customAuthor ?: author

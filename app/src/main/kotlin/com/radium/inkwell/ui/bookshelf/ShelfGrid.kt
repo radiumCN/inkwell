@@ -11,6 +11,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import com.radium.inkwell.ui.components.Dimens
+import com.radium.inkwell.ui.components.WindowTier
 
 /**
  * 书架网格每行几本：设置 → 外观 → 书架 →「每行本数」，书架上双指捏合也能换（[shelfPinch]）。
@@ -34,11 +35,23 @@ internal object ShelfColumns {
     fun showsLatestChapter(columns: Int): Boolean = columns < 5
 }
 
-/** 这一档在宽屏上的最小格宽（为什么是这几个数见 [Dimens.bookshelfGridMin]） */
-internal fun shelfMinCell(columns: Int): Dp = when (columns) {
-    4 -> Dimens.bookshelfGridMin4
-    5 -> Dimens.bookshelfGridMin5
-    else -> Dimens.bookshelfGridMin
+/** 这一档在对应窗口档位下的最小格宽（手机竖屏按原有最小宽，阔折叠与平板抬升格宽避免封面缩成小邮票）。 */
+internal fun shelfMinCell(columns: Int, tier: WindowTier = WindowTier.COMPACT): Dp = when (tier) {
+    WindowTier.COMPACT -> when (columns) {
+        4 -> Dimens.bookshelfGridMin4
+        5 -> Dimens.bookshelfGridMin5
+        else -> Dimens.bookshelfGridMin
+    }
+    WindowTier.MEDIUM -> when (columns) {
+        4 -> Dimens.bookshelfGridMinMedium4
+        5 -> Dimens.bookshelfGridMinMedium5
+        else -> Dimens.bookshelfGridMinMedium
+    }
+    WindowTier.EXPANDED -> when (columns) {
+        4 -> Dimens.bookshelfGridMinExpanded4
+        5 -> Dimens.bookshelfGridMinExpanded5
+        else -> Dimens.bookshelfGridMinExpanded
+    }
 }
 
 /**
@@ -50,21 +63,30 @@ internal fun shelfColumnCount(columns: Int, available: Float, spacing: Float, mi
     maxOf(columns, ((available + spacing) / (minCell + spacing)).toInt())
 
 /**
- * 书架网格的列：手机上每行 [columns] 本，宽屏按这一档的最小格宽多排（[shelfColumnCount]）。
+ * 书架网格的列：手机上每行 [columns] 本，阔折叠与平板按对应档位的最小格宽多排（[shelfColumnCount]）。
  * 余下的像素从左往右一格分一个，同 `GridCells.Fixed`。
  */
-internal class ShelfGridCells(private val columns: Int) : GridCells {
+internal class ShelfGridCells(
+    private val columns: Int,
+    private val tier: WindowTier = WindowTier.COMPACT,
+) : GridCells {
     override fun Density.calculateCrossAxisCellSizes(availableSize: Int, spacing: Int): List<Int> {
-        val count = shelfColumnCount(columns, availableSize.toFloat(), spacing.toFloat(), shelfMinCell(columns).toPx())
+        val count = shelfColumnCount(
+            columns,
+            availableSize.toFloat(),
+            spacing.toFloat(),
+            shelfMinCell(columns, tier).toPx(),
+        )
         val withoutSpacing = availableSize - spacing * (count - 1)
         val slot = withoutSpacing / count
         val remaining = withoutSpacing % count
         return List(count) { slot + if (it < remaining) 1 else 0 }
     }
 
-    override fun equals(other: Any?): Boolean = other is ShelfGridCells && other.columns == columns
+    override fun equals(other: Any?): Boolean =
+        other is ShelfGridCells && other.columns == columns && other.tier == tier
 
-    override fun hashCode(): Int = columns
+    override fun hashCode(): Int = 31 * columns + tier.hashCode()
 }
 
 /**

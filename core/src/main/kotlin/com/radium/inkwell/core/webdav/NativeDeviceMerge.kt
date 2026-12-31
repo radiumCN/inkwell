@@ -11,6 +11,7 @@ internal fun mergeNativeDevices(
     remote: List<NativeBackup>,
     base: NativeBackup?,
     resolution: NativeResolution?,
+    metrics: SyncMetrics? = null,
 ): NativeBackup {
     val copies = listOf(local) + remote
     val mine = local.sources.associateBy { it.id }
@@ -66,7 +67,7 @@ internal fun mergeNativeDevices(
     for (snapshot in copies) for (book in snapshot.books) {
         val previous = books[book.book.id]
         books[book.book.id] = if (previous == null) book.clearDeletedProgress()
-            else NativeBackupMerge.mergeBook(previous, book, null, replica = true)
+            else NativeBackupMerge.mergeBook(previous, book, null, replica = true, metrics = metrics)
     }
     return NativeBackup(sources = sources, books = books.values.toList(), ruleHistory = history)
 }

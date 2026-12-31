@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.state.ToggleableState
 import com.radium.inkwell.data.repo.BookFileBackupItem
 import com.radium.inkwell.data.repo.LocalBookBackupRepository
+import com.radium.inkwell.data.repo.RestoreVersion
 import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.AppPageTabs
 import com.radium.inkwell.ui.components.AppTextButton
@@ -47,7 +48,7 @@ internal fun BookFilesContent(page: BookFilesUiState, viewModel: WebDavViewModel
     val action = if (page.restore) "恢复" else "备份"
     val selectable = page.items.filter { it.key !in page.results || page.results[it.key] != null }
     val duplicateVersions = page.items.groupingBy { it.bookId }.eachCount()
-    val unambiguous = selectable.filter { duplicateVersions[it.bookId] == 1 }
+    val unambiguous = selectable.filter { it.canSelectAll && duplicateVersions[it.bookId] == 1 }
 
     // 只让开两侧：顶栏高度垫在列表开头、内容滚到毛玻璃底下；导航栏高度给底部的操作卡（没有操作卡时垫在列表末尾）。
     // 从前整块 padding(padding) 抬上去，列表在顶栏下面、手势条上面各截断一刀
@@ -78,7 +79,7 @@ internal fun BookFilesContent(page: BookFilesUiState, viewModel: WebDavViewModel
             }
             item(key = "head") {
                 SettingFootnote(
-                    if (page.restore) "恢复后可继续原有阅读进度。换机后请先同步书架。"
+                    if (page.restore) "恢复前会先同步书架并核对版本。换机后请先同步书架以显示可恢复的书籍。"
                     else "备份目录：${LocalBookBackupRepository.DIRECTORY}/",
                 )
                 if (page.restore) {
@@ -132,7 +133,7 @@ internal fun BookFilesContent(page: BookFilesUiState, viewModel: WebDavViewModel
                     modifier = Modifier.groupedCardItem(index, page.items.size),
                     item = item,
                     selected = item.key in page.selected,
-                    enabled = enabled && !completed,
+                    enabled = enabled && !completed && item.version != RestoreVersion.BLOCKED,
                     status = if (completed) "已$action" else page.results[item.key],
                     failed = page.results[item.key] != null,
                     showVersion = (duplicateVersions[item.bookId] ?: 0) > 1,
@@ -204,8 +205,15 @@ private fun BookFileRow(
         },
         supportingContent = {
             val version = if (showVersion) " · ${item.remoteName.orEmpty().substringBeforeLast('.').takeLast(8)}" else ""
+            val hint = when (item.version) {
+                RestoreVersion.MATCH -> if (showVersion) " · 书架版本" else ""
+                RestoreVersion.UNVERIFIED -> " · 旧书架缺少版本信息，请确认原文件"
+                RestoreVersion.OTHER -> if (status != null && !failed) "" else " · 恢复时将切换版本"
+                RestoreVersion.BLOCKED -> " · 与阅读记录版本不同，无法恢复"
+                null -> ""
+            }
             Text(
-                "${item.extension.uppercase(Locale.ROOT)} · ${formatWebDavBytes(item.size)}$version",
+                "${item.extension.uppercase(Locale.ROOT)} · ${formatWebDavBytes(item.size)}$version$hint",
                 style = ContentListDefaults.supportingStyle,
             )
             if (status != null) {

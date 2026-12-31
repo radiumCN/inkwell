@@ -8,12 +8,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.data.repo.ExternalFile
+import com.radium.inkwell.data.repo.LocalImportResult
 import com.radium.inkwell.data.repo.resolveExternalFile
+import com.radium.inkwell.ui.bookshelf.LocalUpdateController
+import com.radium.inkwell.ui.bookshelf.LocalUpdateSheet
 import com.radium.inkwell.ui.components.AppAlertDialog
+import com.radium.inkwell.ui.components.MessageBus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -53,6 +58,7 @@ internal fun ExternalFileImport(
             closeOnConfirm = true,
             onConfirm = onDismiss,
         )
+        return
     }
     // 确定是书后再弹窗，避免来源文件也闪过「导入到书架」。
     val displayName = name ?: return
@@ -60,6 +66,28 @@ internal fun ExternalFileImport(
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
     var importing by remember { mutableStateOf(false) }
+    var reviewing by remember { mutableStateOf(false) }
+    val open by rememberUpdatedState(onOpen)
+    val close by rememberUpdatedState(onDismiss)
+    suspend fun openVisibleBook(id: String) {
+        // 导入或替换与打开之间仍可能收到同步来的删除、隐藏。
+        val book = try {
+            books.getBook(id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (book != null && !book.hidden && !book.deleted && book.inShelf) open(id)
+        else failure = "无法打开这本书"
+    }
+    val updates = remember(scope, books) {
+        LocalUpdateController(scope, books, MessageBus(), onClose = { close() }, afterReplace = ::openVisibleBook)
+    }
+    if (reviewing) {
+        LocalUpdateSheet(updates)
+        return
+    }
 
     AppAlertDialog(
         title = "导入到书架",
@@ -73,9 +101,17 @@ internal fun ExternalFileImport(
                 error = null
                 scope.launch {
                     try {
-                        books.importLocalBook(uri, selectedDisplayName = displayName)
-                            .onSuccess { onOpen(it.bookId) }
-                            .onFailure { error = "导入失败：${it.message ?: "无法读取所选文件"}" }
+                        val result = books.importLocalBook(uri, selectedDisplayName = displayName, checkUpdates = true).getOrThrow()
+                        if (result is LocalImportResult.AlreadyOnShelf && result.updates.isNotEmpty()) {
+                            updates.present(result.updates)
+                            reviewing = true
+                        } else {
+                            openVisibleBook(result.bookId)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        error = "导入失败：${e.message ?: "无法读取所选文件"}"
                     } finally {
                         importing = false
                     }

@@ -89,12 +89,13 @@ class ReaderSpeechTest {
             ),
         )
 
-        assertEquals(listOf(5, 9), chapter.paragraphs.map { it.offset })
-        assertEquals(listOf(3, 5), chapter.paragraphs.map { it.elementIndex })
+        assertEquals(listOf(0, 5, 9), chapter.paragraphs.map { it.offset })
+        assertEquals(listOf(0, 3, 5), chapter.paragraphs.map { it.elementIndex })
         assertEquals(0, chapter.paragraphIndexAt(0))
-        assertEquals(0, chapter.paragraphIndexAt(7))
-        assertEquals(1, chapter.paragraphIndexAt(8))
-        assertEquals(1, chapter.paragraphIndexAt(Int.MAX_VALUE))
+        assertEquals(1, chapter.paragraphIndexAt(chapter.title.length))
+        assertEquals(1, chapter.paragraphIndexAt(7))
+        assertEquals(2, chapter.paragraphIndexAt(8))
+        assertEquals(2, chapter.paragraphIndexAt(Int.MAX_VALUE))
     }
 
     @Test
@@ -122,7 +123,7 @@ class ReaderSpeechTest {
             )),
             ContentElement.Paragraph("next"),
         )))
-        val paragraph = chapter.paragraphs.first()
+        val paragraph = chapter.paragraphs[1]
 
         assertEquals("a boat😀 sails", paragraph.spokenText)
         assertEquals(1, paragraph.toOriginalOffset(1))
@@ -131,7 +132,7 @@ class ReaderSpeechTest {
         for (offset in 0..paragraph.text.length) {
             assertEquals(offset, paragraph.toOriginalOffset(paragraph.toSpokenOffset(offset)))
         }
-        assertEquals(1 + paragraph.text.length, chapter.paragraphs[1].offset)
+        assertEquals(1 + paragraph.text.length, chapter.paragraphs[2].offset)
     }
 
     @Test

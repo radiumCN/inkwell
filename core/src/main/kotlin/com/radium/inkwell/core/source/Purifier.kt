@@ -6,6 +6,7 @@ import com.radium.inkwell.core.model.FootnoteRef
 import com.radium.inkwell.core.model.RubyAnnotation
 import com.radium.inkwell.core.model.TextColorSpan
 import com.radium.inkwell.core.model.TextLink
+import com.radium.inkwell.core.model.textOrNull
 import java.util.IdentityHashMap
 import java.util.regex.Matcher
 import java.util.regex.Pattern
@@ -42,9 +43,56 @@ class Purifier private constructor(
     fun apply(text: String, projectSimplified: ((String) -> TextProjection)? = null): String =
         guarded(projectSimplified) { apply(text, it) }
 
-    fun apply(content: ChapterContent, projectSimplified: ((String) -> TextProjection)? = null): ChapterContent {
+    fun apply(content: ChapterContent, projectSimplified: ((String) -> TextProjection)? = null): ChapterContent =
+        applyContent(content, projectSimplified, null)
+
+    /** 在线章只在用户规则确实删光原有文字时报告。原本只有插图的章仍按图片章处理。 */
+    fun applyChecked(
+        content: ChapterContent,
+        stage: PurifyStage,
+        projectSimplified: ((String) -> TextProjection)? = null,
+    ): ChapterContent = applyObserved(content, stage, projectSimplified) { throw it }
+
+    /** 朗读等调用方可以观察删空原因，同时保留原来的空章处理和锚点。 */
+    fun applyObserved(
+        content: ChapterContent,
+        stage: PurifyStage,
+        projectSimplified: ((String) -> TextProjection)?,
+        onDeletion: (ChapterPurifiedException) -> Unit,
+    ): ChapterContent {
+        if (isEmpty) return content
+        val deltas = LongArray(compiled.size)
+        val cleaned = applyContent(content, projectSimplified, deltas)
+        if (cleaned.elements.any { !it.textOrNull.isNullOrBlank() }) return cleaned
+        var remaining = content.elements.sumOf { it.textOrNull.orEmpty().nonBlankCount().toLong() }
+        if (remaining == 0L) return cleaned
+
+        // 引擎按块走完一整组规则才处理下一块。按规则汇总所有块的增减，才能定位整章首次
+        // 变空的位置。后面的规则仍可给空串加字再删空，同时保留最终一次。无需重跑正则。
+        var first: PurifyDeletion? = null
+        var last: PurifyDeletion? = null
+        for (index in deltas.indices) {
+            val before = remaining
+            remaining += deltas[index]
+            if (before > 0 && remaining == 0L) {
+                last = PurifyDeletion(index + 1, compiled[index].origin, before, remaining)
+                if (first == null) first = last
+            }
+        }
+        onDeletion(ChapterPurifiedException(RemoteChapterContent(content.elements), stage, compiled.size, first, last))
+        return cleaned
+    }
+
+    private fun String.nonBlankCount() = count { !it.isWhitespace() }
+
+    private fun applyContent(
+        content: ChapterContent,
+        projectSimplified: ((String) -> TextProjection)?,
+        deltas: LongArray?,
+    ): ChapterContent {
         if (compiled.isEmpty()) return content
         val cleanedContent = guarded(projectSimplified) { run ->
+            run.deltas = deltas
             if (content.anchors.isEmpty()) return@guarded content.copy(elements = apply(content.elements, run))
             val elements = content.elements
             run.anchors = content.anchors.entries.groupBy({ it.value }) { (id, _) ->
@@ -96,6 +144,8 @@ class Purifier private constructor(
     /** 一次净化的现场：共享的时间预算，以及此刻正在跑哪条规则（超时时据此拉黑元凶） */
     private class Run(val budget: Budget, val projectSimplified: ((String) -> TextProjection)?) {
         @Volatile var pattern: String? = null
+        // 仅当前正文，旧版进度用的 legacyElements 另起 Run，不计入正文。
+        var deltas: LongArray? = null
         var anchors: Map<Int, List<TextMark>> = emptyMap()
         val mappedAnchors = mutableMapOf<String, Int>()
         val mappedOffsets = mutableMapOf<String, Int>()
@@ -316,7 +366,7 @@ class Purifier private constructor(
             cursor += part.text.length
         }
         val tracked = initialMarks.takeIf { it.isNotEmpty() }?.let(::TrackedMarks)
-        for (rule in compiled) {
+        for ((step, rule) in compiled.withIndex()) {
             if (parts.isEmpty()) break
             // 单独跟踪拼接用的换行，以便恢复代码块自带的空行和缩进。
             val boundaries = IntArray(parts.size * 2)
@@ -333,7 +383,7 @@ class Purifier private constructor(
                     }
                 }
             }
-            val cleaned = applyRule(joined, run, rule, boundaries, mapInsideToEnd = true, marks = tracked, cells = cells)
+            val cleaned = applyRule(joined, run, step, rule, boundaries, mapInsideToEnd = true, marks = tracked, cells = cells)
             for ((index, part) in parts.withIndex()) {
                 val start = boundaries[index * 2]
                 val end = boundaries.getOrElse(index * 2 + 2) { cleaned.length }
@@ -367,13 +417,14 @@ class Purifier private constructor(
         run: Run,
         offsets: IntArray? = null,
         marks: TrackedMarks? = null,
-    ): String = compiled.fold(text) { acc, rule ->
-        applyRule(acc, run, rule, offsets, mapInsideToEnd = marks != null, marks = marks)
+    ): String = compiled.foldIndexed(text) { step, acc, rule ->
+        applyRule(acc, run, step, rule, offsets, mapInsideToEnd = marks != null, marks = marks)
     }
 
     private fun applyRule(
         text: String,
         run: Run,
+        step: Int,
         rule: Compiled,
         offsets: IntArray? = null,
         mapInsideToEnd: Boolean = false,
@@ -383,7 +434,7 @@ class Purifier private constructor(
         run.pattern = rule.pattern
         // apply 期兜底：替换串里的 `$`（Illegal group reference）、灾难性回溯的 StackOverflowError
         // 都会在这里炸。runCatching 捕获 Throwable，宽松模式保原文、严格模式抛 SourceException。
-        return runCatching { rule.apply(text, run, offsets, mapInsideToEnd, marks, cells) }.getOrElse { e ->
+        val result = runCatching { rule.apply(text, run, offsets, mapInsideToEnd, marks, cells) }.getOrElse { e ->
             // 超时是**整章级别的降级信号**，不能被"跳过这条坏规则"的宽松逻辑吞掉：吞了的话
             // 后面每条规则都会立刻再超时一次，最后静默返回原文 —— 用户只会看到"我的净化规则
             // 怎么不生效了"，永远查不到原因。与本项目「catch 前先 rethrow 取消」同一个道理。
@@ -392,12 +443,18 @@ class Purifier private constructor(
             else if (lenient) text
             else throw SourceException("净化规则执行失败: ${rule.pattern}", e)
         }
+        val deltas = run.deltas
+        if (deltas != null && result != text) {
+            deltas[step] += result.nonBlankCount() - text.nonBlankCount()
+        }
+        return result
     }
 
     private fun clean(text: String, run: Run): String? =
         apply(text, run).trim().takeIf { it.isNotEmpty() }
 
     private class Compiled(rule: PurifyRule) {
+        val origin = rule.origin
         private val regex: Regex? = if (rule.isRegex) Regex(rule.pattern) else null
         private val matchSimplified = rule.matchSimplified
         private val literal: String = rule.pattern

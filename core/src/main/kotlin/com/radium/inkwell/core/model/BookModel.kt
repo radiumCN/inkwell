@@ -17,6 +17,13 @@ class ImageBlob(
     val mimeType: String? = null,
 )
 
+/** 仅用于插图诊断，不携带书内路径或记录内容。 */
+enum class ImageReadFailure(val code: String) {
+    RECORD_OUT_OF_RANGE("record_out_of_range"),
+    EMPTY_RECORD("empty_record"),
+    UNRECOGNIZED_RECORD("unrecognized_record"),
+}
+
 /** 逻辑目录条目；chapterIndex 指向物理章节列表下标 */
 @kotlinx.serialization.Serializable
 data class TocEntry(
@@ -212,15 +219,23 @@ interface BookHandle : Closeable {
     val toc: List<TocEntry>
     fun loadChapter(index: Int): ChapterContent
     fun loadResource(resourceId: String): ImageBlob?
+    fun loadResource(resourceId: String, onFailure: (ImageReadFailure) -> Unit): ImageBlob? =
+        loadResource(resourceId)
     /** 跨文件尾注按需解析（如 EPUB `notes.xhtml#fn1`）；默认不支持返回 null。 */
     fun resolveFootnote(noteId: String): FootnoteBody? = null
 }
 
 interface BookParser {
+    /** 允许按该格式替换本地文件的扩展名。普通打开仍以 sniff 为准。 */
+    val extensions: Set<String> get() = emptySet()
+
     /** 通过魔数/结构判断（不只靠扩展名） */
     fun sniff(file: File): Boolean
     @Throws(BookParseException::class)
     fun open(file: File): BookHandle
+
+    /** 替换旧副本前可做额外的完整性检查，普通阅读不承担这部分开销。 */
+    fun openForReplacement(file: File): BookHandle = open(file)
 
     /** 删掉这个文件留下的解析缓存（删书时调）。没有缓存的解析器不必实现 */
     fun evictCache(file: File) {}
@@ -229,5 +244,12 @@ interface BookParser {
 sealed class BookParseException(message: String, cause: Throwable? = null) : Exception(message, cause) {
     class DrmProtected(message: String) : BookParseException(message)
     class UnsupportedFeature(message: String) : BookParseException(message)
-    class Corrupted(message: String, cause: Throwable? = null) : BookParseException(message, cause)
+    class Corrupted(
+        message: String,
+        cause: Throwable? = null,
+        val issue: Issue = Issue.DAMAGED,
+    ) : BookParseException(message, cause)
+
+    /** 供导入诊断使用。异常原文可能包含私有文件名，不能用作日志或展示文本。 */
+    enum class Issue { DAMAGED, FORMAT, EMPTY, EPUB_CONTAINER, EPUB_PACKAGE, EPUB_SPINE, EPUB_ARCHIVE }
 }

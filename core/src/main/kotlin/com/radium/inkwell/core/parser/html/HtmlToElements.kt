@@ -457,19 +457,20 @@ class HtmlToElements(
                     }
                     "img", "image" -> {
                         // 表情图就是一个字：接回这一段里，不切段、不当插图（见 emojiText）
-                        val emoji = emojiText(node)
-                        if (emoji != null) {
-                            textBuf.append(emoji)
-                        } else if (keepImages && keepInlineImages && tag == "img" &&
+                        emojiText(node)?.let { textBuf.append(it); return }
+                        // 在线正文有时用 img 承载章评入口。在切段、预留图片框和写入缓存之前处理。
+                        val onlineChapter = keepImages && resolveImage == null && !keepBlocks
+                        if (onlineChapter && node.isChapterCommentImage()) return
+                        val image = if (keepImages) imageOf(node) else null
+                        if (onlineChapter && image != null && isChapterCommentResource(image.resourceId, image.alt)) return
+                        if (keepImages && keepInlineImages && tag == "img" &&
                             node !in blockImages && !hasBlockDisplay(node.attr("style"))
                         ) {
-                            imageOf(node)?.let {
-                                inlineImages += it
-                                textBuf.append(INLINE_IMAGE_MARKER)
-                            }
+                            inlineImages += image ?: return
+                            textBuf.append(INLINE_IMAGE_MARKER)
                         } else {
                             flushText()
-                            if (keepImages) imageOf(node)?.let { out += it }
+                            if (image != null) out += image
                         }
                     }
                     "hr" -> {

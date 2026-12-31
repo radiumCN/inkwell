@@ -26,7 +26,7 @@ import kotlin.math.sqrt
 
 private val handleTouchRadius = Dimens.touchTarget / 2
 
-/** 用实际工具条尺寸检测手柄触区，只有占住触区时才把工具条往上挪。 */
+/** 按实际工具条尺寸避开手柄触区和对应的选文行。大字时一行可能比手柄触区还高。 */
 internal fun selectionToolbarAlignment(
     handles: Collection<SelectionHandlePosition>,
     bottomPadding: Dp,
@@ -44,7 +44,9 @@ internal fun selectionToolbarAlignment(
             if (dx * dx >= radius * radius) return@mapNotNull null
             val reach = sqrt(radius * radius - dx * dx)
             val center = handle.anchor.y + centerOffset
-            (center - reach) to (center + reach)
+            // 手柄锚在行底，直接挪到触区上沿会盖住刚选中的文字。
+            val lineTop = 2 * handle.lineCenterY - handle.anchor.y
+            minOf(lineTop, center - reach) to (center + reach)
         }
         for ((handleTop, handleBottom) in occupied.sortedByDescending { it.second }) {
             if (top < handleBottom && top + size.height > handleTop) {

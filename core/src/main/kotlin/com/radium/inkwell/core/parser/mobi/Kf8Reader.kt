@@ -70,7 +70,7 @@ internal class Kf8Reader(
      * 其余 flow（css 等）不处理。
      */
     private fun resolveSvgFlowImages(html: String, flows: List<ByteArray>): String {
-        if (!html.contains("kindle:flow:")) return html
+        if (!html.contains("kindle:flow:", ignoreCase = true)) return html
         return SVG_FLOW_IMG.replace(html) { m ->
             val flowIdx = mobiBase32(m.groupValues[1])?.toInt()
             val flow = flowIdx?.let { flows.getOrNull(it) }

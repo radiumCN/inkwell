@@ -58,8 +58,9 @@ class EngineJsHttp(
         loginHeaderNames: () -> Set<String>,
         allowsLoginOrigin: (String) -> Boolean,
         userAgent: () -> String? = { null },
+        loginDefaults: ((String) -> Map<String, String>)? = null,
     ): CoroutineContext = parentJob.asContextElement(job) +
-        currentSource.asContextElement(SourceScope(sourceId, loginHeaderNames, allowsLoginOrigin, userAgent))
+        currentSource.asContextElement(SourceScope(sourceId, loginHeaderNames, allowsLoginOrigin, userAgent, loginDefaults))
 
     private data class SourceScope(
         val id: String?,
@@ -72,6 +73,7 @@ class EngineJsHttp(
          * 是个函数：要跑请求头脚本才算得出来，没有脚本请求的调用就不算
          */
         val userAgent: () -> String? = { null },
+        val loginDefaults: ((String) -> Map<String, String>)? = null,
     ) {
         val observedLoginHeaderNames: MutableSet<String> = ConcurrentHashMap.newKeySet()
         /** 这一次引擎调用里脚本发出去的请求数，见 [requestCount] */
@@ -159,14 +161,20 @@ class EngineJsHttp(
         } else {
             headers
         }
-        val credentialHeaders = scopedHeaders.keys.filterTo(mutableSetOf()) { name ->
-            name in persisted || AUTH_HEADER_NAMES.any { it.equals(name, ignoreCase = true) }
+        // 请求自己的选项优先。来源脚本生成的自定义头也可能是凭据，跨源重定向不能带过去。
+        val defaults = scope?.loginDefaults?.invoke(url).orEmpty()
+        val merged = if (defaults.isEmpty()) scopedHeaders else {
+            defaults.filterKeys { name -> scopedHeaders.keys.none { it.equals(name, ignoreCase = true) } } + scopedHeaders
+        }
+        val credentialHeaders = merged.keys.filterTo(mutableSetOf()) { name ->
+            name in persisted || AUTH_HEADER_NAMES.any { it.equals(name, ignoreCase = true) } ||
+                defaults.keys.any { it.equals(name, ignoreCase = true) }
         }
         scope?.requests?.incrementAndGet()
-        val sent = if (scope == null || scopedHeaders.keys.any { it.equals("User-Agent", ignoreCase = true) }) {
-            scopedHeaders
+        val sent = if (scope == null || merged.keys.any { it.equals("User-Agent", ignoreCase = true) }) {
+            merged
         } else {
-            scope.userAgent()?.let { scopedHeaders + ("User-Agent" to it) } ?: scopedHeaders
+            scope.userAgent()?.let { merged + ("User-Agent" to it) } ?: merged
         }
         // 4xx/5xx 也要交给脚本看 statusCode，不能在这儿抛成 ajax 空串
         val page = http.fetch(

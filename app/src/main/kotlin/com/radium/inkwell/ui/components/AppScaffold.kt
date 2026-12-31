@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -154,6 +156,7 @@ fun AppScaffold(
     blurBars: Boolean = true,
     avoidIme: Boolean = false,
     deferBarBlur: Boolean = false,
+    maxContentWidth: Dp = Dimens.contentMaxWidth,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     // 录下来的内容自己不带底色（页面底是 Scaffold 画的，不在这一层里）：透明处先垫页面底，
@@ -203,8 +206,17 @@ fun AppScaffold(
             contentWindowInsets = contentInsets,
         ) { padding ->
             CompositionLocalProvider(LocalBarBackdrop provides null) {
-                Box(Modifier.fillMaxSize().recordGlassBackdrop(backdrop)) {
-                    content(padding)
+                Box(
+                    Modifier.fillMaxSize().recordGlassBackdrop(backdrop),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    if (maxContentWidth != Dp.Unspecified) {
+                        Box(Modifier.widthIn(max = maxContentWidth).fillMaxSize()) {
+                            content(padding)
+                        }
+                    } else {
+                        content(padding)
+                    }
                 }
             }
             if (popupStyle.isSoftGlass && backdrop != null) {

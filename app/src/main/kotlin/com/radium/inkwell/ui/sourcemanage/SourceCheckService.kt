@@ -10,7 +10,7 @@ import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.os.SystemClock
 import com.radium.inkwell.MainActivity
-import com.radium.inkwell.R
+import com.radium.inkwell.util.AppIcon
 import com.radium.inkwell.util.UsageLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,7 +38,7 @@ class SourceCheckService : Service() {
         observer?.cancel()
         val initial = checker.progress.value
         if (initial == null) {
-            finish(startId)
+            finish(startId, current?.runId)
             return START_NOT_STICKY
         }
         val manager = getSystemService(NotificationManager::class.java)
@@ -49,18 +49,18 @@ class SourceCheckService : Service() {
             // 即使用户拒绝普通通知权限，前台服务仍须提交通知。
             startForeground(ID, notification(initial), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } catch (e: RuntimeException) {
-            checker.foregroundUnavailable(e)
-            finish(startId)
+            checker.foregroundUnavailable(e, initial.runId)
+            finish(startId, initial.runId)
             return START_NOT_STICKY
         }
-        UsageLog.event("source.check.foreground", "done" to initial.done, "total" to initial.total)
+        UsageLog.event("source.check.foreground", "run_id" to initial.runId, "done" to initial.done, "total" to initial.total)
         observer = scope.launch {
             try {
                 var lastDone = initial.done
                 var lastLog = SystemClock.elapsedRealtime()
                 checker.progress.collect { progress ->
                     if (progress == null) {
-                        finish(startId)
+                        finish(startId, initial.runId)
                     } else if (progress.runId == initial.runId && progress.done != lastDone) {
                         // 大批量校验时合并通知更新。延时后重新取最新值，不把已停止的通知发回来。
                         delay(1_000)
@@ -70,7 +70,7 @@ class SourceCheckService : Service() {
                         if (manager.areNotificationsEnabled()) manager.notify(ID, notification(latest))
                         val now = SystemClock.elapsedRealtime()
                         if (now - lastLog >= 10_000) {
-                            UsageLog.event("source.check.progress", "done" to lastDone, "total" to latest.total, "failed" to latest.failed)
+                            UsageLog.event("source.check.progress", "run_id" to initial.runId, "done" to lastDone, "total" to latest.total, "failed" to latest.failed)
                             lastLog = now
                         }
                     }
@@ -79,8 +79,8 @@ class SourceCheckService : Service() {
                 throw e
             } catch (e: Exception) {
                 // OEM 通知服务或权限状态异常不能让校验进程一起退出。
-                UsageLog.event("source.check.service_error", "error" to e.javaClass.simpleName)
-                finish(startId)
+                UsageLog.event("source.check.service_error", "run_id" to initial.runId, "error" to e.javaClass.simpleName)
+                finish(startId, initial.runId)
             }
         }
         return START_NOT_STICKY
@@ -98,7 +98,7 @@ class SourceCheckService : Service() {
             PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_inkwell_mark)
+            .setSmallIcon(AppIcon.DEFAULT.shape.notificationIcon)
             .setContentTitle("正在校验来源")
             .setContentText("已校验 ${progress.done} / ${progress.total} · 失效 ${progress.failed}")
             .setProgress(progress.total, progress.done, false)
@@ -118,11 +118,11 @@ class SourceCheckService : Service() {
         stopSelf()
     }
 
-    private fun finish(startId: Int) {
+    private fun finish(startId: Int, runId: Long?) {
         runCatching {
             if (stopSelfResult(startId)) stopForeground(STOP_FOREGROUND_REMOVE)
         }.onFailure { error ->
-            UsageLog.event("source.check.service_finish_failed", "error" to error.javaClass.simpleName)
+            UsageLog.event("source.check.service_finish_failed", "run_id" to runId, "error" to error.javaClass.simpleName)
         }
     }
 

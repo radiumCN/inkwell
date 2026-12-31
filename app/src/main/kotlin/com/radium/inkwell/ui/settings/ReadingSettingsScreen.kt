@@ -40,6 +40,7 @@ fun ReadingSettingsScreen(
     // 读预热好的那份，第一帧就是真值：从前关过的开关每次进页都要从「开」滑到「关」（见 AppPrefs 的「设置页读的预热版」）
     val checkAuthor = appPrefs.changeSourceCheckAuthorState.collectAsStateWithLifecycle().value ?: true
     val autoChangeSource = appPrefs.autoChangeSourceState.collectAsStateWithLifecycle().value ?: true
+    val fullSearchEnabled = appPrefs.fullSearchEnabledState.collectAsStateWithLifecycle().value ?: false
     val searchHistoryEnabled = appPrefs.searchHistoryEnabledState.collectAsStateWithLifecycle().value ?: true
 
     val pageColor = settingsPageColor()
@@ -92,6 +93,14 @@ fun ReadingSettingsScreen(
             }
             SectionHeader("搜索")
             SettingGroup {
+                SwitchRow(
+                    title = "全量搜索",
+                    subtitle = if (fullSearchEnabled) "搜完所有可用来源，可能需要更长时间"
+                    else "多个来源找到同一本书时，可能提前暂停",
+                    checked = fullSearchEnabled,
+                    onCheckedChange = { on -> scope.launch { appPrefs.setFullSearchEnabled(on) } },
+                    position = SettingGroupPosition.First,
+                )
                 // 关掉会顺带清空已有历史（见 AppPrefs.setSearchHistoryEnabled），副标题得把这个后果说在前面
                 SwitchRow(
                     title = "记录搜索历史",
@@ -99,7 +108,7 @@ fun ReadingSettingsScreen(
                     else "已关闭，搜过的词不会留在这台设备上",
                     checked = searchHistoryEnabled,
                     onCheckedChange = { on -> scope.launch { appPrefs.setSearchHistoryEnabled(on) } },
-                    position = SettingGroupPosition.Alone,
+                    position = SettingGroupPosition.Last,
                 )
             }
             Spacer(Modifier.height(Dimens.gapXL))

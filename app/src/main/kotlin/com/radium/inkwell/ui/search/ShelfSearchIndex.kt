@@ -11,12 +11,13 @@ internal class ShelfSearchIndex(books: List<BookEntity>) {
         val title: String,
         val customTitle: String,
         val author: String,
+        val customAuthor: String,
     ) {
         fun match(keyword: String): SearchMatch = when {
             keyword == title || keyword == customTitle -> SearchMatch.EXACT_TITLE
-            keyword == author -> SearchMatch.EXACT_AUTHOR
+            keyword == author || keyword == customAuthor -> SearchMatch.EXACT_AUTHOR
             keyword in title || keyword in customTitle -> SearchMatch.PARTIAL_TITLE
-            keyword in author -> SearchMatch.PARTIAL_AUTHOR
+            keyword in author || keyword in customAuthor -> SearchMatch.PARTIAL_AUTHOR
             else -> SearchMatch.NONE
         }
     }
@@ -28,6 +29,7 @@ internal class ShelfSearchIndex(books: List<BookEntity>) {
             title = normalizeSearchMatch(book.title),
             customTitle = book.customTitle?.let(::normalizeSearchMatch).orEmpty(),
             author = normalizeSearchAuthor(book.author),
+            customAuthor = book.customAuthor?.let(::normalizeSearchAuthor).orEmpty(),
         )
     }
 

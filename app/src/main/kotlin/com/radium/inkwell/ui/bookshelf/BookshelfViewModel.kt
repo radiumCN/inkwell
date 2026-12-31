@@ -1,7 +1,9 @@
 package com.radium.inkwell.ui.bookshelf
 
 import android.net.Uri
+import com.radium.inkwell.data.repo.FolderImportSummary
 import com.radium.inkwell.util.UsageLog
+import com.radium.inkwell.util.DiagnosticTrace
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.radium.inkwell.core.model.BookTagFilter
@@ -13,7 +15,6 @@ import com.radium.inkwell.data.repo.BookRepository
 import com.radium.inkwell.data.repo.FolderBook
 import com.radium.inkwell.data.repo.FolderBooks
 import com.radium.inkwell.data.repo.LocalFolderScanner
-import com.radium.inkwell.data.repo.LocalImportResult
 import com.radium.inkwell.data.repo.TagRepository
 import com.radium.inkwell.ui.components.MessageBus
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +46,40 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicInteger
+
+/** 各本的结果在 viewModelScope 主线程汇合。仅汇总展示给用户的这轮，不采集后台静默追更明细。 */
+private class ShelfRefreshLog {
+    val id = DiagnosticTrace.nextId()
+    private val start = System.nanoTime()
+    var total = 0
+    var updated = 0
+    var unchanged = 0
+    var missing = 0
+    var timeouts = 0
+    var failed = 0
+    private var finished = false
+
+    fun failure(error: Throwable) {
+        if (DiagnosticTrace.category(error) == "timeout") timeouts++ else failed++
+    }
+
+    fun finish(interrupted: String? = null) {
+        if (finished) return
+        finished = true
+        val errors = missing + timeouts + failed
+        val done = updated + unchanged + errors
+        val outcome = interrupted ?: when {
+            total == 0 -> "empty"
+            errors == total -> "failed"
+            errors > 0 -> "partial"
+            else -> "ok"
+        }
+        UsageLog.event("bookshelf.refresh.end", "trace_id" to id, "outcome" to outcome,
+            "total" to total, "done" to done, "updated" to updated, "unchanged" to unchanged,
+            "missing" to missing, "timeouts" to timeouts, "failed" to failed,
+            "duration_ms" to (System.nanoTime() - start) / 1_000_000)
+    }
+}
 
 /** 书架追更进度：PullToRefresh 转圈早收起后，靠这个告诉用户还在刷 */
 data class BookshelfRefreshProgress(
@@ -96,7 +131,8 @@ class BookshelfViewModel(
      * 隐藏区开着时它们本来就在眼前，和别的书一样计数。
      */
     fun refreshAll() {
-        UsageLog.event("ui.click", "action" to "bookshelf.refresh")
+        val log = ShelfRefreshLog()
+        UsageLog.event("ui.click", "action" to "bookshelf.refresh", "trace_id" to log.id)
         refreshJob?.cancel()
         _refreshing.value = true
         _refreshProgress.value = BookshelfRefreshProgress()
@@ -111,7 +147,9 @@ class BookshelfViewModel(
                     .filter { it.type == BookType.NET && !it.sourceId.isNullOrBlank() }
                     .sortedByDescending { maxOf(it.readAt, it.openedAt) }
                     .partition { showingHidden || !it.hidden }
+                log.total = books.size
                 if (books.isEmpty()) {
+                    log.finish()
                     messages.emit("书架上没有网络书")
                 } else {
                     val total = books.size
@@ -125,13 +163,14 @@ class BookshelfViewModel(
                         delay(REFRESH_INDICATOR_MS)
                         if (refreshJob === myJob) _refreshing.value = false
                     }
-                    val added = refreshTocs(books) { d ->
+                    val added = refreshTocs(books, log) { d ->
                         if (refreshJob === myJob) {
                             _refreshProgress.update {
                                 it.copy(done = d, total = total, running = true)
                             }
                         }
                     }
+                    log.finish()
                     val updatedBooks = added.count { it > 0 }
                     val totalChapters = added.sum()
                     messages.emit(
@@ -159,6 +198,9 @@ class BookshelfViewModel(
                 }
             }
         }
+        job.invokeOnCompletion { cause ->
+            log.finish(if (cause is CancellationException) "cancelled" else "failed")
+        }
         refreshJob = job
         job.start()
     }
@@ -169,6 +211,7 @@ class BookshelfViewModel(
      */
     private suspend fun refreshTocs(
         books: List<BookEntity>,
+        log: ShelfRefreshLog? = null,
         onDone: (Int) -> Unit = {},
     ): List<Int> = coroutineScope {
         val limiter = Semaphore(REFRESH_CONCURRENCY)
@@ -178,15 +221,35 @@ class BookshelfViewModel(
                 try {
                     limiter.withPermit {
                         val rule = book.sourceId?.let { sourceRepo.getRule(it) }
-                            ?: return@withPermit 0
+                        if (rule == null) {
+                            if (log != null) log.missing++
+                            return@withPermit 0
+                        }
                         // 单本失败/超时不能拖垮整轮 —— 几十本书里总有一两个源在抽风
-                        withTimeoutOrNull(TOC_REFRESH_TIMEOUT_MS) {
-                            netBookRepo.refreshToc(book, rule).getOrDefault(0)
-                        } ?: 0
+                        val result = withTimeoutOrNull(TOC_REFRESH_TIMEOUT_MS) {
+                            netBookRepo.refreshToc(book, rule)
+                        }
+                        if (result == null) {
+                            if (log != null) log.timeouts++
+                            return@withPermit 0
+                        }
+                        result.fold(
+                            onSuccess = { count ->
+                                if (log != null) {
+                                    if (count > 0) log.updated++ else log.unchanged++
+                                }
+                                count
+                            },
+                            onFailure = {
+                                log?.failure(it)
+                                0
+                            },
+                        )
                     }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    log?.failure(e)
                     0
                 } finally {
                     onDone(done.incrementAndGet())
@@ -234,6 +297,7 @@ class BookshelfViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val messages = MessageBus()
+    internal val localUpdates = LocalUpdateController(viewModelScope, bookRepo, messages)
 
     // ---- 首次启动 ----
 
@@ -542,7 +606,11 @@ class BookshelfViewModel(
     fun selectAll() {
         // 只全选**当前可见**的（分组筛选 + 隐藏区过滤之后）——
         // 否则「未分组」下点全选再删除，会把别的分组里的书一并删掉
-        _selected.value = content.value?.books.orEmpty().map { it.id }.toSet()
+        // 隐藏区收起后，新快照可能还没到，不能把旧快照里的隐藏书重新勾上。
+        val includeHidden = showHidden.value
+        _selected.value = content.value?.books.orEmpty().mapNotNullTo(LinkedHashSet()) {
+            if (includeHidden || !it.hidden) it.id else null
+        }
     }
 
     fun clearSelection() {
@@ -619,12 +687,6 @@ class BookshelfViewModel(
     // ---- 单本操作（长按菜单） ----
 
     fun removeBooks(ids: List<String>, clearFiles: Boolean, deleteCompletely: Boolean = false) {
-        UsageLog.event(
-            "bookshelf.remove",
-            "count" to ids.size,
-            "clear_files" to clearFiles,
-            "delete_completely" to deleteCompletely,
-        )
         if (ids.isEmpty()) return
         viewModelScope.launch {
             try {
@@ -665,36 +727,57 @@ class BookshelfViewModel(
     val importing: StateFlow<Boolean> = _importing.asStateFlow()
     internal val migration = ShelfMigration(viewModelScope, shelfImporter, _importing)
 
+    internal val importReview = ImportReviewController(viewModelScope, folderLibrary, messages, localUpdates, _importing)
+
+    private fun beginImport(method: String, count: Int, previewId: Int? = null): DiagnosticTrace? {
+        val trace = DiagnosticTrace("bookshelf.import.end", method)
+        UsageLog.event("bookshelf.import.request", "count" to count, "method" to method,
+            "trace_id" to trace.id, "preview_id" to previewId)
+        // 空目录选择仍可保存自动扫描设置。
+        trace.outcome = when {
+            method == "file" && count == 0 -> "empty"
+            !_importing.compareAndSet(false, true) -> "busy"
+            else -> return trace
+        }
+        trace.finish()
+        return null
+    }
+
+    private fun DiagnosticTrace.summarize(result: FolderImportSummary) {
+        this["added"] = result.added
+        this["skipped"] = result.skipped
+        this["failed"] = result.failed
+        this["review"] = result.reviews
+        val processed = result.added + result.skipped + result.failed + result.reviews
+        this["processed"] = processed
+        outcome = when {
+            processed == 0 -> "empty"
+            result.failed == processed -> "failed"
+            result.failed > 0 -> "partial"
+            result.reviews > 0 -> "review"
+            else -> "ok"
+        }
+    }
+
     fun importBooks(uris: List<Uri>) {
-        UsageLog.event("bookshelf.import.request", "count" to uris.size)
-        if (uris.isEmpty() || _importing.value) return
+        val trace = beginImport("file", uris.size) ?: return
         viewModelScope.launch {
-            _importing.value = true
-            var ok = 0
-            var skipped = 0
-            var failed = 0
-            var lastError: String? = null
-            uris.forEach { uri ->
-                bookRepo.importLocalBook(uri)
-                    .onSuccess {
-                        when (it) {
-                            is LocalImportResult.Added -> ok++
-                            is LocalImportResult.AlreadyOnShelf -> skipped++
-                        }
-                    }
-                    .onFailure { failed++; lastError = it.message }
-            }
-            _importing.value = false
-            UsageLog.event("bookshelf.import.end", "added" to ok, "skipped" to skipped, "failed" to failed)
-            messages.emit(
-                when {
-                    failed == 0 && skipped == 0 -> "已导入 $ok 本"
-                    failed == 0 && ok == 0 -> if (skipped == 1) "这本书已在书架" else "这些书已在书架"
-                    failed == 0 -> "已导入 $ok 本，跳过 $skipped 本（已在书架）"
-                    ok == 0 && skipped == 0 -> "导入失败: $lastError"
-                    else -> "导入 $ok 本，跳过 $skipped 本，失败 $failed 本"
+            try {
+                val result = trace.record { folderLibrary.importFiles(uris, trace.id).also { trace.summarize(it) } }
+                val message = when {
+                    result.failed > 0 || result.reviews > 0 -> result.counts
+                    result.skipped == 0 -> "已导入 ${result.added} 本"
+                    result.added == 0 -> if (result.skipped == 1) "这本书已在书架" else "这些书已在书架"
+                    else -> "${result.counts}（已在书架）"
                 }
-            )
+                importReview.present(result, message)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                messages.emit(e.message?.take(80) ?: "导入失败，请稍后重试")
+            } finally {
+                _importing.value = false
+            }
         }
     }
 
@@ -703,13 +786,18 @@ class BookshelfViewModel(
     private val _scanningFolders = MutableStateFlow(false)
     val scanningFolders = _scanningFolders.asStateFlow()
     fun scanWatchedFolders(manual: Boolean = false) {
-        UsageLog.event("bookshelf.folder_scan", "manual" to manual)
-        if (watchedScanJob?.isActive == true) return
+        val trace = DiagnosticTrace("bookshelf.folder_scan.end", if (manual) "manual" else "auto")
+        UsageLog.event("bookshelf.folder_scan", "trace_id" to trace.id, "manual" to manual,
+            "enabled" to watchedFolders.value.count { it.enabled })
+        if (watchedScanJob?.isActive == true) {
+            trace.outcome = "busy"
+            return trace.finish()
+        }
         watchedScanJob = viewModelScope.launch {
             _scanningFolders.value = true
             try {
-                val results = folderLibrary.scan()
-                results.forEach(messages::emit)
+                val results = trace.record { folderLibrary.scan(manual, trace) }
+                results.sortedBy { it.report != null }.forEach(importReview::notify)
                 if (manual && results.isEmpty()) messages.emit("扫描完成，没有新书")
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) { messages.emit("扫描目录失败：${e.message?.take(80)}")
@@ -734,15 +822,18 @@ class BookshelfViewModel(
         }
     }
     fun importFolder(state: FolderImportState.Ready, grouped: Boolean, watch: Boolean) {
-        if (_importing.value) return
-        _importing.value = true
+        val selected = state.books.filter { it.uri in state.selected }
+        val trace = beginImport("folder", selected.size, state.previewId) ?: return
+        trace["watch"] = watch
         viewModelScope.launch {
             try {
-                val selected = state.books.filter { it.uri in state.selected }
-                val result = folderLibrary.importSelection(
-                    state.treeUri, state.folderName, selected, state.books, grouped, watch, state.truncated,
-                )
-                messages.emit(result.message + if (watch) "；已开启目录自动扫描" else "")
+                val result = trace.record {
+                    folderLibrary.importSelection(
+                        state.treeUri, state.folderName, selected, state.books, grouped, watch, state.truncated, trace.id,
+                    ).also { trace.summarize(it) }
+                }
+                val summary = result.message + if (watch) "；已开启目录自动扫描" else ""
+                importReview.present(result, summary)
                 if (watch) scanWatchedFolders()
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) { messages.emit("导入目录失败：${e.message?.take(80)}")
@@ -767,9 +858,17 @@ class BookshelfViewModel(
         _folderImport.value = FolderImportState.Scanning(found = 0)
         folderScanJob = viewModelScope.launch {
             try {
-                val scan = folderScanner.scan(treeUri) { found ->
-                    // 在 IO 线程上回调；面板已经关了（值不再是 Scanning）就别再把它开回来
-                    _folderImport.update { if (it is FolderImportState.Scanning) FolderImportState.Scanning(found) else it }
+                val trace = DiagnosticTrace("bookshelf.folder_preview", "scan")
+                val scan = trace.record {
+                    folderScanner.scan(treeUri) { found ->
+                        trace["found"] = found
+                        // 在 IO 线程上回调；面板已经关了（值不再是 Scanning）就别再把它开回来
+                        _folderImport.update { if (it is FolderImportState.Scanning) FolderImportState.Scanning(found) else it }
+                    }.also {
+                        trace["found"] = it.books.size
+                        trace["truncated"] = it.truncated
+                        if (it.truncated) trace.outcome = "truncated"
+                    }
                 }
                 // EPUB 文件名未必等于元数据书名，单靠文件名也无法确认作者。
                 // 不在预览里把疑似同名书默认排除，实际导入时由仓库按书名与作者去重。
@@ -783,6 +882,7 @@ class BookshelfViewModel(
                     onShelf = onShelf,
                     selected = scan.books.mapTo(HashSet()) { it.uri } - onShelf,
                     truncated = scan.truncated,
+                    previewId = trace.id,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -832,5 +932,6 @@ sealed interface FolderImportState {
         val onShelf: Set<Uri>,
         val selected: Set<Uri>,
         val truncated: Boolean,
+        val previewId: Int? = null,
     ) : FolderImportState
 }

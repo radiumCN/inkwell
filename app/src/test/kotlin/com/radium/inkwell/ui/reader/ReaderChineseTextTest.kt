@@ -96,7 +96,7 @@ class ReaderChineseTextTest {
         val speech = speechChapter(0, text.title, text.content, text.offsets)
 
         assertEquals(listOf(2, 5), matches.map { it.position.charOffset })
-        assertEquals("发现 发现 吉", speech.paragraphs.single().spokenText)
+        assertEquals(listOf("后记", "发现 发现 吉"), speech.paragraphs.map { it.spokenText })
         assertEquals(10, speech.textOffsets.toOriginal(9))
     }
 

@@ -2,6 +2,8 @@ package com.radium.inkwell.ui.webdav
 
 import android.content.Context
 import com.radium.inkwell.util.UsageLog
+import com.radium.inkwell.util.DiagnosticTrace
+import com.radium.inkwell.data.repo.syncErrorCategory
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.radium.inkwell.data.net.OfficialSessionExpiredException
@@ -10,6 +12,7 @@ import com.radium.inkwell.data.prefs.WebDavPrefs
 import com.radium.inkwell.data.prefs.WebDavProvider
 import com.radium.inkwell.data.repo.BookFileBackupItem
 import com.radium.inkwell.data.repo.LocalBookBackupRepository
+import com.radium.inkwell.data.repo.RestoreVersion
 import com.radium.inkwell.core.webdav.WebDavClient
 import com.radium.inkwell.core.webdav.WebDavCertificatePin
 import com.radium.inkwell.core.webdav.WebDavQuota
@@ -215,6 +218,16 @@ class WebDavViewModel(
         }
     }
 
+    private fun connectionError(e: Throwable): String = when (e) {
+        is OfficialSessionExpiredException -> "session_expired"
+        else -> syncErrorCategory(e).takeUnless { it == "other" } ?: DiagnosticTrace.category(e)
+    }
+
+    private suspend fun <T> authorize(action: String, request: suspend () -> Result<T>): Result<T> {
+        val trace = DiagnosticTrace("webdav.auth", action)
+        return trace.record { request().onFailure { trace.fail(connectionError(it)) } }
+    }
+
     fun sendCode() {
         UsageLog.event("ui.click", "action" to "webdav.send_code")
         val s = _state.value
@@ -225,7 +238,7 @@ class WebDavViewModel(
             return
         }
         runAuth {
-            val result = official.sendLoginCode(email)
+            val result = authorize("send_code") { official.sendLoginCode(email) }
             if (result.isSuccess) {
                 startCooldown()
                 messages.emit("验证码已发送")
@@ -243,7 +256,9 @@ class WebDavViewModel(
         runAuth {
             val email = s.email.trim()
             val code = s.code.trim()
-            val result = if (reauth) official.reauthorizeWithCode(email, code) else official.loginWithCode(email, code)
+            val result = authorize(if (reauth) "reauthorize" else "connect") {
+                if (reauth) official.reauthorizeWithCode(email, code) else official.loginWithCode(email, code)
+            }
             if (result.isSuccess) {
                 val c = prefs.config.first()
                 _state.update {
@@ -282,7 +297,7 @@ class WebDavViewModel(
     fun regenerateAppPassword() {
         _state.update { it.copy(confirmRegenerate = false) }
         runAuth {
-            val result = official.regenerateAppPassword()
+            val result = authorize("regenerate") { official.regenerateAppPassword() }
             if (result.isSuccess) {
                 val c = prefs.config.first()
                 _state.update { it.copy(davPassword = c.password) }
@@ -306,7 +321,7 @@ class WebDavViewModel(
         _state.update { it.copy(confirmDisconnect = false) }
         quotaJob?.cancel()
         viewModelScope.launch {
-            official.disconnect()
+            DiagnosticTrace("webdav.auth", "disconnect").record { official.disconnect() }
             _state.update {
                 it.copy(
                     officialConnected = false,
@@ -336,7 +351,10 @@ class WebDavViewModel(
         testAndSave(s)
     }
 
-    fun dismissCertificate() = _state.update { it.copy(certificateCandidate = null) }
+    fun dismissCertificate() {
+        UsageLog.event("webdav.permission", "stage" to "certificate", "outcome" to "dismissed")
+        _state.update { it.copy(certificateCandidate = null) }
+    }
 
     fun confirmCertificate() {
         val s = _state.value
@@ -353,23 +371,30 @@ class WebDavViewModel(
         ) return
         _state.update { it.copy(testing = true, certificateCandidate = null) }
         viewModelScope.launch {
+            val trace = DiagnosticTrace("webdav.connection", "local_network")
+            trace["confirmed"] = confirmed != null
             try {
                 val url = draft.url.trim()
                 if (localNetwork.isBlocked(url)) {
+                    trace.outcome = "permission_required"
                     askLocalNetwork { testAndSave(draft, confirmed) }
                     return@launch
                 }
+                trace.stage = "certificate"
                 val certificate = if (draft.allowSelfSignedCertificate && url.startsWith("https://", ignoreCase = true)) {
                     confirmed ?: repo.inspectCertificate(url)
                 } else {
                     null
                 }
                 if (certificate != null && certificate != draft.trustedCertificate && confirmed == null) {
+                    trace.outcome = "confirm_required"
                     _state.update { it.copy(certificateCandidate = certificate) }
                     return@launch
                 }
                 val username = draft.davUsername.trim()
+                trace.stage = "test"
                 repo.testConnection(url, username, draft.davPassword, certificate).getOrThrow()
+                trace.stage = "save"
                 prefs.save(url, username, draft.davPassword, certificate)
                 _state.update {
                     it.copy(
@@ -383,10 +408,13 @@ class WebDavViewModel(
                 }
                 messages.emit("连接成功，已保存")
             } catch (e: CancellationException) {
+                trace.outcome = "cancelled"
                 throw e
             } catch (e: Exception) {
+                trace.fail(connectionError(e))
                 messages.emit("连接失败：" + describeSyncError(e))
             } finally {
+                trace.finish()
                 _state.update { it.copy(testing = false) }
             }
         }
@@ -445,10 +473,14 @@ class WebDavViewModel(
         viewModelScope.launch {
             _state.update { it.copy(syncing = true) }
             try {
-                withWebDavMemoryGuard("原生备份导出") {
-                    val data = repo.exportNativeBackup()
-                    withContext(Dispatchers.IO) {
-                        (open() ?: error("无法打开导出文件")).use { it.write(data) }
+                val trace = DiagnosticTrace("webdav.backup.export", "encode")
+                trace.record {
+                    withWebDavMemoryGuard("原生备份导出") {
+                        val data = repo.exportNativeBackup()
+                        trace.stage = "write"
+                        withContext(Dispatchers.IO) {
+                            (open() ?: error("无法打开导出文件")).use { it.write(data) }
+                        }
                     }
                 }
                 messages.emit("原生备份已导出")
@@ -474,20 +506,26 @@ class WebDavViewModel(
             pendingNativeImport = open
             try {
                 withWebDavMemoryGuard("原生备份导入") {
-                    val bytes = withContext(Dispatchers.IO) {
-                        (open() ?: error("无法读取备份文件")).use { input ->
-                            val out = java.io.ByteArrayOutputStream()
-                            val buf = ByteArray(8192)
-                            while (true) {
-                                val n = input.read(buf)
-                                if (n < 0) break
-                                check(n <= NATIVE_BACKUP_MAX_BYTES - out.size()) { "原生备份超过 16 MiB" }
-                                out.write(buf, 0, n)
+                    val trace = DiagnosticTrace("webdav.backup.read", "read")
+                    val bytes = trace.record {
+                        withContext(Dispatchers.IO) {
+                            (open() ?: error("无法读取备份文件")).use { input ->
+                                val out = java.io.ByteArrayOutputStream()
+                                val buf = ByteArray(8192)
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    if (n > NATIVE_BACKUP_MAX_BYTES - out.size()) {
+                                        trace.stage = "limit"
+                                        error("原生备份超过 16 MiB")
+                                    }
+                                    out.write(buf, 0, n)
+                                }
+                                out.toByteArray()
                             }
-                            out.toByteArray()
                         }
                     }
-                    repo.importNativeBackup(bytes, resolution)
+                    repo.importNativeBackup(bytes, resolution, trace.id)
                     pendingNativeImport = null
                 }
                 messages.emit("原生来源、书架和阅读进度已合并")
@@ -543,30 +581,41 @@ class WebDavViewModel(
     }
 
     fun loadBookFiles(restore: Boolean, syncShelf: Boolean = false) {
-        if (_state.value.bookFiles?.transferring == true) return
+        val trace = DiagnosticTrace("webdav.book_files.list", "check")
+        trace["restore"] = restore
+        if (_state.value.bookFiles?.transferring == true) {
+            trace.outcome = "busy"
+            return trace.finish()
+        }
         bookFilesJob?.cancel()
         _state.update { it.copy(bookFiles = BookFilesUiState(restore = restore)) }
         bookFilesJob = viewModelScope.launch {
             try {
                 if (syncShelf) {
+                    trace.stage = "sync"
                     repo.sync().getOrThrow()
                     updateSyncStatus()
                 }
-                val items = bookBackups.list(restore)
+                val items = bookBackups.list(restore, trace)
                 updateBookFiles { it.copy(items = items, loading = false) }
             } catch (e: CancellationException) {
+                trace.outcome = "cancelled"
                 throw e
             } catch (e: Exception) {
+                trace.fail(connectionError(e))
                 updateBookFiles { it.copy(loading = false, error = describeSyncError(e)) }
                 if (e is LocalNetworkPermissionMissing) {
                     askLocalNetwork { loadBookFiles(restore, syncShelf) }
                 }
+            } finally {
+                trace.finish()
             }
         }
     }
 
     fun selectBookFile(item: BookFileBackupItem) = updateBookFiles { page ->
-        if (page.transferring || item.key in page.results && page.results[item.key] == null) {
+        if (page.transferring || item.version == RestoreVersion.BLOCKED ||
+            item.key in page.results && page.results[item.key] == null) {
             return@updateBookFiles page
         }
         val selection = if (item.key in page.selected) {
@@ -582,7 +631,9 @@ class WebDavViewModel(
         if (page.transferring) return@updateBookFiles page
         val keys = page.items.filter { it.key !in page.results || page.results[it.key] != null }
             .groupBy { it.bookId }
-            .values.mapNotNull { versions -> versions.firstOrNull { it.key in page.selected } ?: versions.singleOrNull() }
+            .values.mapNotNull { versions ->
+                versions.firstOrNull { it.key in page.selected } ?: versions.singleOrNull()?.takeIf { it.canSelectAll }
+            }
             .map { it.key }.toSet()
         page.copy(selected = if (keys == page.selected) emptySet() else keys)
     }
@@ -617,7 +668,7 @@ class WebDavViewModel(
                 updateBookFiles { it.copy(transferring = false) }
                 if (!page.restore) refreshQuota()
             }
-            if (!page.restore) updateSyncStatus()
+            updateSyncStatus()
         }
     }
 
@@ -650,11 +701,14 @@ class WebDavViewModel(
     fun confirmLocalNetwork() = _state.update { it.copy(askLocalNetwork = false) }
 
     fun dismissLocalNetwork() {
+        UsageLog.event("webdav.permission", "stage" to "local_network", "outcome" to "dismissed")
         afterLocalNetworkGrant = null
         _state.update { it.copy(askLocalNetwork = false) }
     }
 
     fun onLocalNetworkPermissionResult(granted: Boolean) {
+        UsageLog.event("webdav.permission", "stage" to "local_network",
+            "outcome" to if (granted) "granted" else "denied")
         val then = afterLocalNetworkGrant
         afterLocalNetworkGrant = null
         if (granted) {

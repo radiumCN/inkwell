@@ -1,5 +1,6 @@
 package com.radium.inkwell.data.repo
 
+import com.radium.inkwell.util.DiagnosticTrace
 import com.radium.inkwell.data.net.InkwellServer
 import com.radium.inkwell.data.prefs.FeedbackReceipt
 import kotlinx.coroutines.CancellationException
@@ -123,20 +124,34 @@ class FeedbackRepository(
         .readTimeout(45, TimeUnit.SECONDS)
         .build()
 
-    suspend fun discussion(receipt: FeedbackReceipt, cursor: String? = null): FeedbackDiscussion? =
-        withContext(Dispatchers.IO) {
-            val repo = feedbackRepo(receipt) ?: return@withContext null
-            val url = baseUrl.toHttpUrlOrNull()?.newBuilder()
-                ?.addPathSegments("api/v1/feedback")?.addPathSegment(receipt.issue.toString())
-                ?.addQueryParameter("repo", repo)
-                ?.apply { if (!cursor.isNullOrEmpty()) addQueryParameter("after", cursor) }
-                ?.build() ?: return@withContext null
-            try {
+    suspend fun discussion(receipt: FeedbackReceipt, cursor: String? = null): FeedbackDiscussion? {
+        val trace = DiagnosticTrace("feedback.discussion", "config")
+        trace["page"] = if (cursor.isNullOrEmpty()) "first" else "next"
+        fun invalidConfig(): FeedbackDiscussion? {
+            trace.fail("invalid_config")
+            return null
+        }
+        return try {
+            withContext(Dispatchers.IO) {
+                val repo = feedbackRepo(receipt) ?: return@withContext invalidConfig()
+                val url = baseUrl.toHttpUrlOrNull()?.newBuilder()
+                    ?.addPathSegments("api/v1/feedback")?.addPathSegment(receipt.issue.toString())
+                    ?.addQueryParameter("repo", repo)
+                    ?.apply { if (!cursor.isNullOrEmpty()) addQueryParameter("after", cursor) }
+                    ?.build() ?: return@withContext invalidConfig()
+                trace.stage = "request"
                 val call = http.newCall(Request.Builder().url(url).build())
                 call.timeout().timeout(15, TimeUnit.SECONDS)
                 call.execute().use { response ->
-                    if (!response.isSuccessful) return@withContext null
-                    val info = json.decodeFromString<DiscussionResponse>(response.body.string())
+                    trace["http_status"] = response.code
+                    if (!response.isSuccessful) {
+                        trace.fail("http_${response.code / 100}xx")
+                        return@withContext null
+                    }
+                    val body = response.body.string()
+                    trace.stage = "decode"
+                    val info = json.decodeFromString<DiscussionResponse>(body)
+                    trace["has_more"] = !info.nextCursor.isNullOrBlank()
                     val status = when (info.state) {
                         "open" -> FeedbackIssueStatus.OPEN
                         "closed" -> when (info.reason) {
@@ -149,12 +164,17 @@ class FeedbackRepository(
                     }
                     FeedbackDiscussion(status, info.comments, info.nextCursor?.takeIf { it.isNotBlank() })
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
             }
+        } catch (e: CancellationException) {
+            trace.outcome = "cancelled"
+            throw e
+        } catch (e: Exception) {
+            if (trace.stage == "decode") trace.fail("decode") else trace.fail(e)
+            null
+        } finally {
+            trace.finish()
         }
+    }
 
     suspend fun reply(
         receipt: FeedbackReceipt,

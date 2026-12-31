@@ -2,7 +2,7 @@
 <!--
   WebDAV 的配置文件（地址、账号、口令、官方令牌、本机 device_id）不随备份与换机迁移走。
 
-  只排掉这一个文件，不是整个关掉备份（android:allowBackup="false"）：书、书源、阅读进度
+  仅排除本机专用数据，不关闭备份：书、书源、阅读进度
   照旧该备份，那是用户换机时真正想要的东西。
 
   cloud-backup：Auto Backup 会把整个 filesDir 传到用户的 Google Drive，凭据不该跟着上云。
@@ -23,10 +23,12 @@
                只是文件不在 —— 和 WebDAV 同步来的本地书一样，在书架重新导入同一个文件就补上
                （BookRepository 认「有书行、没文件」的占位，沿用原来的进度/分组）。
   series/ 只存合订本的卷序，云备份需要保留，恢复原书后才能接着读。
-  device-transfer 没有配额，换机时用户要的正是原样搬家：书文件、封面、正文缓存照带，只排日志。
+  device-transfer 没有配额，书文件、封面、正文缓存照带，排除日志、目录授权及导入记录。
 -->
 <data-extraction-rules>
     <cloud-backup>
+        <!-- 目录授权与逐文件导入失败记录仅对当前设备有效。 -->
+        <exclude domain="sharedpref" path="local_folder_library.xml" />
         <exclude domain="file" path="datastore/reader_poll.preferences_pb" />
         <exclude domain="file" path="datastore/webdav.preferences_pb" />
         <exclude domain="file" path="cache/" />
@@ -35,6 +37,7 @@
         <exclude domain="file" path="books/" />
     </cloud-backup>
     <device-transfer>
+        <exclude domain="sharedpref" path="local_folder_library.xml" />
         <exclude domain="file" path="datastore/reader_poll.preferences_pb" />
         <exclude domain="file" path="datastore/webdav.preferences_pb" />
         <exclude domain="file" path="logs/" />

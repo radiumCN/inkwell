@@ -119,7 +119,7 @@ class ReaderSheetThemeAndroidTest {
                                 Box(Modifier.fillMaxSize().recordGlassBackdrop(backdrop).background(Color(reader.theme.background)))
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     CompositionLocalProvider(LocalBarBackdrop provides backdrop) {
-                                        FloatingGlassBar(visible = true) { colors ->
+                                        FloatingGlassBar(visible = true, paper = true) { colors ->
                                             Text(
                                                 "返回原处 · " + style.label,
                                                 modifier = Modifier.padding(Dimens.gapL),
@@ -180,15 +180,16 @@ class ReaderSheetThemeAndroidTest {
         if (!box.intersect(0, 0, shot.width, shot.height)) return false
         var min = 1f
         var max = 0f
-        var sum = 0f
+        var darkPixels = 0
         for (y in box.top until box.bottom) for (x in box.left until box.right) {
             val value = Color(shot.getPixel(x, y)).luminance()
             min = minOf(min, value)
             max = maxOf(max, value)
-            sum += value
+            if (value < 0.5f) darkPixels++
         }
+        // 用占多数的背景像素判定纸色。低密度下粗体笔画占比变大，亮纸的平均亮度也可能低于 0.5。
+        val darkBackground = darkPixels * 2 > box.width() * box.height()
         // 字形抗锯齿和 8 位通道取整允许少量误差。纯色的 4.5 下限由 ReaderModalThemeTest 覆盖。
-        val mean = sum / box.width() / box.height()
-        return (mean < 0.5f) == dark && (max + 0.05f) / (min + 0.05f) >= 4.3f
+        return darkBackground == dark && (max + 0.05f) / (min + 0.05f) >= 4.3f
     }
 }

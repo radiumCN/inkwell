@@ -46,6 +46,7 @@ fun DeveloperSettingsScreen(
     val context = LocalContext.current
     val recording by viewModel.logRecording.collectAsStateWithLifecycle()
     val summary by viewModel.summary.collectAsStateWithLifecycle()
+    val clearing by viewModel.clearing.collectAsStateWithLifecycle()
     val exporting by viewModel.exporting.collectAsStateWithLifecycle()
     val snackbar = rememberAppSnackbarHostState()
     CollectMessages(viewModel.messages, snackbar)
@@ -95,15 +96,14 @@ fun DeveloperSettingsScreen(
                     // 日志里会有书源地址、书名这类信息 —— 导出前说清楚，免得随手发到公开群里
                     subtitle = buildString {
                         summary?.let {
-                            append(
-                                if (it.sessions == 0) "暂无已保存的日志（将导出当前快照）"
-                                else "已保存 ${it.sessions} 次运行，共 ${formatSize(it.bytes)}",
-                            )
+                            append("系统录制 ${it.recordings} 次（${formatSize(it.recordingBytes)}）")
+                            append("，操作日志 ${formatSize(it.usageBytes)}")
+                            if (it.exportBytes > 0) append("\n导出缓存 ${formatSize(it.exportBytes)}")
                             append("\n")
                         }
                         append("可能包含来源地址、书名等信息，请只发给信任的人")
                     },
-                    onClick = viewModel::export,
+                    onClick = if (clearing) null else viewModel::export,
                     trailing = if (exporting) {
                         { AppLoadingIndicator(size = Dimens.buttonSpinner) }
                     } else null,
@@ -113,7 +113,7 @@ fun DeveloperSettingsScreen(
             SettingGroup {
                 SettingRow(
                     title = "清除日志",
-                    onClick = if (exporting) null else ({ confirmClear = true }),
+                    onClick = if (exporting || clearing) null else ({ confirmClear = true }),
                     destructive = true,
                     position = SettingGroupPosition.Alone,
                 )
@@ -135,9 +135,9 @@ fun DeveloperSettingsScreen(
         AppAlertDialog(
             onDismissRequest = { confirmClear = false },
             title = "清除日志",
-            text = "删除已保存的运行日志。正在录制的这一份会保留。",
+            text = "删除历史录制、最近操作日志和本机的日志导出缓存。正在录制的这一份会保留。",
             confirmText = "清除",
-            confirmEnabled = !exporting,
+            confirmEnabled = !exporting && !clearing,
             closeOnConfirm = true,
             onConfirm = {
                 confirmClear = false

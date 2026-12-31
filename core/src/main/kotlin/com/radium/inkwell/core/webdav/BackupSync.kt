@@ -1,5 +1,6 @@
 package com.radium.inkwell.core.webdav
 
+import com.radium.inkwell.core.webdav.SyncMetrics.Stage
 import java.io.IOException
 import java.io.InputStream
 import kotlinx.coroutines.CancellationException
@@ -11,6 +12,7 @@ import kotlinx.coroutines.CancellationException
 class BackupSync(
     private val client: WebDavClient,
     private val validateRemote: (BackupPayload) -> Unit = {},
+    private val metrics: SyncMetrics = SyncMetrics(),
 ) {
     data class Result(val remoteVersion: String?)
 
@@ -70,10 +72,10 @@ class BackupSync(
         local: suspend () -> BackupPayload,
         prepareRemote: suspend (BackupPayload, BackupPayload?) -> BackupPayload?,
     ): PreparedSync {
-        val snapshot = client.getSnapshot(path, LEGACY_BACKUP_MAX_BYTES) { input -> decode(input) }
+        val snapshot = metrics.measure(Stage.READ) { client.getSnapshot(path, LEGACY_BACKUP_MAX_BYTES) { input -> decode(input) } }
         val remote = snapshot?.value
-        val current = local()
-        val merged = prepareRemote(current, remote)?.let { BackupMerger.merge(current, it) }
+        val current = metrics.measure(Stage.LOCAL) { local() }
+        val merged = prepareRemote(current, remote)?.let { metrics.measure(Stage.MERGE) { BackupMerger.merge(current, it, metrics) } }
         val payload = if (merged == null) current else current.withMerge(merged)
         val unchanged = remote != null && sameContent(payload, remote)
         return PreparedSync(
@@ -95,19 +97,19 @@ class BackupSync(
             // remote 与 current 在 prepareSyncStep 返回后即离开栈帧，编码前可先被 GC 回收。
             val prepared = prepareSyncStep(path, local, prepareRemote)
             if (prepared.unchanged) {
-                if (prepared.merged != null) apply(prepared.merged)
+                if (prepared.merged != null) metrics.measure(Stage.APPLY) { apply(prepared.merged) }
                 return Result(prepared.etag?.let { "etag:$it" })
             }
             // 编码先于本地 apply：超大/损坏载荷必须在任何本地写入前失败，避免「同步失败但本机已半合并」。
             val encoded = BackupCodec.encode(prepared.payload)
             val hadMerge = prepared.merged != null
-            if (prepared.merged != null) apply(prepared.merged)
+            if (prepared.merged != null) metrics.measure(Stage.APPLY) { apply(prepared.merged) }
             // 只有同一次下载提供了可靠的版本标识，才允许覆盖远端文件。
             if (prepared.hasSnapshot && prepared.etag == null) {
                 throw IOException("服务器未提供可靠的备份版本标识，已读取远端更新，但未覆盖上传；请检查 WebDAV 服务的 ETag 支持")
             }
             try {
-                val written = client.putConditional(path, encoded, prepared.etag)
+                val written = metrics.measure(Stage.WRITE) { client.putConditional(path, encoded, prepared.etag) }
                 return Result(written?.let { "etag:$it" })
             } catch (e: WebDavClient.WebDavException) {
                 if (e.code != 412) throw e
@@ -115,7 +117,7 @@ class BackupSync(
             } catch (e: IOException) {
                 // 响应可以在服务器提交后丢失。只读回确认，下一次同步再决定是否需要写入。
                 val confirmed = try {
-                    client.getSnapshot(path, LEGACY_BACKUP_MAX_BYTES) { input -> input.contentEquals(encoded) }
+                    metrics.measure(Stage.READ) { client.getSnapshot(path, LEGACY_BACKUP_MAX_BYTES) { input -> input.contentEquals(encoded) } }
                         ?.takeIf { it.value }
                 } catch (_: IOException) {
                     null
@@ -135,26 +137,30 @@ class BackupSync(
         apply: suspend (BackupMerger.MergeResult) -> Unit,
     ): Result {
         val devices = DeviceBackups(client, device, DeviceBackups.Kind.LEGACY)
-        var remote = client.getSnapshot(path, DeviceBackups.Kind.LEGACY.limit) { input -> decode(input) }
+        var remote = metrics.measure(Stage.READ) { client.getSnapshot(path, DeviceBackups.Kind.LEGACY.limit) { input -> decode(input) } }
             ?.value
         val own = mutableListOf<Pair<String, BackupPayload>>()
-        devices.prepare()
-        devices.readEach(decode = { input -> decode(input) }) { file ->
-            val incoming = file.value
-            if (file.own) own += file.name to incoming
-            val previous = remote
-            remote = if (previous == null) incoming else previous.withMerge(BackupMerger.merge(previous, incoming))
+        metrics.measure(Stage.READ) {
+            devices.prepare()
+            devices.readEach(decode = { input -> decode(input) }) { file ->
+                val incoming = file.value
+                if (file.own) own += file.name to incoming
+                val previous = remote
+                remote = if (previous == null) incoming else metrics.mergeReplica {
+                    previous.withMerge(BackupMerger.merge(previous, incoming))
+                }
+            }
         }
-        val current = local()
-        val merged = remote?.let { BackupMerger.merge(current, it) }
+        val current = metrics.measure(Stage.LOCAL) { local() }
+        val merged = remote?.let { metrics.measure(Stage.MERGE) { BackupMerger.merge(current, it, metrics) } }
         val payload = if (merged == null) current else current.withMerge(merged)
         val needsPublish = own.none { sameContent(payload, it.second) }
         // 设备快照同样先编码再 apply，超限时不能把只在本机合并的结果留下来却没发布出去。
         val encoded = if (needsPublish) BackupCodec.encode(payload) else null
-        if (merged != null) apply(merged)
+        if (merged != null) metrics.measure(Stage.APPLY) { apply(merged) }
         if (needsPublish) {
-            val published = devices.publish(checkNotNull(encoded))
-            devices.prune(own.map { it.first }, published)
+            val published = metrics.measure(Stage.WRITE) { devices.publish(checkNotNull(encoded)) }
+            metrics.measure(Stage.WRITE) { devices.prune(own.map { it.first }, published) }
         }
         return Result(null)
     }

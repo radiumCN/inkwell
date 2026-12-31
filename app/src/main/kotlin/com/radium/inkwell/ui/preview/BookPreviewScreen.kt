@@ -2,8 +2,10 @@ package com.radium.inkwell.ui.preview
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,11 +16,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.radium.inkwell.ui.components.AppSnackbarHost
 import com.radium.inkwell.ui.components.rememberAppSnackbarHostState
-import com.radium.inkwell.ui.components.AppDropdownMenu
+import com.radium.inkwell.ui.components.AppBottomSheet
 import com.radium.inkwell.ui.components.AppIcons
-import com.radium.inkwell.ui.components.AppMenuItem
+import com.radium.inkwell.ui.components.CurrentSourceCard
+import com.radium.inkwell.ui.components.EmptyState
+import com.radium.inkwell.ui.components.SourceCandidateRow
+import com.radium.inkwell.ui.components.SourcePicker
+import com.radium.inkwell.ui.components.matchesSource
+import com.radium.inkwell.ui.components.sourceDisplayName
 import com.radium.inkwell.ui.components.AppScaffold
 import com.radium.inkwell.ui.components.horizontalOnly
 import com.radium.inkwell.ui.components.pageScroll
@@ -42,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.LayoutDirection
@@ -51,7 +61,6 @@ import com.radium.inkwell.ui.components.PrimaryButton
 import com.radium.inkwell.core.util.htmlToPlainText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.radium.inkwell.core.source.SearchResult
 import com.radium.inkwell.ui.components.Dimens
@@ -63,6 +72,8 @@ import com.radium.inkwell.ui.components.AppLoadingIndicator
 import com.radium.inkwell.ui.components.SecondaryButton
 import com.radium.inkwell.ui.nav.BookLaunchSource
 import com.radium.inkwell.ui.nav.CoverAnchor
+import com.radium.inkwell.ui.nav.CoverSlot
+import com.radium.inkwell.ui.nav.rememberCoverAnchor
 import com.radium.inkwell.ui.nav.SharedViewReaderBridge
 import com.radium.inkwell.ui.theme.AppShapes
 import coil3.compose.AsyncImagePainter
@@ -78,14 +89,16 @@ fun BookPreviewScreen(
     viewModel: BookPreviewViewModel,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val coverAnchor = remember(state.title, state.coverUrl) { CoverAnchor() }
+    val coverAnchor = rememberCoverAnchor(state.title, state.coverUrl, CoverSlot.Preview)
     val hiddenAnchor by SharedViewReaderBridge.hiddenAnchor.collectAsStateWithLifecycle()
     val windowSize = LocalWindowInfo.current.containerSize
-    val density = androidx.compose.ui.platform.LocalDensity.current
+    val density = LocalDensity.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val barCoverPx = remember { floatArrayOf(0f, 0f) }
     val snackbar = rememberAppSnackbarHostState()
     val chapters = state.chapters
+    var showSources by rememberSaveable { mutableStateOf(false) }
+    val openSources = { showSources = true }
     var tocReversed by rememberSaveable { mutableStateOf(false) }
     val shownChapters = remember(chapters, tocReversed) {
         if (tocReversed) chapters.asReversed() else chapters
@@ -118,6 +131,7 @@ fun BookPreviewScreen(
     val listState = rememberLazyListState()
     val reveal = rememberToolbarTitleReveal(listState)
     AppScaffold(
+        maxContentWidth = androidx.compose.ui.unit.Dp.Unspecified,
         topBar = {
             AppToolbar(modifier = reveal.bar, navigationIcon = { BackButton(onClick = onBack) }) {
                 ToolbarTitle(state.title, Modifier.graphicsLayer { alpha = reveal.titleAlpha })
@@ -128,38 +142,20 @@ fun BookPreviewScreen(
         barCoverPx[0] = with(density) { padding.calculateTopPadding().toPx() }
         barCoverPx[1] = with(density) { padding.calculateBottomPadding().toPx() }
         when {
-            // 连书名都还没有（不是从搜索结果点进来的）才整页转圈；有就边加载边把已知的先画出来
-            state.loading && state.title.isBlank() -> Box(Modifier.fillMaxSize().padding(padding)) {
-                LoadingState(label = state.loadingLabel)
-                // 卡在某个源上时别只能干等：有别的书源就给出换源，不必等超时
-                if (state.sources.size > 1) {
-                    SwitchSourceButton(
-                        state = state,
-                        onSwitch = viewModel::switchSource,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(Dimens.gapXL),
-                    )
+            // 不再依赖菜单锚点，加载和错误态也共用同一个面板。短屏时按钮随提示一起滚动。
+            state.error != null || (state.loading && state.title.isBlank()) -> Column(
+                Modifier.fillMaxSize().padding(padding.horizontalOnly()).verticalScroll(rememberScrollState())
+                    .padding(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                if (state.error != null) {
+                    ErrorState(message = state.error.orEmpty(), onRetry = viewModel::load)
+                } else {
+                    LoadingState(label = state.loadingLabel)
                 }
-            }
-
-            // 从前这里手搓了一份错误屏（还漏掉了图标）；收敛到共享 ErrorState。
-            // 一个源挂了不该让人卡死 —— 有别的书源就给出「换个书源」的出口。
-            // 换源入口与加载态同一个位置（页底居中）：书源列表要从按钮上弹出来，
-            // ErrorState 里的次按钮拿不到锚点
-            state.error != null -> Box(Modifier.fillMaxSize().padding(padding)) {
-                ErrorState(
-                    message = state.error.orEmpty(),
-                    onRetry = viewModel::load,
-                )
                 if (state.sources.size > 1) {
-                    SwitchSourceButton(
-                        state = state,
-                        onSwitch = viewModel::switchSource,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(Dimens.gapXL),
-                    )
+                    AppTextButton("换个来源试试（共 ${state.sources.size} 个）", onClick = openSources)
                 }
             }
 
@@ -180,6 +176,7 @@ fun BookPreviewScreen(
                     Header(
                         state = state,
                         viewModel = viewModel,
+                        onOpenSources = openSources,
                         titleModifier = reveal.title,
                         loading = state.loading,
                         coverAnchor = coverAnchor,
@@ -228,54 +225,87 @@ fun BookPreviewScreen(
                 item { Spacer(Modifier.height(Dimens.gapXL)) }
             }
         }
-    }
 
-}
-
-/**
- * 换源的书源列表，从触发它的按钮上弹出来（当前书源打勾）。书源名称当主标题，网址退到第二行 ——
- * 从前列表里只有一串域名。详情页从前一处是裸 DropdownMenu（选中态靠手拼 "✓ "），
- * 另一处是加载失败时一排纵向 TextButton，后来收敛成底部面板，现在是锚在按钮上的弹出列表。
- */
-@Composable
-private fun SourceMenu(
-    expanded: Boolean,
-    onDismiss: () -> Unit,
-    state: BookPreviewUiState,
-    onSwitch: (Int) -> Unit,
-) {
-    AppDropdownMenu(
-        expanded = expanded,
-        onDismissRequest = onDismiss,
-        items = state.sources.mapIndexed { index, source ->
-            AppMenuItem(
-                text = source.name,
-                summary = source.id,
-                selected = index == state.currentSource,
-                onClick = { onSwitch(index) },
+        if (showSources && state.sources.size > 1) {
+            PreviewSourceSheet(
+                state = state,
+                onSwitch = viewModel::switchSource,
+                onDismiss = { showSources = false },
             )
-        },
-    )
+        }
+    }
 }
 
-/** 加载卡住 / 加载失败时页底那个「换个书源试试」，书源列表从它上面弹出来 */
+private val BookPreviewUiState.displaySourceName: String
+    get() = sourceName.ifBlank { sources.getOrNull(currentSource)?.sourceDisplayName().orEmpty() }
+
+/** 这里只筛选搜索已命中的同书候选。选中后先看详情和目录，是否改写在架书仍由开始阅读时确认。 */
 @Composable
-private fun SwitchSourceButton(
+private fun PreviewSourceSheet(
     state: BookPreviewUiState,
     onSwitch: (Int) -> Unit,
-    modifier: Modifier = Modifier,
+    onDismiss: () -> Unit,
 ) {
-    var open by remember { mutableStateOf(false) }
-    Box(modifier) {
-        AppTextButton("换个来源试试（共 ${state.sources.size} 个）", onClick = { open = true })
-        SourceMenu(expanded = open, onDismiss = { open = false }, state = state, onSwitch = onSwitch)
+    val listState = rememberLazyListState()
+    var query by rememberSaveable { mutableStateOf("") }
+    val keyword = query.trim()
+    val updateQuery: (String) -> Unit = {
+        query = it
+        listState.requestScrollToItem(0)
+    }
+    val sources = state.sources
+    val current = state.currentSource
+    val latest = state.chapters.lastOrNull()?.title?.takeIf { it.isNotBlank() } ?: sources[current].latestChapter
+    // 去掉当前项、输入关键词后，列表下标变了。始终把筛选前的原下标交回 ViewModel。
+    val matches = remember(sources, current, keyword) {
+        sources.indices.filter { it != current && (keyword.isEmpty() || sources[it].matchesSource(keyword)) }
+    }
+    AppBottomSheet(onDismissRequest = onDismiss, title = "换源", padNavigationBar = false) {
+        val choose: (Int) -> Unit = { index -> dismiss { onSwitch(index) } }
+        SourcePicker(
+            listState = listState,
+            query = query,
+            onQueryChange = updateQuery,
+            header = {
+                // 默认预览可能与书架来源不同，点当前项也算明确选源。失败时还可从这里重新加载。
+                CurrentSourceCard(
+                    name = state.displaySourceName,
+                    latestChapter = latest,
+                    label = "当前预览",
+                    onClick = { choose(current) },
+                )
+                SectionHeader(if (keyword.isEmpty()) "其他来源 · ${matches.size} 个" else "匹配 ${matches.size} 个来源")
+            },
+        ) {
+            if (matches.isEmpty()) {
+                item(key = "empty") {
+                    EmptyState(
+                        icon = AppIcons.Search,
+                        title = "没有匹配的来源",
+                        actionLabel = "清除搜索",
+                        onAction = { updateQuery("") },
+                    )
+                }
+            }
+            itemsIndexed(matches, key = { _, index -> index }) { row, index ->
+                SourceCandidateRow(
+                    candidate = sources[index],
+                    currentLatest = latest,
+                    keyword = keyword,
+                    onClick = { choose(index) },
+                    modifier = Modifier.groupedCardItem(row, matches.size),
+                )
+            }
+        }
     }
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun Header(
     state: BookPreviewUiState,
     viewModel: BookPreviewViewModel,
+    onOpenSources: () -> Unit,
     /** 挂在书名上：它滚到栏底下以后，栏里才淡出书名（ToolbarTitleReveal） */
     titleModifier: Modifier,
     /** 详情与目录还在取：书名等先按搜索结果画，按钮先置灰（没目录可读、可加） */
@@ -296,7 +326,7 @@ private fun Header(
                 modifier = Modifier.size(
                     width = Dimens.coverDetailWidth,
                     height = Dimens.coverDetailHeight,
-                ).graphicsLayer { alpha = if (hiddenAnchor === coverAnchor) 0f else 1f }
+                ).graphicsLayer { alpha = if (hiddenAnchor === coverAnchor || coverAnchor.inFlight) 0f else 1f }
                     .onPlaced { coverAnchor.coordinates = it },
                 placeholderChars = 8,
                 // 书名就在右边，封面不再进读屏
@@ -321,48 +351,63 @@ private fun Header(
                     )
                 }
                 Text(
-                    if (loading) "来源 ${state.sourceName}" else "共 ${state.chapters.size} 章 · 来源 ${state.sourceName}",
+                    if (loading) "来源 ${state.displaySourceName}" else "共 ${state.chapters.size} 章 · 来源 ${state.displaySourceName}",
                     style = MiuixTheme.textStyles.footnote1,
                     // 正文性小字走摘要色；outline / dividerLine 是给线用的，读不清
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
                 if (state.sources.size > 1) {
-                    var sourceMenuOpen by remember { mutableStateOf(false) }
-                    Box {
-                        AppTextButton(onClick = { sourceMenuOpen = true }, contentPadding = PaddingValues(0.dp)) {
-                            Text(
-                                "切换来源（${state.sources.size}）",
-                                style = MiuixTheme.textStyles.footnote1,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Icon(AppIcons.ExpandMore, contentDescription = null, modifier = Modifier.size(Dimens.iconSm))
-                        }
-                        SourceMenu(
-                            expanded = sourceMenuOpen,
-                            onDismiss = { sourceMenuOpen = false },
-                            state = state,
-                            onSwitch = viewModel::switchSource,
+                    AppTextButton(
+                        onClick = onOpenSources,
+                        enabled = !state.busy,
+                        contentPadding = PaddingValues(),
+                    ) {
+                        Text(
+                            "切换来源（${state.sources.size}）",
+                            style = MiuixTheme.textStyles.footnote1,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Icon(
+                            AppIcons.ArrowRight, contentDescription = null,
+                            modifier = Modifier.size(Dimens.iconSm).graphicsLayer { rotationZ = 90f },
                         )
                     }
                 }
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(Dimens.gapM)) {
-            SecondaryButton(
-                text = if (state.inShelf) "已在书架" else "加入书架",
-                onClick = viewModel::addToShelf,
-                enabled = !loading && !state.busy && !state.inShelf,
-                loading = state.busy && !state.busyForReading && !state.inShelf,
-                modifier = Modifier.weight(1f),
+        if (!loading && state.switchOnRead) {
+            Text(
+                "开始阅读或点选章节时，将切换书架上的来源并清除旧来源的章节缓存。",
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
-            PrimaryButton(
-                text = "开始阅读",
-                onClick = { viewModel.read() },
-                enabled = !loading && !state.busy,
-                loading = state.busy && state.busyForReading,
-                modifier = Modifier.weight(1f),
-            )
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val readText = if (state.switchOnRead) "换源并阅读" else "开始阅读"
+            val fontSize = MiuixTheme.textStyles.button.fontSize
+            val minWidth = with(LocalDensity.current) { fontSize.toDp() * readText.length } + Dimens.touchTarget
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                maxItemsInEachRow = if (maxWidth < minWidth * 2 + Dimens.gapM) 1 else 2,
+                horizontalArrangement = Arrangement.spacedBy(Dimens.gapM),
+                verticalArrangement = Arrangement.spacedBy(Dimens.gapM),
+            ) {
+                SecondaryButton(
+                    text = if (state.inShelf) "已在书架" else "加入书架",
+                    onClick = viewModel::addToShelf,
+                    enabled = !loading && !state.busy && !state.inShelf,
+                    loading = state.busy && !state.busyForReading && !state.inShelf,
+                    modifier = Modifier.weight(1f),
+                )
+                PrimaryButton(
+                    text = readText,
+                    onClick = { viewModel.read() },
+                    enabled = !loading && !state.busy,
+                    loading = state.busy && state.busyForReading,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
 
         val intro = remember(state.intro) { state.intro?.htmlToPlainText().orEmpty() }

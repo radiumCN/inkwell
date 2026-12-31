@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.radium.inkwell.data.db.entity.BookEntity
 import com.radium.inkwell.ui.bookshelf.BookshelfLayout
 import com.radium.inkwell.ui.bookshelf.BookshelfSort
 import com.radium.inkwell.ui.bookshelf.ShelfColumns
@@ -89,9 +90,11 @@ class AppPrefs(private val context: Context) {
         /** 弹层风格（柔光玻璃 / 磨砂玻璃 / 实色卡片）。进备份，同外观设置 */
         val POPUP_STYLE = stringPreferencesKey("popup_style")
         val HIDDEN_REQUIRE_AUTH = booleanPreferencesKey("hidden_require_auth")
+        val FULL_SEARCH_ENABLED = booleanPreferencesKey("full_search_enabled")
         val SEARCH_HISTORY_ENABLED = booleanPreferencesKey("search_history_enabled")
         /** 搜索历史，新的在前，换行分隔（关键词入库前已把换行压成空格，见 [pushSearchHistory]） */
         val SEARCH_HISTORY = stringPreferencesKey("search_history")
+        val RECENT_AUTHORS = stringPreferencesKey("recent_authors")
         val FEEDBACK_RECEIPTS = stringPreferencesKey("feedback_receipts")
         /** 发现页选择器「最近」用过的书源 id，新的在前，换行分隔（id 是单行的网址，不会自带换行） */
         val RECENT_EXPLORE_SOURCES = stringPreferencesKey("recent_explore_sources")
@@ -151,6 +154,7 @@ class AppPrefs(private val context: Context) {
                 "explore_enabled" to (p[Keys.EXPLORE_ENABLED] ?: true).toString(),
                 "duplicate_hint_enabled" to (p[Keys.DUPLICATE_HINT] ?: true).toString(),
                 "auto_check_update" to (p[Keys.AUTO_CHECK_UPDATE] ?: true).toString(),
+                "full_search_enabled" to (p[Keys.FULL_SEARCH_ENABLED] ?: false).toString(),
                 "search_history_enabled" to (p[Keys.SEARCH_HISTORY_ENABLED] ?: true).toString(),
                 "bookshelf_layout" to (p[Keys.BOOKSHELF_LAYOUT] ?: BookshelfLayout.GRID.name),
                 "bookshelf_columns" to ShelfColumns.sanitize(p[Keys.BOOKSHELF_COLUMNS]).toString(),
@@ -201,6 +205,8 @@ class AppPrefs(private val context: Context) {
                 ?.let { p[Keys.DUPLICATE_HINT] = it }
             v["auto_check_update"]?.toBooleanStrictOrNull()
                 ?.let { p[Keys.AUTO_CHECK_UPDATE] = it }
+            v["full_search_enabled"]?.toBooleanStrictOrNull()
+                ?.let { p[Keys.FULL_SEARCH_ENABLED] = it }
             v["search_history_enabled"]?.toBooleanStrictOrNull()?.let { on ->
                 p[Keys.SEARCH_HISTORY_ENABLED] = on
                 // 与本机关掉开关同一个语义：关 = 不留记录。别让别的设备关了、这台还攒着一串旧词
@@ -282,7 +288,17 @@ class AppPrefs(private val context: Context) {
     }
 
     suspend fun setAutoChangeSource(on: Boolean) {
-        editTouched { it[Keys.AUTO_CHANGE_SOURCE] = on }
+        editTouched {
+            it[Keys.AUTO_CHANGE_SOURCE] = on
+            if (on) it.remove(SourceRetryHistory.recent)
+        }
+    }
+
+    // 仅本机使用。不要把短时的失败状态同步到其他设备，也不触碰设置的更新时间。
+    internal val sourceRetries = SourceRetryHistory(context.appDataStore)
+
+    internal suspend fun rememberManualSource(book: BookEntity) {
+        sourceRetries.reserve(book, book.readChapterIndex, manual = true)
     }
 
     suspend fun setTextSelectionEnabled(on: Boolean) {
@@ -418,6 +434,16 @@ class AppPrefs(private val context: Context) {
         }
     }
 
+    /** 默认允许精确命中后提前暂停。开启全量搜索时，搜完本轮所有可搜索的来源。 */
+    val fullSearchEnabled: Flow<Boolean> = context.appDataStore.data
+        .map { it[Keys.FULL_SEARCH_ENABLED] ?: false }
+        .catch { error -> if (error is IOException) emit(false) else throw error }
+        .distinctUntilChanged()
+
+    suspend fun setFullSearchEnabled(on: Boolean) {
+        editTouched { it[Keys.FULL_SEARCH_ENABLED] = on }
+    }
+
     /**
      * 是否记录搜索历史。默认开。
      *
@@ -469,6 +495,33 @@ class AppPrefs(private val context: Context) {
 
     suspend fun clearSearchHistory() {
         context.appDataStore.edit { it.remove(Keys.SEARCH_HISTORY) }
+    }
+
+    /** 只记本机保存过的作者，不进同步和搜书历史。展示时还要和可见书架取交集。 */
+    internal val recentAuthors: Flow<List<String>> = context.appDataStore.data
+        .map { it[Keys.RECENT_AUTHORS] }
+        .distinctUntilChanged()
+        .map(::decodeRecentAuthors)
+        .catch { error ->
+            if (error is IOException) emit(emptyList()) else throw error
+        }
+
+    internal suspend fun rememberAuthor(name: String) {
+        val author = name.trim()
+        if (author.isEmpty()) return
+        context.appDataStore.edit { p ->
+            val previous = decodeRecentAuthors(p[Keys.RECENT_AUTHORS])
+            val next = listOf(author) + previous.filterNot { it == author }
+            p[Keys.RECENT_AUTHORS] = Json.encodeToString(next.take(RECENT_AUTHORS_MAX))
+        }
+    }
+
+    internal suspend fun removeRecentAuthor(name: String) {
+        context.appDataStore.edit { p ->
+            val next = decodeRecentAuthors(p[Keys.RECENT_AUTHORS]) - name
+            if (next.isEmpty()) p.remove(Keys.RECENT_AUTHORS)
+            else p[Keys.RECENT_AUTHORS] = Json.encodeToString(next)
+        }
     }
 
     /**
@@ -718,6 +771,7 @@ class AppPrefs(private val context: Context) {
     val exploreEnabledState: StateFlow<Boolean?> = exploreEnabled.warm()
     val duplicateHintEnabledState: StateFlow<Boolean?> = duplicateHintEnabled.warm()
     val autoCheckUpdateState: StateFlow<Boolean?> = autoCheckUpdate.warm()
+    val fullSearchEnabledState: StateFlow<Boolean?> = fullSearchEnabled.warm()
     val searchHistoryEnabledState: StateFlow<Boolean?> = searchHistoryEnabled.warm()
     val bookshelfLayoutState: StateFlow<BookshelfLayout?> = bookshelfLayout.warm()
     val bookshelfColumnsState: StateFlow<Int?> = bookshelfColumns.warm()
@@ -743,6 +797,7 @@ class AppPrefs(private val context: Context) {
         const val DEFAULT_CACHE_AUTO_PRUNE_DAYS = 14
         /** 再多就得在搜索页里滚着找了，那还不如重新输 */
         const val SEARCH_HISTORY_MAX = 20
+        private const val RECENT_AUTHORS_MAX = 20
         /** 发现页「最近」区就 3 个位置，再多人一眼扫不过来 */
         const val RECENT_EXPLORE_SOURCES_MAX = 3
         /** 关闭 / 7 / 14 / 30 天 */
@@ -756,6 +811,10 @@ private fun decodeFeedbackReceipts(raw: String?): List<FeedbackReceipt> = raw?.l
 
 private fun decodeSearchHistory(raw: String?): List<String> =
     raw?.split('\n')?.filter { it.isNotBlank() }.orEmpty()
+
+private fun decodeRecentAuthors(raw: String?): List<String> = raw?.let {
+    runCatching { Json.decodeFromString<List<String>>(it) }.getOrNull()
+}.orEmpty()
 
 /** 换行分隔的一串书 id（书的 id 是 UUID 或书源地址的摘要，不会自带换行） */
 private fun decodeIdSet(raw: String?): Set<String> =

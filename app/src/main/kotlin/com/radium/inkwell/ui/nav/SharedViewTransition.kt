@@ -45,6 +45,7 @@ import com.radium.inkwell.ui.components.COVER_PALETTE
 import com.radium.inkwell.ui.components.COVER_TITLE_INK
 import com.radium.inkwell.ui.components.colorIndex
 import com.radium.inkwell.ui.components.defaultCoverLabel
+import com.radium.inkwell.ui.reader.EpubTocTarget
 import com.radium.inkwell.util.UsageLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -78,6 +79,9 @@ internal fun supportsSharedViewBlur(extras: Map<String, String>?): Boolean =
 class CoverAnchor {
     var coordinates: LayoutCoordinates? = null
     var coverImage: Image? = null
+    internal var key: CoverKey? = null
+    internal var motion: CoverMotion? = null
+    internal val inFlight: Boolean get() = motion?.active?.includes(key) == true
 
     /** 可见窗口边界，用于计算单 Activity 缩放原点。 */
     fun boundsInWindow(): ComposeRect? = coordinates?.takeIf { it.isAttached }?.boundsInWindow()
@@ -136,8 +140,7 @@ internal data class CapturedBounds(
  * 打开阅读页的视觉起点。
  *
  * - 支持金标联盟 SharedView Kit 且 [anchor] 有效时：拉起独立 [ReaderActivity] 走系统级一镜到底；
- * - 其余设备 / 关闭动画 / 锚点缺失（外部文件、搜索结果等）时：退回单 Activity NavDisplay，
- *   使用 [origin] 保持既有的书封缩放、屏幕圆角与预测性返回体验。
+ * - 其余设备使用单 Activity 的 [CoverMotion]，封面不可见时才退回 [origin] 缩放。
  */
 data class BookLaunchSource(
     val origin: TransformOrigin = TransformOrigin.Center,
@@ -264,6 +267,7 @@ internal object SharedViewReaderBridge {
         source: BookLaunchSource,
         surfaceArgb: Int,
         animate: Boolean,
+        startToc: EpubTocTarget? = null,
     ): Boolean {
         if (!animate || !isSupported()) return false
         val anchor = source.anchor ?: return false
@@ -408,7 +412,7 @@ internal object SharedViewReaderBridge {
             mutableHiddenAnchor.value = anchor
         }
 
-        val intent = ReaderActivity.createIntent(activity, bookId, sessionId)
+        val intent = ReaderActivity.createIntent(activity, bookId, sessionId, startToc)
         val started = runCatching {
             activity.startActivity(intent, options.toBundle())
             true
@@ -418,8 +422,11 @@ internal object SharedViewReaderBridge {
         }.getOrDefault(false)
 
         if (started) {
+            val bookRef = UsageLog.reference(bookId)
+            UsageLog.event("book.open", "book" to bookRef, "host" to "standalone")
             UsageLog.event(
                 "sharedview.open",
+                "book" to bookRef,
                 "space" to space.name,
                 "mode" to if (activeProxy != null) "view" else "bitmap",
                 "clipped" to captured.isPartiallyClipped,
@@ -751,7 +758,7 @@ internal object SharedViewReaderBridge {
      *    更高清晰度（[MAX_PROXY_EDGE_PX]），与原书封像素一致；
      * 3. 避免直接持有 Coil 内存缓存的 Bitmap（防止缓存驱逐后 recycle 冲突）。
      */
-    private fun buildCoverThumbnail(
+    internal fun buildCoverThumbnail(
         image: Image?,
         title: String,
         placeholderChars: Int,

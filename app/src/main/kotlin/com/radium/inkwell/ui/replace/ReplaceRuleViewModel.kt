@@ -22,6 +22,7 @@ import com.radium.inkwell.core.source.PurifyRuleImport
 import com.radium.inkwell.core.source.PurifyTimeoutException
 import com.radium.inkwell.core.source.Purifier
 import com.radium.inkwell.util.readImportText
+import com.radium.inkwell.util.DiagnosticTrace
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -70,7 +71,7 @@ data class ReplaceRuleUiState(
     val filter: RuleFilter = RuleFilter.ALL,
     /** 搜索 + 筛选之后列表上显示的规则（[filterRules]），和 [rules] 同一拍更新，进页不闪空列表 */
     val visibleRules: List<ReplaceRuleEntity> = emptyList(),
-    /** 多选勾上的规则 id；空 = 不在多选态。只会是 [visibleRules] 里的（见 [ReplaceRuleViewModel.refiltered]） */
+    /** 多选勾上的规则 id，只会是 [visibleRules] 里的（见 [ReplaceRuleViewModel.refiltered]）。取消全选后可为空。 */
     val selected: Set<String> = emptySet(),
 ) {
     /** 编辑面板里有没保存的改动（只看规则本身；样例文本不存，不算） */
@@ -357,27 +358,37 @@ class ReplaceRuleViewModel(
         // 于是建出两条一模一样的规则
         if (s.saving) return
         val draft = overrideDraft ?: s.editing ?: return
+        val save = DiagnosticTrace("purify.rule.save", "validate")
+        save["action"] = if (draft.id.isEmpty()) "create" else "edit"
+        save["regex"] = draft.isRegex
         if (draft.pattern.isBlank()) {
+            save.fail("blank")
+            save.finish()
             messages.emit("要替换的内容不能为空")
             return
         }
         if (draft.isRegex && runCatching { Regex(draft.pattern) }.isFailure) {
+            save.fail("invalid_regex")
+            save.finish()
             messages.emit("正则表达式有误，改好再存")
             return
         }
         _state.value = s.copy(saving = true)
         viewModelScope.launch {
             try {
-                if (draft.id.isEmpty()) {
-                    repo.create(
-                        name = draft.name.ifBlank { draft.pattern.take(20) },
-                        pattern = draft.pattern,
-                        replacement = draft.replacement,
-                        isRegex = draft.isRegex,
-                        scope = draft.scope,
-                    )
-                } else {
-                    repo.save(draft.copy(name = draft.name.ifBlank { draft.pattern.take(20) }))
+                save.stage = "write"
+                save.record {
+                    if (draft.id.isEmpty()) {
+                        repo.create(
+                            name = draft.name.ifBlank { draft.pattern.take(20) },
+                            pattern = draft.pattern,
+                            replacement = draft.replacement,
+                            isRegex = draft.isRegex,
+                            scope = draft.scope,
+                        )
+                    } else {
+                        repo.save(draft.copy(name = draft.name.ifBlank { draft.pattern.take(20) }))
+                    }
                 }
                 recomputeJob?.cancel()
                 _state.value = _state.value.copy(editing = null, editingOriginal = null)
@@ -396,6 +407,7 @@ class ReplaceRuleViewModel(
     // ---- 导入（阅读的净化规则） ----
 
     private var importJob: Job? = null
+    private var previewId: Int? = null
 
     /**
      * 读进来先不入库：解析、和库里比一遍，开导入面板让人勾（见 ReplaceRuleImportSheet）。
@@ -403,12 +415,14 @@ class ReplaceRuleViewModel(
      *
      * @param failPrefix 读不到时提示的开头（「读取失败」「下载失败」）；读到了但不是规则，统一「导入失败」
      */
-    private fun startImport(failPrefix: String, read: suspend () -> String) {
+    private fun startImport(origin: String, failPrefix: String, read: suspend () -> String) {
         if (importJob?.isActive == true) {
             messages.emit("上一次导入还没完成")
             return
         }
         importJob = viewModelScope.launch {
+            val trace = DiagnosticTrace("purify.import.preview", "read")
+            trace["origin"] = origin
             _state.value = _state.value.copy(importLoading = true)
             try {
                 val text = try {
@@ -416,26 +430,40 @@ class ReplaceRuleViewModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    trace.fail(e)
                     messages.emit("$failPrefix: ${e.message?.take(80) ?: "未知错误"}")
                     return@launch
                 }
                 // 每条正则都要编译一遍看写没写坏：几百条的合集放在主线程上会卡一下
+                trace.stage = "parse"
                 val rules = withContext(Dispatchers.Default) { PurifyRuleImport.parse(text) }
+                trace["rules"] = rules.size
+                trace.stage = "compare"
                 val items = repo.previewImport(rules)
+                previewId = trace.id
+                trace["selectable"] = items.count { it.selectable }
                 _state.value = _state.value.copy(
                     importItems = items,
                     // 能导的默认全勾；「已有」「不支持」勾不上
                     importSelected = items.filter { it.selectable }.mapTo(HashSet()) { it.rule.id },
                 )
+            } catch (e: CancellationException) {
+                trace.outcome = "cancelled"
+                throw e
             } catch (e: PurifyImportException) {
+                trace.fail("invalid_rules")
                 messages.emit("导入失败: ${e.message}")
+            } catch (e: Exception) {
+                trace.fail(e)
+                messages.emit("导入失败，请重试")
             } finally {
+                trace.finish()
                 _state.value = _state.value.copy(importLoading = false)
             }
         }
     }
 
-    fun importFromFile(uri: Uri) = startImport("读取失败") {
+    fun importFromFile(uri: Uri) = startImport("file", "读取失败") {
         withContext(Dispatchers.IO) {
             context.contentResolver.openInputStream(uri)?.use { it.readImportText(MAX_IMPORT_BYTES) }
                 ?: error("无法读取文件")
@@ -446,7 +474,7 @@ class ReplaceRuleViewModel(
     fun importFromUrl(url: String) {
         val target = PurifyRuleImport.unwrapAppLink(url)
         if (target.isEmpty()) return
-        startImport("下载失败") {
+        startImport("remote", "下载失败") {
             withContext(Dispatchers.IO) {
                 http.newCall(Request.Builder().url(target).build()).execute().use { resp ->
                     check(resp.isSuccessful) { "HTTP ${resp.code}" }
@@ -473,7 +501,7 @@ class ReplaceRuleViewModel(
         if (trimmed.none { it == '\n' } && LINK_SCHEMES.any { trimmed.startsWith(it, ignoreCase = true) }) {
             importFromUrl(trimmed)
         } else {
-            startImport("读取失败") { text }
+            startImport("clipboard", "读取失败") { text }
         }
     }
 
@@ -496,7 +524,15 @@ class ReplaceRuleViewModel(
     }
 
     /** 面板退场动画播完才清（同编辑面板：先清的话面板当场从组合树摘掉，动画被掐断） */
-    fun dismissImport() {
+    fun dismissImport(confirmed: Boolean) {
+        if (!confirmed) {
+            previewId?.let { id ->
+                val trace = DiagnosticTrace("purify.import.result", "select", id)
+                trace.outcome = "cancelled"
+                trace.finish()
+            }
+            previewId = null
+        }
         _state.value = _state.value.copy(importItems = null, importSelected = emptySet())
     }
 
@@ -508,7 +544,15 @@ class ReplaceRuleViewModel(
         if (rules.isEmpty()) return
         viewModelScope.launch {
             try {
-                val r = repo.importRules(rules)
+                val trace = DiagnosticTrace("purify.import.result", "write", previewId ?: DiagnosticTrace.nextId())
+                previewId = null
+                trace["selected"] = rules.size
+                val r = trace.record {
+                    repo.importRules(rules).also {
+                        trace["added"] = it.added
+                        trace["updated"] = it.updated
+                    }
+                }
                 messages.emit(
                     when {
                         r.added > 0 && r.updated > 0 -> "已导入 ${r.added} 条，更新 ${r.updated} 条"

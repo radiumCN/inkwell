@@ -93,6 +93,17 @@ fun SourceDetailScreen(
         SourceLoginBrowser(loginBrowser, snackbar, viewModel::closeLoginBrowser, viewModel::finishLoginBrowser)
         return
     }
+    state.loginNotice?.let { notice ->
+        AppAlertDialog(
+            title = "来源提示",
+            text = notice,
+            confirmText = "知道了",
+            dismissText = null,
+            closeOnConfirm = true,
+            onConfirm = viewModel::dismissLoginNotice,
+            onDismissRequest = viewModel::dismissLoginNotice,
+        )
+    }
 
     val pageColor = settingsPageColor()
     val topBarScroll = rememberAppTopBarScroll()

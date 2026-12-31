@@ -81,11 +81,11 @@ data class BookSourceRule(
 
     val name: String get() = bookSourceName.ifBlank { bookSourceUrl }
 
-    /**
-     * 相对链接解析基准。剥掉 Legado 的 `#后缀`（常含 emoji，用于区分同站重复书源），
-     * 它不是真实地址；留着会污染相对链接、还会随 `Referer:{{baseUrl}}` 发出去被 OkHttp 拒收。
-     */
-    val baseUrl: String get() = publicNative?.baseUrl ?: bookSourceUrl.substringBefore('#').trimEnd('/')
+    /** 相对地址按来源的原始目录解析。去掉同站来源的 #后缀，但保留尾斜杠，否则 /books/ 会被当作文件。 */
+    internal val relativeBaseUrl: String get() = publicNative?.baseUrl ?: bookSourceUrl.substringBefore('#')
+
+    /** 兼容已有 Legado 脚本和请求头中用 `{{baseUrl}}/…` 拼接地址的写法。 */
+    val baseUrl: String get() = publicNative?.baseUrl ?: relativeBaseUrl.trimEnd('/')
 
     val group: String get() = bookSourceGroup
 
@@ -361,7 +361,12 @@ data class PurifyRule(
     val replacement: String = "",
     val isRegex: Boolean = true,
     val matchSimplified: Boolean = false,
+    /** 仅随本次选中的用户规则传递。参与净化器缓存键，避免同内容的另一条规则复用错误的行号。 */
+    @Transient val origin: PurifyRuleOrigin? = null,
 )
+
+/** 执行时完整列表中的位置（从 1 开始）。id 只用于生成匿名引用，不能直接写入日志。 */
+data class PurifyRuleOrigin(val row: Int, val id: String, val scope: PurifyScope.Match)
 
 /** 发现页一项：显示名 + 地址（可含 {{page}}） */
 data class ExploreItem(val name: String, val url: String)

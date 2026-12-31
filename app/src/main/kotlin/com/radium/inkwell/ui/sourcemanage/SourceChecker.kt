@@ -10,6 +10,7 @@ import com.radium.inkwell.core.source.SourceFetchBudgets
 import com.radium.inkwell.core.source.withSourceFetchBudget
 import com.radium.inkwell.data.repo.BookSourceRepository
 import com.radium.inkwell.data.repo.NetBookRepository
+import com.radium.inkwell.util.DiagnosticTrace
 import com.radium.inkwell.util.UsageLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -25,43 +26,23 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
-import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicInteger
 
-/** 校验比搜索更重，按应用堆上限、物理内存和 CPU 并发上限控制响应体、DOM 和目录列表的内存峰值。 */
-internal const val SOURCE_CHECK_WORKER_LIMIT = 3
-internal const val SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT = 1
 internal const val SOURCE_CHECK_MAX_TRANSIENT_RETRIES = 1
 internal const val SOURCE_CHECK_RETRY_DELAY_MS = 350L
-private const val HIGH_MEMORY_DEVICE_MB = 8 * 1024
-private const val HIGH_PERFORMANCE_MEMORY_CLASS_MB = 512
-private const val HIGH_PERFORMANCE_CPU_COUNT = 8
 
+/** 多数时间在等网络。仅在系统报告低内存或设备属于低内存机型时退回单路。 */
 internal fun sourceCheckWorkerCount(
     targetCount: Int,
-    memoryClassMb: Int = 512,
+    speed: CheckSpeed = CheckSpeed.NORMAL,
     lowRamDevice: Boolean = false,
-    totalMemoryMb: Long? = null,
-    availableProcessors: Int = Runtime.getRuntime().availableProcessors(),
     lowMemory: Boolean = false,
 ): Int {
-    val cpuLimit = when {
-        availableProcessors <= 2 -> 1
-        availableProcessors < HIGH_PERFORMANCE_CPU_COUNT -> 2
-        else -> SOURCE_CHECK_WORKER_LIMIT
-    }
-    val highPerformance = memoryClassMb >= HIGH_PERFORMANCE_MEMORY_CLASS_MB &&
-        (totalMemoryMb ?: 0L) >= HIGH_MEMORY_DEVICE_MB &&
-        availableProcessors >= HIGH_PERFORMANCE_CPU_COUNT
-    val memoryLimit = when {
-        lowRamDevice || lowMemory -> SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT
-        memoryClassMb <= 256 && (totalMemoryMb ?: 0L) < HIGH_MEMORY_DEVICE_MB -> SOURCE_CHECK_LOW_MEMORY_WORKER_LIMIT
-        highPerformance -> SOURCE_CHECK_WORKER_LIMIT
-        else -> 2
-    }
-    return minOf(targetCount, memoryLimit, cpuLimit, SOURCE_CHECK_WORKER_LIMIT).coerceAtLeast(1)
+    if (lowRamDevice || lowMemory) return 1
+    return targetCount.coerceIn(1, speed.workerLimit)
 }
 
 internal fun uniqueSourceCheckTargets(targets: List<String>): List<String> = targets.distinct()
@@ -86,7 +67,7 @@ internal suspend fun <T> isolateSourceCheck(
  *
  * 用户启动时同步请求 [SourceCheckService]，让系统知道退到后台仍在抓取数据。
  * 队列只活在进程里，强行停止后保留已落库的结果，不自动重跑。
- * 选项也放在这里：一次会话里改过的关键词、超时，下次进页还在。
+ * 选项也放在这里：一次会话里改过的关键词、速度、超时，下次进页还在。
  */
 class SourceChecker(
     private val context: Context,
@@ -139,7 +120,7 @@ class SourceChecker(
     @Synchronized
     fun cancel(reason: String = "user") {
         val current = _progress.value ?: return
-        UsageLog.event("source.check.stop", "reason" to reason, "done" to current.done, "total" to current.total)
+        UsageLog.event("source.check.stop", "run_id" to current.runId, "reason" to reason, "done" to current.done, "total" to current.total)
         job?.cancel()
         job = null
         _progress.value = null
@@ -148,8 +129,8 @@ class SourceChecker(
         }
     }
 
-    internal fun foregroundUnavailable(error: RuntimeException) {
-        UsageLog.event("source.check.foreground_failed", "error" to error.javaClass.simpleName)
+    internal fun foregroundUnavailable(error: RuntimeException, runId: Long? = _progress.value?.runId) {
+        UsageLog.event("source.check.foreground_failed", "run_id" to runId, "error" to error.javaClass.simpleName)
         _finished.tryEmit("后台校验服务无法启动，请保持应用在前台")
     }
 
@@ -173,85 +154,80 @@ class SourceChecker(
         val processorCount = Runtime.getRuntime().availableProcessors()
         val workerCount = sourceCheckWorkerCount(
             targetCount = uniqueTargets.size,
-            memoryClassMb = memoryClassMb,
+            speed = opts.speed,
             lowRamDevice = lowRamDevice,
-            totalMemoryMb = totalMemoryMb,
-            availableProcessors = processorCount,
             lowMemory = lowMemory,
         )
-        _progress.value = CheckProgress(runId, 0, uniqueTargets.size, workerCount, pending = uniqueTargets.toSet())
+        val initial = CheckProgress(
+            runId, 0, uniqueTargets.size, workerCount,
+            queuePositions = uniqueTargets.indices.associateBy { uniqueTargets[it] },
+        )
+        _progress.value = initial
+        val diagnostics = SourceCheckDiagnostics(runId, uniqueTargets.size)
         UsageLog.event(
-            "source.check.start",
+            "source.check.start", "run_id" to runId,
             "total" to uniqueTargets.size,
+            "speed" to opts.speed.multiplier,
             "workers" to workerCount,
             "memory_class_mb" to memoryClassMb,
             "physical_memory_mb" to (totalMemoryMb ?: 0L),
             "processors" to processorCount,
+            "low_ram_device" to lowRamDevice,
             "low_memory" to lowMemory,
         )
         // LAZY：先把 job 记好再开跑，协程里拿它跟自己比才有意义
         val run = scope.launch(start = CoroutineStart.LAZY) {
             val self = coroutineContext[Job]
-            // 计数和两张名单（正在跑的、还没出结果的）一起改、一起发：后台作用域是多线程的，
-            // 分开的几个原子量拼不出一致的一帧（页面上会出现「done 涨了、那一行还在转圈」）
+            // 同一把锁下完成上一项、领取下一项并发布进度，避免列表和并发数短暂闪动。
             val lock = this@SourceChecker
             val running = HashSet<String>()
-            val pending = HashSet(uniqueTargets)
-            val queue = ArrayDeque(uniqueTargets)
+            var nextIndex = 0
             var done = 0
             var bad = 0
             val saveFailed = AtomicInteger()
-            fun publishLocked() {
-                if (job === self) {
-                    _progress.value = CheckProgress(
-                        runId, done, uniqueTargets.size, workerCount, bad, running.toSet(), pending.toSet(),
-                    )
+            fun reportInterruption(reason: String) {
+                synchronized(lock) {
+                    if (job === self) {
+                        _finished.tryEmit("$reason，已保存 ${done - saveFailed.get()} 个来源的结果")
+                    }
                 }
+            }
+
+            fun takeNextLocked(): String? {
+                if (job !== self || !isActive) return null
+                val next = uniqueTargets.getOrNull(nextIndex)
+                if (next != null) {
+                    nextIndex++
+                    running += next
+                }
+                _progress.value = initial.copy(
+                    done = done, failed = bad, running = running.toSet(), nextIndex = nextIndex,
+                )
+                return next
             }
             try {
                 coroutineScope {
                     repeat(workerCount) {
                         launch {
-                            while (true) {
-                                val id = synchronized(queue) { queue.pollFirst() } ?: break
-                                var check: SourceCheck? = null
+                            var next = synchronized(lock) { takeNextLocked() }
+                            while (isActive) {
+                                val id = next ?: break
+                                val result = safeCheckOne(id, opts, diagnostics)
+                                var saveError: String? = null
                                 try {
-                                    synchronized(lock) {
-                                        running += id
-                                        publishLocked()
-                                    }
-                                    val result = safeCheckOne(id, opts)
-                                    check = result
-                                    try {
-                                        sourceRepo.saveCheck(id, result.ok, result.message, result.respondMs)
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: Exception) {
-                                        saveFailed.incrementAndGet()
-                                        UsageLog.event(
-                                            "source.check.save_failed",
-                                            "error" to e.javaClass.simpleName,
-                                        )
-                                    }
+                                    sourceRepo.saveCheck(id, result.ok, result.message, result.respondMs)
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
-                                    // 单源异常只能判该源失败，不能取消整轮校验。
-                                    check = SourceCheck(false, "来源检验出错", respondMs = -1)
-                                    UsageLog.event(
-                                        "source.check.item_failed",
-                                        "error" to e.javaClass.simpleName,
-                                    )
-                                } finally {
-                                    synchronized(lock) {
-                                        running -= id
-                                        check?.let { result ->
-                                            pending -= id
-                                            done++
-                                            if (!result.ok) bad++
-                                        }
-                                        publishLocked()
-                                    }
+                                    saveFailed.incrementAndGet()
+                                    saveError = DiagnosticTrace.category(e)
+                                }
+                                diagnostics.completed(id, result, saveError)
+                                next = synchronized(lock) {
+                                    running -= id
+                                    done++
+                                    if (!result.ok) bad++
+                                    takeNextLocked()
                                 }
                             }
                         }
@@ -261,12 +237,6 @@ class SourceChecker(
                 // 还没回流到 sources 时就少算了失效数
                 synchronized(lock) {
                     if (job === self) {
-                        UsageLog.event(
-                            "source.check.end",
-                            "total" to done,
-                            "failed" to bad,
-                            "saveFailed" to saveFailed.get(),
-                        )
                         val savedSuffix = if (saveFailed.get() == 0) "" else "，${saveFailed.get()} 个结果未保存"
                         _finished.tryEmit("校验完成：可用 ${uniqueTargets.size - bad}，失效 $bad$savedSuffix")
                     }
@@ -276,15 +246,18 @@ class SourceChecker(
             } catch (e: OutOfMemoryError) {
                 // 内存已经不足时不能把它当成普通单源失败继续调度，否则下一源很可能再次分配失败。
                 // 让这一轮安全结束并保留已经落库的结果，避免 Error 逃出根协程导致进程崩溃。
-                UsageLog.event("source.check.oom", "done" to done)
-                if (job === self) _finished.tryEmit("校验因内存不足中断，已保存 $done 个来源的结果")
+                diagnostics.interruption = "oom"
+                UsageLog.event("source.check.oom", "run_id" to runId, "done" to done)
+                reportInterruption("校验因内存不足中断")
             } catch (e: StackOverflowError) {
-                UsageLog.event("source.check.stack_overflow", "done" to done)
-                if (job === self) _finished.tryEmit("校验规则递归过深，已保存 $done 个来源的结果")
+                diagnostics.interruption = "stack_overflow"
+                UsageLog.event("source.check.stack_overflow", "run_id" to runId, "done" to done)
+                reportInterruption("校验规则递归过深")
             } catch (e: Exception) {
                 // 调度层异常也不能成为未处理的根协程异常，已完成结果仍然保留。
-                UsageLog.event("source.check.error", "error" to e.javaClass.simpleName, "done" to done)
-                if (job === self) _finished.tryEmit("校验中断，已保存 $done 个来源的结果")
+                diagnostics.interruption = "failed"
+                UsageLog.event("source.check.error", "run_id" to runId, "error" to e.javaClass.simpleName, "done" to done)
+                reportInterruption("校验中断")
             } finally {
                 synchronized(lock) {
                     if (job === self) _progress.value = null
@@ -292,32 +265,32 @@ class SourceChecker(
             }
         }
         job = run
+        run.invokeOnCompletion { cause -> diagnostics.finish(cancelled = cause is CancellationException) }
         try {
             context.startForegroundService(Intent(context, SourceCheckService::class.java))
         } catch (e: RuntimeException) {
-            foregroundUnavailable(e)
+            foregroundUnavailable(e, runId)
         }
         run.start()
         return true
     }
 
-    private suspend fun safeCheckOne(id: String, opts: CheckOptions): SourceCheck = isolateSourceCheck(
+    private suspend fun safeCheckOne(id: String, opts: CheckOptions, diagnostics: SourceCheckDiagnostics): SourceCheck = isolateSourceCheck(
         block = {
             withSourceFetchBudget(SourceFetchBudgets.validation) {
                 var attempt = 0
                 var result = checkOne(id, opts)
                 while (!result.ok && result.retryable && attempt < SOURCE_CHECK_MAX_TRANSIENT_RETRIES) {
                     attempt++
-                    UsageLog.event("source.check.retry", "attempt" to attempt)
                     delay(SOURCE_CHECK_RETRY_DELAY_MS)
+                    diagnostics.retry(id, result)
                     result = checkOne(id, opts)
                 }
                 result.copy(retryable = false)
             }
         },
         fallback = { e ->
-            UsageLog.event("source.check.item_failed", "error" to e.javaClass.simpleName)
-            SourceCheck(false, "来源规则出错", respondMs = -1)
+            SourceCheck(false, "来源规则出错", respondMs = -1, category = DiagnosticTrace.category(e))
         },
     )
 
@@ -329,7 +302,7 @@ class SourceChecker(
      *    现在只要**非空**就算通过，偏短则照常可用、附带提示。
      */
     private suspend fun checkOne(id: String, opts: CheckOptions): SourceCheck {
-        val rule = sourceRepo.getRule(id) ?: return SourceCheck(false, "来源规则损坏")
+        val rule = sourceRepo.getRule(id) ?: return SourceCheck(false, "来源规则损坏", category = "invalid_rule")
         if (rule.search == null) {
             // 「新建书源」生成的源连发现页也没有：说「仅发现页」就是错的，用户会去发现页里找它
             val what = if (rule.explore.isEmpty()) "无搜索规则，按网址加书" else "仅发现页"
@@ -378,6 +351,7 @@ class SourceChecker(
                         engine.getContent(
                             rule, chapter.url, urls, chapter.variable,
                             chapterTitle = chapter.title, chapterIndex = chapter.index,
+                            bookUrl = hit.bookUrl, bookTitle = detail.title.ifBlank { hit.title },
                             variables = detail.variables,
                         )
                             .elements
@@ -386,7 +360,7 @@ class SourceChecker(
                     }.getOrElse {
                         // 取消（含外层 withTimeout 到点）必须放出去给外层那段判定：吞在这里的话，
                         // 超时的源会被写成「正文为空」而不是超时，用户取消校验也会被记成失效。
-                        if (it is CancellationException) throw it
+                        if (it is CancellationException || it is VirtualMachineError) throw it
                         lastError = it
                         0
                     }
@@ -398,6 +372,8 @@ class SourceChecker(
                 ok(best, startedAt)
             }
         }.getOrElse {
+            // 堆或栈耗尽时交给本轮的中断保护，不能误判为来源失效或继续重试。
+            if (it is VirtualMachineError) throw it
             // 用户点「取消校验」时，在飞的这些源抛的是 CancellationException。把它当成判定结果
             // 记下来的话，一次取消就能把几十个好书源写成"失效"，而校验一轮要好几分钟、
             // 结果又是落库的 —— 用户得重跑一遍才能洗掉。取消不是判定结果，原样抛出去。
@@ -410,6 +386,8 @@ class SourceChecker(
                 false,
                 message,
                 System.currentTimeMillis() - startedAt,
+                step = step,
+                category = if (it is CheckFailed) "empty" else DiagnosticTrace.category(it),
                 retryable = when {
                     it is TimeoutCancellationException -> false
                     it is CheckFailed -> CheckMessages.isRetryableValidationMiss(it.message.orEmpty())

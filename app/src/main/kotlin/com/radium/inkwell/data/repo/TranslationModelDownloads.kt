@@ -12,12 +12,10 @@ import java.io.File
 import java.io.FileNotFoundException
 
 internal enum class TranslationDownloadSource(val label: String) {
-    MODELSCOPE("魔搭"),
-    HUGGING_FACE("Hugging Face");
+    MODELSCOPE("魔搭");
 
     fun url(repository: String, fileName: String): String = when (this) {
         MODELSCOPE -> "https://modelscope.cn/api/v1/models/$repository/repo?Revision=master&FilePath=$fileName"
-        HUGGING_FACE -> "https://huggingface.co/$repository/resolve/main/$fileName"
     }
 }
 
@@ -68,16 +66,6 @@ internal enum class TranslationModel(
         source = TranslationDownloadSource.MODELSCOPE,
         repository = "IndexTeam/Index-Translate-2B-GGUF",
     ),
-    SEED_X(
-        title = "Seed-X-PPO 7B",
-        publisher = "字节跳动 Seed",
-        quantization = "Q4_K_M",
-        sizeBytes = 4_557_582_496,
-        fileName = "Seed-X-PPO-7B.Q4_K_M.gguf",
-        source = TranslationDownloadSource.HUGGING_FACE,
-        repository = "laelhalawani/Seed-X-PPO-7B-GGUF",
-        note = "专用翻译 · 社区量化",
-    ),
     MIMO(
         title = "MiMo-VL 7B SFT",
         publisher = "小米 MiMo",
@@ -87,16 +75,6 @@ internal enum class TranslationModel(
         source = TranslationDownloadSource.MODELSCOPE,
         repository = "bartowski/XiaomiMiMo_MiMo-VL-7B-SFT-2508-GGUF",
         note = "通用模型 · 社区量化",
-    ),
-    EUROLLM(
-        title = "EuroLLM 1.7B Instruct",
-        publisher = "EuroLLM 项目",
-        quantization = "Q4_K_M",
-        sizeBytes = 1_045_157_088,
-        fileName = "EuroLLM-1.7B-Instruct.Q4_K_M.gguf",
-        source = TranslationDownloadSource.HUGGING_FACE,
-        repository = "mradermacher/EuroLLM-1.7B-Instruct-GGUF",
-        note = "社区量化",
     );
 
     val url: String get() = source.url(repository, fileName)

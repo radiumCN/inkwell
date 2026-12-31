@@ -188,6 +188,7 @@ dependencies {
     implementation(libs.miuix.icons.symbol)
     implementation(libs.miuix.blur)
     implementation(libs.miuix.material)
+    implementation(libs.miuix.glass)
 
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.webkit)

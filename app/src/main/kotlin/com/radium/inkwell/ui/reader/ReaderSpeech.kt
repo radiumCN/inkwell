@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 internal val speechRates = (5..60).map { it / 10f }
+internal val sleepTimers = listOf(null, 15, 30, 45, 60, 0)
 internal const val SPEECH_MAX_SENTENCE_CHARS = 240
 private const val ESTIMATED_MS_PER_CHARACTER = 200.0
 
@@ -162,7 +163,7 @@ internal fun speechChapter(
     textOffsets: ChapterTextOffsets = ChapterTextOffsets.Identity,
     sourceChapter: ChapterEntity? = null,
 ): SpeechChapter {
-    // 和 Paginator 一样，标题占章内偏移，正文元素从 1 开始。
+    // 和 Paginator 一样，标题占元素 0 和 [0, title.length)，正文元素从 1 开始。
     var offset = title.length
     val paragraphs = buildList {
         content.elements.forEachIndexed { index, original ->
@@ -172,6 +173,10 @@ internal fun speechChapter(
                 add(SpeechParagraph(offset, index + 1, text, (element as? ContentElement.Paragraph)?.inlineImageSpaceOffsets().orEmpty()))
             }
             offset += element.charLength
+        }
+        // 纯图片章仍跳过。标题独立成段，让章首和跨章从标题起播，正文断点按原偏移恢复。
+        if (isNotEmpty() && hasSpeakableContent(title)) {
+            add(0, SpeechParagraph(offset = 0, elementIndex = 0, text = title))
         }
     }
     return SpeechChapter(index, title, paragraphs, textOffsets, sourceChapter)
@@ -237,12 +242,16 @@ internal data class SpeechState(
     val engineConnection: Long = 0,
     val voices: List<SpeechVoice> = emptyList(),
     val hasDefaultVoice: Boolean = false,
+    /** 联网音色和联网状态未知的引擎默认音色需要用户主动允许跨会话使用。 */
+    val rememberVoice: Boolean = false,
     val voice: SpeechVoiceChoice? = null,
     val pendingVoice: SpeechVoiceChoice? = null,
     val voiceError: String? = null,
     val rate: Float = 1f,
     // null = 关闭，0 = 本章结束，正数 = 分钟。
     val timer: Int? = null,
+    /** 本次倒计时或章末暂停只消耗 timer，下次新开朗读仍从保存的时长开始。 */
+    val savedTimer: Int? = null,
     val error: String? = null,
 ) {
     val paragraph: SpeechParagraph? get() = chapter?.paragraphs?.getOrNull(paragraphIndex)
@@ -346,6 +355,7 @@ internal class ReaderSpeech(val bookId: String) {
         setTarget(chapter, offset)
         update(state.value.copy(status = SpeechStatus.LOADING))
         if (!ReaderSpeechService.start(context, this)) {
+            book.trace("error", "stage" to "start_service")
             releaseBook(notifyReader = false)
             update(state.value.copy(status = SpeechStatus.ERROR, error = "无法启动朗读"))
         }

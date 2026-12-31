@@ -1,6 +1,7 @@
 package com.radium.inkwell.ui.search
 
 import android.util.Log
+import com.radium.inkwell.util.DiagnosticTrace
 import com.radium.inkwell.util.UsageLog
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.ViewModel
@@ -26,11 +27,10 @@ import com.radium.inkwell.ui.bookshelf.visibleSearchHistory
 import com.radium.inkwell.ui.components.MessageBus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -50,9 +50,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.core.component.KoinComponent
@@ -185,8 +183,9 @@ class SearchViewModel(
     private var searchJob: Job? = null
     private var pagingJob: Job? = null
     private var sortJob: Job? = null
-    /** 合并进度更新，首批结果只发布一次 */
+    /** 首次命中直接发布，其余结果和进度合并刷新。 */
     private var publishJob: Job? = null
+    private var unpublishedHits = false
     private val hitsMutex = Mutex()
 
     /**
@@ -212,7 +211,7 @@ class SearchViewModel(
     /** 已经落库的那份；[flushSearchStats] 拿它比，变化够大才写（[SearchScheduling.worthPersisting]） */
     private val persistedSpeed = java.util.concurrent.ConcurrentHashMap<String, EnabledSource>()
 
-    /** 本轮允不允许提前结束：只在新搜索的第一页、书源够多时开；触发过一次或点了「继续搜索」就关掉 */
+    /** 只在非全量搜索的第一页、来源够多时允许提前暂停；触发过一次或点了「继续搜索」就关掉 */
     private var earlyStopArmed = false
     private var exactMatches: ExactBookMatches? = null
     private val pageHistory = SearchPageHistory()
@@ -389,7 +388,8 @@ class SearchViewModel(
         if (keyword.isEmpty()) return
         if (normalizeSearchMatch(keyword).isEmpty()) return
         val submittedAt = nowMs()
-        UsageLog.event("ui.click", "action" to "search.submit")
+        val searchId = searchSequence.incrementAndGet()
+        UsageLog.event("ui.click", "action" to "search.submit", "search_id" to searchId)
         // 单独起协程、不挂在 searchJob 上：紧接着再搜一次会 cancel 掉 searchJob，这条历史不该跟着丢。
         // 没有可用书源也照记 —— 用户导好书源回来，正好点历史重搜。
         // 指向上锁隐藏书的词不记（见 revealsHiddenBook）：搜索页不经验证就能打开
@@ -400,7 +400,7 @@ class SearchViewModel(
             }
         }
         paused = null
-        if (_state.value.searching) logSummary("replaced")
+        logSummary("replaced")
         searchJob?.cancel()
         sortJob?.cancel()
         publishJob?.cancel()
@@ -413,13 +413,13 @@ class SearchViewModel(
         searchStartedAt = submittedAt
         prepareMs = 0L
         firstMatchReadyAt = null
+        unpublishedHits = false
         sourceTimingSamples = 0
         pausedAt = 0L
         pausedMs = 0L
         firstResultPlaced = false
         searchCounts.fill(0)
         doneCounter.set(0)
-        val searchId = _state.value.searchId + 1
         _state.update {
             it.copy(
                 submittedKeyword = keyword,
@@ -434,7 +434,7 @@ class SearchViewModel(
                 searchId = searchId,
             )
         }
-        searchJob = viewModelScope.launch {
+        searchJob = launchFirstPage {
             hitsMutex.withLock { hits.clear() }
             moreAcc.clear()
             pagingRules = emptyList()
@@ -451,7 +451,7 @@ class SearchViewModel(
                 _state.update { it.copy(searching = false) }
                 logSummary("source_load_failed")
                 messages.emit("读取来源失败，请重试")
-                return@launch
+                return@launchFirstPage
             }
             sourceMetaById = enabled.associateBy { it.rule.id }
             // 快的、活的先发，坏源排到最后（见 SearchScheduling）。从前按书源管理里的手动顺序发，
@@ -460,8 +460,9 @@ class SearchViewModel(
             val rules = searchable.map { it.rule }
             if (rules.isEmpty()) {
                 _state.update { it.copy(searching = false) }
-                UsageLog.event("search.no_sources", "enabled" to enabled.size,
+                UsageLog.event("search.no_sources", "search_id" to searchId, "enabled" to enabled.size,
                     "duration_ms" to nowMs() - submittedAt)
+                logSummary("no_sources")
                 // 区分"没有书源"和"启用的都是仅发现页的源"，后者曾误导用户以为启用没生效。
                 // 「新建书源」没设置搜索的源连发现页也没有：别叫人去发现页里找它
                 messages.emit(
@@ -473,10 +474,12 @@ class SearchViewModel(
                         else -> "已启用的 ${enabled.size} 个来源都不支持搜索，请导入支持搜索的来源"
                     },
                 )
-                return@launch
+                return@launchFirstPage
             }
             val normalizedKeyword = TitleMatch.normalize(keyword)
-            earlyStopArmed = rules.size >= SearchScheduling.EARLY_STOP_MIN_SOURCES && normalizedKeyword.isNotEmpty()
+            // 新搜索只读一次。全量搜索仅跳过精确命中后的自动暂停，进入详情时仍要让出网络。
+            earlyStopArmed = rules.size >= SearchScheduling.EARLY_STOP_MIN_SOURCES &&
+                normalizedKeyword.isNotEmpty() && !appPrefs.fullSearchEnabled.first()
             exactMatches = if (earlyStopArmed) ExactBookMatches(normalizedKeyword) else null
             prepareMs = nowMs() - submittedAt
             _state.update { it.copy(sourceCount = rules.size) }
@@ -493,9 +496,9 @@ class SearchViewModel(
     fun pauseSearch() = pauseSearch("paused")
 
     private fun pauseSearch(reason: String) {
-        UsageLog.event("search.pause")
         val s = _state.value
         if (!s.searching && !s.loadingMore) return
+        UsageLog.event("search.pause", "search_id" to s.searchId, "page" to inFlightPage, "how" to reason)
         if (s.searching) logSummary(reason)
         val remaining = roundRules.filter { it.id in pendingIds }
         val nextPageRules = moreAcc.toList()
@@ -540,8 +543,8 @@ class SearchViewModel(
     }
 
     fun resumeSearch() {
-        UsageLog.event("search.resume")
         val p = paused ?: return
+        UsageLog.event("search.resume", "search_id" to p.searchId, "page" to p.fetchPage)
         paused = null
         // 点了「继续搜索」就是要全量结果：别搜两下又提前结束一次
         earlyStopArmed = false
@@ -549,7 +552,7 @@ class SearchViewModel(
         if (p.fetchPage == 1) {
             pausedMs += nowMs() - pausedAt
             searchJob?.cancel()
-            searchJob = viewModelScope.launch { resumeRound(p) }
+            searchJob = launchFirstPage { resumeRound(p) }
         } else {
             pagingJob?.cancel()
             pagingJob = viewModelScope.launch { resumeRound(p) }
@@ -583,44 +586,68 @@ class SearchViewModel(
         countProgress: Boolean,
     ) = coroutineScope {
         val gen = ++roundGen
+        // 翻页和恢复使用这一轮自己的计数，旧协程退出时不读取下一轮的共享状态。
+        val pageCounts = if (countProgress) null else IntArray(SearchStatus.entries.size)
+        if (pageCounts != null) {
+            val started = nowMs()
+            val total = rules.size
+            coroutineContext[Job]?.invokeOnCompletion { cause ->
+                UsageLog.event("search.page.end", "search_id" to searchId, "page" to page,
+                    "sources" to total, "duration_ms" to nowMs() - started,
+                    "how" to when (cause) {
+                        null -> "completed"
+                        is CancellationException -> "cancelled"
+                        else -> "failed"
+                    },
+                    *SearchStatus.entries.map { it.name.lowercase() to pageCounts[it.ordinal] }.toTypedArray())
+            }
+        }
         roundRules = rules.toList()
         pendingIds.clear()
         pendingIds.addAll(roundRules.map { it.id })
-        val limiter = Semaphore(SearchScheduling.CONCURRENCY)
         val normalizedKeyword = normalizeSearchMatch(keyword)
-        roundRules.map { rule ->
-            async {
-                try {
-                    limiter.withPermit {
-                        val pageResult = searchPage(rule, keyword, page, searchId)
-                        if (_state.value.searchId != searchId || gen != roundGen) return@withPermit
+        // 都在 Main 上领任务，网络和解析由 engine 切到 IO。大合集也只创建并发数个协程。
+        val pending = roundRules.iterator()
+        repeat(minOf(SearchScheduling.CONCURRENCY, roundRules.size)) {
+            launch {
+                while (pending.hasNext()) {
+                    ensureActive()
+                    val rule = pending.next()
+                    try {
+                        val pageResult = searchPage(rule, keyword, page, searchId, pageCounts)
+                        if (_state.value.searchId != searchId || gen != roundGen) return@launch
                         val readyAt = nowMs()
                         val items = pageResult?.matchingResults(normalizedKeyword).orEmpty()
+                        if (pageCounts != null && pageResult != null) {
+                            pageCounts[(if (items.isEmpty()) SearchStatus.EMPTY else SearchStatus.MATCHES).ordinal]++
+                        }
+                        val firstHit = items.isNotEmpty() && firstMatchReadyAt == null
                         hitsMutex.withLock {
                             if (gen != roundGen) return@withLock
-                            if (items.isNotEmpty() && firstMatchReadyAt == null) firstMatchReadyAt = readyAt
-                            merge(items)
+                            if (firstHit) firstMatchReadyAt = readyAt
+                            if (merge(items)) unpublishedHits = true
                         }
-                        if (gen != roundGen) return@withPermit
+                        if (gen != roundGen) return@launch
                         if (pageHistory.canContinue(rule.id, pageResult)) moreAcc += rule
                         if (countProgress) {
                             if (pageResult != null) {
                                 recordStatus(if (items.isEmpty()) SearchStatus.EMPTY else SearchStatus.MATCHES)
                             }
                             doneCounter.incrementAndGet()
-                            schedulePublish(keyword, searchId)
+                            // 最后一个源直接交给 finishRound，否则单源搜索会把相同结果排两次。
+                            if (pendingIds.size > 1) schedulePublish(keyword, searchId, firstHit)
                             if (earlyStopArmed && exactMatches?.record(rule, items.keys) == true) {
                                 // 最后一个源不暂停，照常收尾并保留加载更多。
                                 pendingIds.remove(rule.id)
                                 if (pendingIds.isNotEmpty()) stopEarly()
                             }
                         }
+                    } finally {
+                        if (gen == roundGen) pendingIds.remove(rule.id)
                     }
-                } finally {
-                    if (gen == roundGen) pendingIds.remove(rule.id)
                 }
             }
-        }.awaitAll()
+        }
     }
 
     private suspend fun finishRound(
@@ -651,24 +678,25 @@ class SearchViewModel(
         )
     }
 
-    /** 首批命中尽快显示，此后只更新进度，等本轮结束再合并其余结果。 */
-    private fun schedulePublish(keyword: String, searchId: Int) {
-        if (publishJob?.isActive == true) return
+    /** 空响应可能已经启动了进度计时器。首次命中越过它，后续命中也不必等最慢的来源。 */
+    private fun schedulePublish(keyword: String, searchId: Int, firstHit: Boolean) {
+        if (firstHit) publishJob?.cancel() else if (publishJob?.isActive == true) return
         publishJob = viewModelScope.launch {
+            var immediate = firstHit
             var done: Int
             do {
-                delay(PUBLISH_THROTTLE_MS)
+                if (!immediate) delay(PUBLISH_THROTTLE_MS)
+                immediate = false
                 if (_state.value.searchId != searchId) return@launch
                 done = doneCounter.get()
-                val firstResults = if (_state.value.results.isEmpty()) {
+                val results = if (unpublishedHits) {
+                    unpublishedHits = false
                     val snapshot = hitsMutex.withLock { hits.values.toList() }
-                    if (snapshot.isEmpty()) emptyList() else orderedNow(snapshot, keyword)
-                } else {
-                    emptyList()
-                }
+                    orderedNow(snapshot, keyword)
+                } else null
                 if (_state.value.searchId != searchId) return@launch
-                if (firstResults.isNotEmpty()) cancelStaleSort()
-                _state.update { it.copy(results = firstResults.ifEmpty { it.results }, doneCount = done) }
+                if (results != null) cancelStaleSort()
+                _state.update { it.copy(results = results ?: it.results, doneCount = done) }
             } while (done != doneCounter.get())
         }
     }
@@ -726,13 +754,18 @@ class SearchViewModel(
      * 旧关键词的结果会串进刚 clear 过的 hits，翻页那一轮还会把过期的 page/hasMore 盖回去
      * （新搜索刚设成 page=1，僵尸协程一句 `page = next` 就把它推到 2）。
      */
-    private suspend fun searchPage(rule: BookSourceRule, keyword: String, page: Int, searchId: Int): SearchPage? {
-        // 每个源按自己的历史定超时（见 SearchScheduling.timeoutMs）：吊源别占着 Semaphore 名额拖整轮搜索。
+    private suspend fun searchPage(
+        rule: BookSourceRule, keyword: String, page: Int, searchId: Int, pageCounts: IntArray?,
+    ): SearchPage? {
+        fun recordPageFailure(status: SearchStatus) {
+            if (pageCounts == null) recordStatus(status) else pageCounts[status.ordinal]++
+        }
+        // 每个源按自己的历史定超时（见 SearchScheduling.timeoutMs），慢源别占着并发名额拖整轮搜索。
         // 从前统一等 30 秒，几十个死源就能把一轮搜索拖到几分钟
         val source = liveSpeed[rule.id]
         val now = System.currentTimeMillis()
         if (source != null && SearchScheduling.coolingDown(source, now)) {
-            if (page == 1) recordStatus(SearchStatus.RATE_LIMITED)
+            recordPageFailure(SearchStatus.RATE_LIMITED)
             return null
         }
         val limit = SearchScheduling.timeoutMs(source, now)
@@ -753,7 +786,7 @@ class SearchViewModel(
                 else -> SearchStatus.MATCHES
             }
             record(rule.id, if (result == null) SearchOutcome.TimedOut(limit) else SearchOutcome.Ok(nowMs() - startedAt))
-            if (page == 1 && result == null) recordStatus(SearchStatus.TIMEOUT)
+            if (result == null) recordPageFailure(SearchStatus.TIMEOUT)
             result
         } catch (e: CancellationException) {
             throw e
@@ -769,7 +802,7 @@ class SearchViewModel(
                 else -> SearchOutcome.Failed
             }
             record(rule.id, outcome)
-            if (page == 1) recordStatus(failure)
+            recordPageFailure(failure)
             null
         } finally {
             val state = _state.value
@@ -838,7 +871,7 @@ class SearchViewModel(
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                Log.w(TAG, "搜索测速写库失败", e)
+                Log.w(TAG, "搜索测速写库失败 ${DiagnosticTrace.category(e)}")
             }
         }
     }
@@ -853,7 +886,28 @@ class SearchViewModel(
         if (paused != null) _state.update { it.copy(earlyStopped = true) }
     }
 
+    // 暂停后恢复沿用 search_id。每次首页启动只允许结束一次，旧协程不能结算新一轮。
+    private var activeRound: Any? = null
+
+    private fun launchFirstPage(action: suspend CoroutineScope.() -> Unit): Job {
+        val token = Any()
+        activeRound = token
+        return viewModelScope.launch {
+            try {
+                action()
+            } finally {
+                if (activeRound === token) logSummary(when {
+                    !viewModelScope.isActive -> "closed"
+                    !isActive -> "cancelled"
+                    else -> "failed"
+                })
+            }
+        }
+    }
+
     private fun logSummary(how: String) {
+        if (activeRound == null) return
+        activeRound = null
         val state = _state.value
         val elapsed = nowMs() - searchStartedAt - pausedMs
         UsageLog.event(
@@ -869,6 +923,7 @@ class SearchViewModel(
     private fun nowMs(): Long = System.nanoTime() / 1_000_000
 
     override fun onCleared() {
+        logSummary("closed")
         flushSearchStats()
     }
 
@@ -939,6 +994,7 @@ class SearchViewModel(
     }
 
     companion object {
+        private val searchSequence = AtomicInteger()
         private const val TAG = "Search"
         private const val PUBLISH_THROTTLE_MS = 250L
         private const val SOURCE_TIMING_LIMIT = 12

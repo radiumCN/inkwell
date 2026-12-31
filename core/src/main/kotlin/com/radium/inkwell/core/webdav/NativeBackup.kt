@@ -165,6 +165,7 @@ object NativeBackupMerge {
         remote: NativeBackup,
         base: NativeBackup? = null,
         resolution: NativeResolution? = null,
+        metrics: SyncMetrics? = null,
     ): NativeBackup {
         val left = local.sources.associateBy { it.id }
         val right = remote.sources.associateBy { it.id }
@@ -214,7 +215,7 @@ object NativeBackupMerge {
         val books = (leftBooks.keys + rightBooks.keys).sorted().map { id ->
             val l = leftBooks[id] ?: return@map rightBooks.getValue(id).clearDeletedProgress()
             val r = rightBooks[id] ?: return@map l.clearDeletedProgress()
-            mergeBook(l, r, oldBooks[id])
+            mergeBook(l, r, oldBooks[id], metrics = metrics)
         }
         return NativeBackup(sources = sources, books = books)
     }
@@ -231,6 +232,7 @@ object NativeBackupMerge {
 
     internal fun mergeBook(
         l: NativeBackupBook, r: NativeBackupBook, base: NativeBackupBook?, replica: Boolean = false,
+        metrics: SyncMetrics? = null,
     ): NativeBackupBook {
         val a = l.book
         val b = r.book
@@ -257,6 +259,7 @@ object NativeBackupMerge {
                 { it.book.tocUrl.orEmpty() }, { it.book.totalChapters }, { it.book.pendingChapterTitle }) >= 0 -> l
             else -> r
         }
+        metrics?.position(a, b, pos.book, replica = replica)
         return NativeBackupBook(
             meta.copy(
                 sourceId = pos.book.sourceId, bookUrl = pos.book.bookUrl, tocUrl = pos.book.tocUrl,

@@ -25,6 +25,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import com.radium.inkwell.data.repo.FolderBook
 import com.radium.inkwell.data.repo.LocalFolderScanner
+import com.radium.inkwell.data.repo.ImportReport
+import com.radium.inkwell.data.repo.report
 import com.radium.inkwell.ui.components.AppIcons
 import com.radium.inkwell.ui.components.AppBottomSheet
 import com.radium.inkwell.ui.components.AppDropdownMenu
@@ -63,13 +65,16 @@ internal fun ImportBooksMenu(
     onDismiss: () -> Unit,
     onPickFiles: () -> Unit,
     onPickFolder: () -> Unit,
+    lastFailure: ImportReport?,
+    onFailures: (ImportReport) -> Unit,
     onPickBackup: () -> Unit,
     onManageFolders: () -> Unit,
+    onCheckUpdates: () -> Unit,
 ) {
     AppDropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        items = listOf(
+        items = listOfNotNull(
             AppMenuItem(
                 "选择文件",
                 onClick = {
@@ -86,6 +91,19 @@ internal fun ImportBooksMenu(
                 },
                 summary = "把文件夹里的书都找出来（含子文件夹）",
             ),
+            lastFailure?.let { report ->
+                AppMenuItem(
+                    "导入失败明细",
+                    onClick = { onDismiss(); onFailures(report) },
+                    summary = "最近导入有 ${report.failures.size} 个文件待处理",
+                    emphasized = true,
+                )
+            },
+            AppMenuItem(
+                "检查本地更新",
+                onClick = { onDismiss(); onCheckUpdates() },
+                summary = "对照文件，替换书架上的本地书",
+            ),
             AppMenuItem("自动扫描目录", onClick = { onDismiss(); onManageFolders() }, summary = "管理授权目录、暂停或立即扫描"),
             AppMenuItem(
                 "从「阅读」迁移",
@@ -100,7 +118,7 @@ internal fun ImportBooksMenu(
  * 选文件夹导入：找到的书先列出来勾，再一起导（同整理重复的书：一张定高的卡，主按钮写清数量）。
  *
  * - 还在找：转圈 +「已找到 N 本」；一本没有就说清这个文件夹里没有认得的格式；
- * - 概况行显示找到的数量，提供全选 / 全不选；重复书籍在实际导入时按元数据跳过；
+ * - 概况行显示找到的数量，提供全选 / 全不选；在实际导入时核对已有书籍；
  * - 按子文件夹展示，可保留完整路径作为书架分组，并开启此目录的自动扫描；
  * - 「导入 N 本」：取好勾选再收面板（面板收起时先回调 [onDismiss] 清掉状态），收起后走和多选文件同一条导入。
  */
@@ -218,7 +236,7 @@ private fun FolderBookList(
                         } else if (state.truncated) {
                             "扫描未完成（最多 ${LocalFolderScanner.MAX_BOOKS} 本、${LocalFolderScanner.MAX_DEPTH} 层子目录）。可选择更小的子目录。"
                         } else {
-                            "书会复制一份到应用里，原文件不动。同一本已在书架的会自动跳过。"
+                            "书会复制到应用里，原文件不动。相同文件会跳过，同名书有变化时可对照后替换。"
                         },
                         Modifier.padding(top = Dimens.gapS, bottom = Dimens.gapM),
                     )
@@ -292,10 +310,14 @@ internal fun WatchedFoldersSheet(
     onToggle: (String, Boolean) -> Unit,
     onRemove: (String) -> Unit,
     onScan: () -> Unit,
+    onFailures: (ImportReport) -> Unit,
     scanning: Boolean,
     onDismiss: () -> Unit,
 ) {
-    AppBottomSheet(onDismissRequest = onDismiss, title = "自动扫描目录") {
+    AppBottomSheet(
+        onDismissRequest = onDismiss, title = "自动扫描目录",
+        startAction = { AppIconButton({ dismiss() }) { Icon(AppIcons.Close, "关闭") } },
+    ) {
         Column(Modifier.fillMaxWidth()) {
             CardViewport(
                 modifier = Modifier.weight(1f, fill = false).heightIn(max = Dimens.sheetListMaxHeight),
@@ -314,6 +336,14 @@ internal fun WatchedFoldersSheet(
                                 onCheckedChange = { onToggle(folder.uri, it) },
                                 position = SettingGroupPosition.First,
                             )
+                            if (folder.failures.isNotEmpty()) {
+                                SettingRow(
+                                    title = "导入失败明细",
+                                    value = "${folder.failures.size} 个文件",
+                                    onClick = { dismiss { onFailures(folder.report()) } },
+                                    position = SettingGroupPosition.Middle,
+                                )
+                            }
                             SettingRow(
                                 title = "移除目录（保留已导入的书）",
                                 destructive = true,
@@ -322,14 +352,14 @@ internal fun WatchedFoldersSheet(
                             )
                         }
                     }
-                    item {
-                        SettingFootnote("只扫描授权目录，回到应用时查找新书。暂停或移除目录不删除书籍与阅读进度。")
+                    if (folders.isNotEmpty()) item {
+                        SettingFootnote("回到应用时只扫描已开启的目录，同一文件失败后不会反复提醒。点「立即扫描」可重新检查。暂停或移除目录会保留书籍与阅读进度。")
                     }
                 }
             }
             PrimaryButton(
                 text = if (scanning) "正在扫描…" else "立即扫描",
-                onClick = onScan,
+                onClick = { dismiss(onScan) },
                 enabled = !scanning && folders.any { it.enabled },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = cardMargin(), vertical = Dimens.gapM),
             )

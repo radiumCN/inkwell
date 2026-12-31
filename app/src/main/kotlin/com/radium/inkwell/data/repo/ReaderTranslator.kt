@@ -64,19 +64,21 @@ internal class ReaderTranslator(context: Context, activity: ComponentActivity? =
         val states = downloads.read()
         listOf(
             TranslationModel.HY_MT3, TranslationModel.INDEX_TRANSLATE, TranslationModel.QWEN,
-            TranslationModel.EUROLLM, TranslationModel.SEED_X, TranslationModel.MIMO,
+            TranslationModel.MIMO,
         ).mapNotNull { model ->
             val download = states[model]?.takeIf { it.status == DownloadManager.STATUS_SUCCESSFUL }
             download?.let { InstalledTranslationModel(model, it) }
         }
     }
 
-    suspend fun translate(request: TranslationRequest): String = withContext(Dispatchers.IO) {
+    suspend fun translate(request: TranslationRequest, stage: (String) -> Unit): String = withContext(Dispatchers.IO) {
         val cached = cacheFile(request)
         readCache(cached)?.let { return@withContext it }
         nativeLock.withLock {
             readCache(cached)?.let { return@withLock it }
+            stage("connect")
             val remote = engine.connect()
+            stage("open_model")
             val descriptor = try {
                 downloads.openFile(request.model.download)
             } catch (_: Exception) {
@@ -85,15 +87,18 @@ internal class ReaderTranslator(context: Context, activity: ComponentActivity? =
             val translated = mutableListOf<String>()
             descriptor.use {
                 for (part in translationChunks(request.text)) {
+                    stage("inference")
                     coroutineContext.ensureActive()
                     val limit = (part.length * 3 + 96).coerceIn(160, Engine.MAX_OUTPUT_TOKENS)
                     val response = try {
                         remote.translate(it, request.model.download.id, translationPrompt(request.model.model, request.language, part), limit)
                     } catch (_: RemoteException) {
+                        stage("disconnected")
                         withContext(NonCancellable) { engine.close() }
                         error("翻译引擎连接已断开，请重试")
                     }
                     response.getString(Engine.ERROR)?.let(::error)
+                    stage("validate")
                     val text = response.getString(Engine.TEXT).orEmpty().trim()
                     val translation = if (text.startsWith("<think>")) text.substringAfter("</think>", "").trim() else text
                     check(translation.isNotEmpty() && response.getInt(Engine.TOKENS) < limit) { "这段译文未完整生成，请重试或切换模型" }
@@ -166,7 +171,7 @@ internal fun translationChunks(text: String): List<String> {
 }
 
 private fun translationPrompt(model: TranslationModel, language: TranslationLanguage, text: String): String = when (model) {
-    TranslationModel.HY_MT3, TranslationModel.INDEX_TRANSLATE, TranslationModel.SEED_X ->
+    TranslationModel.HY_MT3, TranslationModel.INDEX_TRANSLATE ->
         "Translate the following segment into ${language.promptName}, only output the translation.\n\n$text"
     else -> "Translate the passage below into ${language.promptName}. Preserve paragraph breaks, names and numbers. " +
         "Only output the translation.\n\n$text"

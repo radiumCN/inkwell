@@ -5,7 +5,7 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Add
 import top.yukonga.miuix.kmp.icon.symbol.AddBookmark
 import top.yukonga.miuix.kmp.icon.symbol.Bookmark
-import top.yukonga.miuix.kmp.icon.symbol.BookmarkSelected
+import top.yukonga.miuix.kmp.icon.symbol.BookmarkFill
 import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.icon.symbol.Background
 import top.yukonga.miuix.kmp.icon.symbol.Blocklist
@@ -50,6 +50,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Tasks
 import top.yukonga.miuix.kmp.icon.symbol.Timer
 import top.yukonga.miuix.kmp.icon.symbol.Translate
 import top.yukonga.miuix.kmp.icon.symbol.Tune
+import top.yukonga.miuix.kmp.icon.symbol.Undo
 import top.yukonga.miuix.kmp.icon.symbol.Unlock
 import top.yukonga.miuix.kmp.icon.symbol.Update
 import top.yukonga.miuix.kmp.icon.symbol.UploadCloud
@@ -62,7 +63,7 @@ internal object AppIcons {
     val Add by lazy { MiuixIcons.Symbol.Add.toImageVector() }
     val AddBookmark by lazy { MiuixIcons.Symbol.AddBookmark.toImageVector() }
     val Bookmark by lazy { MiuixIcons.Symbol.Bookmark.toImageVector() }
-    val BookmarkSelected by lazy { MiuixIcons.Symbol.BookmarkSelected.toImageVector() }
+    val BookmarkSelected by lazy { MiuixIcons.Symbol.BookmarkFill.toImageVector() }
     val ArrowRight by lazy { MiuixIcons.Symbol.Next.toImageVector(weight = SymbolWeights.Light, defaultSize = 16.dp) }
     val ArrowUpDown by lazy { MiuixIcons.Symbol.CallOutMenu.toImageVector() }
     val Back by lazy { MiuixIcons.Symbol.Back.toImageVector() }
@@ -107,6 +108,7 @@ internal object AppIcons {
     val Timer by lazy { MiuixIcons.Symbol.Timer.toImageVector() }
     val Translate by lazy { MiuixIcons.Symbol.Translate.toImageVector() }
     val Tune by lazy { MiuixIcons.Symbol.Tune.toImageVector() }
+    val Undo by lazy { MiuixIcons.Symbol.Undo.toImageVector() }
     val Unlock by lazy { MiuixIcons.Symbol.Unlock.toImageVector() }
     val Update by lazy { MiuixIcons.Symbol.Update.toImageVector() }
     val UploadCloud by lazy { MiuixIcons.Symbol.UploadCloud.toImageVector() }

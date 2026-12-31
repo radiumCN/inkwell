@@ -1,5 +1,7 @@
 package com.radium.inkwell.ui.reader
 
+import com.radium.inkwell.util.DiagnosticTrace
+
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.radium.inkwell.data.repo.InstalledTranslationModel
 import com.radium.inkwell.data.repo.ReaderTranslator
+import com.radium.inkwell.data.repo.TranslationConnectionFailure
 import com.radium.inkwell.data.repo.TranslationEngineInstaller
 import com.radium.inkwell.data.repo.TranslationEngineStatus
 import com.radium.inkwell.data.repo.TranslationLanguage
@@ -161,7 +164,7 @@ private fun TranslationOptions(session: ReaderTranslationSession, startIndex: In
 
 internal sealed interface TranslationResult {
     data class Ready(val text: String) : TranslationResult
-    data class Failed(val message: String) : TranslationResult
+    data class Failed(val message: String, val stage: String, val reason: String) : TranslationResult
 }
 
 internal fun TranslationResult?.message(): String = when (this) {
@@ -172,6 +175,7 @@ internal fun TranslationResult?.message(): String = when (this) {
 
 @Stable
 internal class ReaderTranslationSession(private val translator: ReaderTranslator, private val scope: CoroutineScope) {
+    private val sessionId = DiagnosticTrace.nextId()
     private val tasks = mutableMapOf<TranslationRequest, Deferred<TranslationResult>>()
     private val results = mutableStateMapOf<TranslationRequest, TranslationResult>()
     private var engineStatus by mutableStateOf<TranslationEngineStatus?>(null)
@@ -196,20 +200,31 @@ internal class ReaderTranslationSession(private val translator: ReaderTranslator
     }
 
     suspend fun loadModels() {
+        val trace = DiagnosticTrace("reader.translation.prepare", "engine", sessionId)
+        trace.record { loadModels(trace) }
+    }
+
+    private suspend fun loadModels(trace: DiagnosticTrace) {
         val status = translator.engineStatus()
+        trace["engine"] = status.name.lowercase()
         engineStatus = status
         if (status != TranslationEngineStatus.READY) {
+            trace.outcome = "unavailable"
             model = null
             models = null
             return
         }
+        trace.stage = "models"
         val available = try {
             translator.installedModels()
         } catch (error: CancellationException) {
             throw error
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            trace.fail(e)
             emptyList()
         }
+        trace["installed"] = available.size
+        if (available.isEmpty() && trace.outcome == "ok") trace.outcome = "missing_model"
         model = available.firstOrNull { it.model == translator.preferredModel } ?: available.firstOrNull()
         models = available
     }
@@ -238,31 +253,54 @@ internal class ReaderTranslationSession(private val translator: ReaderTranslator
         val currentRequests = current.mapNotNull(::request).distinct()
         val requests = currentRequests + (ahead.mapNotNull(::request).distinct() - currentRequests.toSet())
         retain(requests.toSet())
-        translator.cachedTranslations(currentRequests.filterNot(results::containsKey)).forEach { (request, text) ->
-            results[request] = TranslationResult.Ready(text)
-        }
-        // 当前页先出译文，正在预译的下一页翻页后继续复用同一个任务。
-        for (request in requests) {
-            if (request in results) continue
-            val value = tasks.getOrPut(request) { scope.async { translate(request) } }.await()
-            coroutineContext.ensureActive()
-            results[request] = value
-            tasks.remove(request)
+        if (requests.all(results::containsKey)) return
+        val trace = DiagnosticTrace("reader.translation.batch", "cache", sessionId)
+        trace["model"] = model?.model?.name
+        trace["current"] = currentRequests.size
+        trace["ahead"] = requests.size - currentRequests.size
+        trace.record {
+            val cached = translator.cachedTranslations(currentRequests.filterNot(results::containsKey))
+            trace["cached"] = cached.size
+            cached.forEach { (request, text) -> results[request] = TranslationResult.Ready(text) }
+            var failed = 0
+            var ready = 0
+            // 当前页先出译文，正在预译的下一页翻页后继续复用同一个任务。
+            for ((index, request) in requests.withIndex()) {
+                if (request in results) continue
+                trace.stage = if (index < currentRequests.size) "visible" else "prefetch"
+                val value = tasks.getOrPut(request) { scope.async { translate(request) } }.await()
+                coroutineContext.ensureActive()
+                results[request] = value
+                tasks.remove(request)
+                if (value is TranslationResult.Failed) {
+                    if (failed++ == 0) {
+                        trace.fail(value.reason)
+                        trace["failed_stage"] = value.stage
+                    }
+                    trace["failed"] = failed
+                } else trace["ready"] = ++ready
+            }
+            if (failed > 0 && ready + cached.size > 0) trace.outcome = "partial"
         }
     }
 
     private fun request(text: String) = model?.takeIf { text.isNotBlank() }?.let { TranslationRequest(it, language, text) }
 
-    private suspend fun translate(request: TranslationRequest): TranslationResult = try {
-        TranslationResult.Ready(translator.translate(request))
-    } catch (error: CancellationException) {
-        throw error
-    } catch (error: IllegalStateException) {
-        TranslationResult.Failed(error.message ?: "翻译失败，请重试")
-    } catch (_: Exception) {
-        TranslationResult.Failed("翻译失败，请重试或切换模型")
-    } catch (_: LinkageError) {
-        TranslationResult.Failed("此设备无法运行端侧翻译")
+    private suspend fun translate(request: TranslationRequest): TranslationResult {
+        var stage = "cache"
+        return try {
+            TranslationResult.Ready(translator.translate(request) { stage = it })
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: TranslationConnectionFailure) {
+            TranslationResult.Failed(error.message ?: "翻译失败，请重试", stage, error.reason)
+        } catch (error: IllegalStateException) {
+            TranslationResult.Failed(error.message ?: "翻译失败，请重试", stage, DiagnosticTrace.category(error))
+        } catch (error: Exception) {
+            TranslationResult.Failed("翻译失败，请重试或切换模型", stage, DiagnosticTrace.category(error))
+        } catch (_: LinkageError) {
+            TranslationResult.Failed("此设备无法运行端侧翻译", stage, "linkage")
+        }
     }
 
     private fun retain(wanted: Set<TranslationRequest>) {

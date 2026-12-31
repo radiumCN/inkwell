@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 由 tools/gen_launcher_icons.py 生成，改图形改脚本再跑一遍，别手改 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:scaleX="1.35" android:scaleY="1.35" android:pivotX="36" android:pivotY="36" android:translateX="18" android:translateY="18">
+        <group android:scaleX="0.952" android:scaleY="0.952" android:pivotX="36" android:pivotY="36" android:translateY="-1.08">
+            <path
+                android:pathData="M11 21Q11 18 14 18.6C25 20 31 24 36 30C41 23 49 16 59 14Q61.5 13.4 61.5 16V24Q48 24 36 31.5Q25 25 11 24Z"
+                android:fillColor="#FFFFFFFF"
+                android:fillAlpha="0.6" />
+            <path
+                android:pathData="M10 30Q10 27 13 27.4Q25 29 34 36V60Q24 53.5 13 52.5Q10 52 10 49ZM62 30Q62 27 59 27.4Q47 29 38 36V60Q48 53.5 59 52.5Q62 52 62 49Z"
+                android:fillColor="#FFFFFFFF" />
+        </group>
+    </group>
+</vector>
