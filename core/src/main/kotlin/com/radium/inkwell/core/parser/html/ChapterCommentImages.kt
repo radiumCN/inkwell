@@ -25,6 +25,11 @@ fun isChapterCommentResource(url: String, alt: String? = null): Boolean {
     if (alt != null && commentLabel.matches(alt.trim())) return true
     val target = url.substringBefore(",{").toHttpUrlOrNull() ?: return false
     val segments = target.pathSegments
+    // 有的书源把「本章说」放在图片的点击脚本里，脚本内的引号会截断 src。
+    // 接口和书、章参数仍完整，旧缓存也能据此识别。不要泛化到普通 SVG 插图。
+    if (segments.last().equals("chapter_review_svg", ignoreCase = true) &&
+        target.queryParameter("book_id") != null && target.queryParameter("item_id") != null
+    ) return true
     val last = segments.indexOfLast { it.isNotEmpty() && !it.all(Char::isDigit) }
     if (last >= 0) {
         val endpoint = segments[last].removeSuffix(".json")

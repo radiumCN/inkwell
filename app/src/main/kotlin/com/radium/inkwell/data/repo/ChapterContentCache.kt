@@ -223,11 +223,12 @@ class ChapterContentCache(
                 onIncompatible?.invoke()
                 return null
             }
+            val richText = version.hasRichText()
             val elements = ArrayList<ContentElement>()
             while (true) {
                 val line = input.readLine() ?: break
                 val element = when {
-                    version == FORMAT_VERSION && line.startsWith(RICH_PREFIX) -> {
+                    richText && line.startsWith(RICH_PREFIX) -> {
                         val block = try {
                             Json.decodeFromString<CachedText>(line.removePrefix(RICH_PREFIX))
                         } catch (_: SerializationException) {
@@ -260,7 +261,7 @@ class ChapterContentCache(
                 return null
             }
             touch(f)
-            Entry(ChapterContent(elements), withImages = version != TEXT_ONLY_VERSION, lossless = version == FORMAT_VERSION)
+            Entry(ChapterContent(elements), withImages = version != TEXT_ONLY_VERSION, lossless = richText)
         }
     }
 
@@ -270,7 +271,9 @@ class ChapterContentCache(
         if (now - file.lastModified() !in 0 until TOUCH_INTERVAL_MS) file.setLastModified(now)
     }
 
-    private fun String?.isUsable(): Boolean = this == FORMAT_VERSION || this == IMAGE_VERSION || this == TEXT_ONLY_VERSION
+    private fun String?.hasRichText(): Boolean = this == FORMAT_VERSION || this == RICH_TEXT_VERSION
+
+    private fun String?.isUsable(): Boolean = hasRichText() || this == IMAGE_VERSION || this == TEXT_ONLY_VERSION
 
     // ---- 正文插图 ----
 
@@ -642,17 +645,19 @@ class ChapterContentCache(
          * 正是「范围是整条链」这句话要拦住的情况。
          * v4：HtmlToElements 不再把 img / image 收成正文元素（分页空框、滚动半页空白）。
          * v5：书的正文又收图了（阅读设置「正文显示图片」，见 HtmlToElements），`IMG:` 行读回成图。
+         * v6：保留段内换行和行内图片位置。
+         * v7：过滤章末的本章说图片接口。旧版保留了完整接口地址，读缓存时也能过滤，沿用 v6 的富文本格式。
          *
          * 用 [ESCAPE] 打头，保证撞不上任何正文：真以 ESCAPE 开头的段落会被
          * escapeIfAmbiguous 再加一层前缀。老缓存没有这一行，读时自然对不上、当没缓存。
          */
-        // v6 preserves paragraph breaks and inline image positions when they affect the chapter projection.
-        const val FORMAT_VERSION = "\u0001V6"
+        const val FORMAT_VERSION = "\u0001V7"
+        const val RICH_TEXT_VERSION = "\u0001V6"
         const val IMAGE_VERSION = "\u0001V5"
         const val RICH_PREFIX = "\u0001J"
 
         /**
-         * v4 是**唯一**一个升级后照旧认的旧版本：v5 只是多收了图，字的解析和 v4 一模一样。
+         * v4 只有文字：v5 只是多收了图，字的解析和 v4 一模一样。
          * 阅读器先用这份缓存出字，开着「正文显示图片」时再单独尝试补全图片地址。
          */
         const val TEXT_ONLY_VERSION = "\u0001V4"
