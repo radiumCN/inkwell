@@ -150,7 +150,7 @@ fun FeedbackScreen(
             SettingFootnote(
                 buildAnnotatedString {
                     withStyle(SpanStyle(color = MiuixTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)) {
-                        append("问题描述和填写的联系方式会在开源仓库公开，任何人都能看到。")
+                        append("问题描述和填写的联系方式会在 GitHub 仓库公开，任何人都能看到。")
                     }
                     append("不想公开联系方式可以留空，仍可在反馈记录中查看进展。")
                 },

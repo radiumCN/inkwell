@@ -1,6 +1,6 @@
-# 墨水 Inkwell · 安卓开源小说阅读器
+# 墨水 Inkwell · 安卓小说阅读器
 
-墨水是一款免费、无广告的 Android 小说阅读器，采用 [MIT 许可](LICENSE) 开源。无需注册就能离线阅读 TXT、EPUB、MOBI 和 AZW3 电子书。支持仿真翻页、中文朗读和 WebDAV 进度同步，也可以从「阅读」（Legado）迁移书架。
+墨水是一款免费、无广告的 Android 小说阅读器，源码公开，采用 [MITNC-1.1](LICENSE) 许可。无需注册就能离线阅读 TXT、EPUB、MOBI 和 AZW3 电子书。支持仿真翻页、中文朗读和 WebDAV 进度同步，也可以从「阅读」（Legado）迁移书架。
 
 [墨水官网](https://book.skylark.run/) · [下载安卓稳定版 APK](https://book.skylark.run/android) · [GitHub Releases](https://github.com/radiumCN/inkwell/releases) · [使用教程](https://book.skylark.run/guide)
 
@@ -8,7 +8,7 @@
 [![web](https://img.shields.io/badge/Web-book.skylark.run-111111)](https://book.skylark.run)
 ![kotlin](https://img.shields.io/badge/Kotlin-2.5.0-7F52FF?logo=kotlin&logoColor=white)
 ![compose](https://img.shields.io/badge/Jetpack%20Compose-UI-4285F4)
-![license](https://img.shields.io/badge/License-MIT-blue)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-blue)](LICENSE)
 [![release](https://img.shields.io/github/v/release/radiumCN/inkwell?display_name=tag)](https://github.com/radiumCN/inkwell/releases)
 
 ## 从第一本书开始
@@ -25,7 +25,7 @@
 
 还在选阅读器？[对比墨水、Legado 和 KOReader](https://book.skylark.run/guide/open-source-readers)，看看哪款适合你常读的书。
 
-Inkwell is a free, open-source Android ebook reader with no ads. Read offline, listen with text-to-speech and sync your progress via WebDAV. Built with Kotlin and Jetpack Compose.
+Inkwell is a free, source-available Android ebook reader with no ads. Read offline, listen with text-to-speech and sync your progress via WebDAV. Built with Kotlin and Jetpack Compose.
 
 ## ✨ 功能特性
 
@@ -166,7 +166,7 @@ Inkwell is a free, open-source Android ebook reader with no ads. Read offline, l
 
 ## ☕ 赞赏支持
 
-Inkwell 免费开源、无广告。如果这个项目对你有帮助，欢迎自愿赞赏支持后续开发与维护。
+Inkwell 免费、无广告。如果这个项目对你有帮助，欢迎自愿赞赏支持后续开发与维护。
 
 <p align="center">
   <img src="docs/assets/sponsor-qr.png" width="260" alt="微信赞赏码" />
@@ -215,7 +215,7 @@ Inkwell 免费开源、无广告。如果这个项目对你有帮助，欢迎自
 
 1. 本软件按「现状」提供。开发者不对第三方规则是否可用、第三方站点是否可访问、或用户自行配置后的阅读效果作任何明示或默示担保。
 2. 因用户自行配置的规则、网络环境、第三方站点变更或不可抗力导致的任何直接或间接损失，开发者在法律允许的最大范围内不承担责任。
-3. 本软件以开源形式发布，程序代码的许可条款以仓库根目录 [LICENSE](LICENSE)（MIT）为准；本声明不构成对开源许可的修改。
+3. 本软件的源码公开，项目代码采用 MITNC-1.1（MIT + No Capture）许可，具体条款以仓库根目录的 [LICENSE](LICENSE) 为准。第三方组件保留各自的许可。本声明不修改上述许可。
 
 ### 七、协议变更
 
@@ -225,4 +225,8 @@ Inkwell 免费开源、无广告。如果这个项目对你有帮助，欢迎自
 
 ## 📄 许可
 
-[MIT](LICENSE)
+墨水 Android 当前源码采用 [MIT + No Capture（MITNC-1.1）](LICENSE)，标识为 `LicenseRef-MITNC-1.1`。这是源码公开许可，不符合 OSI 的开源定义。
+
+未被排除的使用者可以按条款商用、修改和分发。第 2 条根据特定 AI 机构及其关联方的行为限定授权范围。分发时请保留版权声明、完整许可和标识，具体条件见 [LICENSE](LICENSE)。
+
+此前按 MIT 许可发布的版本仍适用 MIT。请在相应版本的 Git 标签下查看许可。第三方组件沿用各自的许可。
