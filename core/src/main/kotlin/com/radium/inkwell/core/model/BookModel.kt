@@ -2,6 +2,7 @@ package com.radium.inkwell.core.model
 
 import java.io.Closeable
 import java.io.File
+import java.io.InputStream
 
 data class BookMetadata(
     val title: String,
@@ -221,6 +222,9 @@ interface BookHandle : Closeable {
     fun loadResource(resourceId: String): ImageBlob?
     fun loadResource(resourceId: String, onFailure: (ImageReadFailure) -> Unit): ImageBlob? =
         loadResource(resourceId)
+    /** 读完尺寸即可关流。压缩包可以直接交出条目流，其他格式沿用原有资源和错误处理。 */
+    fun <T> readResource(resourceId: String, onFailure: (ImageReadFailure) -> Unit, read: (InputStream) -> T): T? =
+        loadResource(resourceId, onFailure)?.data?.inputStream()?.use(read)
     /** 跨文件尾注按需解析（如 EPUB `notes.xhtml#fn1`）；默认不支持返回 null。 */
     fun resolveFootnote(noteId: String): FootnoteBody? = null
 }

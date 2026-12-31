@@ -65,6 +65,9 @@ class EpubParserTest {
             assertEquals(listOf(InlineImage(1, x, true, true), InlineImage(2, y, true, true)), paragraph.inlineImages)
             assertEquals(3, chapter.elements.filterIsInstance<ContentElement.Image>().size)
             assertEquals("PNG-A", book.loadResource(x.resourceId)?.data?.decodeToString())
+            assertEquals("PNG", book.readResource(x.resourceId.uppercase(), {}) { it.readNBytes(3).decodeToString() })
+            assertNull(book.readResource("OEBPS/missing.png", {}) { it.read() })
+            assertEquals("PNG-A", book.readResource("data:image/png;base64,UE5HLUE=", {}) { it.readBytes().decodeToString() })
         }
     }
 

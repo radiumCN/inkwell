@@ -4,6 +4,25 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class MobiTextTest {
+    @Test fun recordBufferDoesNotLeakAndDeclaredLengthCutsOffPadding() {
+        val header = ByteArray(16).also {
+            it[1] = 2
+            it[7] = 8
+            it[9] = 3
+        }
+        val records = listOf(
+            "abc".toByteArray(),
+            // 本条起点之前的回拷应输出空格，不能读到上条记录里的 abc。
+            byteArrayOf(0x80.toByte(), 24, 65, 66, 67),
+        )
+        assertEquals("abc   AB", MobiText.extract(MobiHeader(header)) { records[it - 1] }.decodeToString())
+        header[1] = 1
+        header[7] = 4
+        assertEquals("abcd", MobiText.extract(MobiHeader(header)) {
+            if (it == 1) "abc".toByteArray() else "de".toByteArray()
+        }.decodeToString())
+    }
+
 
     @Test
     fun `no extra flags means no trailing data`() {

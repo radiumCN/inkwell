@@ -7,6 +7,17 @@ import java.io.File
 
 class TxtParserTest {
 
+    @Test fun mixedLineEndingsTrimIndentAndSkipOnlyFirstMatchingTitle() {
+        val text = "　第一章 风起\r\n　　\r甲\r乙\n　第一章 风起　\n"
+        val part = TxtChapterSplitter.Split("第一章 风起", 0, text.length)
+        // 固定章节边界，避免重复标题参与自动选目录。
+        val handle = object : TxtBookHandle("样本", TxtChapterSplitter.Catalog(listOf(part))) {
+            override fun readRange(start: Int, end: Int) = text.substring(start, end)
+            override fun close() = Unit
+        }
+        assertEquals(listOf("甲", "乙", "第一章 风起"), paragraphs(handle, 0))
+    }
+
     private fun novel(chapters: Int = 5, paraPerChapter: Int = 5): String = buildString {
         appendLine("这是一本测试小说的开头简介，交代背景。")
         for (c in 1..chapters) {

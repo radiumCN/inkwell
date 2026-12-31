@@ -10,6 +10,34 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class ReaderTextSearchTest {
+    @Test fun incrementalSimplificationMatchesFullLayoutAndStopsAtTheLimit() {
+        val content = ChapterContent(listOf(
+            ContentElement.ListItem("𠀀", "·"),
+            ContentElement.Divider,
+            ContentElement.Quote("  後\n𠀀渡口  "),
+            ContentElement.Paragraph("渡口"),
+        ), legacyElements = listOf(ContentElement.Paragraph("𠀀後𠀀渡口渡口")))
+        fun convert(value: String) = value.replace("𠀀", "一").replace("後", "后")
+        val full = simplifyReaderChapter("第𠀀章", content, ::convert)
+        val expected = readerTextMatches(full.content, 4, full.title, "渡口", 1)
+        var scanned = 0
+        val actual = readerTextMatches(content, 4, "第𠀀章", "渡口", 1, simplify = ::convert) { scanned++ }
+        assertEquals(expected, actual)
+        assertEquals(3, scanned)
+    }
+
+    @Test fun chineseAndMixedQueriesKeepTheOriginalOffsetsAndCaseRules() {
+        assertFalse("渡口 42".readerNeedsCaseFolding())
+        assertTrue("渡口 Ink".readerNeedsCaseFolding())
+        val content = ChapterContent(listOf(ContentElement.Paragraph("𠀀渡口 42 渡口 42 渡口 Ink 渡口 ink")))
+        val chinese = readerTextMatches(content, 0, "章", "渡口 42", 10)
+        assertEquals(listOf(3, 9), chinese.map { it.position.charOffset })
+        val mixed = readerTextMatches(content, 0, "", "渡口 INK", 10)
+        assertEquals(listOf("渡口 Ink", "渡口 ink"), mixed.map { it.selection.text })
+        val both = readerTextMatches(ChapterContent(listOf(ContentElement.Paragraph("後后後"))), 0, "", "後", 10, "后")
+        assertEquals(listOf(0, 1, 2), both.map { it.selection.start })
+    }
+
     @Test fun `summary distinguishes empty results from unread and uncached chapters`() {
         val empty = ReaderTextSearchState()
         assertEquals("仅查找已缓存的章节", empty.summary(wholeBook = true, isNetBook = true))

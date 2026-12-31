@@ -89,11 +89,11 @@ class Paginator(private val measurer: TextMeasureFacade) {
     ): Result = runBlocking {
         paginateInteractive(
             chapterIndex, title, content, spec, notifyAfterChar, onPartial, isAbandoned, displayTitle,
-            textOffsets, sectionAnchors, notifyAnchor, alignSpreads, awaitIdle = {}, images = images,
+            textOffsets, sectionAnchors, notifyAnchor, alignSpreads, awaitIdle = {}, images = { images(it) },
         )
     }
 
-    /** 只有已交付完整章节窗口后的续排才允许挂起。首屏和普通分页不等用户停手。 */
+    /** 只有已交付完整章节窗口后的续排等用户停手。插图尺寸在实际排到该图时请求。 */
     suspend fun paginateInteractive(
         chapterIndex: Int,
         title: String,
@@ -108,11 +108,12 @@ class Paginator(private val measurer: TextMeasureFacade) {
         notifyAnchor: String?,
         alignSpreads: Boolean,
         awaitIdle: suspend () -> Unit,
-        images: (ContentElement.Image) -> ImageInfo?,
+        images: suspend (ContentElement.Image) -> ImageInfo?,
+        onMorePages: ((Result) -> Unit)? = null,
     ): Result {
         val pageArtwork = (content.elements.singleOrNull() as? ContentElement.Image)
             ?.takeIf { it.isPageArtwork && spec.showImages }
-        val artworkInfo = pageArtwork?.let(images)
+        val artworkInfo = pageArtwork?.let { images(it) }
         val showArtwork = artworkInfo is ImageInfo.Sized && fitImage(artworkInfo, spec) != null
         val headings = sectionAnchors.mapNotNullTo(sortedSetOf()) { id ->
             val index = content.anchors[id] ?: return@mapNotNullTo null
@@ -123,10 +124,10 @@ class Paginator(private val measurer: TextMeasureFacade) {
         // 虚拟标题仍占原来的下标和字符数，保留旧进度、书签与朗读位置。
         val firstHeading = headings.firstOrNull()?.let { content.elements[it - 1] as ContentElement.Heading }
         val hideTitle = showArtwork || firstHeading?.text == title
-        val elements = buildList {
+        val elements = buildList(content.elements.size + 1) {
             add(TitleElement(if (hideTitle) "" else displayTitle))
             // 列表和引用降为正文。保留下标，PageItem.elementIndex 仍指向同一块。
-            addAll(content.elements.map { it.asParagraph() })
+            for (element in content.elements) add(element.asParagraph())
         }
         val measured = HashMap<Int, MeasuredParagraph>()
         // 字符位置只取决于原文，不必等量完前面几十万字才知道目标章从哪里开始。
@@ -160,6 +161,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
             sectionWindow(headings, elementOffsets, target)
         } else null
         var partialEmitted = false
+        var nextDelivery = Int.MAX_VALUE
         var startsAtBeginning = true
 
         fun snapshot(complete: Boolean, sectionWindow: SectionWindow? = null) = Result(
@@ -192,6 +194,11 @@ class Paginator(private val measurer: TextMeasureFacade) {
                 ) {
                     partialEmitted = true
                     partialCb(snapshot(complete = false))
+                    // 先交下一屏，再按页数倍增。快照要复制页和测量表，逐页发布会退化为平方开销。
+                    if (onMorePages != null) nextDelivery = pages.size + if (spec.isDualPage) 2 else 1
+                } else if (!endOfChapter && pages.size == nextDelivery && onMorePages != null) {
+                    onMorePages(snapshot(complete = false))
+                    nextDelivery = pages.size * 2
                 }
             }
         }
@@ -199,7 +206,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
         /** 章内断页：页尾垫上的段距要记着，滚动模式拼页时补回来（见 [PageSpec.trailingGapPx]） */
         fun seal() = sealPage(endOfChapter = false)
 
-        fun measureBody(element: ContentElement.Paragraph): MeasuredParagraph? {
+        suspend fun measureBody(element: ContentElement.Paragraph): MeasuredParagraph? {
             val base = if (element.isTableCaption) bodyStyle else paragraphStyle
             val style = base.withBookStyle(element.bookStyle)
             val inline = if (element.inlineImages.isEmpty()) emptyList() else inlineImageSpans(element, spec, style, images)
@@ -219,7 +226,7 @@ class Paginator(private val measurer: TextMeasureFacade) {
 
         var measuredThrough = 0
         var nextElement = 0
-        fun layoutElement(idx: Int): Boolean {
+        suspend fun layoutElement(idx: Int): Boolean {
             val element = elements[idx]
             val charOffset = elementOffsets[idx]
             when (element) {
@@ -433,11 +440,11 @@ class Paginator(private val measurer: TextMeasureFacade) {
         return start until end
     }
 
-    private fun inlineImageSpans(
+    private suspend fun inlineImageSpans(
         element: ContentElement.Paragraph,
         spec: LayoutSpec,
         bodyStyle: ResolvedTextStyle,
-        images: (ContentElement.Image) -> ImageInfo?,
+        images: suspend (ContentElement.Image) -> ImageInfo?,
     ): List<InlineImageSpan> = element.inlineImages.mapIndexedNotNull { index, inline ->
         val em = bodyStyle.fontSizePx
         val before = if (inline.spaceBefore) em / 4f else 0f

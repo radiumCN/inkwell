@@ -34,6 +34,21 @@ import kotlin.test.assertTrue
  * 输入每加 4 个字符耗时约 ×8（n=22→282ms，n=26→2278ms）。
  */
 class PurifierTest {
+    @Test fun simplifiedRulesReuseOnlyUnchangedInputWithinOneRun() {
+        val purifier = Purifier.strict(listOf("无关", "广告", "后来", "最后").map {
+            PurifyRule(it, if (it == "后来") "最後" else "", isRegex = false, matchSimplified = true)
+        })
+        val calls = mutableListOf<String>()
+        fun project(s: String): Purifier.TextProjection {
+            calls += s
+            return Purifier.TextProjection(s.replace("後", "后")) { it }
+        }
+        repeat(2) {
+            assertEquals("正文", purifier.apply("後来正文", ::project))
+        }
+        assertEquals(listOf("後来正文", "最後正文", "後来正文", "最後正文"), calls)
+    }
+
     @Test
     fun `rich text ranges and anchors follow prefix removal in headings and paragraphs`() {
         val link = TextLink(3, 5, LinkTarget.Internal(1, "a"))

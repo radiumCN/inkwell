@@ -19,9 +19,20 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.floor
 
-internal fun supportsMeasuredJustification(text: String): Boolean =
-    text.none { it == '\n' || it == '\r' || it == '\u2028' || it == '\u2029' || it == '\u0085' } &&
-        (' ' in text || text.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN })
+private fun isHan(code: Int): Boolean = code in 0x4e00..0x9fa5 ||
+    (code >= 0x2e80 && Character.UnicodeScript.of(code) == Character.UnicodeScript.HAN)
+
+internal fun supportsMeasuredJustification(text: String): Boolean {
+    var candidate = false
+    var index = 0
+    while (index < text.length) {
+        val code = text.codePointAt(index)
+        if (code == 10 || code == 13 || code == 0x2028 || code == 0x2029 || code == 0x85) return false
+        if (!candidate) candidate = code == 32 || isHan(code)
+        index += Character.charCount(code)
+    }
+    return candidate
+}
 
 /** 先按正文断行，再用原文字偏移给每行分配字距，供绘制、分页和选字共用。 */
 internal fun measureJustifiedParagraph(
@@ -52,7 +63,14 @@ internal fun measureJustifiedParagraph(
         val ranges = hanSpacingRanges(text.text, start, visibleEnd)
         val characterCount = ranges.sumOf { (from, to) -> text.text.codePointCount(from, to) }
         val wordGaps = if (characterCount < 2) {
-            (start until visibleEnd).dropWhile { text.text[it] == ' ' }.filter { text.text[it] == ' ' }
+            buildList {
+                var index = start
+                while (index < visibleEnd && text.text[index] == ' ') index++
+                while (index < visibleEnd) {
+                    if (text.text[index] == ' ') add(index)
+                    index++
+                }
+            }
         } else emptyList()
         HanLine(start, end, ranges, characterCount, wordGaps)
     }
@@ -94,10 +112,32 @@ internal fun measureJustifiedParagraph(
         )
     }
 
+    val target = width - .5f
+    // 常见中文段落可直接用首次断行宽度试排。逐行核对结果，不符合时仍走独立测宽和校正。
+    if (placeholders.isEmpty() && trailingSpaces.isEmpty() && letterSpacingEm == 0f &&
+        (0 until lines.lastIndex).all { index ->
+            val line = lines[index]
+            line.characterCount >= 2 && line.characterCount == line.end - line.start
+        }
+    ) {
+        val estimate = FloatArray(lines.size) { index ->
+            val room = target - plain.getLineRight(index)
+            if (index == lines.lastIndex || room <= FIT_TOLERANCE_PX) 0f
+            else (room / (fontSizePx * lines[index].characterCount)).coerceAtMost(MAX_ADDED_SPACING_EM)
+        }
+        val fast = measureLines(estimate)
+        if (fast.keepsLineOffsets(plain) && lines.indices.all { index ->
+                val expected = if (estimate[index] == 0f) plain.getLineRight(index) else target
+                abs(fast.getLineRight(index) - expected) <= FIT_TOLERANCE_PX &&
+                    fast.getLineRight(index) <= maxOf(width + FIT_TOLERANCE_PX, plain.getLineRight(index)) &&
+                    abs(fast.getLineLeft(index) - plain.getLineLeft(index)) <= FIT_TOLERANCE_PX
+            }
+        ) return fast
+    }
+
     // 单行测量的字宽可能和原段落中的行不同，用相同分行方式量一次基础宽度。
     val unspaced = measureLines(FloatArray(lines.size))
     if (!unspaced.keepsLineOffsets(plain)) return nativeJustification()
-    val target = width - .5f
     val wordSpaces = buildList {
         lines.forEachIndexed { index, line ->
             val room = target - unspaced.getLineRight(index)
@@ -173,7 +213,7 @@ private fun hanSpacingRanges(text: String, start: Int, end: Int): List<Pair<Int,
         val type = Character.getType(code)
         val mark = type == Character.NON_SPACING_MARK.toInt() || type == Character.COMBINING_SPACING_MARK.toInt() ||
             type == Character.ENCLOSING_MARK.toInt()
-        val spacing = Character.UnicodeScript.of(code) == Character.UnicodeScript.HAN ||
+        val spacing = isHan(code) ||
             code in 0x3001..0x303f || code in 0xff01..0xff0f || code in 0xff1a..0xff20 ||
             code in 0xff3b..0xff40 || code in 0xff5b..0xff60 || (mark && from >= 0)
         if (spacing && from < 0) from = index

@@ -1,6 +1,7 @@
 package com.radium.inkwell.ui.reader
 
 import android.graphics.Bitmap
+import android.util.Log
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.asImageBitmap
@@ -35,6 +36,8 @@ import com.radium.inkwell.reader.render.selectionHandlePosition
 import com.radium.inkwell.reader.render.selectWordAt
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -44,6 +47,81 @@ class ReaderHanJustificationTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val facade = ComposeTextMeasureFacade(createFontFamilyResolver(context), Density(1f))
     private val style = ResolvedTextStyle(32f, 48f, "system", 2f)
+
+    @Test
+    fun reusingMetricsForVerticalReflowProducesTheSamePagesAsFreshMeasurement() {
+        val chapter = ChapterContent(List(300) { i ->
+            ContentElement.Paragraph(i.toString() + "远山映着清澈的湖水，岸边的芦苇随风摇动。".repeat(3))
+        })
+        val spec = LayoutSpec(562, 1200, 0f, 0f, 0f, 0f, 0f, 64f, 32f, 48f, 12f)
+        val reflow = spec.copy(footerHeightPx = 0f)
+        val retained = Paginator(facade)
+        val initial = retained.paginate(0, "第一章", chapter, spec)
+        val freshTimes = mutableListOf<Long>()
+        val reusedTimes = mutableListOf<Long>()
+        fun run(engine: Paginator, samples: MutableList<Long>): Paginator.Result {
+            val start = System.nanoTime()
+            val result = engine.paginate(0, "第一章", chapter, reflow, onPartial = { partial ->
+                // 计入首屏的句柄准备。后续页面只有在读到时才恢复绘制对象。
+                for (item in partial.chapter.pages.first().items) {
+                    if (item is PageItem.TextSlice) partial.measured.getValue(item.elementIndex).renderHandle
+                }
+            })
+            samples += (System.nanoTime() - start) / 1000
+            return result
+        }
+        repeat(6) { round ->
+            val fresh = Paginator(ComposeTextMeasureFacade(createFontFamilyResolver(context), Density(1f)))
+            val a = if (round % 2 == 0) run(fresh, freshTimes) else run(retained, reusedTimes)
+            val b = if (round % 2 == 0) run(retained, reusedTimes) else run(fresh, freshTimes)
+            assertEquals(a.chapter, b.chapter)
+            assertSame(initial.measured.getValue(1), (if (round % 2 == 0) b else a).measured.getValue(1))
+        }
+        fun median(values: List<Long>) = values.drop(1).sorted()[2]
+        Log.i("InkwellReflow", "paragraphs=300 fresh_us=${median(freshTimes)} reused_us=${median(reusedTimes)}")
+    }
+
+    @Test
+    fun adjacentImagesAtSameOffsetStayOutsideSelectedText() {
+        val image = ContentElement.Image("a")
+        val content = ChapterContent(listOf(ContentElement.Paragraph(
+            "渡口", listOf(InlineImage(0, image), InlineImage(1, image), InlineImage(1, image)),
+        )))
+        val config = LayoutSpec(562, 1200, 0f, 0f, 0f, 0f, 0f, 64f, 32f, 48f, 12f, showImages = true)
+        val result = Paginator(facade).paginate(0, "", content, config) { ImageInfo.Sized(12, 12) }
+        val p = result.measured.getValue(1)
+        assertEquals(3, p.inlineImages.size)
+        assertEquals(0, p.layoutOffset(0, afterImages = false))
+        assertEquals(1, p.layoutOffset(0, afterImages = true))
+        assertEquals(2, p.layoutOffset(1, afterImages = false))
+        assertEquals(4, p.layoutOffset(1, afterImages = true))
+        assertEquals(5, p.layoutOffset(2, afterImages = false))
+    }
+
+    @Test
+    fun coldParagraphRestoresIdenticalLineBreaksAndVerticalReflowKeepsSelection() {
+        val text = "晨雾沿着旧码头慢慢散开，渡船还停在河心。".repeat(4)
+        val chapter = ChapterContent(List(320) { ContentElement.Paragraph(text + it) })
+        val config = LayoutSpec(562, 1200, 0f, 0f, 0f, 0f, 0f, 64f, 32f, 48f, 12f)
+        val engine = Paginator(facade)
+        val first = engine.paginate(0, "", chapter, config)
+        val paragraph = first.measured.getValue(1)
+        val before = paragraph.renderHandle as TextLayoutResult
+        for (i in 2..140) first.measured.getValue(i).renderHandle
+        val reflow = engine.paginate(0, "", chapter, config.copy(footerHeightPx = 0f))
+        val restored = reflow.measured.getValue(1)
+        val after = restored.renderHandle as TextLayoutResult
+        assertSame(paragraph, restored)
+        assertNotSame(before, after)
+        assertEquals(before.lineCount, after.lineCount)
+        for (line in 0 until before.lineCount) {
+            assertEquals(before.getLineStart(line), after.getLineStart(line))
+            assertEquals(before.getLineEnd(line), after.getLineEnd(line))
+            assertEquals(before.getLineRight(line), after.getLineRight(line), .01f)
+        }
+        val center = before.getBoundingBox(3).center
+        assertEquals(before.getOffsetForPosition(center), restored.offsetForPosition(center.x, center.y))
+    }
 
     @Test
     fun firstLineIndentCountsFullHanAdvancesIncludingLetterSpacing() {

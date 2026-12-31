@@ -92,20 +92,29 @@ class ComposeTextMeasureFacade(
     private val fontRegistry: FontRegistry = SystemFontRegistry,
 ) : TextMeasureFacade {
 
-    private val measurer = TextMeasurer(fontFamilyResolver, density, LayoutDirection.Ltr, cacheSize = 0)
+    private fun newMeasurer() = TextMeasurer(fontFamilyResolver, density, LayoutDirection.Ltr, cacheSize = 0)
+    private val measurer = newMeasurer()
+    private val paragraphs = ParagraphCache<TextLayoutResult>()
     /** EPUB 可以逐段指定字号和行距，避免为整本书无限保留样式。 */
     private val styleCache = HashMap<ResolvedTextStyle, TextStyle>(4)
 
     override fun measureParagraph(text: String, style: ResolvedTextStyle, widthPx: Int): MeasuredParagraph {
         val width = widthPx.coerceAtLeast(1)
         val composeStyle = textStyleOf(style)
-        val annotated = AnnotatedString(text)
-        val result = if (style.justify && supportsMeasuredJustification(text)) {
-            measureJustifiedParagraph(measurer, annotated, composeStyle, width, style.letterSpacingEm, density)
-        } else {
-            measurer.measure(annotated, composeStyle, constraints = Constraints(maxWidth = width))
+        fun layout(engine: TextMeasurer): TextLayoutResult {
+            val annotated = AnnotatedString(text)
+            return if (style.justify && supportsMeasuredJustification(text)) {
+                measureJustifiedParagraph(engine, annotated, composeStyle, width, style.letterSpacingEm, density)
+            } else {
+                engine.measure(annotated, composeStyle, constraints = Constraints(maxWidth = width))
+            }
         }
-        return ComposeMeasuredParagraph(result, style.isBodyText)
+        // 绘制与预热可能和后台排版并发。冷页用独立测量器和原来解析好的样式，避免访问共享锁和字体文件。
+        return paragraphs.measure(
+            ParagraphKey(text, style, width), { layout(measurer) }, { layout(newMeasurer()) },
+        ) { initial, restore ->
+            ComposeMeasuredParagraph(initial, style.isBodyText, restore = restore)
+        }
     }
 
     override fun measureParagraph(
@@ -191,13 +200,16 @@ class ComposeTextMeasureFacade(
     }
 
     private class ComposeMeasuredParagraph(
-        private val result: TextLayoutResult,
+        initial: TextLayoutResult,
         isBodyText: Boolean,
-        override val text: String = result.layoutInput.text.text,
+        override val text: String = initial.layoutInput.text.text,
         private val imagePositions: IntArray = NO_IMAGES,
         spans: List<InlineImageSpan> = emptyList(),
         override val rubyLayout: RubyLayout? = null,
+        private val restore: (() -> TextLayoutResult)? = null,
     ) : RubyParagraph {
+        private val fixed = if (restore == null) initial else null
+        private val result: TextLayoutResult get() = fixed ?: checkNotNull(restore).invoke()
         // 同一段可横跨数页。关闭时不扫描正文，打开后只在第一次绘制时配对。
         private var dialogue: List<IntRange>? = if (isBodyText) null else emptyList()
         override val dialogueRanges: List<IntRange>
@@ -210,16 +222,16 @@ class ComposeTextMeasureFacade(
         private val lineEnds: IntArray
 
         init {
-            val n = result.lineCount
+            val n = initial.lineCount
             lineTops = FloatArray(n)
             lineBottoms = FloatArray(n)
             lineStarts = IntArray(n)
             lineEnds = IntArray(n)
             for (i in 0 until n) {
-                lineTops[i] = result.getLineTop(i)
-                lineBottoms[i] = result.getLineBottom(i)
-                lineStarts[i] = textOffset(result.getLineStart(i))
-                lineEnds[i] = textOffset(result.getLineEnd(i))
+                lineTops[i] = initial.getLineTop(i)
+                lineBottoms[i] = initial.getLineBottom(i)
+                lineStarts[i] = textOffset(initial.getLineStart(i))
+                lineEnds[i] = textOffset(initial.getLineEnd(i))
             }
         }
 
@@ -228,15 +240,15 @@ class ComposeTextMeasureFacade(
         override fun lineBottom(line: Int): Float = lineBottoms[line]
         override fun lineStartOffset(line: Int): Int = lineStarts[line]
         override fun lineEndOffset(line: Int): Int = lineEnds[line]
-        override val inlineImageSpaceOffsets = text.inlineImageSpaceOffsets(
+        override val inlineImageSpaceOffsets = if (spans.isEmpty()) emptyList() else text.inlineImageSpaceOffsets(
             spans.asSequence().filter { it.spaceBefore > 0f || it.spaceAfter > 0f }.map(InlineImageSpan::offset),
         )
         override val inlineImages = spans.mapIndexedNotNull { index, span ->
             if (span.resourceId == null) return@mapIndexedNotNull null
             val position = imagePositions[index]
-            val placeholder = result.layoutInput.placeholders.indexOfFirst { it.start == position }
-            val rect = result.placeholderRects.getOrNull(placeholder) ?: return@mapIndexedNotNull null
-            InlineImagePlacement(span, result.getLineForOffset(imagePositions[index]), rect.left + span.spaceBefore, rect.top)
+            val placeholder = initial.layoutInput.placeholders.binarySearchBy(position) { it.start }
+            val rect = initial.placeholderRects.getOrNull(placeholder) ?: return@mapIndexedNotNull null
+            InlineImagePlacement(span, initial.getLineForOffset(position), rect.left + span.spaceBefore, rect.top)
         }
 
         private fun textOffset(offset: Int): Int {
@@ -245,12 +257,15 @@ class ComposeTextMeasureFacade(
         }
 
         override fun layoutOffset(textOffset: Int, afterImages: Boolean): Int {
-            var offset = textOffset
-            for (position in imagePositions) {
-                if (position > offset || (position == offset && !afterImages)) break
-                offset++
+            // 排版坐标包含之前的占位符。减去下标后才是原文坐标，同位的多张图一起跳过。
+            var low = 0
+            var high = imagePositions.size
+            while (low < high) {
+                val mid = (low + high) ushr 1
+                val at = imagePositions[mid] - mid
+                if (at < textOffset || (afterImages && at == textOffset)) low = mid + 1 else high = mid
             }
-            return offset
+            return textOffset + low
         }
 
         override fun offsetForPosition(x: Float, y: Float): Int =

@@ -489,7 +489,8 @@ class ReaderViewModel(
     private var recentChapterCrossing: RecentChapterCrossing? = null
     private val engineMutex = Mutex()
     /** 测量层不能并发；与 [engineMutex] 拆开，邻章排版不再堵住用户正在等的那一章的 IO */
-    private val measureMutex = Mutex()
+    private val measurements = ChapterMeasurements()
+    private var textWarmup: Job? = null
     @Volatile private var lastPreviewInput: TimeSource.Monotonic.ValueTimeMark? = null
 
     /** 拖动和连续跳章时先让双栏正文绘制。挂起续排协程，换字号或跳远章仍可立刻取消。 */
@@ -997,7 +998,7 @@ class ReaderViewModel(
 
     /** 视口/设置变化时由 UI 调用；重建排版环境并按 charOffset 恢复位置 */
     fun onLayoutReady(facade: TextMeasureFacade, spec: LayoutSpec) {
-        if (this.spec == spec && this.facade != null) return
+        if (this.spec == spec && this.facade === facade) return
         decodeJob?.cancel()
         clearPendingDecodes()
         this.facade = facade
@@ -1039,7 +1040,11 @@ class ReaderViewModel(
         navJob?.cancel()
         _bookmarkLanding.value = null
         navTarget = null
-        if (invalidate) paginated.clear()
+        if (invalidate) {
+            textWarmup?.cancel()
+            neighborKey = null
+            paginated.clear()
+        }
         navJob = viewModelScope.launch {
             engineMutex.withLock {
                 // 等锁期间完成的邻章预载可能还是按旧环境排的，拿到锁再清一遍
@@ -1991,6 +1996,7 @@ class ReaderViewModel(
             var scanned = 0
             var failed = 0
             var limited = false
+            var lastPublished = TimeSource.Monotonic.markNow()
             fun snapshot(active: Boolean) = ReaderTextSearchState(
                 total = indices.count(), scanned = scanned, missing = missing.size, failed = failed,
                 matches = matches.toList(), active = active, limited = limited,
@@ -2015,11 +2021,12 @@ class ReaderViewModel(
                         } else {
                             withContext(Dispatchers.Default) {
                                 val content = prepareChapter(loadPurified(raw, index, reportTimeout = false), title)
-                                val text = chapterText(title, content, simplify)
                                 readerTextMatches(
-                                    text.content, index, text.title, query,
+                                    content, index, title, query,
                                     limit = MAX_READER_TEXT_MATCHES + 1 - matches.size,
                                     simplifiedQuery = displayQuery,
+                                    simplify = if (simplify) chineseConverter::toSimplified else null,
+                                    checkActive = { ensureActive() },
                                 )
                             }
                         }
@@ -2042,7 +2049,13 @@ class ReaderViewModel(
                         limited = true
                         break
                     }
-                    if (found.isNotEmpty() || scanned % 8 == 0) _textSearch.value = snapshot(active = true)
+                    // 第一条命中立即显示，随后合并短时间内的进度和命中，减少整份结果列表拷贝。
+                    if ((found.isNotEmpty() && matches.size == found.size) ||
+                        lastPublished.elapsedNow().inWholeMilliseconds >= 80L
+                    ) {
+                        _textSearch.value = snapshot(active = true)
+                        lastPublished = TimeSource.Monotonic.markNow()
+                    }
                 }
                 missingTextUrls = missing.distinct()
                 _textSearch.value = snapshot(active = false)
@@ -3022,6 +3035,28 @@ class ReaderViewModel(
         return epubNavigation?.section(result.chapter, page.spec.pageIndexInChapter, page.spec.startCharOffset)
     }
 
+    /** 已缓存行坐标的段落可能已释放绘制对象。后台准备，避免第一次显示重排后的页面时在主线程补量。 */
+    private fun Paginator.Result.prepareScreen(first: Int, count: Int, job: Job?) {
+        for (i in first until first + count) {
+            val page = chapter.pages.getOrNull(i) ?: continue
+            for (item in page.items) {
+                job?.ensureActive()
+                if (item is PageItem.TextSlice) measured[item.elementIndex]?.renderHandle
+            }
+        }
+    }
+
+    /** 先准备当前屏，再向前后各准备两屏。只接触绘制句柄，不改已发布的页和阅读位置。 */
+    private fun warmText(result: Paginator.Result, index: Int, dual: Boolean) {
+        textWarmup?.cancel()
+        val step = if (dual) 2 else 1
+        textWarmup = viewModelScope.launch(Dispatchers.Default) {
+            for (delta in intArrayOf(0, 1, -1, 2, -2)) {
+                result.prepareScreen(index + step * delta, step, coroutineContext[Job])
+            }
+        }
+    }
+
     /**
      * [keepOffset] 定位时保留的原始字符偏移。
      *
@@ -3061,6 +3096,7 @@ class ReaderViewModel(
             clearPendingDecodes()
         }
         val page = renderable(result, displayIndex) ?: return
+        warmText(result, displayIndex, dualPage)
         val dualSpread = if (dualPage) {
             resolveDualSpread(
                 PageSlot(chapterIndex, displayIndex),
@@ -3328,20 +3364,22 @@ class ReaderViewModel(
             // 与目录一样解析当前展示文字。分页仍接收完整标题和偏移映射。
             val displayTitle = if (shortenTitle) VolumeChapterTitle.parse(text.title)?.chapter ?: text.title else text.title
             val displayTarget = text.offsets.toDisplay(notifyAfterChar)
-            // 本地包可以同步取得尺寸；网络插图先留框，交给可见页的解码队列。
+            // 本地插图排到时再分批读尺寸。网络插图先留框，交给可见页的解码队列。
             val imageSizes = if (spec.showImages && src !is NetReaderBookSource) {
-                measureChapterStage({ imageMeasureMs = it }) { readerImages.measure(src, content, loadId) }
-            } else emptyMap()
+                readerImages.chapterSizes(src, content, loadId)
+            } else null
             val reservedImage = if (spec.showImages && src is NetReaderBookSource) {
                 ImageInfo.Reserved(content.elements.all { it is ContentElement.Image })
             } else null
+            val lease = measurements.begin(chapterIndex, userFacing) ?: return null
             // 视口、来源、目录或文字设置变化时，作废旧分页和中间结果。
-            fun stale() = spec != this@ReaderViewModel.spec || src !== source || gen != tocGeneration ||
+            fun stale() = lease.superseded || facade !== this@ReaderViewModel.facade ||
+                spec != this@ReaderViewModel.spec || src !== source || gen != tocGeneration ||
                 (original != null && original !== originalChapter) ||
                 shortenTitle != shortenChapterTitle(src) || simplify != _state.value.settings.simplifyChinese
             val waitStarted = TimeSource.Monotonic.markNow()
             val result = try {
-                measureMutex.withLock {
+                lease.withMeasurement {
                     paginateWaitMs = waitStarted.elapsedNow().inWholeMilliseconds
                     // 排队期间排版条件变化时，给新任务让出测量锁。
                     if (stale()) return null
@@ -3363,16 +3401,42 @@ class ReaderViewModel(
                                 awaitIdle = ::awaitPreviewIdle,
                                 notifyAfterChar = if (userFacing) displayTarget else Int.MAX_VALUE,
                                 notifyAnchor = notifyAnchor?.takeIf { it in sectionAnchors },
-                                images = { reservedImage ?: imageSizes[it.resourceId] },
+                                images = { image ->
+                                    reservedImage ?: imageSizes?.let { sizes ->
+                                        sizes.cached(image.resourceId) ?: lease.withoutMeasurement {
+                                            sizes.load(image.resourceId)
+                                        }
+                                    }
+                                },
                                 // 半截结果不会进缓存：取消会在 withContext 收尾时抛出，stale 由下面的检查丢掉
                                 isAbandoned = { job?.isActive == false || stale() },
-                                onPartial = { partial ->
-                                    // 窗口和完整结果的页号不同，分页表和界面必须在主线程一起切换。
+                                onMorePages = { more ->
+                                    // 只扩充可翻范围。读者可能已经翻过页，这里不能按最初的目标重新定位。
                                     viewModelScope.launch(Dispatchers.Main) {
                                         if (caller?.isActive == false || stale()) return@launch
-                                        val anchorOffset = notifyAnchor?.let(partial.chapter.anchorOffsets::get)
-                                        val offset = anchorOffset?.let(partial.textOffsets::toOriginal) ?: notifyAfterChar
-                                        val page = partial.chapter.pageIndexFor(anchorOffset ?: displayTarget)
+                                        val state = _state.value
+                                        val previous = paginated[chapterIndex] ?: return@launch
+                                        if (state.chapterIndex != chapterIndex || previous.complete ||
+                                            previous.elementOffsets !== more.elementOffsets ||
+                                            previous.chapter.pages.size >= more.chapter.pages.size ||
+                                            state.page?.spec !== more.chapter.pages.getOrNull(state.pageInChapter)
+                                        ) return@launch
+                                        paginated[chapterIndex] = more
+                                        _state.value = state.copy(pageCount = more.chapter.pages.size)
+                                        refreshNeighbors()
+                                    }
+                                },
+                                onPartial = { partial ->
+                                    val anchorOffset = notifyAnchor?.let(partial.chapter.anchorOffsets::get)
+                                    val offset = anchorOffset?.let(partial.textOffsets::toOriginal) ?: notifyAfterChar
+                                    val page = partial.chapter.pageIndexFor(anchorOffset ?: displayTarget)
+                                    val first = if (spec.isDualPage && alignSpreads) page - page % 2 else page
+                                    partial.prepareScreen(first, if (spec.isDualPage) 2 else 1, job)
+                                    // 窗口和完整结果的页号不同，分页表和界面必须在主线程一起切换。
+                                    viewModelScope.launch(Dispatchers.Main) {
+                                        if (caller?.isActive == false || stale() ||
+                                            (replacement == null && paginated[chapterIndex]?.complete == true)
+                                        ) return@launch
                                         paginated[chapterIndex] = partial
                                         showPage(chapterIndex, page, keepOffset = offset, tocAnchor = notifyAnchor)
                                     }
@@ -3382,7 +3446,11 @@ class ReaderViewModel(
                     }
                 }
             } finally {
-                if (paginateWaitMs == null) paginateWaitMs = waitStarted.elapsedNow().inWholeMilliseconds
+                measurements.finish(chapterIndex, lease)
+                imageMeasureMs = imageSizes?.elapsedMs
+                val resumedWait = lease.resumeWaitMs
+                paginateWaitMs = paginateWaitMs?.plus(resumedWait) ?: waitStarted.elapsedNow().inWholeMilliseconds
+                paginateMs = paginateMs?.let { (it - (imageMeasureMs ?: 0L) - resumedWait).coerceAtLeast(0L) }
             }
             // 排版中途被 isAbandoned 叫停的半截结果：不能当缓存。
             // 连点 A+、A- 回到原字号时，作废的条件到这里又不成立了，半截结果会被当成整章写进去
@@ -3496,7 +3564,7 @@ class ReaderViewModel(
             neighborKey = key
             neighborJob = neighborScope.launch {
                 // 邻章排版不占 engineMutex：用户翻章的 IO 不该排队等上一章量字。
-                // 测量仍走 measureMutex（facade 不能并发）。
+                // 各章共用文字测量锁，等图时可以让给前台。
                 ensurePaginated(center + 1)
                 refreshNeighbors()
                 if (dualPage && (paginated[center + 1]?.chapter?.pages?.size ?: 0) <= 2 && needs(center + 2)) {

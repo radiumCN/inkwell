@@ -7,6 +7,7 @@ import com.radium.inkwell.core.model.ImageReadFailure
 import com.radium.inkwell.reader.api.ReaderBookSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.InputStream
 
 /** 本地书的阅读数据源：包装 BookHandle，IO 线程加载 */
 class LocalReaderBookSource private constructor(private val shared: SharedHandle) : ReaderBookSource, AutoCloseable {
@@ -36,6 +37,12 @@ class LocalReaderBookSource private constructor(private val shared: SharedHandle
     }
 
     override suspend fun loadImage(resourceId: String): ByteArray? = readImage(resourceId) {}
+
+    internal suspend fun <T> readImageStream(
+        resourceId: String, onFailure: (ImageReadFailure) -> Unit, read: (InputStream) -> T,
+    ): T? = withContext(Dispatchers.IO) {
+        retain().use { it.handle.readResource(resourceId, onFailure, read) }
+    }
 
     internal suspend fun readImage(resourceId: String, onFailure: (ImageReadFailure) -> Unit): ByteArray? =
         withContext(Dispatchers.IO) {

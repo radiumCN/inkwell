@@ -102,6 +102,10 @@ internal data class ReaderTextSearchDestination(
         charOffset in page.startCharOffset until page.endCharOffset
 }
 
+/** 中文关键词直接使用平台字符串查找。只放行无大小写的字符，混合文本仍按原来的 Unicode 规则匹配。 */
+internal fun String.readerNeedsCaseFolding(): Boolean =
+    any { it !in '\u4e00'..'\u9fff' && it !in '\u3400'..'\u4dbf' && it !in '0'..'9' && it != ' ' }
+
 internal fun readerTextMatches(
     content: ChapterContent,
     chapterIndex: Int,
@@ -109,18 +113,26 @@ internal fun readerTextMatches(
     query: String,
     limit: Int,
     simplifiedQuery: String = query,
+    simplify: ((String) -> String)? = null,
+    checkActive: () -> Unit = {},
 ): List<ReaderTextMatch> {
     if (query.isEmpty() || limit <= 0) return emptyList()
     val matches = ArrayList<ReaderTextMatch>()
     val includeSimplified = simplifiedQuery.isNotEmpty() && !simplifiedQuery.equals(query, ignoreCase = true)
-    var offset = title.length
+    val foldLiteral = query.readerNeedsCaseFolding()
+    val foldSimplified = includeSimplified && simplifiedQuery.readerNeedsCaseFolding()
+    // 搜索结果按显示文字定位。点开命中后才需要完整的排版、注音和旧进度映射。
+    val displayTitle = simplify?.invoke(title) ?: title
+    var offset = displayTitle.length
     content.elements.forEachIndexed { index, element ->
+        checkActive()
         val paragraph = element.asParagraph()
-        val text = paragraph.textOrNull
+        val raw = paragraph.textOrNull
+        val text = if (raw != null && simplify != null) simplify(raw) else raw
         if (text != null) {
-            var literalStart = text.indexOf(query, ignoreCase = true)
+            var literalStart = text.indexOf(query, ignoreCase = foldLiteral)
             var simplifiedStart = if (includeSimplified) {
-                text.indexOf(simplifiedQuery, ignoreCase = true)
+                text.indexOf(simplifiedQuery, ignoreCase = foldSimplified)
             } else -1
             while (literalStart >= 0 || simplifiedStart >= 0) {
                 val literalFirst = simplifiedStart < 0 || literalStart in 0..simplifiedStart
@@ -132,19 +144,19 @@ internal fun readerTextMatches(
                     if (right < text.length) "…" else ""
                 matches += ReaderTextMatch(
                     ReadPosition(chapterIndex, offset + start),
-                    title,
+                    displayTitle,
                     TextSelection(index + 1, start, end, text.substring(start, end)),
                     excerpt,
                     start - left + if (left > 0) 1 else 0,
                 )
                 if (matches.size == limit) return matches
-                if (literalFirst) literalStart = text.indexOf(query, end, ignoreCase = true)
+                if (literalFirst) literalStart = text.indexOf(query, end, ignoreCase = foldLiteral)
                 if (!literalFirst || (simplifiedStart == start && simplifiedQuery.length == end - start)) {
-                    simplifiedStart = text.indexOf(simplifiedQuery, end, ignoreCase = true)
+                    simplifiedStart = text.indexOf(simplifiedQuery, end, ignoreCase = foldSimplified)
                 }
             }
         }
-        offset += paragraph.charLength
+        offset += text?.length ?: paragraph.charLength
     }
     return matches
 }

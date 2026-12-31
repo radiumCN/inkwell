@@ -19,10 +19,16 @@ import com.radium.inkwell.data.repo.BookSourceRepository
 import com.radium.inkwell.data.repo.ChapterContentCache
 import com.radium.inkwell.data.repo.NetBookRepository
 import com.radium.inkwell.data.repo.SourceReadHealth
+import com.radium.inkwell.reader.api.FlipDirection
 import com.radium.inkwell.reader.measure.ComposeTextMeasureFacade
+import com.radium.inkwell.reader.measure.ResolvedTextStyle
+import com.radium.inkwell.reader.measure.TextMeasureFacade
 import com.radium.inkwell.reader.paginate.LayoutSpec
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -43,7 +49,49 @@ import org.koin.core.context.GlobalContext
 
 @RunWith(AndroidJUnit4::class)
 class ReaderSourceRecoveryTest {
-    @Test fun missingSourceCanBeReplacedBeforeTheFirstChapterLoads() = runBlocking {
+    @Test fun missingSourceCanBeReplacedBeforeTheFirstChapterLoads() = recoverBook()
+
+    @Test fun flippingDuringPaginationKeepsTheSecondPageWhenTheRestArrives() {
+        val paused = CompletableDeferred<Unit>()
+        val resume = CountDownLatch(1)
+        val body = buildString {
+            repeat(160) { append("<p>第$it 段，" + "我把信放回口袋里。".repeat(6) + "</p>") }
+            append("<p>完结标记</p>")
+        }
+        try {
+            recoverBook(body, wrap = { facade ->
+                object : TextMeasureFacade {
+                    override fun measureParagraph(text: String, style: ResolvedTextStyle, widthPx: Int) =
+                        facade.measureParagraph(text, style, widthPx).also {
+                            if (text.startsWith("第80 段")) {
+                                paused.complete(Unit)
+                                check(resume.await(10, TimeUnit.SECONDS))
+                            }
+                        }
+                }
+            }) { vm ->
+                paused.await()
+                val preview = vm.page.first { it.nextPage != null }
+                val second = checkNotNull(preview.nextPage).spec
+                assertTrue(preview.page?.measured?.values?.none { "完结标记" in it.text } == true)
+                withContext(Dispatchers.Main) { vm.flip(FlipDirection.FORWARD) }
+                vm.page.first { it.pageInChapter == 1 }
+                resume.countDown()
+                val full = vm.page.first { it.page?.measured?.values?.any { p -> "完结标记" in p.text } == true }
+                assertTrue(full.pageCount > preview.pageCount)
+                assertEquals(1, full.pageInChapter)
+                assertEquals(second, full.page?.spec)
+            }
+        } finally {
+            resume.countDown()
+        }
+    }
+
+    private fun recoverBook(
+        body: String = "<p>我把信放回口袋里。</p>",
+        wrap: (TextMeasureFacade) -> TextMeasureFacade = { it },
+        onReady: suspend (ReaderViewModel) -> Unit = {},
+    ) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val koin = GlobalContext.get()
         val prefs = koin.get<AppPrefs>()
@@ -61,7 +109,7 @@ class ReaderSourceRecoveryTest {
             context, db, db.bookDao(), db.chapterDao(), db.bookSourceHitDao(), db.replaceRuleDao(), koin.get(), cache,
         )
         val sources = BookSourceRepository(db.bookSourceDao(), db.bookSourceHitDao(), db = db)
-        val engine = BookSourceEngine(SourceHttpClient(client))
+        val engine = BookSourceEngine(SourceHttpClient(client(body)))
         val net = NetBookRepository(db, db.bookDao(), db.chapterDao(), engine, cache, health)
         db.bookDao().upsert(book)
         val vm = ReaderViewModel(
@@ -80,7 +128,7 @@ class ReaderSourceRecoveryTest {
                 val rule = sources.addCreated(BookSourceRule.fromJson(sourceJson))
                 withContext(Dispatchers.Main) {
                     vm.onLayoutReady(
-                        ComposeTextMeasureFacade(createFontFamilyResolver(context), Density(1f)),
+                        wrap(ComposeTextMeasureFacade(createFontFamilyResolver(context), Density(1f))),
                         LayoutSpec(600, 900, 0f, 0f, 0f, 0f, 0f, 0f, 24f, 36f, 0f),
                     )
                     vm.searchOtherSources()
@@ -92,6 +140,7 @@ class ReaderSourceRecoveryTest {
                 val page = vm.page.first { it.page != null && !it.loading }
                 assertNull(page.error)
                 assertEquals("归途", page.chapterTitle)
+                onReady(vm)
                 assertEquals(rule.id, db.bookDao().getById(book.id)?.sourceId)
                 vm.session.first { it.currentSourceName == rule.name }
                 vm.overlay.first { it.sourceCandidates == null }
@@ -115,13 +164,13 @@ class ReaderSourceRecoveryTest {
         "ruleContent":{"content":"div#content@html"}
     }"""
 
-    private val client = OkHttpClient.Builder().addInterceptor { chain ->
+    private fun client(body: String) = OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
         val html = when (request.url.encodedPath) {
             "/search" -> "<div class='result'><a href='/book'>来信</a><span>山川</span></div>"
             "/book" -> "<h1>来信</h1><a class='toc' href='/toc'>目录</a>"
             "/toc" -> "<ul><li><a href='/chapter'>归途</a></li></ul>"
-            "/chapter" -> "<div id='content'><p>我把信放回口袋里。</p></div>"
+            "/chapter" -> "<div id='content'>$body</div>"
             else -> error("Unexpected test request")
         }
         Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")

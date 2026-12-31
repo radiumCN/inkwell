@@ -7,7 +7,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.radium.inkwell.core.model.ChapterContent
-import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.ImageReadFailure
 import com.radium.inkwell.data.repo.LocalReaderBookSource
 import com.radium.inkwell.data.repo.NetReaderBookSource
@@ -23,6 +22,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.InputStream
 
 internal data class ReaderImageKey(val resourceId: String, val width: Int, val height: Int)
 
@@ -51,7 +51,7 @@ internal fun RenderablePage.withImage(key: ReaderImageKey, bitmap: ImageBitmap?,
 /**
  * 阅读页的正文插图（阅读设置「正文显示图片」开着时才用得上）。三件事：
  *
- * - **本地书排版前量尺寸**（[measure]）。网络书先排固定框，当前页附近的插图再按需取。
+ * - **本地书排到插图时量尺寸**（[chapterSizes]）。网络书先排固定框，当前页附近的插图再按需取。
  * - **画的时候解码**（[bitmap] / [decode]）：按页上的框解一张正好大小的位图，放进按字节数算的 LRU。
  *   位图一律软件位图（ARGB_8888）：仿真翻页要把整页画进软件画布（renderPageBitmap），硬件位图画不进去，会崩。
  * - **看大图**（[decodeForViewer]）：长按时另解一张大一些的，给双指放大留余量，不进 LRU。
@@ -111,23 +111,10 @@ internal class ReaderImages(private val book: String? = null) {
         if (critical) bitmaps.evictAll() else bitmaps.trimToSize(bitmaps.size() / 2)
     }
 
-    /**
-     * 量本地章节里没量过的图。到点还没读完的先记成没取到，允许读者点「重试」。
-     */
-    suspend fun measure(src: ReaderBookSource, content: ChapterContent, loadId: Int? = null): Map<String, ImageInfo> {
-        val ids = buildSet {
-            for (element in content.elements) {
-                when (element) {
-                    is ContentElement.Image -> add(element.resourceId)
-                    is ContentElement.Paragraph -> element.inlineImages.forEach { add(it.image.resourceId) }
-                    else -> Unit
-                }
-            }
-        }
-        return measureChapterImages(ids, sizes, onTimeout = { missing ->
+    fun chapterSizes(src: ReaderBookSource, content: ChapterContent, loadId: Int): ChapterImageSizes =
+        ChapterImageSizes(content, sizes, onTimeout = { missing ->
             failure(src, null, "measure", "batch_timeout", loadId, missing)
         }) { measureOne(src, it, loadId) }
-    }
 
     /** 点「重试」：忘掉失败记录、再取一次；返回这次取到没有 */
     suspend fun retry(src: ReaderBookSource, resourceId: String, retry: DiagnosticTrace): Boolean {
@@ -147,7 +134,15 @@ internal class ReaderImages(private val book: String? = null) {
         src: ReaderBookSource, id: String, loadId: Int? = null, retry: DiagnosticTrace? = null,
     ): ImageInfo =
         permits.withPermit {
-            readAndDecode(src, id, "measure", loadId, retry) { boundsOf(it) as? ImageInfo.Sized } ?: ImageInfo.Failed
+            readAndDecode(src, id, "measure", loadId, retry, fromStream = { input ->
+                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeStream(input, null, options)
+                if (options.outWidth > 0 && options.outHeight > 0) {
+                    ImageInfo.Sized(options.outWidth, options.outHeight)
+                } else null
+            }) {
+                boundsOf(it) as? ImageInfo.Sized
+            } ?: ImageInfo.Failed
         }
 
     /** 已经解好、正好是这个大小的位图；没有返回 null（调用方再去 [decode]） */
@@ -199,7 +194,7 @@ internal class ReaderImages(private val book: String? = null) {
 
     private suspend fun <T : Any> readAndDecode(
         src: ReaderBookSource, id: String, phase: String, loadId: Int? = null,
-        retry: DiagnosticTrace? = null, decode: (ByteArray) -> T?,
+        retry: DiagnosticTrace? = null, fromStream: ((InputStream) -> T?)? = null, decode: (ByteArray) -> T?,
     ): T? {
         var stage = "${phase}_read"
         fun failed(reason: String) {
@@ -217,6 +212,20 @@ internal class ReaderImages(private val book: String? = null) {
         return try {
             // 查看大图沿用原请求时限。区分读取正常返回 null 和单张超时。
             var returned = false
+            if (fromStream != null && src is LocalReaderBookSource) {
+                val result = withTimeoutOrNull(IMAGE_TIMEOUT_MS) {
+                    src.readImageStream(id, { localFailure = it }) { input ->
+                        stage = phase
+                        fromStream(input)
+                    }.also { returned = true }
+                }
+                if (result == null) failed(when {
+                    !returned -> "timeout"
+                    stage == phase -> "invalid_image"
+                    else -> localFailure?.code ?: "missing"
+                })
+                return result
+            }
             val bytes = if (phase == "viewer") read().also { returned = true }
                 else withTimeoutOrNull(IMAGE_TIMEOUT_MS) { read().also { returned = true } }
             if (bytes == null || bytes.isEmpty()) {

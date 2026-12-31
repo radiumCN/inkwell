@@ -142,7 +142,16 @@ class Purifier private constructor(
     }
 
     /** 一次净化的现场：共享的时间预算，以及此刻正在跑哪条规则（超时时据此拉黑元凶） */
-    private class Run(val budget: Budget, val projectSimplified: ((String) -> TextProjection)?) {
+    private class Run(val budget: Budget, convert: ((String) -> TextProjection)?) {
+        // 同一段常常要跑多条简体匹配规则。只保留当前输入，任一规则改写后立即重新转换。
+        private var lastInput: String? = null
+        private var lastProjection: TextProjection? = null
+        val projectSimplified: ((String) -> TextProjection)? = convert?.let { project ->
+            { input ->
+                if (lastInput === input) checkNotNull(lastProjection)
+                else project(input).also { lastInput = input; lastProjection = it }
+            }
+        }
         @Volatile var pattern: String? = null
         // 仅当前正文，旧版进度用的 legacyElements 另起 Run，不计入正文。
         var deltas: LongArray? = null
@@ -163,7 +172,7 @@ class Purifier private constructor(
         is ContentElement.Paragraph -> {
             val anchors = run.anchors[input].orEmpty()
             if (element.inlineImages.isEmpty() && !element.hasMarks() && anchors.isEmpty()) {
-                clean(element.text, run)?.let { element.copy(text = it) }
+                clean(element.text, run)?.let { if (it == element.text) element else element.copy(text = it) }
             } else {
                 val images = element.inlineImages
                 val offsets = images.map { it.offset }.toIntArray()
@@ -459,6 +468,8 @@ class Purifier private constructor(
         private val matchSimplified = rule.matchSimplified
         private val literal: String = rule.pattern
         private val replacement: String = rule.replacement
+        private val literalPattern by lazy(LazyThreadSafetyMode.PUBLICATION) { Pattern.compile(literal, Pattern.LITERAL) }
+        private val literalTemplate by lazy(LazyThreadSafetyMode.PUBLICATION) { Matcher.quoteReplacement(replacement) }
         val pattern: String = rule.pattern
         val isRegex: Boolean get() = regex != null
         /** 跨段规则：正则含换行（字面 `\n` 或真换行）或 DOTALL 标志，需在整章文本上匹配 */
@@ -480,8 +491,11 @@ class Purifier private constructor(
                 return activeRegex?.replace(GuardedText(text, run.budget), replacement) ?: text.replace(literal, replacement)
             }
 
-            val pattern = activeRegex?.toPattern() ?: Pattern.compile(literal, Pattern.LITERAL)
-            val template = if (activeRegex == null) Matcher.quoteReplacement(replacement) else replacement
+            if (activeRegex == null && (project == null || cells.isEmpty()) &&
+                literal !in (projected?.text ?: text)
+            ) return text
+            val pattern = activeRegex?.toPattern() ?: literalPattern
+            val template = if (activeRegex == null) literalTemplate else replacement
             fun matcher(input: String): Matcher = pattern.matcher(
                 if (activeRegex == null) input else GuardedText(input, run.budget),
             )

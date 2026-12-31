@@ -21,17 +21,19 @@ internal object MobiText {
             )
             else -> throw BookParseException.Corrupted("未知的 MOBI 压缩类型: ${header.compression}")
         }
-        val out = ByteArrayOutputStream()
+        // 书头长度仅用于裁掉尾部填充，不按未经校验的声明分配整本书的空间。
+        val limit = if (header.textLength in 1..Int.MAX_VALUE.toLong()) header.textLength.toInt() else Int.MAX_VALUE
+        val out = ByteArrayOutputStream(minOf(limit, 64 * 1024))
+        val decoder = if (header.compression == COMPRESSION_PALMDOC) PalmDoc.Decoder() else null
         for (i in 1..header.textRecordCount) {
             val data = record(i) ?: break
-            val body = data.copyOf(data.size - trailingSize(data, header.extraDataFlags))
-            out.write(if (header.compression == COMPRESSION_PALMDOC) PalmDoc.decompress(body) else body)
-            if (header.textLength in 1..out.size().toLong()) break
+            val end = data.size - trailingSize(data, header.extraDataFlags)
+            val remaining = limit - out.size()
+            if (decoder == null) out.write(data, 0, minOf(end, remaining))
+            else decoder.append(data, end, out, remaining)
+            if (out.size() == limit) break
         }
-        var bytes = out.toByteArray()
-        // 拼接结果可能略超 textLength（对齐填充），截断到声明长度
-        if (header.textLength in 1 until bytes.size.toLong()) bytes = bytes.copyOf(header.textLength.toInt())
-        return bytes
+        return out.toByteArray()
     }
 
     /**

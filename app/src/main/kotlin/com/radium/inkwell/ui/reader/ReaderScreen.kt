@@ -483,10 +483,14 @@ private fun ReaderScreenContent(
 
     // 导入的字体与预设走同一个注册表；应用级单例，FontFamily 缓存跨章、跨书都有效
     val fontRegistry = koinInject<ReaderFontStore>().registry
-    LaunchedEffect(spec) {
+    // 改页眉、页脚、上下留白和段距只需重新装页。文件字体在重新排版时仍要校验是否已更换。
+    val measurement = remember(fontFamilyResolver, density, fontRegistry, spec?.fontId,
+        spec?.takeIf { ReaderSettings.isFileFont(it.fontId) }) {
+        ComposeTextMeasureFacade(fontFamilyResolver, density, fontRegistry)
+    }
+    LaunchedEffect(spec, measurement) {
         val settled = spec ?: return@LaunchedEffect
-        val facade = ComposeTextMeasureFacade(fontFamilyResolver, density, fontRegistry)
-        viewModel.onLayoutReady(facade, settled)
+        viewModel.onLayoutReady(measurement, settled)
     }
 
     LaunchedEffect(Unit) {

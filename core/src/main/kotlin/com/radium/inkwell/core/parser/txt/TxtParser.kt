@@ -147,12 +147,25 @@ class TxtParser(
 
 /** 一章正文 → 段落：按行切、去空行，开头那行若就是标题则去掉（标题行由排版层渲染） */
 private fun chapterContent(body: String, title: String): ChapterContent {
-    val paragraphs = body.lineSequence()
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-        .filterIndexed { i, line -> !(i == 0 && line == title) }
-        .map { ContentElement.Paragraph(it) as ContentElement }
-        .toList()
+    val paragraphs = ArrayList<ContentElement>()
+    var first = true
+    var start = 0
+    // 直接在原字符串上找边界，带缩进的行也只创建一次正文字符串。
+    while (start < body.length) {
+        var end = start
+        while (end < body.length && body[end] != '\n' && body[end] != '\r') end++
+        var left = start
+        var right = end
+        while (left < right && body[left].isWhitespace()) left++
+        while (right > left && body[right - 1].isWhitespace()) right--
+        if (left < right) {
+            if (!first || right - left != title.length || !body.regionMatches(left, title, 0, title.length)) {
+                paragraphs += ContentElement.Paragraph(body.substring(left, right))
+            }
+            first = false
+        }
+        start = end + 1
+    }
     return ChapterContent(paragraphs)
 }
 

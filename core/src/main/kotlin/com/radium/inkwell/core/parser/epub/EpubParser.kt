@@ -9,6 +9,7 @@ import com.radium.inkwell.core.model.ChapterRef
 import com.radium.inkwell.core.model.ContentElement
 import com.radium.inkwell.core.model.FootnoteBody
 import com.radium.inkwell.core.model.ImageBlob
+import com.radium.inkwell.core.model.ImageReadFailure
 import com.radium.inkwell.core.model.LinkTarget
 import com.radium.inkwell.core.model.TocEntry
 import com.radium.inkwell.core.parser.html.FootnoteCandidate
@@ -25,6 +26,7 @@ import org.jsoup.select.NodeFilter.FilterResult
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.net.URLDecoder
 import java.util.zip.ZipFile
 import java.util.Base64
@@ -431,6 +433,15 @@ private class EpubBookHandle(
     }
 
     override fun close() = zip.close()
+
+    override fun <T> readResource(
+        resourceId: String, onFailure: (ImageReadFailure) -> Unit, read: (InputStream) -> T,
+    ): T? {
+        if (resourceId.startsWith("data:", ignoreCase = true)) return super.readResource(resourceId, onFailure, read)
+        val real = entryIndex[resourceId.lowercase()] ?: return null
+        val entry = zip.getEntry(real) ?: return null
+        return zip.getInputStream(entry).use(read)
+    }
 
     private fun readEntry(path: String): ByteArray? {
         val real = entryIndex[path.lowercase()] ?: return null

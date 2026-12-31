@@ -1,6 +1,9 @@
 package com.radium.inkwell.ui.reader
 
 import androidx.compose.ui.graphics.ImageBitmap
+import com.radium.inkwell.core.model.ChapterContent
+import com.radium.inkwell.core.model.ContentElement
+import com.radium.inkwell.core.model.InlineImage
 import com.radium.inkwell.reader.paginate.ImageInfo
 import com.radium.inkwell.reader.paginate.PageItem
 import com.radium.inkwell.reader.paginate.PageSpec
@@ -16,6 +19,22 @@ import java.lang.reflect.Proxy
 
 class ImageMemoryTest {
     private val mib = 1024 * 1024
+
+    @Test fun onlyRequestedImageBatchIsReadAndKeptAfterMetadataEviction() = runTest {
+        val images = List(9) { ContentElement.Image("id$it") }
+        val content = ChapterContent(images.take(8) + ContentElement.Paragraph("图", listOf(InlineImage(0, images[8]))))
+        val reads = mutableListOf<String>()
+        val sizes = ChapterImageSizes(content, ImageMetadata(1), { error("timeout") }) { id ->
+            reads += id
+            ImageInfo.Sized(100, 200)
+        }
+        assertTrue(reads.isEmpty())
+        val last = sizes.load("id8")
+        assertEquals(setOf("id6", "id7", "id8"), reads.toSet())
+        sizes.load("id0")
+        assertSame(last, sizes.load("id8"))
+        assertEquals(6, reads.size)
+    }
 
     @Test fun readerAndCoversShareProcessBudgetAcrossWindowsAndBackground() {
         val heap = 512L * mib
